@@ -136,7 +136,7 @@ def _supervisor_prompt(user_id: str, objective: str, peers: list[dict]) -> str:
 
 def register_routes(
     app: FastAPI, *, _actor, _annotated_recipients, _deliver_as, _find_team,
-    _recipients_with_activity, _require_owner, conn, fleet,
+    _recipients_with_activity, _require_owner, conn, backend,
 ) -> None:
     @app.get("/teams/{team_ref}/tasks")
     def team_tasks(team_ref: str):
@@ -164,7 +164,7 @@ def register_routes(
         view = team_view.build(
             time.time(), team, _recipients_with_activity(), db.list_tasks(conn),
             db.last_sent(conn, members, team["queen"]) if team["queen"] else {},
-            db.last_sent(conn, members), fleet.local.name, stale_hours, since,
+            db.last_sent(conn, members), backend.local.name, stale_hours, since,
         )
         if (stats := _board_summary_for(request, caller, team["id"])) is not None:
             view["board"] = stats

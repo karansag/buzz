@@ -8,7 +8,8 @@ import secrets
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import bundle, db, names, nodes, protocol
+from .. import bundle, db, delivery, names, protocol
+from ..delivery import tmux_backend
 from ..server import log
 
 
@@ -34,7 +35,7 @@ class NodeSnapshotReq(BaseModel):
 
 def register_routes(
     app: FastAPI, *, _disconnect, _refresh_watch, _require_owner, _try_snapshot, _watch_list, conn,
-    fleet, fleet_lock, interval,
+    backend, caps, _need, fleet_lock, interval,
 ) -> None:
     generations = iter(range(1, 1 << 62))
 
@@ -46,6 +47,9 @@ def register_routes(
         name = db.node_for_token(conn, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
         if name is None:
             await ws.close(code=1008, reason="unknown or missing token")
+            return
+        if not caps.remote_nodes:
+            await ws.close(code=1008, reason=delivery.unsupported(backend.name, "connecting a node"))
             return
         await ws.accept()
         try:
@@ -60,7 +64,7 @@ def register_routes(
             await ws.close(code=1002, reason=f"protocol {hello.get('protocol')} not supported")
             return
         loop = asyncio.get_running_loop()
-        node = nodes.RemoteNode(
+        node = tmux_backend.RemoteNode(
             name, next(generations), loop, ws.send_json, ws.close, interval
         )
         node.hello(hello)
@@ -76,10 +80,10 @@ def register_routes(
                 # A newer connection replaces an older one from the same
                 # node; the older is fenced so nothing in flight on it can
                 # be believed.
-                previous = fleet.get(name)
-                if isinstance(previous, nodes.RemoteNode):
+                previous = backend.get(name)
+                if isinstance(previous, tmux_backend.RemoteNode):
                     previous.fence("replaced by a newer connection")
-                fleet.add(node)
+                backend.add(node)
         if not admitted:
             await ws.close(code=1008, reason="token no longer valid")
             return
@@ -107,8 +111,8 @@ def register_routes(
         finally:
             node.fence("node disconnected")
             with fleet_lock:
-                if fleet.get(name) is node:
-                    fleet.remove(name)
+                if backend.get(name) is node:
+                    backend.remove(name)
             log.info("node %s disconnected (generation %d)", name, node.generation)
 
     @app.post("/import")
@@ -120,7 +124,7 @@ def register_routes(
         reports without writing; the task ids it shows are the bundle's own,
         since the real ones are assigned when it is applied.
         """
-        known = {n["name"] for n in db.list_nodes(conn)} | {fleet.local.name}
+        known = {n["name"] for n in db.list_nodes(conn)} | {backend.local.name}
         if req.node not in known:
             raise HTTPException(
                 status_code=422,
@@ -132,7 +136,7 @@ def register_routes(
         except bundle.Invalid as e:
             raise HTTPException(status_code=400, detail={"error": str(e)}) from e
 
-        import_node = fleet.get(req.node)
+        import_node = backend.get(req.node)
         snapshot = _try_snapshot(import_node) if import_node is not None else None
 
         def make_plan(hub: dict) -> dict:
@@ -176,7 +180,7 @@ def register_routes(
     def nodes_me(request: Request):
         """What the hub takes the caller for; `buzz join` checks this."""
         p = request.state.principal
-        return {"kind": p.kind, "node": p.node if p.kind == "node" else fleet.local.name}
+        return {"kind": p.kind, "node": p.node if p.kind == "node" else backend.local.name}
 
     @app.post("/nodes/snapshot")
     def node_snapshot_post(req: NodeSnapshotReq, request: Request):
@@ -196,7 +200,7 @@ def register_routes(
                     status_code=403,
                     detail={"error": f"node {principal.node} may not post a snapshot for {name}"},
                 )
-        elif name != fleet.local.name and not any(n["name"] == name for n in db.list_nodes(conn)):
+        elif name != backend.local.name and not any(n["name"] == name for n in db.list_nodes(conn)):
             # The owner posts the hub's own snapshot, or one from an enrolled node.
             raise HTTPException(status_code=404, detail={"error": f"unknown node {name}"})
         if not isinstance(snapshot.get("sessions"), list):
@@ -216,7 +220,7 @@ def register_routes(
                 )
             wanted = principal.node
         else:
-            wanted = node or fleet.local.name
+            wanted = node or backend.local.name
         snapshot = db.node_snapshot(conn, wanted)
         if snapshot is None:
             raise HTTPException(
@@ -229,23 +233,24 @@ def register_routes(
     @app.get("/nodes/snapshots")
     def node_snapshots_list(_: None = Depends(_require_owner)):
         """Which machines the hub holds a snapshot for, and when each was taken."""
-        return {"snapshots": db.node_snapshot_names(conn), "local": fleet.local.name}
+        return {"snapshots": db.node_snapshot_names(conn), "local": backend.local.name}
 
     @app.get("/nodes")
     def nodes_list(_: None = Depends(_require_owner)):
         rows = db.list_nodes(conn)
         for row in rows:
-            row["connected"] = row["name"] in fleet.names()
-        return {"nodes": rows, "local": fleet.local.name}
+            row["connected"] = row["name"] in backend.names()
+        return {"nodes": rows, "local": backend.local.name}
 
     @app.post("/nodes/{name}/token")
     def nodes_token(name: str, _: None = Depends(_require_owner)):
         """Enrol a machine, or rotate its token. The token is shown once."""
+        _need("remote_nodes", "enrolling a node")
         try:
             name = names.normalize_requested(name)
         except names.InvalidName as e:
             raise HTTPException(status_code=400, detail={"error": str(e)}) from e
-        if name == fleet.local.name:
+        if name == backend.local.name:
             raise HTTPException(
                 status_code=400, detail={"error": f"{name} is this hub's own node; it needs no token"}
             )

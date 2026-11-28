@@ -15,12 +15,13 @@ from ..server import OWNER, _read_json, extra_tabs
 
 
 def register_routes(
-    app: FastAPI, *, conn, db_path, fleet,
+    app: FastAPI, *, conn, db_path, backend, caps, _need,
     _require_owner, _recipients_with_activity, _agent_or_404, _node_of,
 ) -> None:
     @app.get("/health")
     def health():
-        return {"ok": True, "db": str(db_path)}
+        return {"ok": True, "db": str(db_path),
+                "delivery": {"backend": backend.name, "address": backend.address_kind}}
 
     @app.get("/", response_class=HTMLResponse)
     def portal(_: None = Depends(_require_owner)):
@@ -41,11 +42,11 @@ def register_routes(
         msgs.reverse()  # oldest first for thread rendering
         enrolled = db.list_nodes(conn)
         for n in enrolled:
-            live = fleet.get(n["name"])
+            live = backend.get(n["name"])
             n["connected"] = live is not None
             n["spawn_dirs"] = live.spawn_dirs if live is not None else []
-        local = {"name": fleet.local.name, "local": True, "connected": True,
-                 "spawn_dirs": fleet.local.spawn_dirs}
+        local = {"name": backend.local.name, "local": True, "connected": True,
+                 "spawn_dirs": backend.local.spawn_dirs}
         teams = db.list_teams(conn)
         for team in teams:
             team["board_unread"] = boards.unread_count(conn, team["id"], OWNER)
@@ -64,6 +65,8 @@ def register_routes(
             "teams": teams,
             "supervisor": db.get_supervisor(conn),
             "tabs": [t["name"] for t in extra_tabs()],
+            "delivery": {"backend": backend.name, "address": backend.address_kind,
+                         "capabilities": caps.as_dict()},
         })
 
     # Response headers worth passing back from a tab's page. The body arrives
@@ -100,6 +103,7 @@ def register_routes(
     peek_workers = anyio.CapacityLimiter(8)
 
     def _capture_peek(user_id: str) -> dict:
+        _need("peek", "reading an agent's screen")
         recipient = _agent_or_404(user_id)
         node = _node_of(recipient)
         pane = recipient["tmux_pane"]
