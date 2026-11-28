@@ -10703,11 +10703,17 @@ function SpawnControl({ refresh, nodes }) {
 	const [err, setErr] = d("");
 	h(() => {
 		let live = true;
-		fetch("/api/spawn-options").then((r) => r.json()).then((d) => {
+		const load = () => fetch("/api/spawn-options").then((r) => r.json()).then((d) => {
 			if (live && d.harnesses) setHarnesses(d.harnesses);
 		}).catch(() => {});
+		const onVisible = () => {
+			if (document.visibilityState === "visible") load();
+		};
+		load();
+		document.addEventListener("visibilitychange", onVisible);
 		return () => {
 			live = false;
+			document.removeEventListener("visibilitychange", onVisible);
 		};
 	}, []);
 	const target = spawnTarget(nodes, node, harnesses);

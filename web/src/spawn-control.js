@@ -19,13 +19,19 @@ export function SpawnControl({ refresh, nodes }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
 
+  // The model lists come from each harness's own settings (Pi's saved
+  // models, for one), which change outside the dashboard. Load them again
+  // whenever the tab comes back into view, so an open tab is not stale.
   useEffect(() => {
     let live = true;
-    fetch("/api/spawn-options")
+    const load = () => fetch("/api/spawn-options")
       .then(r => r.json())
       .then(d => { if (live && d.harnesses) setHarnesses(d.harnesses); })
       .catch(() => {});
-    return () => { live = false; };
+    const onVisible = () => { if (document.visibilityState === "visible") load(); };
+    load();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => { live = false; document.removeEventListener("visibilitychange", onVisible); };
   }, []);
 
   // Where this spawn would go. A picked machine that has gone away or

@@ -3052,6 +3052,30 @@ test('the spawn form offers each machine its own start folders and sends the pic
   } finally { await page.close(); }
 });
 
+test('the spawn form reloads its model lists when the tab comes back into view', async () => {
+  const { page, errors } = await setup(1500, 900, false);
+  let pi = ['openrouter/old/model'];
+  await page.route('**/api/spawn-options', r => r.fulfill({ json: { harnesses: [
+    { flavor: 'claude', models: [] }, { flavor: 'pi', models: pi }] } }));
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const form = page.locator('#agent-sidebar form.spawn');
+    await form.locator('select[title="harness"] option[value="pi"]').waitFor({ state: 'attached' });
+    await form.locator('select[title="harness"]').selectOption('pi');
+    const model = form.locator('select[title="model"]');
+    assert.deepEqual(await model.locator('option').allTextContents(), ['default model', 'openrouter/old/model']);
+    pi = ['openrouter/new/one', 'local/new-two'];
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await model.locator('option', { hasText: 'local/new-two' }).waitFor({ state: 'attached' });
+    assert.deepEqual(await model.locator('option').allTextContents(),
+      ['default model', 'openrouter/new/one', 'local/new-two']);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('an owner chat scrolled up offers a jump to the newest message, counting new ones', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   for (let i = 0; i < 40; i++) {
