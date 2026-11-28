@@ -9,8 +9,7 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import db, handoff, model_switch, names, restart, restore, tmux
-from ..delivery import tmux_backend as nodes
+from .. import db, delivery, handoff, model_switch, names, restart, restore, tmux
 from ..server import ActorFields, OWNER, _protocol_brief, log
 
 RESTART_WAIT = 30.0
@@ -19,7 +18,11 @@ RESTART_WAIT = 30.0
 class RegisterReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    tmux_pane: str = Field(min_length=1)
+    tmux_pane: str | None = Field(
+        default=None, min_length=1,
+        description="The agent's pane. Required by the tmux backend; a backend that "
+        "addresses agents by session id ignores it and uses agent_id.",
+    )
     agent_id: str | None = Field(
         default=None,
         description="Stable session identifier (e.g. Claude conversation UUID). "
@@ -154,7 +157,7 @@ class AgentModelReq(BaseModel):
 def register_routes(
     app: FastAPI, *, _actor, _agent_or_404, _annotated_recipients, _blocking_prompt_error, _caller,
     _claimed_node, _is_alive, _live_elsewhere, _node_of, _node_or_422, _offline, _pane_ref,
-    _refresh_watch, _require_owner, _resolve_caller, _stale, _try_snapshot, conn, fleet, registry,
+    _refresh_watch, _require_owner, _resolve_caller, _stale, _try_snapshot, conn, backend, caps, by_session, _need, registry,
 ) -> None:
     retirement_lock = threading.Lock()
     restart_lock = threading.Lock()
@@ -191,11 +194,20 @@ def register_routes(
     @app.post("/register")
     def register(req: RegisterReq, request: Request):
         node = _claimed_node(request, req.node)
-        pane, label, server = _pane_ref(req.tmux_pane, node)
+        target = req.agent_id if by_session else req.tmux_pane
+        if not target:
+            raise HTTPException(status_code=422, detail={
+                "error": (f"the {backend.name} backend addresses an agent by its harness session id; "
+                          "send agent_id" if by_session else "tmux_pane is required")})
+        pane, label, server = _pane_ref(target, node)
         if server is None:
             raise HTTPException(status_code=404, detail={
-                "error": f"pane {req.tmux_pane} does not resolve on node {node.name}; "
-                         "register from the agent's live pane or supply its --pane explicitly"
+                "error": (
+                    f"session {target} is not visible to the {backend.name} backend; start the "
+                    "agent with it connected and bound (send it one prompt), then register again"
+                    if by_session else
+                    f"pane {req.tmux_pane} does not resolve on node {node.name}; "
+                    "register from the agent's live pane or supply its --pane explicitly")
             })
         flavor_hint = req.flavor or (tmux.infer_flavor(req.model) if req.model else None)
         existing_id = None
@@ -217,7 +229,7 @@ def register_routes(
                 session = None
         if existing_id is None:
             existing_id = db.lookup_user_by_pane(conn, node.name, pane, server)
-        if existing_id is None and server is not None and label and flavor_hint:
+        if existing_id is None and not by_session and server is not None and label and flavor_hint:
             existing_id = db.lookup_user_by_restored_label(
                 conn, node.name, label, flavor_hint, server
             )
@@ -322,7 +334,7 @@ def register_routes(
         )
         # Whatever it was before, this row is a live registration now.
         db.clear_reservation(conn, user_id)
-        node.tag_pane(nodes.new_op_id(), pane, server, user_id)
+        node.tag_pane(delivery.new_op_id(), pane, server, user_id)
         _refresh_watch(node.name)
         registered = db.get_recipient(conn, user_id)
         peers = [r for r in _annotated_recipients() if r["user_id"] != user_id]
@@ -347,6 +359,7 @@ def register_routes(
             "protocol_brief": _protocol_brief(
                 user_id, peers, registered.get("owner_note") if registered else None,
                 on_team=bool(registered and registered.get("team_id") is not None),
+                arrival=backend.arrival_note(),
             ),
         }
 
@@ -465,10 +478,11 @@ def register_routes(
 
     @app.get("/api/spawn-options")
     def spawn_options(_: None = Depends(_require_owner)):
-        return {"harnesses": tmux.spawn_options()}
+        return {"harnesses": tmux.spawn_options() if caps.spawn else []}
 
     @app.post("/agents/spawn")
     def agents_spawn(req: SpawnReq, _: None = Depends(_require_owner)):
+        _need("spawn", "starting an agent")
         command = tmux.spawn_launch_command(req.flavor, req.model)
         # Only record the model when it is one that actually launched.
         spec = tmux.HARNESS_SPAWN.get(req.flavor)
@@ -481,7 +495,7 @@ def register_routes(
                 detail={"error": f"{req.cwd} is not a start folder on {node.name}", "spawn_dirs": dirs},
             )
         cwd = req.cwd or (dirs[0] if dirs else None)
-        spawned = node.spawn(nodes.new_op_id(), command, cwd)
+        spawned = node.spawn(delivery.new_op_id(), command, cwd)
         if spawned.pane is None:
             # Unknown with no pane: nothing to register, and a retry could
             # leave a second window behind, so the caller decides.
@@ -503,8 +517,8 @@ def register_routes(
             pane_label=label,
             node=node.name,
         )
-        node.tag_pane(nodes.new_op_id(), pane, server, user_id)
-        node.rename_window(nodes.new_op_id(), pane, server, user_id)
+        node.tag_pane(delivery.new_op_id(), pane, server, user_id)
+        node.rename_window(delivery.new_op_id(), pane, server, user_id)
         _refresh_watch(node.name)
         return {
             "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label,
@@ -518,6 +532,7 @@ def register_routes(
 
     @app.post("/agents/{user_id}/restart")
     def agents_restart(user_id: str, req: RestartReq, request: Request):
+        _need("restart", "restarting an agent")
         row = _own_row_or_403(request, user_id)
         if row is None:
             raise HTTPException(status_code=404, detail={"error": "unknown agent"})
@@ -560,7 +575,7 @@ def register_routes(
                 return skipped("its registration changed while planning; try again")
             restarting.add(user_id)
         try:
-            result = node.respawn(nodes.new_op_id(), pane, snap.server, item.cwd, item.command)
+            result = node.respawn(delivery.new_op_id(), pane, snap.server, item.cwd, item.command)
             if not result.ok:
                 return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}
             registry.pop(user_id, None)
@@ -588,6 +603,7 @@ def register_routes(
         """Start a stopped agent's own session again in a new window, in the
         folder it last ran in, on its own machine. It keeps its handle,
         conversation, tasks and history. Its old pane is left alone."""
+        _need("spawn", "resuming an agent")
         recipient = _agent_or_404(user_id)
         if not recipient.get("agent_id") or not recipient.get("flavor"):
             raise HTTPException(status_code=409, detail={"error": f"{user_id} has no saved session to resume"})
@@ -602,7 +618,7 @@ def register_routes(
         if _stale(recipient, snap.server) is None and recipient["tmux_pane"] in snap.live:
             raise HTTPException(status_code=409, detail={"error": f"{user_id} is already running"})
         cwd = recipient.get("cwd")
-        if not cwd and node is fleet.local:
+        if not cwd and node is backend.local:
             place = restore.saved_place(restore.SNAPSHOT_DIR, recipient["agent_id"])
             cwd = place[2]["cwd"] if place else None
         if not cwd:
@@ -612,15 +628,15 @@ def register_routes(
         command = restore.resume_command(recipient)
         if command is None:
             raise HTTPException(status_code=409, detail={"error": f"no resume command for {recipient['flavor']}"})
-        spawned = node.spawn(nodes.new_op_id(), command, cwd, resume=True)
+        spawned = node.spawn(delivery.new_op_id(), command, cwd, resume=True)
         if spawned.pane is None:
             raise _node_failure("could not create tmux window", spawned)
         pane, label, server = spawned.pane, spawned.label or spawned.pane, spawned.tmux_server
         # Bound to the new pane now, so the harness's own registration from
         # there finds this handle by its session id.
         db.register(conn, user_id, pane, tmux_server=server, pane_label=label, node=node.name)
-        node.tag_pane(nodes.new_op_id(), pane, server, user_id)
-        node.rename_window(nodes.new_op_id(), pane, server, user_id)
+        node.tag_pane(delivery.new_op_id(), pane, server, user_id)
+        node.rename_window(delivery.new_op_id(), pane, server, user_id)
         _refresh_watch(node.name)
         return {
             "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label, "node": node.name,
@@ -657,7 +673,8 @@ def register_routes(
             }
         if not stop_live:
             raise HTTPException(status_code=409, detail={"error": "agent is still running", "live": True})
-        killed = node.kill(nodes.new_op_id(), pane, recipient.get("tmux_server"))
+        _need("stop", "stopping an agent")
+        killed = node.kill(delivery.new_op_id(), pane, recipient.get("tmux_server"))
         if not killed.ok:
             raise _node_failure("could not stop tmux pane", killed)
         return {
@@ -690,11 +707,12 @@ def register_routes(
         hub does this for agents on its own machine, where the pane and the
         transcripts are.
         """
+        _need("restart", "switching an agent's harness")
         row = _agent_or_404(user_id)
         node = _node_of(row)
         if node is None:
             raise HTTPException(status_code=409, detail={"error": f"node {row['node']} is not connected"})
-        if node is not fleet.local:
+        if node is not backend.local:
             raise HTTPException(status_code=409, detail={
                 "error": f"{user_id} runs on {node.name}; switching needs the pane and the harness "
                          f"transcripts, which are on that machine. Run it there."})
@@ -742,6 +760,7 @@ def register_routes(
         or interrupting work. Neither is a message: no prefix, no envelope,
         no message row.
         """
+        _need("keys", "typing into an agent's terminal")
         if (req.text is None) == (req.key is None):
             raise HTTPException(status_code=422, detail={"error": "send exactly one of text or key"})
         if req.key is not None and req.key not in tmux.TERMINAL_KEYS:
@@ -758,10 +777,10 @@ def register_routes(
             raise HTTPException(status_code=409, detail={"error": reason})
         pane, server = recipient["tmux_pane"], recipient.get("tmux_server")
         if req.key is not None:
-            sent = node.send_key(nodes.new_op_id(), pane, server, req.key)
+            sent = node.send_key(delivery.new_op_id(), pane, server, req.key)
         else:
             sent = node.deliver(
-                nodes.new_op_id(), pane, server, req.text,
+                delivery.new_op_id(), pane, server, req.text,
                 submit_key=recipient.get("submit_key") or tmux.DEFAULT_SUBMIT_KEY,
                 flavor=recipient.get("flavor"),
                 # A command may open a menu; a retried Enter would pick from it.
@@ -784,6 +803,7 @@ def register_routes(
         switch any agent; an agent may switch the members of a team it is
         queen of.
         """
+        _need("keys", "switching an agent's model")
         actor = _actor(request, req)
         recipient = _agent_or_404(user_id)
         if actor == user_id:

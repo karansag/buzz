@@ -46,7 +46,7 @@ class TaskUpdateReq(ActorFields):
 
 
 def register_routes(
-    app: FastAPI, *, _actor, _deliver_as, _require_owner, attachments_root, conn, fleet,
+    app: FastAPI, *, _actor, _deliver_as, _require_owner, attachments_root, conn, backend,
 ) -> None:
     def _notify_assignment(task: dict, actor: str):
         def team_line(user_id: str) -> str:
@@ -180,7 +180,7 @@ def register_routes(
             kwargs["team_id"] = req.team_id
         if "worktree" in req.model_fields_set:
             kwargs["worktree"] = req.worktree
-            kwargs["worktree_node"] = req.worktree_node or fleet.local.name
+            kwargs["worktree_node"] = req.worktree_node or backend.local.name
         if "note" in req.model_fields_set:
             kwargs["note"] = (req.note or "").strip() or None
         if "depends_on" in req.model_fields_set:

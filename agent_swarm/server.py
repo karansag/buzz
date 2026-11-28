@@ -25,8 +25,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, db, digest, model_switch, tmux
-from .delivery import tmux_backend as nodes
+from . import activity, attachments, boards, db, delivery, digest, model_switch, tmux
+from .delivery import tmux_backend
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -103,6 +103,9 @@ class Principal:
     kind: str  # "owner" or "node"
     node: str | None = None  # the node's name, or the Tailscale login an owner came in with
 
+
+# An inbound transport message addressed to another agent: "@handle text".
+INBOUND_ADDRESSED = re.compile(r"@([A-Za-z0-9][A-Za-z0-9_-]*)[\s:,]+(.+)", re.S)
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
@@ -183,7 +186,8 @@ class ActorFields(BaseModel):
 
 
 def _protocol_brief(
-    user_id: str, peers: list[dict], owner_note: str | None = None, on_team: bool = False
+    user_id: str, peers: list[dict], owner_note: str | None = None, on_team: bool = False,
+    *, arrival: str,
 ) -> str:
     """A one-shot primer the agent sees in its register response.
 
@@ -229,8 +233,7 @@ def _protocol_brief(
         f"You are registered as '{user_id}'.\n"
         f"{owner_note_line}"
         "\n"
-        "Messages from the owner and other agents are typed into your tmux pane "
-        "and submitted, as if a user typed them. The format is:\n"
+        f"{arrival} The format is:\n"
         "\n"
         "    [agent-msg from <sender> · <context>] <content>\n"
         "\n"
@@ -276,21 +279,33 @@ def _protocol_brief(
 
 
 def create_app(
-    db_path: Path = DB_PATH, monitor: bool = True, trust_loopback: bool | None = None
+    db_path: Path = DB_PATH, monitor: bool = True, trust_loopback: bool | None = None,
+    backend: delivery.DeliveryBackend | None = None,
 ) -> FastAPI:
     conn = db.connect(db_path)
     boards.clamp_cursors(conn)
     if trust_loopback is None:
         trust_loopback = os.environ.get("AGENT_SWARM_TRUST_LOOPBACK", "1") != "0"
-    # Every machine whose tmux this server can drive. The local one is always
-    # here; others come and go with their connection.
-    attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
-    fleet = nodes.NodeRegistry(nodes.LocalNode(tmux.local_node(), attachments_root))
+    # What carries a message to an agent, and every place it can reach. For
+    # tmux: every machine whose tmux this server can drive. The local one is
+    # always here; others come and go with their connection.
+    data_dir = Path(db_path).expanduser().resolve().parent
+    attachments_root = data_dir / "attachments"
+    if backend is None:
+        backend = delivery.create(attachments_root=attachments_root, data_dir=data_dir)
+    caps = backend.capabilities
+    # A backend that addresses agents by session id has no panes: the hub
+    # ignores pane claims and the node a caller names.
+    by_session = backend.address_kind == "session"
+
+    def _need(capability: str, feature: str) -> None:
+        if not getattr(caps, capability):
+            raise delivery.Unsupported(backend.name, capability, feature)
     # Rows from before nodes were recorded were all registered against this
     # server's own tmux, so they belong to this machine; likewise worktree
     # paths recorded before they carried a node.
-    db.fill_missing_node(conn, fleet.local.name)
-    db.fill_missing_worktree_node(conn, fleet.local.name)
+    db.fill_missing_node(conn, backend.local.name)
+    db.fill_missing_worktree_node(conn, backend.local.name)
     # Nothing is in flight at startup, so a pending message was dispatched
     # by a server that stopped before recording its result: unknown. This
     # holds only while one hub process uses the database; a second one
@@ -339,14 +354,14 @@ def create_app(
         # object is held for the whole tick so a reconnect mid-tick cannot
         # swap it out; a node that fails to answer, or is not connected,
         # leaves its agents stopped rather than failing the tick.
-        held = {name: fleet.get(name) for name in {r["node"] for r in recipients}}
+        held = {name: backend.get(name) for name in {r["node"] for r in recipients}}
 
-        async def _observe(node: nodes.Node | None) -> nodes.PaneSnapshot | None:
+        async def _observe(node: delivery.Node | None) -> delivery.PaneSnapshot | None:
             if node is None:
                 return None
             try:
                 return await asyncio.to_thread(node.snapshot)
-            except nodes.Unavailable as e:
+            except delivery.Unavailable as e:
                 log.warning("node %s could not be observed: %s", node.name, e)
                 return None
             except Exception:
@@ -375,13 +390,17 @@ def create_app(
                 # Subprocess capture must not block the event loop, and one
                 # pane's failure must not end the tick for the others.
                 # With colors, for the error check; the rest reads it plain.
-                try:
-                    text, err = await asyncio.to_thread(
-                        node.capture, pane, r.get("tmux_server"), True
-                    )
-                except Exception:
-                    log.exception("capture of %s on %s failed", pane, node.name)
-                    text, err = None, "capture failed"
+                if not caps.peek:
+                    # No screen to read: the agent is alive, its activity unknown.
+                    text, err = None, "no screen"
+                else:
+                    try:
+                        text, err = await asyncio.to_thread(
+                            node.capture, pane, r.get("tmux_server"), True
+                        )
+                    except Exception:
+                        log.exception("capture of %s on %s failed", pane, node.name)
+                        text, err = None, "capture failed"
                 colored = text if err is None else None
                 capture = activity.strip_colors(colored) if colored is not None else None
                 # Keep the model label in step with what the harness shows,
@@ -466,8 +485,16 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await asyncio.to_thread(backend.close)
 
     app = FastAPI(title="agent-swarm", version="0.1.0", lifespan=lifespan)
+
+    @app.exception_handler(delivery.Unsupported)
+    async def _unsupported(_request: Request, exc: delivery.Unsupported):
+        return JSONResponse(
+            {"detail": {"error": str(exc), "backend": exc.backend, "capability": exc.capability}},
+            status_code=501,
+        )
 
     logins = owner_logins()
 
@@ -538,7 +565,7 @@ def create_app(
             )
 
     def _resolve_caller(
-        node: nodes.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
+        node: delivery.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
         pane_in_tree: bool | None = None, harness: str | None = None,
     ) -> tuple[str | None, str, str | None, tuple]:
         """Who is calling: (user_id, how, why_not, (pane, label)).
@@ -565,6 +592,15 @@ def create_app(
         says nothing (None), is identified by its pane as before.
         """
         agent_id = (agent_id or "").strip() or None
+        if by_session:
+            # The session id is the identity and the address; a pane proves nothing here.
+            by_id = db.lookup_user_by_agent_id(conn, agent_id) if agent_id else None
+            if by_id is None:
+                why = ("this session is not registered" if agent_id else
+                       f"no session id; the {backend.name} backend identifies a caller by its harness session id")
+                return None, "session", f"{why}; run `buzz register`", (None, None)
+            row = db.get_recipient(conn, by_id) or {}
+            return by_id, "session", None, (row.get("tmux_pane"), row.get("pane_label"))
         if agent_id:
             by_id = db.lookup_user_by_agent_id(conn, agent_id)
             if by_id:
@@ -638,7 +674,7 @@ def create_app(
         return pane_user, "pane", None, where
 
     def _caller(
-        node: nodes.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
+        node: delivery.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
         pane_in_tree: bool | None = None, harness: str | None = None,
     ) -> str:
         user_id, _, why_not, _ = _resolve_caller(
@@ -651,19 +687,20 @@ def create_app(
             )
         return user_id
 
-    def _claimed_node(request: Request, node: str | None) -> nodes.Node:
+    def _claimed_node(request: Request, node: str | None) -> delivery.Node:
         """The node a request says it is on, checked against who is asking.
 
         A node token may only speak for its own machine; the owner may name
         any node (the dashboard spawning on a laptop, say).
         """
         principal = request.state.principal
-        if principal.kind == "node" and (node or fleet.local.name) != principal.node:
+        if principal.kind == "node" and (node or backend.local.name) != principal.node:
             raise HTTPException(
                 status_code=403,
                 detail={"error": "node mismatch", "claimed": node, "authenticated": principal.node},
             )
-        return _node_or_422(node)
+        # The CLI names its machine; a session-addressed backend has one node.
+        return backend.local if by_session else _node_or_422(node)
 
     def _watch_list(node_name: str) -> list[dict]:
         """The panes a node should capture every tick: its registered agents."""
@@ -674,8 +711,8 @@ def create_app(
         ]
 
     def _refresh_watch(node_name: str) -> None:
-        node = fleet.get(node_name)
-        if isinstance(node, nodes.RemoteNode):
+        node = backend.get(node_name)
+        if isinstance(node, tmux_backend.RemoteNode):
             node.set_watch(_watch_list(node_name))
 
     # Registry membership changes from HTTP worker threads (rotate, revoke)
@@ -686,10 +723,10 @@ def create_app(
     def _disconnect(name: str, reason: str) -> None:
         """Drop a node from the registry, fencing its connection if it has one."""
         with fleet_lock:
-            node = fleet.get(name)
-            if isinstance(node, nodes.RemoteNode):
+            node = backend.get(name)
+            if isinstance(node, tmux_backend.RemoteNode):
                 node.fence(reason)
-            fleet.remove(name)
+            backend.remove(name)
 
     def _agent_or_404(user_id: str) -> dict:
         recipient = db.get_recipient(conn, user_id)
@@ -733,34 +770,34 @@ def create_app(
     )
     # Same dict the monitor loop mutates; exposed so tests can seed it.
     app.state.activity_registry = registry
-    app.state.delivery = fleet
+    app.state.delivery = backend
 
-    def _node_or_422(name: str | None) -> nodes.Node:
+    def _node_or_422(name: str | None) -> delivery.Node:
         """The node a request says its pane is on; the server's own when unsaid."""
-        node = fleet.get(name)
+        node = backend.get(name)
         if node is None:
             raise HTTPException(
                 status_code=422,
-                detail={"error": "unknown node", "node": name, "known": fleet.names()},
+                detail={"error": "unknown node", "node": name, "known": backend.names()},
             )
         return node
 
-    def _node_of(r: dict) -> nodes.Node | None:
+    def _node_of(r: dict) -> delivery.Node | None:
         """The node holding a registered agent's pane, or None if unreachable."""
-        return fleet.get(r.get("node"))
+        return backend.get(r.get("node"))
 
-    def _try_snapshot(node: nodes.Node | None) -> nodes.PaneSnapshot | None:
+    def _try_snapshot(node: delivery.Node | None) -> delivery.PaneSnapshot | None:
         """A node's snapshot, or None when it is absent or cannot observe
         its tmux right now. None means nothing is known, not nothing there."""
         if node is None:
             return None
         try:
             return node.snapshot()
-        except nodes.Unavailable as e:
+        except delivery.Unavailable as e:
             log.warning("node %s could not be observed: %s", node.name, e)
             return None
 
-    def _pane_ref(target: str, node: nodes.Node) -> tuple[str, str, str | None]:
+    def _pane_ref(target: str, node: delivery.Node) -> tuple[str, str, str | None]:
         """(pane id, session:window.pane label, tmux server) for a pane target.
 
         Clients send either form; both are resolved to the pane's id now, while
@@ -769,7 +806,7 @@ def create_app(
         """
         try:
             resolved = node.resolve(target)
-        except nodes.Unavailable as e:
+        except delivery.Unavailable as e:
             raise HTTPException(status_code=503, detail={"error": str(e), "retry": True}) from e
         if resolved is None:
             return target, target, None
@@ -778,7 +815,7 @@ def create_app(
         return resolved.pane, resolved.label, resolved.tmux_server
 
     def _offline(
-        r: dict, node: nodes.Node | None, snap: nodes.PaneSnapshot | None
+        r: dict, node: delivery.Node | None, snap: delivery.PaneSnapshot | None
     ) -> str | None:
         if r.get("reserved"):
             # A handle held for an agent that was imported from another hub.
@@ -788,9 +825,7 @@ def create_app(
             return f"recipient offline: node {r['node']} is not connected"
         if snap is None:
             return f"recipient offline: node {r['node']} cannot observe its tmux right now"
-        return tmux.offline_reason(
-            r["tmux_pane"], snap.existing, snap.live, stale=_stale(r, snap.server)
-        )
+        return backend.offline_reason(r["tmux_pane"], snap, _stale(r, snap.server))
 
     def _stale(r: dict, server: str | None) -> str | None:
         """Why a row's pane id no longer identifies its pane, or None."""
@@ -807,7 +842,7 @@ def create_app(
 
     def _annotated_recipients() -> list[dict]:
         rows = db.list_recipients(conn)
-        held = {name: fleet.get(name) for name in {r["node"] for r in rows}}
+        held = {name: backend.get(name) for name in {r["node"] for r in rows}}
         snaps = {name: _try_snapshot(node) for name, node in held.items()}
         for r in rows:
             snap = snaps[r["node"]]
@@ -839,7 +874,7 @@ def create_app(
 
     def _reach(
         sender: str, recipient: dict, context, content, files: list[str] | None = None
-    ) -> nodes.Node:
+    ) -> delivery.Node:
         """The node to deliver through, or a 409 recording why not.
 
         The node object is returned rather than looked up again afterwards,
@@ -931,7 +966,7 @@ def create_app(
             return lock
 
     def _dispatch(
-        node: nodes.Node,
+        node: delivery.Node,
         sender: str,
         recipient: dict,
         context: str | None,
@@ -996,7 +1031,7 @@ def create_app(
                 )
             except Exception as e:  # noqa: BLE001 - anything at all after dispatch is unknown
                 log.exception("delivery of message %d to %s raised", mid, recipient["user_id"])
-                result = nodes.Result("unknown", f"{type(e).__name__}: {e}")
+                result = delivery.Result("unknown", f"{type(e).__name__}: {e}")
             status = MESSAGE_STATUS[result.status]
             db.set_message_status(conn, mid, status, result.error)
             # An unknown paste may already be visible. Avoid a duplicate
@@ -1008,7 +1043,7 @@ def create_app(
                     log.exception("could not record board hint for %s", user_id)
         return mid, status, result.error
 
-    def _blocking_prompt_error(node: nodes.Node, recipient: dict) -> str | None:
+    def _blocking_prompt_error(node: delivery.Node, recipient: dict) -> str | None:
         """Error message if the recipient's pane shows a modal prompt, or None.
 
         The Enter that submits a message would accept the prompt's default
@@ -1038,7 +1073,8 @@ def create_app(
         for r in recipients:
             r["pane_alive"] = r["alive"]
             r["summaries"] = summaries.get(r["user_id"], [])
-            r["compact_command"] = tmux.compact_command_for_flavor(r.get("flavor"))
+            # The dashboard types this into the pane; without keys there is nothing to offer.
+            r["compact_command"] = tmux.compact_command_for_flavor(r.get("flavor")) if caps.keys else None
             row = registry.get(r["user_id"])
             r["activity"] = (
                 {
@@ -1062,26 +1098,26 @@ def create_app(
     from .routes import dashboard
 
     dashboard.register_routes(
-        app, conn=conn, db_path=db_path, fleet=fleet,
+        app, conn=conn, db_path=db_path, backend=backend, caps=caps, _need=_need,
         _require_owner=_require_owner, _recipients_with_activity=_recipients_with_activity,
         _agent_or_404=_agent_or_404, _node_of=_node_of,
     )
 
     nodes_routes.register_routes(
         app, _disconnect=_disconnect, _refresh_watch=_refresh_watch, _require_owner=_require_owner,
-        _try_snapshot=_try_snapshot, _watch_list=_watch_list, conn=conn, fleet=fleet,
-        fleet_lock=fleet_lock, interval=interval,
+        _try_snapshot=_try_snapshot, _watch_list=_watch_list, conn=conn, backend=backend,
+        caps=caps, _need=_need, fleet_lock=fleet_lock, interval=interval,
     )
 
     tasks_routes.register_routes(
         app, _actor=_actor, _deliver_as=_deliver_as, _require_owner=_require_owner,
-        attachments_root=attachments_root, conn=conn, fleet=fleet,
+        attachments_root=attachments_root, conn=conn, backend=backend,
     )
 
     teams_routes.register_routes(
         app, _actor=_actor, _annotated_recipients=_annotated_recipients, _deliver_as=_deliver_as,
         _find_team=_find_team, _recipients_with_activity=_recipients_with_activity,
-        _require_owner=_require_owner, conn=conn, fleet=fleet,
+        _require_owner=_require_owner, conn=conn, backend=backend,
     )
 
     messages_routes.register_routes(
@@ -1098,8 +1134,41 @@ def create_app(
         _live_elsewhere=_live_elsewhere, _node_of=_node_of, _node_or_422=_node_or_422,
         _offline=_offline, _pane_ref=_pane_ref, _refresh_watch=_refresh_watch,
         _require_owner=_require_owner, _resolve_caller=_resolve_caller, _stale=_stale,
-        _try_snapshot=_try_snapshot, conn=conn, fleet=fleet, registry=registry,
+        _try_snapshot=_try_snapshot, conn=conn, backend=backend, caps=caps,
+        by_session=by_session, _need=_need, registry=registry,
     )
+
+    def _inbound(msg: delivery.Inbound) -> None:
+        """Store a message an agent sent to the hub over the transport itself.
+
+        The sender is whoever is registered at that address; anything else is
+        dropped. `@handle text` goes to that agent, in the sender's name, like
+        `buzz send`; plain text goes to the owner's dashboard. The transport's
+        message id is the client id, so a redelivery is stored once.
+        """
+        sender = db.lookup_user_by_agent_id(conn, msg.address)
+        text = msg.text.strip()
+        if sender is None or not text:
+            log.warning("dropped an inbound %s message from unregistered address %s",
+                        backend.name, msg.address[:12])
+            return
+        target, content = OWNER, text
+        if addressed := INBOUND_ADDRESSED.match(text):
+            target, content = addressed.group(1).lower(), addressed.group(2).strip()
+        client_id = f"{backend.name}:{msg.transport_id}" if msg.transport_id else None
+        try:
+            if target == OWNER:
+                db.record_message(conn, sender, OWNER, None, content, status="delivered", client_id=client_id)
+            else:
+                _deliver_as(sender, target, content, None, client_id=client_id)
+        except db.DuplicateMessage:
+            pass  # the transport delivered it twice
+        except HTTPException as exc:
+            log.warning("inbound %s message from %s to %s not delivered: %s",
+                        backend.name, sender, target, exc.detail)
+
+    app.state.inbound = _inbound
+    backend.on_inbound(_inbound)
 
     return app
 
