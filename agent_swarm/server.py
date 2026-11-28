@@ -25,7 +25,8 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, db, digest, model_switch, nodes, tmux
+from . import activity, attachments, boards, db, digest, model_switch, tmux
+from .delivery import tmux_backend as nodes
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -732,7 +733,7 @@ def create_app(
     )
     # Same dict the monitor loop mutates; exposed so tests can seed it.
     app.state.activity_registry = registry
-    app.state.nodes = fleet
+    app.state.delivery = fleet
 
     def _node_or_422(name: str | None) -> nodes.Node:
         """The node a request says its pane is on; the server's own when unsaid."""

@@ -8,7 +8,8 @@ import secrets
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import bundle, db, names, nodes, protocol
+from .. import bundle, db, names, protocol
+from ..delivery import tmux_backend as nodes
 from ..server import log
 
 

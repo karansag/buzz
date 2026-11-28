@@ -9,7 +9,8 @@ from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import db, handoff, model_switch, names, nodes, restart, restore, tmux
+from .. import db, handoff, model_switch, names, restart, restore, tmux
+from ..delivery import tmux_backend as nodes
 from ..server import ActorFields, OWNER, _protocol_brief, log
 
 RESTART_WAIT = 30.0
