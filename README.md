@@ -714,6 +714,13 @@ buzz join http://linux-box:8765 --token <token> --node macbook
 buzz-node                 # keep it running (systemd --user, launchd, or tmux)
 ```
 
+On Linux, `systemd/buzz-node.service` runs the daemon as a user service;
+its header has the install steps. It was first used on a Raspberry Pi 3B
+(1 GB, 32-bit Raspbian): there `uv tool install` gets every dependency as
+a wheel from piwheels, the pi agent needs the official Node 22 build (apt
+has 20), and the node, Tailscale and an idle pi agent use about 160 MB and
+~2% CPU.
+
 `join` writes `~/.agent-swarm/node.toml`, which the CLI and the daemon both
 read. Agents already running there need nothing else.
 

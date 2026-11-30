@@ -1,0 +1,26 @@
+# buzz-node as a systemd user service, for a Linux worker machine.
+#
+#   ln -s ~/agent-swarm/systemd/buzz-node.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now buzz-node
+#   sudo loginctl enable-linger "$USER"     # start at boot, without a login
+#
+# Run `buzz join` first; the daemon reads ~/.agent-swarm/node.toml.
+[Unit]
+Description=buzz node daemon (connects this machine to the hub)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Agents run in a tmux server this daemon may start; the tmux server
+# inherits this PATH, so put the agent CLIs (node, pi, claude) on it.
+Environment=PATH=%h/.local/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Folders the hub may start new agents in on this machine.
+Environment=AGENT_SWARM_SPAWN_DIRS=~/agents
+ExecStart=%h/.local/bin/buzz-node
+Restart=always
+RestartSec=5
+# Stop only the daemon. The tmux server and the agents in it keep running.
+KillMode=process
+
+[Install]
+WantedBy=default.target
