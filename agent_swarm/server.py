@@ -1058,7 +1058,7 @@ def create_app(
     from .routes import teams as teams_routes
     from .routes import tasks as tasks_routes
     from .routes import nodes as nodes_routes
-    from .routes import dashboard
+    from .routes import dashboard, usage
 
     dashboard.register_routes(
         app, conn=conn, db_path=db_path, fleet=fleet,
@@ -1098,6 +1098,11 @@ def create_app(
         _offline=_offline, _pane_ref=_pane_ref, _refresh_watch=_refresh_watch,
         _require_owner=_require_owner, _resolve_caller=_resolve_caller, _stale=_stale,
         _try_snapshot=_try_snapshot, conn=conn, fleet=fleet, registry=registry,
+    )
+
+    usage.register_routes(
+        app, url=os.environ.get("AGENT_SWARM_USAGE_URL", "").strip(),
+        _require_owner=_require_owner,
     )
 
     return app

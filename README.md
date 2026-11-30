@@ -442,6 +442,29 @@ arbitrary JavaScript. A page may instead derive its mount prefix and include it
 in each URL. WebSockets, cross-origin sign-in flows and cookies are not proxied.
 The page runs with the dashboard's access, so add only pages you trust.
 
+**Weekly usage bars.** Set `AGENT_SWARM_USAGE_URL=http://127.0.0.1:8531/api/summary`
+to point Buzz at a usage summary. The setting is optional. Buzz fetches it
+server-side without provider credentials, serves it only to the owner at
+`/api/usage-summary`, and caches each result for 60 seconds. If a fetch fails,
+Buzz can continue serving the last good result with `"stale": true`. The full
+usage page can be added separately as a tab named `usage`.
+
+The summary source responds to an HTTP GET with a JSON object such as:
+
+```json
+{
+  "providers": [
+    {"id": "anthropic", "label": "Anthropic", "percent": 6, "resets_at": "2026-12-05T05:00:00Z", "severity": "normal"}
+  ],
+  "fetched_at": "2026-11-30T14:00:00Z"
+}
+```
+
+Providers appear in array order. Use an integer from 0 to 100 for weekly
+percent used, or `null` with an `error` string for an unreadable provider.
+Give the reset time as an ISO 8601 timestamp or `null` when unknown.
+Severity is `normal`, `warning`, or `critical`.
+
 **As an app.** In Safari, File > Add to Dock gives the dashboard its own
 window and Dock icon; Chrome's install button does the same. For a Dock
 badge and notifications when an agent needs you, build the Mac app in
@@ -803,6 +826,7 @@ AGENT_SWARM_SUPERVISOR_INTERVAL=300
 AGENT_SWARM_SUBMIT_VERIFY_DELAY=1.5
 AGENT_SWARM_AUTOREGISTER=1               # 0: startup hooks never register
 AGENT_SWARM_TABS=                        # extra dashboard tabs: name=url,name=url
+AGENT_SWARM_USAGE_URL=                   # optional weekly usage summary JSON URL
 AGENT_SWARM_SPAWN_DIRS=                  # start folders for new agents: ~/agents,~/work (also on nodes)
 ```
 
