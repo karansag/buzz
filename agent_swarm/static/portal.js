@@ -12487,6 +12487,83 @@ function TabView({ name, tabs }) {
   </section>`;
 }
 //#endregion
+//#region web/src/views.js
+var TAB_ROUTE = "#/tab/";
+var tabHash = (name) => `${TAB_ROUTE}${encodeURIComponent(name)}`;
+function stepView(hash, views, by) {
+	return views[(Math.max(0, views.findIndex((v) => v !== "#/" && (hash === v || hash.startsWith(`${v}?`)))) + by + views.length) % views.length];
+}
+//#endregion
+//#region web/src/usage-summary.js
+var REFRESH_MS = 12e4;
+var resetFormat = new Intl.DateTimeFormat(void 0, {
+	weekday: "short",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23"
+});
+function ProviderUsage({ provider }) {
+	const { label, percent, resets_at, severity, error } = provider;
+	const measured = Number.isInteger(percent) && percent >= 0 && percent <= 100;
+	const reset = resets_at ? new Date(resets_at) : null;
+	const resets = reset && Number.isFinite(reset.getTime()) ? ` · resets ${resetFormat.format(reset)}` : "";
+	const detail = measured ? `${label} ${percent}% used${resets}` : `${label}: unavailable${error ? ` · ${error}` : ""}`;
+	return m$1`<span class=${`usage-provider ${measured ? severity === "critical" || severity === "warning" ? severity : "normal" : "unavailable"}`}
+    role="img" aria-label=${detail} title=${detail}>
+    <span class="usage-provider-label">${label}</span>
+    <span class="usage-percent">${measured ? `${percent}%` : "—"}</span>
+    <span class="usage-track" aria-hidden="true">
+      ${measured && m$1`<span class="usage-fill" style=${{ width: `${percent}%` }}></span>`}
+    </span>
+  </span>`;
+}
+function UsageSummary({ tabs }) {
+	const [summary, setSummary] = d(null);
+	h(() => {
+		const controller = new AbortController();
+		const { signal } = controller;
+		let loading = false;
+		const refresh = async () => {
+			if (document.hidden || loading || signal.aborted) return;
+			loading = true;
+			try {
+				const response = await fetch("/api/usage-summary", {
+					signal,
+					cache: "no-store"
+				});
+				if (!response.ok) throw Error("Usage summary unavailable");
+				const next = await response.json();
+				if (!Array.isArray(next?.providers)) throw Error("Invalid usage summary");
+				if (!signal.aborted) setSummary(next);
+			} catch {
+				if (!signal.aborted) setSummary((current) => current && {
+					...current,
+					stale: true
+				});
+			} finally {
+				loading = false;
+			}
+		};
+		refresh();
+		const timer = setInterval(refresh, REFRESH_MS);
+		document.addEventListener("visibilitychange", refresh);
+		return () => {
+			controller.abort();
+			clearInterval(timer);
+			document.removeEventListener("visibilitychange", refresh);
+		};
+	}, []);
+	const providers = summary?.providers.filter((p) => typeof p?.label === "string" && p.label);
+	if (!providers?.length) return null;
+	const detailsTab = tabs.includes("usage");
+	const content = m$1`
+    <span class="usage-summary-caption">weekly${summary.stale && m$1`<span class="usage-stale">stale</span>`}</span>
+    <span class="usage-providers">
+      ${providers.map((p, i) => m$1`<${ProviderUsage} key=${p.id ?? i} provider=${p} />`)}
+    </span>`;
+	return detailsTab ? m$1`<a class="usage-summary" href=${tabHash("usage")} title="Open the usage tab">${content}</a>` : m$1`<div class="usage-summary" role="group" aria-label="Weekly usage">${content}</div>`;
+}
+//#endregion
 //#region web/src/board.js
 var BOARD_ROUTE = "#/board";
 var POLL_MS = 5e3;
@@ -12747,13 +12824,6 @@ function BoardView({ teamId, postId, teams, now }) {
     ${data && !archived && (postId === null || data.post.reply_to === null) && m$1`
       <${BoardComposer} teamId=${teamId} replyTo=${postId} onPosted=${() => read("afterWrite")} />`}
   </section>`;
-}
-//#endregion
-//#region web/src/views.js
-var TAB_ROUTE = "#/tab/";
-var tabHash = (name) => `${TAB_ROUTE}${encodeURIComponent(name)}`;
-function stepView(hash, views, by) {
-	return views[(Math.max(0, views.findIndex((v) => v !== "#/" && (hash === v || hash.startsWith(`${v}?`)))) + by + views.length) % views.length];
 }
 //#endregion
 //#region web/src/agent-chips.js
@@ -15412,6 +15482,7 @@ function App() {
       sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0} <kbd>${rosterShortcut}</kbd>
     </button>`}
     <div class="right">
+      ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
       <span><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
       <span>${clock}</span>

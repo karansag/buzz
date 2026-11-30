@@ -42,6 +42,7 @@ import { machineColor, machineList, machineName } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { CompactBees, HiveView } from "./hive.js";
 import { TabView } from "./tabs.js";
+import { UsageSummary } from "./usage-summary.js";
 import { BOARD_ROUTE, BoardLink, BoardView, parseBoardRoute } from "./board.js";
 import { TAB_ROUTE, stepView, tabHash } from "./views.js";
 import { HistoryView, HISTORY_ROUTE, historyHash } from "./history.js";
@@ -2148,6 +2149,7 @@ function App() {
       sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0} <kbd>${rosterShortcut}</kbd>
     </button>`}
     <div class="right">
+      ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
       <span><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
       <span>${clock}</span>

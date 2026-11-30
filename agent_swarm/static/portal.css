@@ -1225,3 +1225,36 @@ dialog.page-dialog.restart-dialog { width: min(700px, calc(100vw - 24px)); }
 @media (pointer: coarse) {
   .agent-controls button, .restart-dialog button, .restart-force { min-height: 44px; }
 }
+
+/* Optional weekly usage in the header. The full usage page is an extra tab. */
+.usage-summary {
+  display: flex; flex-wrap: wrap; align-items: center; align-self: stretch;
+  gap: 4px 10px; max-width: 100%;
+  padding: 4px 8px; border: 1px solid transparent; border-radius: 7px;
+  background: rgba(242,169,59,.035); color: var(--cream-dim); text-decoration: none;
+  font-size: 10px; line-height: 1.4;
+}
+a.usage-summary:hover, a.usage-summary:focus-visible { border-color: var(--honey-dim); background: var(--ink-2); }
+.usage-summary-caption { white-space: nowrap; }
+.usage-stale { display: block; color: var(--honey); font-size: 9px; }
+.usage-providers { display: flex; flex-wrap: wrap; gap: 5px 10px; max-width: 100%; }
+.usage-provider {
+  --usage-fill: var(--moss);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
+  gap: 2px 4px; width: 84px; font-variant-numeric: tabular-nums;
+}
+.usage-provider.warning { --usage-fill: var(--honey); }
+.usage-provider.critical { --usage-fill: var(--alert); }
+.usage-provider-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.usage-percent { color: var(--cream); }
+.usage-provider:is(.warning, .critical) .usage-percent { color: var(--usage-fill); }
+.usage-provider.unavailable .usage-percent { color: var(--cream-dim); }
+.usage-track { grid-column: 1 / -1; height: 3px; border-radius: 9px; background: var(--line); overflow: hidden; }
+.usage-fill { display: block; height: 100%; border-radius: inherit; background: var(--usage-fill); }
+@media (max-width: 480px) {
+  header.top .right:has(.usage-summary) { width: 100%; gap: 6px 12px; }
+  .usage-summary { width: 100%; }
+  .usage-providers { flex: 1 1 264px; gap: 5px 6px; }
+  .usage-provider { flex: 1 0 84px; }
+}
+@media (pointer: coarse) { a.usage-summary { min-height: 44px; } }
