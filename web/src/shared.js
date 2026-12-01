@@ -128,6 +128,18 @@ export function rel(ts, now) {
   if (d < 86400) return `${Math.round(d / 3600)}h ago`;
   return `${Math.round(d / 86400)}d ago`;
 }
+// A short timestamp: the time alone for today, the day and time for earlier
+// this year, and the year as well before that. `full` is for a tooltip.
+export function stamp(ts, now = Date.now() / 1000, locale = []) {
+  const at = new Date(ts * 1000);
+  const today = new Date(now * 1000);
+  const time = { hour: "2-digit", minute: "2-digit" };
+  const full = at.toLocaleString(locale, { year: "numeric", month: "short", day: "numeric", ...time });
+  if (at.toDateString() === today.toDateString()) return { short: at.toLocaleTimeString(locale, time), full };
+  const day = at.getFullYear() === today.getFullYear()
+    ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" };
+  return { short: at.toLocaleString(locale, { ...day, ...time }), full };
+}
 // Where a status line came from: the agent said it, or its harness put it in
 // the tmux pane title.
 export const SUMMARY_SOURCE = { owner: "noted by you", agent: "said by the agent", title: "from its pane title" };

@@ -789,6 +789,39 @@ function rel(ts, now) {
 	if (d < 86400) return `${Math.round(d / 3600)}h ago`;
 	return `${Math.round(d / 86400)}d ago`;
 }
+function stamp(ts, now = Date.now() / 1e3, locale = []) {
+	const at = /* @__PURE__ */ new Date(ts * 1e3);
+	const today = /* @__PURE__ */ new Date(now * 1e3);
+	const time = {
+		hour: "2-digit",
+		minute: "2-digit"
+	};
+	const full = at.toLocaleString(locale, {
+		year: "numeric",
+		month: "short",
+		day: "numeric",
+		...time
+	});
+	if (at.toDateString() === today.toDateString()) return {
+		short: at.toLocaleTimeString(locale, time),
+		full
+	};
+	const day = at.getFullYear() === today.getFullYear() ? {
+		month: "short",
+		day: "numeric"
+	} : {
+		year: "numeric",
+		month: "short",
+		day: "numeric"
+	};
+	return {
+		short: at.toLocaleString(locale, {
+			...day,
+			...time
+		}),
+		full
+	};
+}
 var SUMMARY_SOURCE = {
 	owner: "noted by you",
 	agent: "said by the agent",
@@ -13674,10 +13707,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 	const [dragging, setDragging] = d(false);
 	const [showNote, setShowNote] = d(false);
 	const [err, setErr] = d("");
-	const when = (/* @__PURE__ */ new Date(t.created_at * 1e3)).toLocaleTimeString([], {
-		hour: "2-digit",
-		minute: "2-digit"
-	});
+	const when = stamp(t.created_at);
 	const ids = t.assignee && !agentIds.includes(t.assignee) ? agentIds.concat(t.assignee) : agentIds;
 	const act = async (p) => {
 		const r = await patchTask(t.id, p);
@@ -13712,7 +13742,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
       title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
     <div class="t">${t.title}</div>
-    <div class="meta">#${t.id} · created ${when}${deps.length > 0 ? ` · after ${deps.map((d) => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
+    <div class="meta">#${t.id} · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map((d) => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && m$1`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map((d) => `#${d}`).join(" ")}</div>`}
     <${AttachmentList} files=${t.attachments} />
     ${t.assignee && m$1`<div class="meta">${t.status === "open" ? "assigned to" : t.status === "done" ? "done by" : "picked up by"} <a class="agent-link" href=${focusHash(t.assignee)}
