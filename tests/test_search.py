@@ -50,3 +50,16 @@ def test_search_endpoint_is_owner_only(hub):
     assert remote(hub).get(path).status_code == 401
     assert remote(hub, enrol(hub, 'test-node')).get(path).status_code == 403
     assert owner(hub).get(path).status_code == 200
+
+
+def test_search_pages_matches_in_reverse_display_order(tmp_path):
+    with db.connect(tmp_path / "search.sqlite") as conn:
+        first = db.record_message(conn, "fake", "owner", None, "needle", "delivered")
+        second = db.record_message(conn, "fake", "owner", None, "needle", "delivered")
+        imported = db.record_message(conn, "fake", "owner", None, "needle", "delivered")
+        conn.execute("UPDATE messages SET ts = 20 WHERE id IN (?, ?)", (first, second))
+        conn.execute("UPDATE messages SET ts = 10 WHERE id = ?", (imported,))
+        page = db.search_agent_messages(conn, "fake", "needle", limit=2)
+        assert [match["id"] for match in page["matches"]] == [second, first]
+        older = db.search_agent_messages(conn, "fake", "needle", limit=2, offset=2)
+        assert [match["id"] for match in older["matches"]] == [imported]

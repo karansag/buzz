@@ -73,6 +73,7 @@ export function useConversationSearch(user, returnState = null) {
   const move = async delta => {
     const s = session.current;
     if (!s?.total || s.abort.signal.aborted) return;
+    // Search pages arrive newest first, so increasing the offset moves up the chat.
     const index = (s.index + delta + s.total) % s.total;
     s.index = index;
     const sequence = ++s.sequence;
@@ -94,6 +95,7 @@ export function useConversationSearch(user, returnState = null) {
 
 export function ConversationSearchBar({search}) {
   if (!search.open) return null;
+  const matchNumber = search.total - search.index;
   return html`<div class="conversation-search" role="search" aria-label="Search this conversation">
     <div class="conversation-search-controls">
       <input ref=${search.input} type="search" value=${search.query} aria-label="Search conversation history"
@@ -102,9 +104,9 @@ export function ConversationSearchBar({search}) {
         onKeyDown=${e => {
           if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); search.move(e.shiftKey ? -1 : 1); }
         }} />
-      <span class="conversation-search-count" role="status">${search.busy ? 'Searching…' : search.error ? 'Search unavailable' : search.total ? `${search.index + 1} of ${search.total}` : search.query.trim() ? 'No matches' : 'Full history'}</span>
-      <button type="button" aria-label="Previous match" title="Previous match (Shift+Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↑</button>
-      <button type="button" aria-label="Next match" title="Next match (Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↓</button>
+      <span class="conversation-search-count" role="status">${search.busy ? 'Searching…' : search.error ? 'Search unavailable' : search.total ? `${matchNumber} of ${search.total}` : search.query.trim() ? 'No matches' : 'Full history'}</span>
+      <button type="button" aria-label="Older match" title="Older match (Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
+      <button type="button" aria-label="Newer match" title="Newer match (Shift+Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
       <button type="button" aria-label="Close conversation search" title="Close search (Esc)" onClick=${search.close}>✕</button>
     </div>
     ${search.error && html`<div role="alert">${search.error}</div>`}

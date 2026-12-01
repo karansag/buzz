@@ -1451,7 +1451,7 @@ def owner_chats(conn: sqlite3.Connection, query: str = "",
 
 def search_agent_messages(conn: sqlite3.Connection, user: str, query: str,
                           limit: int = 100, offset: int = 0) -> dict:
-    """Search the whole owner conversation, independently of history pages."""
+    """Search the whole owner conversation in reverse display order."""
     clause, params = search.matches(query)
     terms = search.terms(query)
     narrow, narrow_args = message_index.prefilter(conn, query)
@@ -1464,7 +1464,7 @@ def search_agent_messages(conn: sqlite3.Connection, user: str, query: str,
     total = conn.execute(f"SELECT COUNT(*) FROM messages WHERE {where}", args).fetchone()[0]
     rows = conn.execute(
         f"SELECT id, ts, sender, content FROM messages WHERE {where} "
-        "ORDER BY id DESC LIMIT ? OFFSET ?", (*args, limit, offset),
+        "ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?", (*args, limit, offset),
     ).fetchall()
     def snippet(content):
         text = " ".join(content.split())

@@ -3465,12 +3465,13 @@ for (const width of [390, 1500]) {
 }
 
 for (const width of [390, 1500]) {
-  test(`conversation search at ${width}px: shortcut, full counts, next/previous, highlight and Escape`, async () => {
+  test(`conversation search at ${width}px: arrows follow chat order, keyboard shortcuts, highlight and Escape`, async () => {
     const {page, state, errors} = await setup(width, 900, width < 500);
     const calls = [];
+    state.messages[0].content = 'Oldest needle in this conversation';
     state.messages[1].content = 'Needle in **important** text with `needle` code and [a link](https://example.com/needle).';
     state.messages.push({id:900, sender:'owner', recipient:names[0], content:'Newest needle in this conversation', ts:state.now + 1, status:'delivered'});
-    const found = [state.messages[2], state.messages[1], {id: 1, ts:state.now - 9999, sender:names[0], content:'Needle from full history'}];
+    const found = [...state.messages].reverse();
     await page.route('**/api/agents/*/messages/search?*', route => {
       const url = new URL(route.request().url());
       calls.push(url.searchParams.get('q'));
@@ -3487,18 +3488,29 @@ for (const width of [390, 1500]) {
       await input.waitFor();
       assert.equal(await input.evaluate(el => el === document.activeElement), true);
       await input.fill('needle');
-      await page.getByRole('status').filter({hasText:'1 of 3'}).waitFor();
+      const count = page.locator('.conversation-search-count');
+      const older = page.getByRole('button', {name:'Older match',exact:true});
+      const newer = page.getByRole('button', {name:'Newer match',exact:true});
+      const expectMatch = async (position, id) => {
+        await count.filter({hasText:`${position} of 3`}).waitFor();
+        await page.locator(`[data-message-id="${id}"].reply-highlight`).waitFor();
+      };
+      await expectMatch(3, 900);
       assert.ok(calls.includes('needle'));
-      await page.locator('[data-message-id="900"].reply-highlight').waitFor();
       assert.equal(await page.locator('[data-message-id="2"] mark.conversation-match').count(), 2);
       assert.equal(await page.locator('[data-message-id="2"] .md a').getAttribute('href'), 'https://example.com/needle');
+      await older.click();
+      await expectMatch(2, 2);
+      await newer.click();
+      await expectMatch(3, 900);
       await input.press('Enter');
-      await page.getByRole('status').filter({hasText:'2 of 3'}).waitFor();
-      await page.locator('[data-message-id="2"].reply-highlight').waitFor();
+      await expectMatch(2, 2);
       await input.press('Shift+Enter');
-      await page.getByRole('status').filter({hasText:'1 of 3'}).waitFor();
-      await page.getByRole('button', {name:'Previous match',exact:true}).click();
-      await page.getByRole('status').filter({hasText:'3 of 3'}).waitFor();
+      await expectMatch(3, 900);
+      await newer.click();
+      await expectMatch(1, 1);
+      await older.click();
+      await expectMatch(3, 900);
       await input.fill('not present');
       await page.getByRole('status').filter({hasText:'No matches'}).waitFor();
       await input.press('Escape');
@@ -3546,13 +3558,13 @@ test('conversation search pages matches, ignores a superseded query and reports 
     await input.fill('slow');
     await page.waitForRequest(request => request.url().includes('/messages/search?') && request.url().includes('q=slow'));
     await input.fill('needle');
-    await page.getByRole('status').filter({hasText:'1 of 201'}).waitFor();
+    await page.getByRole('status').filter({hasText:'201 of 201'}).waitFor();
     releaseSlow();
     await input.press('Shift+Enter');
-    await page.getByRole('status').filter({hasText:'201 of 201'}).waitFor();
+    await page.getByRole('status').filter({hasText:'1 of 201'}).waitFor();
     assert.ok(requests.some(([query,offset]) => query === 'needle' && offset === 200));
     await input.press('Enter');
-    await page.getByRole('status').filter({hasText:'1 of 201'}).waitFor();
+    await page.getByRole('status').filter({hasText:'201 of 201'}).waitFor();
     await input.fill('fail');
     await page.getByRole('alert').filter({hasText:'Could not search this conversation'}).waitFor();
     await input.press('Escape');
@@ -3595,7 +3607,7 @@ for (const width of [390, 1500]) {
       await input.fill('needle');
       for (const [position,id] of ids.entries()) {
         if (position) await input.press('Enter');
-        await page.getByRole('status').filter({hasText:`${position+1} of 3`}).waitFor();
+        await page.getByRole('status').filter({hasText:`${ids.length - position} of ${ids.length}`}).waitFor();
         const target = page.locator(`[data-message-id="${id}"].reply-highlight`);
         await target.waitFor();
         assert.equal(await page.evaluate(() => location.hash), `#/agent/${names[0]}?m=${id}`);
