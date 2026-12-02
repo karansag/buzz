@@ -12631,6 +12631,15 @@ function BoardLink({ team }) {
     Board <${UnreadBadge} count=${team.board_unread} />
   </a>`;
 }
+function TeamTaskButton({ team, onCreateTask }) {
+	return m$1`<button type="button" class="team-board-link team-task-button"
+      aria-label=${`Create task for ${team.name}`} aria-haspopup="dialog"
+      onClick=${(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		onCreateTask(team);
+	}}>+ task</button>`;
+}
 var BOARD_ERRORS = {
 	board_archived: "This board is archived. Posts can still be read.",
 	invalid_reply_target: "This post can no longer be replied to.",
@@ -12821,7 +12830,7 @@ function BoardPost({ post, teamId, now, members }) {
     </${ChatMessage}>
   </article>`;
 }
-function BoardView({ teamId, postId, teams, now }) {
+function BoardView({ teamId, postId, teams, now, onCreateTask }) {
 	const { data, busy, error, read } = useBoard(teamId, postId);
 	const team = teams.find((team) => team.id === teamId);
 	const members = T(() => new Set((team?.members || []).map((name) => name.toLowerCase())), [team?.members]);
@@ -12841,6 +12850,7 @@ function BoardView({ teamId, postId, teams, now }) {
       <h2>${title} board</h2>
       ${postId !== null && m$1`<a href=${boardHash(teamId)}>Back to feed</a>`}
       ${archived && data && m$1`<span class="board-status">Archived · read-only</span>`}
+      ${!archived && m$1`<${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />`}
     </header>
     ${error && m$1`<div class="board-error" role="alert">${error}
       <button type="button" class="mini" onClick=${() => read("refresh")}>retry</button>
@@ -13771,7 +13781,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 var DONE_ON_BOARD = 10;
 var taskFocusPending = false;
 function focusTaskBox() {
-	const input = document.querySelector(".task-title");
+	const input = document.querySelector("dialog.team-task-dialog[open] .task-title") || document.querySelector(".task-title");
 	if (!input) return false;
 	const fold = input.closest("details.task-compose-fold");
 	if (fold) fold.open = true;
@@ -13784,12 +13794,13 @@ function requestTaskFocus() {
 	taskFocusPending = true;
 	location.hash = "#/";
 }
-function TaskComposer({ state, refresh, user = "", folded = false }) {
-	const draftKey = `agent-swarm:task-draft:${user || "board"}`;
+function TaskComposer({ state, refresh, user = "", folded = false, team = null, onClose, onCreated }) {
+	const dialog = A(null);
+	const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
 	const [draft] = d(() => readJSON(draftKey) || {});
 	const [title, setTitle] = d(draft.title || "");
 	const [description, setDescription] = d(draft.description || "");
-	const ownTeam = queenTeam(state.teams || [], user);
+	const ownTeam = team || queenTeam(state.teams || [], user);
 	const forWhom = ownTeam ? `team ${ownTeam.name}` : user;
 	const [assignee, setAssignee] = d(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
 	const [files, setFiles] = d(Array.isArray(draft.files) ? draft.files.filter((f) => typeof f === "string") : []);
@@ -13813,6 +13824,9 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
 	h(() => {
 		if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
 	}, []);
+	_(() => {
+		dialog.current?.showModal();
+	}, []);
 	const agents = state.recipients.filter((r) => r.pane_alive || r.user_id === user || r.user_id === assignee);
 	const teams = state.teams || [];
 	const targetExists = !assignee || (assignee.startsWith("t:") ? teams.some((t) => `t:${t.id}` === assignee) : agents.some((r) => r.user_id === assignee));
@@ -13835,10 +13849,15 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
 				setStatus(result?.detail?.error ? `Task not created: ${result.detail.error}. Draft kept.` : "Creation not confirmed. Check the board before retrying; draft kept.");
 				return;
 			}
+			const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
+			writeJSON(draftKey, null);
 			setTitle("");
 			setDescription("");
 			setFiles([]);
-			setStatus(`Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`);
+			if (dialog.current) {
+				onCreated(confirmation);
+				dialog.current.close();
+			} else setStatus(confirmation);
 			await refresh();
 		} catch {
 			setStatus("Creation not confirmed. Check the board before retrying; draft kept.");
@@ -13847,9 +13866,9 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
 		}
 	};
 	const form = m$1`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} ...${busy ? {} : attachments.dropProps}>
-    ${!folded && m$1`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
-    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} disabled=${busy} onInput=${(e) => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
-    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows="2" value=${description} disabled=${busy} onInput=${(e) => setDescription(e.target.value)} onPaste=${attachments.onPaste}
+    ${!folded && !team && m$1`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
+    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${!!team} disabled=${busy} onInput=${(e) => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
+    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${team ? 3 : 2} value=${description} disabled=${busy} onInput=${(e) => setDescription(e.target.value)} onPaste=${attachments.onPaste}
       onKeyDown=${(e) => {
 		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e);
 	}} />
@@ -13863,6 +13882,20 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
     ${!targetExists && m$1`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
     ${status && m$1`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
+	if (team) return m$1`<dialog class="page-dialog team-task-dialog" ref=${dialog} aria-labelledby="team-task-title"
+      onClose=${onClose} onCancel=${(e) => {
+		if (busy || attachments.uploading) e.preventDefault();
+	}}
+      onKeyDown=${(e) => {
+		if (e.key === "Escape") e.stopPropagation();
+	}}>
+    <header class="team-task-heading">
+      <h2 id="team-task-title">New task for ${team.name}</h2>
+      <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
+        onClick=${() => dialog.current.close()}>close</button>
+    </header>
+    ${form}
+  </dialog>`;
 	if (!folded) return form;
 	return m$1`<details class="task-compose-fold" open=${!!(draft.title || draft.description || draft.files?.length)}>
     <summary>+ create a task${user ? ` for ${forWhom}` : ""}</summary>
@@ -13978,7 +14011,7 @@ function TeamMate({ r, team, unread, supervisor = false }) {
     <span class=${`status ${st.cls}`}></span>
     ${unread && m$1`<span class="team-mate-unread" title="new reply">●</span>`}`;
 }
-function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null }) {
+function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask }) {
 	const [dragging, setDragging] = d(null);
 	const [over, setOver] = d(null);
 	const [managing, setManaging] = d(null);
@@ -14128,22 +14161,22 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
 			}
 		}}><span aria-hidden="true">⠿</span></button>`}<span class="team-bees-title"><span class="team-bees-name">${g.name}</span>
         ${team && (team.queen ? m$1`<span class="team-bees-queen" title=${`queen of ${team.name}: ${team.queen}`}>♛ ${team.queen}</span>` : m$1`<span class="team-bees-queen none">no queen</span>`)}</span>
-        <span class="team-bees-actions"><span class="team-bees-counts" title=${`${g.members.length} agents${busy ? `, ${busy} working` : ""}${attention ? `, ${attention} need you` : ""}`}>${g.members.length}${attention ? m$1` · <span class="attn">${attention}!</span>` : ""}</span>
-        ${team && m$1`<button type="button" class="team-bees-manage" aria-pressed=${managing === g.key}
+        <span class="team-bees-counts" title=${`${g.members.length} agents${busy ? `, ${busy} working` : ""}${attention ? `, ${attention} need you` : ""}`}>${g.members.length}${attention ? m$1` · <span class="attn">${attention}!</span>` : ""}</span>
+        ${team && m$1`<span class="team-bees-actions"><button type="button" class="team-bees-manage" aria-pressed=${managing === g.key}
           aria-label=${`Manage team ${g.name}`} title=${team.queen ? `manage team · queen: ${team.queen}` : "manage team"}
           onClick=${(e) => {
 			e.preventDefault();
 			e.stopPropagation();
 			setManaging((m) => m === g.key ? null : g.key);
-		}}>✎</button>`}
-        ${team && m$1`<button type="button" class="team-bees-manage team-bees-remove"
+		}}>✎</button>
+        <button type="button" class="team-bees-manage team-bees-remove"
           aria-label=${`Remove team ${g.name}`} title="remove team (its agents keep running)"
           onClick=${(e) => {
 			e.preventDefault();
 			e.stopPropagation();
 			removeTeam(team, refresh);
-		}}>✕</button>`}
-        ${team && m$1`<${BoardLink} team=${team} />`}</span></summary>
+		}}>✕</button>
+        <${BoardLink} team=${team} /><${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} /></span>`}</summary>
       ${managing === g.key && team && m$1`<${TeamManage} key=${`${g.key}:${team.queen}`} team=${team} members=${g.members} refresh=${refresh} onDone=${() => setManaging(null)} />`}
       <div class="team-bees-chips">${empty && dragging && m$1`<span class="team-bees-empty">drop here</span>`}${g.members.map((r) => {
 			const st = STATE[agentStatus(r)] || STATE.unknown;
@@ -14176,7 +14209,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     <${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />
   </div>`;
 }
-function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, storageKey = AGENTS_VIEW_KEY, focusUser = null, onClose = null }) {
+function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, storageKey = AGENTS_VIEW_KEY, focusUser = null, onClose = null, onCreateTask }) {
 	const [view, setView] = d(() => readStored(storageKey) === "tiles" ? "tiles" : "teams");
 	const pick = (v) => {
 		setView(v);
@@ -14193,14 +14226,14 @@ function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, 
       ${AGENTS_VIEWS.map(([v, label]) => m$1`<button key=${v} type="button" aria-pressed=${view === v} onClick=${() => pick(v)}>${label}</button>`)}
       ${!onClose && filter}
     </div>
-    ${view === "tiles" ? m$1`<${CompactBees} state=${state} machine=${machine} harness=${harness} />` : m$1`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} />`}
+    ${view === "tiles" ? m$1`<${CompactBees} state=${state} machine=${machine} harness=${harness} />` : m$1`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} onCreateTask=${onCreateTask} />`}
   </div>`;
 }
-function Overview({ state, refresh, machine, harness, setHarness, unreadFor }) {
+function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
 	return m$1`<div>
     <h2>activity</h2>
     <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
-      compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} />`} />
+      compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
     <${Kanban} state=${state} refresh=${refresh} />
   </div>`;
 }
@@ -15251,6 +15284,17 @@ var reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 function App() {
 	const compact = useMedia(COMPACT_LAYOUT);
 	const [state, setState] = d(null);
+	const [taskTeam, setTaskTeam] = d(null);
+	const [taskNotice, setTaskNotice] = d("");
+	const openTeamTask = (team) => {
+		setTaskNotice("");
+		setTaskTeam(team);
+	};
+	h(() => {
+		if (!taskNotice) return;
+		const timer = setTimeout(() => setTaskNotice(""), 8e3);
+		return () => clearTimeout(timer);
+	}, [taskNotice]);
 	const [machine, setMachine] = d(null);
 	const [harness, setHarness] = d(null);
 	const viewsRef = A([]);
@@ -15534,15 +15578,18 @@ function App() {
       ${focusUser ? m$1`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
             state=${view} refresh=${poll} freshIds=${freshIds} unreadFor=${unreadFor}
             returnState=${currentAgent ? conversation.current : null} />` : onHistory ? m$1`<${HistoryView} state=${state} refresh=${poll} />` : onChats ? m$1`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />` : boardRoute ? m$1`<${BoardView} key=${boardKey} teamId=${boardRoute.team} postId=${boardRoute.post}
-                  teams=${state.teams || []} now=${state.now} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} />`}
+                  teams=${state.teams || []} now=${state.now} onCreateTask=${openTeamTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTeamTask} />`}
     </div>
     </div>
     ${!compact && m$1`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>
       <aside class="roster">
         <${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} />
+          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTeamTask} />
       </aside>
     </div>`}
+    ${taskTeam && m$1`<${TaskComposer} key=${taskTeam.id} state=${state} refresh=${poll} team=${taskTeam}
+      onClose=${() => setTaskTeam(null)} onCreated=${setTaskNotice} />`}
+    <div role="status" class=${taskNotice ? "team-task-notice" : null}>${taskNotice}</div>
   </main>`;
 }
 R(m$1`<${App} />`, document.getElementById("app"));

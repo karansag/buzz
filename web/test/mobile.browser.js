@@ -1343,7 +1343,7 @@ test('dragging a team down one place lands it just below its neighbour', async (
   } finally { await page.close(); }
 });
 
-test('desktop: the team header stays one line with long names and queen', async () => {
+test('desktop: long team and queen names stay within the title row above the controls', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   state.teams[0].name = 'A VERY LONG TEAM NAME THAT SHOULD ELLIPSIZE IN THE SIDEBAR';
   state.teams[0].queen = 'a-very-long-queen-name-that-should-also-ellipsize';
@@ -1353,7 +1353,10 @@ test('desktop: the team header stays one line with long names and queen', async 
     await team.waitFor();
     const summary = team.locator('> summary');
     const box = await summary.boundingBox();
-    assert.ok(box.height <= 48, `team header is ${box.height}px high`);
+    const title = await summary.locator('.team-bees-title').boundingBox();
+    const actions = await summary.locator('.team-bees-actions').boundingBox();
+    assert.ok(title.y + title.height <= actions.y, 'team title and controls overlap');
+    assert.ok(box.height <= 76, `team header is ${box.height}px high`);
     const children = await summary.evaluate(el => [...el.children].map(child => child.getBoundingClientRect().toJSON()));
     assert.ok(children.every(rect => rect.right <= box.x + box.width + 1), 'a header control overflows the row');
     const handle = team.locator('.team-bees-drag');

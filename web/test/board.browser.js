@@ -86,6 +86,65 @@ async function setup(width) {
 }
 
 for (const width of [390, 1280]) {
+  test(`create team tasks from the agent list and board at ${width}px`, async () => {
+    const { page, state, errors } = await setup(width);
+    const submitted = [];
+    await page.route("**/tasks", route => {
+      const body = route.request().postDataJSON();
+      submitted.push(body);
+      const task = { ...body, id: 100 + submitted.length, status: "open",
+        created_at: state.now, updated_at: state.now, depends_on: [] };
+      state.tasks.push(task);
+      return route.fulfill({ status: 201, json: { task } });
+    });
+    try {
+      await page.goto(base + "#/");
+      const panel = page.locator(width < 600 ? ".hive-panel" : "#agent-sidebar");
+      const group = panel.locator('details[data-team-id="1"]');
+      const listButton = group.getByRole("button", { name: "Create task for agent-swarm" });
+      const dialog = page.getByRole("dialog", { name: "New task for agent-swarm" });
+      const title = dialog.getByRole("textbox", { name: "Task title" });
+      const assignee = dialog.getByRole("combobox", { name: "Task assignee" });
+      const open = async button => {
+        await button.click();
+        await dialog.waitFor();
+        assert.equal(await title.evaluate(el => el === document.activeElement), true);
+        assert.equal(await assignee.inputValue(), "t:1");
+      };
+      const create = async (button, text, confirmation) => {
+        await title.fill(text);
+        await dialog.getByRole("button", { name: "create task" }).click();
+        await dialog.waitFor({ state: "detached" });
+        await page.getByRole("status").filter({ hasText: confirmation }).waitFor();
+        assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      };
+      await open(listButton);
+      assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await listButton.evaluate(el => el === document.activeElement), true);
+      assert.equal(await group.evaluate(el => el.open), true);
+      await open(listButton);
+      await create(listButton, "Task from the agent list", "Created task #101 · assigned to team");
+
+      await group.getByRole("link", { name: /agent-swarm board/ }).click();
+      const boardButton = page.locator(".board-head").getByRole("button", { name: "Create task for agent-swarm" });
+      await open(boardButton);
+      assert.equal(await title.inputValue(), "");
+      await create(boardButton, "Task from the team board", "Created task #102 · assigned to team");
+
+      await open(boardButton);
+      await assignee.selectOption(state.teams[0].members[1]);
+      await create(boardButton, "Task for a team member", `Created task #103 · assigned to ${state.teams[0].members[1]}`);
+      assert.deepEqual(submitted, [
+        { title: "Task from the agent list", description: null, attachments: [], team_id: 1 },
+        { title: "Task from the team board", description: null, attachments: [], team_id: 1 },
+        { title: "Task for a team member", description: null, attachments: [], assignee: state.teams[0].members[1] },
+      ]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
   test(`team board paging, mentions, permalink and owner composer at ${width}px`, async () => {
     const { page, requests, submissions, errors } = await setup(width);
     try {

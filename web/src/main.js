@@ -44,7 +44,7 @@ import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { CompactBees, HiveView } from "./hive.js";
 import { TabView } from "./tabs.js";
 import { UsageSummary } from "./usage-summary.js";
-import { BOARD_ROUTE, BoardLink, BoardView, parseBoardRoute } from "./board.js";
+import { BOARD_ROUTE, BoardLink, BoardView, parseBoardRoute, TeamTaskButton } from "./board.js";
 import { TAB_ROUTE, stepView, tabHash } from "./views.js";
 import { HistoryView, HISTORY_ROUTE, historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
@@ -417,7 +417,7 @@ const DONE_ON_BOARD = 10;
 // takes the pending request on its first render.
 let taskFocusPending = false;
 function focusTaskBox() {
-  const input = document.querySelector(".task-title");
+  const input = document.querySelector("dialog.team-task-dialog[open] .task-title") || document.querySelector(".task-title");
   if (!input) return false;
   const fold = input.closest("details.task-compose-fold");
   if (fold) fold.open = true;
@@ -433,13 +433,14 @@ function requestTaskFocus() {
 
 // `folded` shows a one-line "+ create a task" that opens the form; it starts
 // open when an unsent draft is waiting.
-function TaskComposer({ state, refresh, user = "", folded = false }) {
-  const draftKey = `agent-swarm:task-draft:${user || "board"}`;
+function TaskComposer({ state, refresh, user = "", folded = false, team = null, onClose, onCreated }) {
+  const dialog = useRef(null);
+  const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
   const [draft] = useState(() => readJSON(draftKey) || {});
   const [title, setTitle] = useState(draft.title || "");
   const [description, setDescription] = useState(draft.description || "");
   // On a queen's page a new task goes to the team, which the queen parcels out.
-  const ownTeam = queenTeam(state.teams || [], user);
+  const ownTeam = team || queenTeam(state.teams || [], user);
   const forWhom = ownTeam ? `team ${ownTeam.name}` : user;
   const [assignee, setAssignee] = useState(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
   const [files, setFiles] = useState(Array.isArray(draft.files) ? draft.files.filter(f => typeof f === "string") : []);
@@ -452,6 +453,7 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
   useEffect(() => {
     if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
   }, []);
+  useLayoutEffect(() => { dialog.current?.showModal(); }, []);
   const agents = state.recipients.filter(r => r.pane_alive || r.user_id === user || r.user_id === assignee);
   const teams = state.teams || [];
   const targetExists = !assignee || (assignee.startsWith("t:")
@@ -470,17 +472,24 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
         setStatus(result?.detail?.error ? `Task not created: ${result.detail.error}. Draft kept.` : "Creation not confirmed. Check the board before retrying; draft kept.");
         return;
       }
+      const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
+      writeJSON(draftKey, null);
       setTitle(""); setDescription(""); setFiles([]);
-      setStatus(`Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`);
+      if (dialog.current) {
+        onCreated(confirmation);
+        dialog.current.close();
+      } else {
+        setStatus(confirmation);
+      }
       await refresh();
     } catch {
       setStatus("Creation not confirmed. Check the board before retrying; draft kept.");
     } finally { setBusy(false); }
   };
   const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} ...${busy ? {} : attachments.dropProps}>
-    ${!folded && html`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
-    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} disabled=${busy} onInput=${e => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
-    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows="2" value=${description} disabled=${busy} onInput=${e => setDescription(e.target.value)} onPaste=${attachments.onPaste}
+    ${!folded && !team && html`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
+    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${!!team} disabled=${busy} onInput=${e => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
+    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${team ? 3 : 2} value=${description} disabled=${busy} onInput=${e => setDescription(e.target.value)} onPaste=${attachments.onPaste}
       onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e); }} />
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${busy} />
     <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${busy} onChange=${e => setAssignee(e.target.value)}>
@@ -492,6 +501,16 @@ function TaskComposer({ state, refresh, user = "", folded = false }) {
     ${!targetExists && html`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
     ${status && html`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
+  if (team) return html`<dialog class="page-dialog team-task-dialog" ref=${dialog} aria-labelledby="team-task-title"
+      onClose=${onClose} onCancel=${e => { if (busy || attachments.uploading) e.preventDefault(); }}
+      onKeyDown=${e => { if (e.key === "Escape") e.stopPropagation(); }}>
+    <header class="team-task-heading">
+      <h2 id="team-task-title">New task for ${team.name}</h2>
+      <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
+        onClick=${() => dialog.current.close()}>close</button>
+    </header>
+    ${form}
+  </dialog>`;
   if (!folded) return form;
   return html`<details class="task-compose-fold" open=${!!(draft.title || draft.description || draft.files?.length)}>
     <summary>+ create a task${user ? ` for ${forWhom}` : ""}</summary>
@@ -624,7 +643,7 @@ function TeamMate({ r, team, unread, supervisor = false }) {
 // team's queen, each team's ✎ button manages its name and queen, and its ✕
 // removes the team. Offline agents can be retired.
 // New teams and spawning sit at the bottom.
-function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null }) {
+function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask }) {
   const [dragging, setDragging] = useState(null);
   const [over, setOver] = useState(null);
   const [managing, setManaging] = useState(null);
@@ -763,14 +782,14 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
         ${team && (team.queen
           ? html`<span class="team-bees-queen" title=${`queen of ${team.name}: ${team.queen}`}>♛ ${team.queen}</span>`
           : html`<span class="team-bees-queen none">no queen</span>`)}</span>
-        <span class="team-bees-actions"><span class="team-bees-counts" title=${`${g.members.length} agents${busy ? `, ${busy} working` : ""}${attention ? `, ${attention} need you` : ""}`}>${g.members.length}${attention ? html` · <span class="attn">${attention}!</span>` : ""}</span>
-        ${team && html`<button type="button" class="team-bees-manage" aria-pressed=${managing === g.key}
+        <span class="team-bees-counts" title=${`${g.members.length} agents${busy ? `, ${busy} working` : ""}${attention ? `, ${attention} need you` : ""}`}>${g.members.length}${attention ? html` · <span class="attn">${attention}!</span>` : ""}</span>
+        ${team && html`<span class="team-bees-actions"><button type="button" class="team-bees-manage" aria-pressed=${managing === g.key}
           aria-label=${`Manage team ${g.name}`} title=${team.queen ? `manage team · queen: ${team.queen}` : "manage team"}
-          onClick=${e => { e.preventDefault(); e.stopPropagation(); setManaging(m => m === g.key ? null : g.key); }}>✎</button>`}
-        ${team && html`<button type="button" class="team-bees-manage team-bees-remove"
+          onClick=${e => { e.preventDefault(); e.stopPropagation(); setManaging(m => m === g.key ? null : g.key); }}>✎</button>
+        <button type="button" class="team-bees-manage team-bees-remove"
           aria-label=${`Remove team ${g.name}`} title="remove team (its agents keep running)"
-          onClick=${e => { e.preventDefault(); e.stopPropagation(); removeTeam(team, refresh); }}>✕</button>`}
-        ${team && html`<${BoardLink} team=${team} />`}</span></summary>
+          onClick=${e => { e.preventDefault(); e.stopPropagation(); removeTeam(team, refresh); }}>✕</button>
+        <${BoardLink} team=${team} /><${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} /></span>`}</summary>
       ${managing === g.key && team && html`<${TeamManage} key=${`${g.key}:${team.queen}`} team=${team} members=${g.members} refresh=${refresh} onDone=${() => setManaging(null)} />`}
       <div class="team-bees-chips">${empty && dragging && html`<span class="team-bees-empty">drop here</span>`}${g.members.map(r => {
         const st = STATE[agentStatus(r)] || STATE.unknown;
@@ -797,7 +816,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
 }
 
 // `onClose` (the desktop sidebar) adds a heading with "hide →" above every view.
-function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, storageKey = AGENTS_VIEW_KEY, focusUser = null, onClose = null }) {
+function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, storageKey = AGENTS_VIEW_KEY, focusUser = null, onClose = null, onCreateTask }) {
   const [view, setView] = useState(() => (readStored(storageKey) === "tiles" ? "tiles" : "teams"));
   const pick = (v) => {
     setView(v);
@@ -818,15 +837,15 @@ function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, 
     </div>
     ${view === "tiles"
       ? html`<${CompactBees} state=${state} machine=${machine} harness=${harness} />`
-      : html`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} />`}
+      : html`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} onCreateTask=${onCreateTask} />`}
   </div>`;
 }
 
-function Overview({ state, refresh, machine, harness, setHarness, unreadFor }) {
+function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
   return html`<div>
     <h2>activity</h2>
     <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
-      compactBody=${html`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} />`} />
+      compactBody=${html`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
     <${Kanban} state=${state} refresh=${refresh} />
   </div>`;
 }
@@ -1876,6 +1895,14 @@ const reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 function App() {
   const compact = useMedia(COMPACT_LAYOUT);
   const [state, setState] = useState(null);
+  const [taskTeam, setTaskTeam] = useState(null);
+  const [taskNotice, setTaskNotice] = useState("");
+  const openTeamTask = team => { setTaskNotice(""); setTaskTeam(team); };
+  useEffect(() => {
+    if (!taskNotice) return;
+    const timer = setTimeout(() => setTaskNotice(""), 8000);
+    return () => clearTimeout(timer);
+  }, [taskNotice]);
   const [machine, setMachine] = useState(null);
   const [harness, setHarness] = useState(null);
   const viewsRef = useRef([]);
@@ -2178,18 +2205,21 @@ function App() {
             ? html`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />`
             : boardRoute
               ? html`<${BoardView} key=${boardKey} teamId=${boardRoute.team} postId=${boardRoute.post}
-                  teams=${state.teams || []} now=${state.now} />`
+                  teams=${state.teams || []} now=${state.now} onCreateTask=${openTeamTask} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
-                : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} />`}
+                : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTeamTask} />`}
     </div>
     </div>
     ${!compact && html`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>
       <aside class="roster">
         <${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} />
+          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTeamTask} />
       </aside>
     </div>`}
+    ${taskTeam && html`<${TaskComposer} key=${taskTeam.id} state=${state} refresh=${poll} team=${taskTeam}
+      onClose=${() => setTaskTeam(null)} onCreated=${setTaskNotice} />`}
+    <div role="status" class=${taskNotice ? "team-task-notice" : null}>${taskNotice}</div>
   </main>`;
 }
 

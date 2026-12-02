@@ -39,6 +39,12 @@ export function BoardLink({ team }) {
   </a>`;
 }
 
+export function TeamTaskButton({ team, onCreateTask }) {
+  return html`<button type="button" class="team-board-link team-task-button"
+      aria-label=${`Create task for ${team.name}`} aria-haspopup="dialog"
+      onClick=${e => { e.preventDefault(); e.stopPropagation(); onCreateTask(team); }}>+ task</button>`;
+}
+
 const BOARD_ERRORS = {
   board_archived: "This board is archived. Posts can still be read.",
   invalid_reply_target: "This post can no longer be replied to.",
@@ -227,7 +233,7 @@ function BoardPost({ post, teamId, now, members }) {
   </article>`;
 }
 
-export function BoardView({ teamId, postId, teams, now }) {
+export function BoardView({ teamId, postId, teams, now, onCreateTask }) {
   const { data, busy, error, read } = useBoard(teamId, postId);
   const team = teams.find(team => team.id === teamId);
   const members = useMemo(() => new Set((team?.members || []).map(name => name.toLowerCase())), [team?.members]);
@@ -249,6 +255,7 @@ export function BoardView({ teamId, postId, teams, now }) {
       <h2>${title} board</h2>
       ${postId !== null && html`<a href=${boardHash(teamId)}>Back to feed</a>`}
       ${archived && data && html`<span class="board-status">Archived · read-only</span>`}
+      ${!archived && html`<${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />`}
     </header>
     ${error && html`<div class="board-error" role="alert">${error}
       <button type="button" class="mini" onClick=${() => read("refresh")}>retry</button>
