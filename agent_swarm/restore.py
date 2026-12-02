@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, config, tmux
+from . import activity, config, panes, tmux
 
 SNAPSHOT_DIR = Path("~/.agent-swarm/snapshots").expanduser()
 KEEP = 100
@@ -349,7 +349,8 @@ def _wait_for_harness(pane: str, timeout: float) -> bool:
 SETTLE = 10.0
 
 
-def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE) -> tuple[str, str | None]:
+def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE, *,
+            expected_flavor: str | None = None) -> tuple[str, str | None]:
     """How a harness launched into `pane` came up: ("ok", None), ("blocked", why)
     while it waits at a workspace trust prompt, or ("failed", why).
 
@@ -363,12 +364,15 @@ def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE) 
         command = tmux._tmux_out("display-message", "-p", "-t", pane, "#{pane_current_command}")
         if screen is None or command is None:
             return "failed", "its pane is gone"
-        if prompt := (activity.trust_prompt(screen) or activity.downgrade_prompt(screen)):
-            return "blocked", (f"waiting at {prompt}. Answer it in that pane or the dashboard's "
-                               "terminal view; the hub holds messages back until then")
         if command.strip() in tmux.SHELL_COMMANDS:
             return "failed", "its harness started and exited; see the pane"
-        if time.monotonic() - launched_at >= settle:
+        prompt = activity.trust_prompt(screen) or activity.downgrade_prompt(screen)
+        if prompt or time.monotonic() - launched_at >= settle:
+            if expected_flavor and not panes.harness_matches(expected_flavor, command.strip()):
+                return "failed", f"expected {expected_flavor}, but the pane runs {command.strip()}"
+            if prompt:
+                return "blocked", (f"waiting at {prompt}. Answer it in that pane or the dashboard's "
+                                   "terminal view; the hub holds messages back until then")
             return "ok", None
         time.sleep(0.5)
 

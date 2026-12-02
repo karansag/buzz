@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -774,33 +775,29 @@ def write(item: Switch, max_chars: int = DEFAULT_MAX_CHARS) -> Path:
     return item.session_path
 
 
-def apply(item: Switch, own_pane: str | None = None) -> str | None:
+def apply(item: Switch, own_pane: str | None = None) -> tuple[str, str | None]:
     """Write the session, respawn the pane and launch the target harness.
 
-    Returns an error string, or None when the launch was typed into the pane.
+    Returns the startup state and its optional warning or failure reason.
     The caller registers the new session id and flavor; this only touches the
     pane and the files.
     """
     if item.skip:
-        return item.skip
+        return "failed", item.skip
     if not item.command:
-        return f"no launch command for {item.to}"
+        return "failed", f"no launch command for {item.to}"
     try:
         write(item)
     except (OSError, ValueError) as error:
-        return f"could not write the {item.to} session: {error}"
+        return "failed", f"could not write the {item.to} session: {error}"
     pane = item.pane
     if not pane:
-        return "no pane to switch"
-    respawn = tmux.respawn_pane(pane, item.cwd)
-    if not respawn[0]:
-        return f"could not respawn the pane: {respawn[1]}"
-    line = f"cd {_quote(item.cwd)} && {item.command}"
-    typed = tmux.type_line(pane, line)
-    if not typed[0]:
-        return f"could not launch {item.to}: {typed[1]}"
-    return None
-
-
-def _quote(text: str) -> str:
-    return shlex.quote(text)
+        return "failed", "no pane to switch"
+    # A bare respawn repeats the pane's original command, which can start
+    # the source harness again and consume any subsequent launch keystrokes.
+    line = f"cd {shlex.quote(item.cwd)} && {item.command}"
+    launched_at = time.monotonic()
+    ok, error = tmux.respawn_pane(pane, item.cwd, launch=line)
+    if not ok:
+        return "failed", f"could not respawn the pane: {error}"
+    return restore.startup(pane, launched_at, wait=restore.SETTLE, settle=restore.SETTLE, expected_flavor=item.to)

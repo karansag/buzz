@@ -1181,6 +1181,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
             continue
         session = plan.get("session_id") if plan.get("route") != "seed" else None
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
+        if warning := body.get("warning"):
+            print(f"{h}: {warning}", file=sys.stderr)
     return 1 if failed else 0
 
 

@@ -259,31 +259,29 @@ def test_a_tight_budget_drops_old_turns_and_says_so(fake_homes):
 def test_apply_respawns_the_pane_and_launches_the_resume_command(fake_homes, monkeypatch):
     session_id, path = source_for("claude", fake_homes)
     calls = []
-    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd=None: calls.append(("respawn", pane, cwd)) or (True, None))
-    monkeypatch.setattr(tmux, "type_line", lambda pane, line: calls.append(("type", pane, line)) or (True, None))
+    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: calls.append((pane, cwd, launch)) or (True, None))
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(), "pi")
-    assert handoff.apply(item) is None
-    assert calls[0] == ("respawn", "%1", CWD)
-    assert calls[1][0] == "type" and calls[1][1] == "%1"
-    assert calls[1][2].startswith(f"cd {CWD} && pi --session {item.session_id}")
+    assert handoff.apply(item) == ("ok", None)
+    assert calls == [("%1", CWD, f"cd {CWD} && {item.command}")]
     assert item.session_path.is_file()
 
 
 def test_apply_reports_a_respawn_failure_without_typing(fake_homes, monkeypatch, tmp_path):
     session_id, path = source_for("claude", fake_homes)
     typed = []
-    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd=None: (False, "no such pane"))
+    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: (False, "no such pane"))
     monkeypatch.setattr(tmux, "type_line", lambda pane, line: typed.append(line) or (True, None))
     item = handoff.plan(recipient(cwd=str(tmp_path)), "codex")
-    error = handoff.apply(item)
-    assert error and "no such pane" in error
+    state, error = handoff.apply(item)
+    assert state == "failed" and "no such pane" in error
     assert typed == []
 
 
 def test_apply_refuses_a_skipped_plan(fake_homes, monkeypatch):
     monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd=None: pytest.fail("should not respawn"))
     item = handoff.plan(recipient(agent_id=None), "pi")
-    assert handoff.apply(item) == "it has no session id, so its conversation cannot be found"
+    assert handoff.apply(item) == ("failed", "it has no session id, so its conversation cannot be found")
 
 
 def test_codex_target_is_seeded_with_a_handoff_file(fake_homes, monkeypatch, tmp_path):
@@ -293,13 +291,13 @@ def test_codex_target_is_seeded_with_a_handoff_file(fake_homes, monkeypatch, tmp
     session_id, path = source_for("claude", fake_homes)
     monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: False)
     calls = []
-    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd=None: (True, None))
-    monkeypatch.setattr(tmux, "type_line", lambda pane, line: calls.append(line) or (True, None))
+    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: calls.append(launch) or (True, None))
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(cwd=str(tmp_path)), "codex")
     assert item.skip is None and item.route == "seed"
     # The handoff lives in Buzz's own directory, not in the agent's repo.
     assert item.session_path.parent == fake_homes["home"] / ".agent-swarm" / "handoffs"
-    assert handoff.apply(item) is None
+    assert handoff.apply(item) == ("ok", None)
     handed = item.session_path
     assert handed.is_file() and handed.stat().st_mode & 0o777 == 0o600
     assert handed.name.startswith("otter-") and handed.name.endswith(".md")

@@ -713,16 +713,19 @@ def register_routes(
             raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
         if req.dry_run:
             return {"ok": True, "applied": False, "plan": item.describe()}
-        error = handoff.apply(item)
-        if error:
-            raise HTTPException(status_code=502, detail={"error": error, "plan": item.describe()})
+        state, detail = handoff.apply(item)
+        if state == "failed":
+            raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         db.record_harness_switch(
             conn, row, req.to, None if item.route == "seed" else item.session_id,
             req.model, tmux.submit_key_for_flavor(req.to),
         )
         registry.pop(user_id, None)
         _refresh_watch(node.name)
-        return {"ok": True, "applied": True, "plan": item.describe()}
+        result = {"ok": True, "applied": True, "plan": item.describe()}
+        if state == "blocked":
+            result["warning"] = detail
+        return result
 
     @app.post("/agents/{user_id}/terminal")
     def agents_terminal(user_id: str, req: TerminalReq, _: None = Depends(_require_owner)):

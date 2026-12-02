@@ -1013,7 +1013,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr(handoff, "apply", lambda item, own_pane=None: None)
+    monkeypatch.setattr(handoff, "apply", lambda item, own_pane=None: ("ok", None))
     old = db.get_recipient(conn, user)
     client.app.state.activity_registry[user] = {"context": {"percent": 90}}
     r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
@@ -1032,6 +1032,36 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
                                                   "flavor": to, "model": "reported-at-startup"})
         assert response.json()["user_id"] == user
         assert db.get_recipient(conn, user)["model"] == "reported-at-startup"
+
+
+@pytest.mark.parametrize("command,reason", [("bash", "did not start"), ("agy", "expected codex"), ("codex", None)])
+def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, command, reason):
+    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
+                                          "flavor": "claude", "model": "old-claude"}).json()["user_id"]
+    conn = db.connect(tmp_path / "db.sqlite")
+    db.set_cwd(conn, user, str(tmp_path))
+    source = tmp_path / "claude" / "projects" / "work" / "switch-src.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
+    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: (True, None))
+    monkeypatch.setattr(handoff.restore, "SETTLE", 0)
+    screen = "Trust this folder?\n1. Trust and continue\n2. Open restricted"
+    monkeypatch.setattr(tmux, "_tmux_out", lambda *args: command if args[0] == "display-message" else screen)
+    before = db.get_recipient(conn, user)
+    response = client.post(f"/agents/{user}/switch", json={"to": "codex"})
+    if reason:
+        assert response.status_code == 502
+        assert reason in response.json()["detail"]["error"]
+        assert db.get_recipient(conn, user) == before
+    else:
+        assert response.status_code == 200
+        assert response.json()["applied"] is True
+        assert "Codex's workspace trust prompt" in response.json()["warning"]
+        assert "Answer it in that pane" in response.json()["warning"]
+        row = db.get_recipient(conn, user)
+        assert row["flavor"] == "codex" and row["agent_id"] is None
 
 
 def test_stop_reports_tmux_failure(client, monkeypatch):
