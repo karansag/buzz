@@ -86,9 +86,9 @@ function contextChip(context) {
 	};
 	const shown = Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
 	return {
-		text: `context ${shown}%`,
+		text: `context ${context.estimated ? "≈" : ""}${shown}%`,
 		level: percent >= 90 ? "critical" : percent >= 70 ? "warn" : "normal",
-		title: `Context window ${shown}% full${span}, as the harness's own footer shows it`
+		title: context.estimated ? `Estimated from the last Gemini model call, assuming a ${window}-token window` : `Context window ${shown}% full${span}, as the harness's own footer shows it`
 	};
 }
 //#endregion

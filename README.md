@@ -325,7 +325,7 @@ Claude Code when its status line prints `ctx:N%`, and agy when its status line c
 `~/.gemini/antigravity-cli/statusline.sh`, set as `statusLine` in agy's `settings.json`; an
 agy session that was already running needs a restart to pick it up). The hub reads it from the
 screen it already captures, so agents on other machines work too. It turns amber from 70% and
-red from 90%. Without such a status line, agy and Claude Code show no figure.
+red from 90%. For local Gemini 4 Neon, Hydrogen and Carbon sessions without a visible footer, Buzz shows an approximate percentage (≈) using the last model call’s input and cached tokens and an assumed one-million-token window.
 
 On desktop, **Cmd+B** on Mac or **Ctrl+B** elsewhere toggles the agent sidebar. The shortcut also works from the reply box without moving the cursor.
 

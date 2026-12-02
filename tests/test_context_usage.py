@@ -70,3 +70,19 @@ def test_a_figure_in_the_conversation_does_not_count():
 def test_impossible_percentages_are_dropped():
     assert cu.parse("claude", "[Opus 5.5 | ctx:140%]\n") is None
     assert cu.parse("codex", "Context 120% used\n") is None
+
+
+def test_agy_transcript_fallback_uses_latest_call_and_stops_at_compaction(tmp_path):
+    import json
+
+    sid = "00000000-0000-0000-0000-000000000001"
+    log = tmp_path / "brain" / sid / ".system_generated/logs/transcript.jsonl"
+    log.parent.mkdir(parents=True)
+    step = {"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high",
+            "input_tokens": 2000, "cache_read_tokens": 218000}
+    log.write_text(json.dumps(step) + '\n{"type":"USER_INPUT"}\n')
+    assert cu.agy_transcript_context(tmp_path, sid) == {"percent": 22, "window": "1.0M", "estimated": True}
+    with log.open("a") as stream:
+        stream.write('{"type":"CHECKPOINT"}\n')
+    assert cu.agy_transcript_context(tmp_path, sid) is None
+    assert cu.agy_transcript_context(tmp_path, "../outside") is None

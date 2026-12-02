@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, db, digest, model_switch, nodes, tmux
+from . import activity, attachments, boards, context_usage, db, digest, handoff, model_switch, nodes, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -388,8 +388,13 @@ def create_app(
                 seen = model_switch.screen_model(r.get("flavor"), capture)
                 if seen and seen != r.get("model"):
                     db.record_observed_model(conn, r, seen)
+            fallback_context = None
+            if alive and node is fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
+                fallback_context = await asyncio.to_thread(
+                    context_usage.agy_transcript_context, handoff.agy_home(), r.get("agent_id")
+                )
             observations.append(
-                activity.Observation(r["user_id"], r.get("flavor"), alive, capture, colored)
+                activity.Observation(r["user_id"], r.get("flavor"), alive, capture, colored, fallback_context)
             )
         now = time.time()
         notes = activity.step(registry, observations, now, interval, grace)

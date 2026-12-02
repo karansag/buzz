@@ -23,6 +23,7 @@ class Observation(NamedTuple):
     # The same screen with its SGR color codes, when the node sent them.
     # Only the error check reads it; everything else reads `capture`.
     colored: str | None = None
+    fallback_context: dict | None = None
 
 
 class Notification(NamedTuple):
@@ -380,7 +381,7 @@ def step(
             "flavor": obs.flavor,
             # What the harness's footer says about its context window; None
             # when the pane is gone or the screen shows no figure.
-            "context": context_usage.parse(obs.flavor, obs.capture) if obs.pane_alive else None,
+            "context": (context_usage.parse(obs.flavor, obs.capture) or obs.fallback_context) if obs.pane_alive else None,
             "hash": snap,
             "changed_at": changed_at,
             "status": status,

@@ -23,7 +23,10 @@ capture ends in letters ("...m") that would break a word boundary.
 
 from __future__ import annotations
 
+import json
 import re
+from functools import lru_cache
+from pathlib import Path
 
 FOOTER_LINES = 6
 
@@ -72,3 +75,43 @@ def _figure(percent: float | None, window: str | None = None) -> dict | None:
     if percent is not None and not 0 <= percent <= 100:
         return None
     return {"percent": percent, "window": window}
+
+def agy_transcript_context(home: Path, session: str | None) -> dict | None:
+    """Estimate from the latest Gemini planner call when no footer is visible."""
+    if not session or not re.fullmatch(r"[a-fA-F0-9-]{36}", session):
+        return None
+    path = home / "brain" / session / ".system_generated/logs/transcript.jsonl"
+    try:
+        stat = path.stat()
+        return _agy_tail(path, stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=128)
+def _agy_tail(path: Path, mtime_ns: int, size: int) -> dict | None:
+    # Read the abbreviated transcript. Keying by modification time and size
+    # keeps idle sessions cheap and notices replacements as well as appends.
+    with path.open("rb") as stream:
+        offset = max(0, size - 256 * 1024)
+        stream.seek(offset)
+        lines = stream.read(size - offset).splitlines()
+    for line in reversed(lines[1:] if offset else lines):
+        try:
+            step = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(step, dict):
+            continue
+        if step.get("type") == "CHECKPOINT":
+            return None
+        if step.get("type") != "PLANNER_RESPONSE":
+            continue
+        if not re.fullmatch(r"gemini-4-(neon|hydrogen|carbon)-[a-z]+", str(step.get("model"))):
+            return None
+        fresh, cached = step.get("input_tokens"), step.get("cache_read_tokens", 0)
+        if type(fresh) is not int or type(cached) is not int or min(fresh, cached) < 0:
+            return None
+        return {"percent": min(100, round((fresh + cached) / 10_000, 1)),
+                "window": "1.0M", "estimated": True}
+    return None
