@@ -1,5 +1,5 @@
 import { agentPreview } from "./agent-preview.js";
-import { replySnippet } from "./replies.js";
+import { replySnippet, selectedReplyQuote } from "./replies.js";
 import { contextChip } from "./context.js";
 import { OwnerNote } from "./owner-note.js";
 import { QuickSwitcher, noteOpened } from "./quick-switch.js";
@@ -1034,6 +1034,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
   const [sending, setSending] = useState(false);
   // The unconfirmed send this draft came back from: {clientId, text, context, images}.
   const [retryOf, setRetryOf] = useState(null);
+  const reply = replyTo || retryOf?.replyTo;
   const cancelReply = () => { clearReply(); setRetryOf(null); };
   const composerRef = useRef(null);
   const draftKey = `agent-swarm:draft:${recipient}:thread`;
@@ -1097,14 +1098,14 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
   const send = async (e) => {
     e.preventDefault();
     if (!canSend) return;
-    const reply = replyTo || retryOf?.replyTo;
-    const content = text.trim();
+    const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
     const replyId = reply?.id || null;
     clearReply();
     // Clear the composer and show the message in the thread right away; the
     // server confirms delivery afterwards, and a failure restores the draft.
-    const clientId = draftClientId({ text, context, images, reply_to: replyId }, retryOf, newClientId);
-    const draft = { text, context, images, retryOf: { clientId, text, context, images, reply_to: replyId, replyTo: reply } };
+    const payload = { text, context, images, reply_to: replyId, replyTo: reply };
+    const clientId = draftClientId(payload, retryOf, newClientId);
+    const draft = { text, context, images, retryOf: { ...payload, clientId } };
     const pending = {
       id: `pending-${++pendingSeq}`, pending: true, delivered: true, status: "delivered",
       sender: "owner", recipient, content, reply_to: replyId, reply_preview: reply ? {sender:reply.sender,content:replySnippet(reply)} : null, context: context.trim() || null,
@@ -1171,8 +1172,8 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
   const feedback = status && html`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
   const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
   return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending ? {} : attachments.dropProps}>
-    ${(replyTo || retryOf?.replyTo) && html`<div class="compose-reply">
-      <span>Replying to <b>${(replyTo || retryOf?.replyTo).sender}</b>: ${replySnippet(replyTo || retryOf?.replyTo)}</span>
+    ${reply && html`<div class="compose-reply">
+      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
     </div>`}
     <div class="compose-row">
@@ -1261,7 +1262,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
-    setMenu({ m, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 124) });
+    const quote = selectedReplyQuote(e.currentTarget.querySelector(".bubble > .md"), window.getSelection());
+    setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 124) });
   };
   // A layout effect, so the listeners go as soon as the menu closes: a late
   // cleanup would swallow the Escape that cancels the reply.
@@ -1589,7 +1591,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
     </div>
     ${menu && html`<div class="msg-menu" role="menu" style=${{ left: `${menu.x}px`, top: `${menu.y}px` }}
         onClick=${e => e.stopPropagation()}>
-      <button type="button" role="menuitem" autofocus onClick=${() => { setReplyTo(menu.m); setMenu(null); }}>↩ reply</button>
+      <button type="button" role="menuitem" autofocus onClick=${() => { setReplyTo({ ...menu.m, quote: menu.quote }); setMenu(null); }}>↩ reply</button>
       <button type="button" role="menuitem" onClick=${() => { navigator.clipboard?.writeText(menu.m.content || ""); setMenu(null); }}>copy text</button>
       <button type="button" role="menuitem" onClick=${() => { setPinned(menu.m.id, !pinned.has(menu.m.id), refresh); setMenu(null); }}>
         ${pinned.has(menu.m.id) ? "unpin" : "📌 pin"}</button>

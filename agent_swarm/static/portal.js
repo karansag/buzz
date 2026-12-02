@@ -73,6 +73,12 @@ function replySnippet(message, limit = 100) {
 	const text = (message.content || "").replace(/\s+/g, " ").trim() || "(files)";
 	return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
+function selectedReplyQuote(messageBody, selection) {
+	if (!messageBody || selection?.rangeCount !== 1 || selection.isCollapsed) return "";
+	if (!messageBody.contains(selection.getRangeAt(0).commonAncestorContainer)) return "";
+	const chars = Array.from(selection.toString().trim().replace(/\s+/gu, " "));
+	return chars.length <= 300 ? chars.join("") : chars.slice(0, 299).join("").trimEnd() + "…";
+}
 //#endregion
 //#region web/src/context.js
 function contextChip(context) {
@@ -10656,7 +10662,7 @@ function unansweredOutcome(err) {
 	};
 }
 function draftClientId(draft, retryOf, makeId) {
-	return retryOf && retryOf.text === draft.text && retryOf.context === draft.context && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
+	return retryOf && retryOf.text === draft.text && retryOf.context === draft.context && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "") && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
 }
 function spawnTarget(nodes, selected, harnesses) {
 	const all = Array.isArray(nodes) ? nodes : [];
@@ -14406,6 +14412,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const [status, setStatus] = d(null);
 	const [sending, setSending] = d(false);
 	const [retryOf, setRetryOf] = d(null);
+	const reply = replyTo || retryOf?.replyTo;
 	const cancelReply = () => {
 		clearReply();
 		setRetryOf(null);
@@ -14483,27 +14490,24 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const send = async (e) => {
 		e.preventDefault();
 		if (!canSend) return;
-		const reply = replyTo || retryOf?.replyTo;
-		const content = text.trim();
+		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
 		const replyId = reply?.id || null;
 		clearReply();
-		const clientId = draftClientId({
+		const payload = {
 			text,
 			context,
 			images,
-			reply_to: replyId
-		}, retryOf, newClientId);
+			reply_to: replyId,
+			replyTo: reply
+		};
+		const clientId = draftClientId(payload, retryOf, newClientId);
 		const draft = {
 			text,
 			context,
 			images,
 			retryOf: {
-				clientId,
-				text,
-				context,
-				images,
-				reply_to: replyId,
-				replyTo: reply
+				...payload,
+				clientId
 			}
 		};
 		const pending = {
@@ -14585,8 +14589,8 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
 	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
 	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending ? {} : attachments.dropProps}>
-    ${(replyTo || retryOf?.replyTo) && m$1`<div class="compose-reply">
-      <span>Replying to <b>${(replyTo || retryOf?.replyTo).sender}</b>: ${replySnippet(replyTo || retryOf?.replyTo)}</span>
+    ${reply && m$1`<div class="compose-reply">
+      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
     </div>`}
     <div class="compose-row">
@@ -14663,8 +14667,10 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
+		const quote = selectedReplyQuote(e.currentTarget.querySelector(".bubble > .md"), window.getSelection());
 		setMenu({
 			m,
+			quote,
 			x: Math.min(e.clientX, innerWidth - 160),
 			y: Math.min(e.clientY, innerHeight - 124)
 		});
@@ -14999,7 +15005,10 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	}}
         onClick=${(e) => e.stopPropagation()}>
       <button type="button" role="menuitem" autofocus onClick=${() => {
-		setReplyTo(menu.m);
+		setReplyTo({
+			...menu.m,
+			quote: menu.quote
+		});
 		setMenu(null);
 	}}>↩ reply</button>
       <button type="button" role="menuitem" onClick=${() => {

@@ -2811,6 +2811,45 @@ test('reply to one agent message by button or right-click', async () => {
 });
 
 
+for (const [label, passage, quote] of [
+  ['short', 'the switch   respawned the pane', 'the switch respawned the pane'],
+  ['long', 'word '.repeat(59) + 'abc🦦 more text', 'word '.repeat(59) + 'abc🦦…'],
+]) {
+  test(`selection-menu replies preview and send a ${label} highlighted passage`, async () => {
+    const { page, state, errors } = await setup(1280, 900, false);
+    state.messages.push({id: 420, sender: 'stoat', recipient: 'owner', ts: state.now, status: 'delivered',
+      content: `Unselected lead **${passage}** unselected tail.`});
+    await page.route('**/owner/send', route => route.fulfill({json: {ok: true, status: 'delivered', message_id: 501}}));
+    try {
+      await page.goto(base + '#/agent/stoat');
+      await page.getByRole('button', {name: 'Focus conversation', exact: true}).first().click();
+      const highlight = page.locator('.thread.focused [data-message-id="420"] .md strong');
+      await highlight.scrollIntoViewIfNeeded();
+      const point = await highlight.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+        const firstLine = range.getClientRects()[0];
+        return {x: firstLine.left + 2, y: firstLine.top + firstLine.height / 2};
+      });
+      await page.mouse.click(point.x, point.y, {button: 'right'});
+      await page.getByRole('menuitem', {name: '↩ reply'}).click();
+      const preview = page.locator('.compose-reply span');
+      await preview.waitFor();
+      assert.equal(await preview.innerText(), `Replying to stoat: “${quote}”`);
+      const box = page.locator('form.composer textarea').first();
+      await box.fill('Please expand on this.');
+      const posted = page.waitForRequest(r => r.url().endsWith('/owner/send'));
+      await box.press('Enter');
+      const body = (await posted).postDataJSON();
+      assert.equal(body.content, `> ${quote}\n\nPlease expand on this.`);
+      assert.equal(body.reply_to, 420);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
 for (const width of [390, 1500]) {
   test(`message emphasis, inline code and underlined links have distinct colors at ${width}px`, async () => {
     const {page,state,errors}=await setup(width,900,width<500);
