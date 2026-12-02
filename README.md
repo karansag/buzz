@@ -917,6 +917,8 @@ buzz task-create <title> [--description <text>] [--assignee <handle>] [--depends
 buzz task-update <id> [--status <s>] [--assignee <h>] [--worktree <path>] [--depends-on 3,5] [--note <text>]
 buzz digest [--minutes N | --after-message ID] [--team [<name or id>]] [--json]
 buzz team [<name or id>] [--since 2h|<epoch>] [--stale-hours 4] [--json]   # a team for its queen
+buzz team-add HANDLE      # queen: add an unassigned agent to your team
+buzz team-remove HANDLE   # queen: remove a teammate from your team
 buzz board                          # unread posts on your team's board (marks them read)
 buzz board read [--after ID | --before ID] [--thread ID] [--limit N] [--json]
 buzz board show ID                  # one post in full, with replies

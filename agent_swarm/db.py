@@ -1166,7 +1166,7 @@ def _init_board_read(conn, user_id, team_id):
 
 @_writes
 def set_agent_team(
-    conn: sqlite3.Connection, user_id: str, team_id: int | None
+    conn: sqlite3.Connection, user_id: str, team_id: int | None, *, queen: str | None = None
 ) -> dict | None:
     """Move an agent between teams (or out of any). Clears a vacated queen seat."""
     recipient = get_recipient(conn, user_id)
@@ -1175,6 +1175,12 @@ def set_agent_team(
     if team_id is not None and get_team(conn, team_id) is None:
         raise ValueError(f"no such team: {team_id}")
     previous = recipient.get("team_id")
+    if queen is not None:
+        scope = previous if team_id is None else team_id
+        team = get_team(conn, scope) if scope is not None else None
+        if (team is None or team["queen"] != queen or user_id == queen
+                or (team_id is not None and previous is not None)):
+            raise PermissionError("queens can only add unassigned agents to their team or remove their teammates")
     if previous is not None and previous != team_id:
         conn.execute(
             "UPDATE teams SET queen=NULL WHERE id=? AND queen=?", (previous, user_id)

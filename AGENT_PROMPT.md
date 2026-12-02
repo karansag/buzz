@@ -225,6 +225,8 @@ buzz team                    # your team now
 buzz team marin --since 2h   # only members and tasks that changed in 2 h
 buzz team --stale-hours 2    # call picked-up work stale after 2 h of silence
 buzz team --json             # the same as data
+buzz team-add HANDLE      # queen: add an unassigned agent to your team
+buzz team-remove HANDLE   # queen: remove a teammate from your team
 buzz digest --team           # the digest, limited to your team
 ```
 

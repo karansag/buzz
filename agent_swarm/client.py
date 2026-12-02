@@ -878,6 +878,29 @@ def cmd_team(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_team_membership(args: argparse.Namespace) -> int:
+    who = caller()
+    if not (who["agent_id"] or who["pane_verified"]):
+        print("error: run this from your registered queen session", file=sys.stderr)
+        return 2
+    team_id = None
+    if args.add:
+        team = _own_team()
+        if team is None:
+            print("error: you are on no team", file=sys.stderr)
+            return 2
+        team_id = int(team)
+    response = httpx.post(
+        f"{base_url()}/agents/{quote(args.agent, safe='')}/team",
+        json={"team_id": team_id, **_identity_payload(who)}, headers=_headers(), timeout=10,
+    )
+    if not response.is_success:
+        print(_board_error(response), file=sys.stderr)
+        return 1
+    print(f"{'Added' if args.add else 'Removed'} {args.agent}")
+    return 0
+
+
 def _ago(when: float, now: float) -> str:
     """A board post's age, short enough for one line per post."""
     seconds = max(0.0, now - when)
@@ -1573,6 +1596,15 @@ def main(argv: list[str] | None = None) -> int:
         help="only members and tasks that changed since then: 30m, 2h, 1d, or epoch seconds (flags always show)",
     )
     tm.set_defaults(func=cmd_team)
+
+    for verb, add, help_text in (
+        ("team-add", True, "add an unassigned agent to your team (queen only)"),
+        ("team-remove", False, "remove an agent from your team (queen only)"),
+    ):
+        membership = sub.add_parser(verb, help=help_text)
+        membership.add_argument("agent", help="agent handle")
+        membership.set_defaults(func=cmd_team_membership, add=add)
+
 
     # The board's flags live on a shared parent so `buzz board --team X` and
     # `buzz board read --team X` both work. SUPPRESS keeps a subparser's copy

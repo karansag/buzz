@@ -41,7 +41,7 @@ class TeamUpdateReq(BaseModel):
     )
 
 
-class AgentTeamReq(BaseModel):
+class AgentTeamReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
     team_id: int | None = None
@@ -315,14 +315,17 @@ def register_routes(
         return {"ok": True}
 
     @app.post("/agents/{user_id}/team")
-    def agents_set_team(user_id: str, req: AgentTeamReq, _: None = Depends(_require_owner)):
+    def agents_set_team(user_id: str, req: AgentTeamReq, request: Request):
+        actor = _actor(request, req)
         previous_recipient = db.get_recipient(conn, user_id)
         previous_team = (
             db.get_team(conn, previous_recipient["team_id"])
             if previous_recipient and previous_recipient.get("team_id") is not None else None
         )
         try:
-            recipient = db.set_agent_team(conn, user_id, req.team_id)
+            recipient = db.set_agent_team(conn, user_id, req.team_id, queen=None if actor == OWNER else actor)
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
         except ValueError as exc:
             raise HTTPException(status_code=404, detail={"error": str(exc)})
         if recipient is None:

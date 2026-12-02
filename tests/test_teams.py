@@ -595,3 +595,29 @@ def test_team_tasks_lists_members_and_team_work_by_name_or_id(client):
         assert body["team"] == {"id": team["id"], "name": "hivemind", "queen": queen}
         assert sorted(t["id"] for t in body["tasks"]) == sorted(ids[k] for k in ("queen's", "member's", "team's"))
     assert client.get("/teams/nope/tasks").status_code == 404
+
+
+def test_queen_manages_only_own_team_membership(client):
+    queen = _register(client)
+    member = _register(client, "0:1.0")
+    own, other = (_make_team(client, name) for name in ("own", "other"))
+
+    def move(user, team_id, pane=None):
+        body = {"team_id": team_id}
+        if pane:
+            body["tmux_pane"] = pane
+        return client.post(f"/agents/{user}/team", json=body)
+
+    assert move(queen, own["id"]).is_success
+    assert client.patch(f"/teams/{own['id']}", json={"queen": queen}).is_success
+    assert move(member, own["id"], "0:1.0").status_code == 403  # not queen
+    assert move(member, other["id"], "0:0.0").status_code == 403
+    assert move(member, None, "0:0.0").status_code == 403  # unassigned
+    assert move(queen, None, "0:0.0").status_code == 403
+    assert move(member, other["id"]).is_success
+    assert move(member, own["id"], "0:0.0").status_code == 403
+    assert move(member, None, "0:0.0").status_code == 403
+    assert move(member, None).is_success
+    assert move(member, own["id"], "0:0.0").json()["recipient"]["team_id"] == own["id"]
+    assert move(member, own["id"], "0:0.0").status_code == 403  # already assigned
+    assert move(member, None, "0:0.0").json()["recipient"]["team_id"] is None
