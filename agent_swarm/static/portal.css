@@ -568,7 +568,10 @@
   .msg .md blockquote { padding-left: .8em; border-left: 2px solid var(--honey-dim); color: var(--cream-dim); }
   .msg .md hr { border: 0; border-top: 1px solid var(--line); margin: .8em 0; }
   .msg .md table { border-collapse: collapse; display: block; overflow-x: auto; }
-  .msg .md th, .msg .md td { border: 1px solid var(--line); padding: 3px 7px; text-align: left; }
+  /* The bubble's overflow-wrap: anywhere lets the table squeeze a column down
+     to one letter ("Hi|gh"). In cells, break a word only when it alone is too
+     wide; the table then scrolls sideways instead. */
+  .msg .md th, .msg .md td { border: 1px solid var(--line); padding: 3px 7px; text-align: left; overflow-wrap: break-word; }
   .msg .md th { color: var(--md-th); background: var(--md-th-bg); font-weight: 650; }
   .msg.right .bubble { background: rgba(242,169,59,.09); border-color: rgba(242,169,59,.3); }
   .msg.fresh .bubble { animation: pop .35s ease; }
