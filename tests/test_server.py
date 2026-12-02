@@ -997,14 +997,14 @@ def test_switch_dry_run_reports_the_plan_and_writes_nothing(client, monkeypatch,
     assert client._kills == []
 
 
-@pytest.mark.parametrize("to,seeded", [("agy", True), ("codex", True), ("pi", False)])
-def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatch, tmp_path, to, seeded):
+@pytest.mark.parametrize("to,seeded,model", [("agy", True, None), ("codex", True, "custom-codex"), ("pi", False, None)])
+def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatch, tmp_path, to, seeded, model):
     # A seeded harness names its own session when it starts; the made-up id
     # in the plan, or the old harness's id, would resume the wrong conversation.
     folder = tmp_path / "work"
     folder.mkdir()
     user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
-                                          "flavor": "claude"}).json()["user_id"]
+                                          "flavor": "claude", "model": "old-claude"}).json()["user_id"]
     conn = db.connect(tmp_path / "db.sqlite")
     db.set_cwd(conn, user, str(folder))
     home = tmp_path / "home"
@@ -1014,11 +1014,24 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(handoff, "apply", lambda item, own_pane=None: None)
-    r = client.post(f"/agents/{user}/switch", json={"to": to})
+    old = db.get_recipient(conn, user)
+    client.app.state.activity_registry[user] = {"context": {"percent": 90}}
+    r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
     assert r.status_code == 200, r.text
     row = db.get_recipient(conn, user)
+    assert row["model"] == model
+    assert user not in client.app.state.activity_registry
+    if model:
+        assert model in r.json()["plan"]["command"]
     assert row["flavor"] == to
     assert row["agent_id"] == (None if seeded else r.json()["plan"]["session_id"])
+    db.record_observed_model(conn, old, "stale-screen-model")
+    assert db.get_recipient(conn, user)["model"] == model
+    if seeded:
+        response = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "new-session",
+                                                  "flavor": to, "model": "reported-at-startup"})
+        assert response.json()["user_id"] == user
+        assert db.get_recipient(conn, user)["model"] == "reported-at-startup"
 
 
 def test_stop_reports_tmux_failure(client, monkeypatch):

@@ -327,6 +327,8 @@ def step(
     for obs in observations:
         seen.add(obs.user_id)
         prev = registry.get(obs.user_id)
+        if prev and prev.get("flavor", obs.flavor) != obs.flavor:
+            prev = None
         prev_status = prev["status"] if prev else None
         prev_hash = prev["hash"] if prev else None
         prev_changed_at = prev["changed_at"] if prev else now
@@ -375,6 +377,7 @@ def step(
             notified = False
 
         registry[obs.user_id] = {
+            "flavor": obs.flavor,
             # What the harness's footer says about its context window; None
             # when the pane is gone or the screen shows no figure.
             "context": context_usage.parse(obs.flavor, obs.capture) if obs.pane_alive else None,

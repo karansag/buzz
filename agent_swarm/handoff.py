@@ -725,7 +725,7 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
 
 def seed_command(item: Switch, model: str | None) -> str | None:
     """Launch the target harness with one prompt: read the handoff file and go."""
-    launch = tmux.spawn_launch_command(item.to, model)
+    launch = tmux.spawn_launch_command(item.to, model, allow_unlisted=True)
     if not launch or item.session_path is None:
         return None
     prompt = (f"This conversation was handed over from another harness. Read "

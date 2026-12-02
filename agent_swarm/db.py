@@ -333,7 +333,8 @@ def register(
         "pane_label=excluded.pane_label, "
         "node=COALESCE(excluded.node, recipients.node), "
         "agent_id=COALESCE(excluded.agent_id, recipients.agent_id), "
-        "model=COALESCE(excluded.model, recipients.model), "
+        "model=CASE WHEN excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor "
+        "THEN excluded.model ELSE COALESCE(excluded.model, recipients.model) END, "
         "flavor=COALESCE(excluded.flavor, recipients.flavor), "
         "instructions=COALESCE(excluded.instructions, recipients.instructions), "
         "message_prefix=COALESCE(excluded.message_prefix, recipients.message_prefix), "
@@ -798,10 +799,21 @@ def set_cwd(conn: sqlite3.Connection, user_id: str, cwd: str) -> None:
 
 
 @_writes
-def clear_agent_id(conn: sqlite3.Connection, user_id: str) -> None:
-    """Forget an agent's harness session id (its new session is not known yet)."""
+def record_harness_switch(conn: sqlite3.Connection, source: dict, flavor: str, agent_id: str | None,
+                          model: str | None, submit_key: str) -> None:
+    """Replace session-specific fields together unless startup already registered."""
     with conn:
-        conn.execute("UPDATE recipients SET agent_id=NULL WHERE user_id=?", (user_id,))
+        updated = conn.execute(
+            "UPDATE recipients SET flavor=?, agent_id=?, model=?, submit_key=?, registered_at=? "
+            "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
+            (flavor, agent_id, model, submit_key, time.time(), source["user_id"],
+             source["flavor"], source["agent_id"]),
+        )
+        if not updated.rowcount and model:
+            conn.execute(
+                "UPDATE recipients SET model=? WHERE user_id=? AND flavor=? AND model IS NULL",
+                (model, source["user_id"], flavor),
+            )
 
 
 @_writes
@@ -1120,6 +1132,16 @@ def delete_team(conn: sqlite3.Connection, team_id: int) -> bool:
     conn.execute("DELETE FROM teams WHERE id=?", (team_id,))
     conn.commit()
     return True
+
+
+@_writes
+def record_observed_model(conn: sqlite3.Connection, row: dict, model: str) -> None:
+    """Only apply a screen observation while its registration and label still match."""
+    with conn:
+        conn.execute(
+            "UPDATE recipients SET model=? WHERE user_id=? AND flavor IS ? AND agent_id IS ? AND model IS ?",
+            (model, row["user_id"], row["flavor"], row["agent_id"], row["model"]),
+        )
 
 
 @_writes

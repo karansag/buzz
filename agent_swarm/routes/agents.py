@@ -716,19 +716,11 @@ def register_routes(
         error = handoff.apply(item)
         if error:
             raise HTTPException(status_code=502, detail={"error": error, "plan": item.describe()})
-        spec = tmux.HARNESS_SPAWN.get(req.to)
-        model = req.model if (spec and req.model in spec.models) else None
-        # A seeded session (codex, agy) gets its id from the harness when it
-        # starts; its startup registration records it. Until then there is
-        # none, and the old harness's id would resume the wrong conversation.
-        seeded = item.route == "seed"
-        db.register(
-            conn, user_id, row["tmux_pane"], None if seeded else item.session_id, model, req.to,
-            submit_key=tmux.submit_key_for_flavor(req.to),
-            tmux_server=row.get("tmux_server"), pane_label=row.get("pane_label"), node=row.get("node"),
+        db.record_harness_switch(
+            conn, row, req.to, None if item.route == "seed" else item.session_id,
+            req.model, tmux.submit_key_for_flavor(req.to),
         )
-        if seeded:
-            db.clear_agent_id(conn, user_id)
+        registry.pop(user_id, None)
         _refresh_watch(node.name)
         return {"ok": True, "applied": True, "plan": item.describe()}
 

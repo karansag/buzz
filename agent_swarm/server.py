@@ -387,7 +387,7 @@ def create_app(
                 # whoever changed it (/model typed in the pane, a switch).
                 seen = model_switch.screen_model(r.get("flavor"), capture)
                 if seen and seen != r.get("model"):
-                    db.set_recipient_model(conn, r["user_id"], seen)
+                    db.record_observed_model(conn, r, seen)
             observations.append(
                 activity.Observation(r["user_id"], r.get("flavor"), alive, capture, colored)
             )
@@ -1039,6 +1039,8 @@ def create_app(
             r["summaries"] = summaries.get(r["user_id"], [])
             r["compact_command"] = tmux.compact_command_for_flavor(r.get("flavor"))
             row = registry.get(r["user_id"])
+            if row and row.get("flavor", r["flavor"]) != r["flavor"]:
+                row = None  # A capture started before the pane switched harnesses.
             r["activity"] = (
                 {
                     "status": row["status"],

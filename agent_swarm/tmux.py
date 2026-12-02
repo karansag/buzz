@@ -562,26 +562,26 @@ def spawn_options() -> list[dict]:
     ]
 
 
-def spawn_launch_command(flavor: str, model: str | None = None) -> str | None:
+def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unlisted: bool = False) -> str | None:
     """Build the shell command that launches a harness in a fresh pane.
 
-    Returns None for an unspawnable flavor. A model is only honored when it is
-    one of the harness's known models; otherwise (including "default") no
-    model flag is passed. It is shell-quoted so patterns like
+    Returns None for an unspawnable flavor. Dashboard spawns use only catalog
+    models. A harness switch can explicitly request an unlisted model. It is shell-quoted so patterns like
     `~anthropic/claude-opus-latest` are passed literally (no tilde expansion).
     """
     spec = HARNESS_SPAWN.get(flavor)
     if spec is None:
         return None
+    use_model = model and (allow_unlisted or model in spec.models)
     command = config.harness_command(flavor)
     if command is not None:
-        if model and model in spec.models:
+        if use_model:
             command += f" {spec.model_flag} {shlex.quote(model)}"
         return command
     parts = [spec.binary]
     if spec.startup_args:
         parts.append(spec.startup_args)
-    if model and model in spec.models:
+    if use_model:
         parts.append(f"{spec.model_flag} {shlex.quote(model)}")
     if spec.launch_args:
         parts.append(spec.launch_args)
