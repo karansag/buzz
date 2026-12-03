@@ -1362,7 +1362,12 @@ test('desktop: long team and queen names stay within the title row above the con
     const handle = team.locator('.team-bees-drag');
     assert.ok((await handle.boundingBox()).width <= 24, 'desktop reorder handle is too wide');
     assert.ok((await handle.boundingBox()).height >= 43.5, 'desktop reorder handle is clickable');
-    assert.equal(await page.locator('#agent-sidebar .team-bees-manage').first().evaluate(e => e.getBoundingClientRect().width), 24);
+    const aligned = await summary.locator('.team-bees-actions').evaluate(row => {
+      const controls = Array.from(row.children, el => el.getBoundingClientRect());
+      return controls.length === 3 && controls[0].left === row.getBoundingClientRect().left
+        && controls.every(r => r.y === controls[0].y && r.height === controls[0].height);
+    });
+    assert.ok(aligned, 'all three actions share a left-aligned row and equal height');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -1835,7 +1840,7 @@ for (const width of [390, 1500]) {
       state.teams[0].queen = 'stoat';
       state.recipients.find(r => r.user_id === 'stoat').pane_alive = false;
       await page.goto(base + '#/');
-      await page.waitForFunction(() => !!document.querySelector('[title="queen of agent-swarm: stoat"]'));
+      await page.getByRole('button', {name: 'Choose queen for agent-swarm, currently stoat'}).waitFor();
       assert.equal(await page.locator('.team-bees-offline', { hasText: 'stoat' }).count(), 1);
       await page.goto(base + '#/agent/stoat');
       await page.waitForSelector('.fhead .nm .crown');
@@ -1894,7 +1899,7 @@ test('phone agents panel: team view groups and collapses, and the view choice st
     assert.equal(groups[0].toLowerCase(), 'agent-swarm');
     assert.equal(groups[groups.length - 1].toLowerCase(), 'no team');
     assert.equal(await page.locator('.team-bees-group').first().locator('.team-mate').count(), 3);
-    await page.locator('.team-bees-group > summary').first().click();
+    await page.locator('.team-bees-group .team-bees-name').first().click();
     assert.equal(await page.locator('.team-bees-group').first().locator('.team-mate').first().isVisible(), false);
     await page.locator('.agents-view-switch button', { hasText: 'tiles' }).click();
     assert.ok(await page.locator('.bee-grid').isVisible());
@@ -1923,7 +1928,7 @@ test('desktop sidebar opens on the team view, which holds new team and spawn', a
   } finally { await page.close(); }
 });
 
-test('team view: the crown button picks a queen and the ✕ removes the team', async () => {
+test('edit team dialog focuses the name, changes queen and confirms removal', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const patches = [], deletes = [];
   await page.route('**/teams/1', async route => {
@@ -1941,19 +1946,31 @@ test('team view: the crown button picks a queen and the ✕ removes the team', a
     await page.goto(base + '#/');
     const team = page.locator('#agent-sidebar .team-bees-group', { has: page.locator('.team-bees-name', { hasText: /^agent-swarm$/ }) });
     await team.getByRole('button', { name: 'Manage team agent-swarm' }).click();
-    const pick = team.getByRole('combobox', { name: 'Queen of agent-swarm' });
+    const dialog = page.getByRole('dialog', {name: 'Edit team agent-swarm'});
+    assert.equal(await dialog.getByLabel('Team name').evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state: 'detached'});
+    await team.getByRole('button', {name: 'Manage team agent-swarm'}).click();
+    const pick = dialog.getByRole('combobox', { name: 'Queen of agent-swarm' });
     assert.equal(await pick.inputValue(), 'stoat');
     const other = (await pick.locator('option').allTextContents()).find(o => o !== 'no queen' && o !== 'stoat');
     await pick.selectOption(other);
-    await team.getByRole('textbox', { name: 'Objective for the queen' }).fill('ship it');
-    await team.getByRole('button', { name: 'save' }).click();
-    await team.locator('form.team-manage').waitFor({ state: 'detached' });
+    await dialog.getByRole('textbox', { name: 'Objective for the queen' }).fill('ship it');
+    await dialog.getByRole('button', { name: 'save' }).click();
+    await dialog.waitFor({ state: 'detached' });
     assert.deepEqual(patches, [{ queen: other, objective: 'ship it' }]);
     await team.locator(`.team-mate[href="#/agent/${other}"] .crown`).waitFor();
-    // Clicking the crown button does not fold the team.
+    // Opening the edit dialog leaves the team expanded.
     assert.equal(await team.evaluate(d => d.open), true);
-    await team.getByRole('button', { name: 'Remove team agent-swarm' }).click();
-    const question = await answer(page);
+    await team.getByRole('button', {name: 'Manage team agent-swarm'}).click();
+    const remove = dialog.getByRole('button', {name: 'Remove team agent-swarm'});
+    await remove.click();
+    const confirm = page.locator('dialog.page-dialog[open]').filter({has: page.locator('.page-dialog-message')});
+    const question = await confirm.locator('.page-dialog-message').textContent();
+    await confirm.getByRole('button', {name:'cancel'}).click();
+    assert.deepEqual(deletes, []);
+    await remove.click();
+    await confirm.getByRole('button', {name:'remove team'}).click();
     await team.waitFor({ state: 'detached' });
     assert.deepEqual(deletes, [1]);
     assert.match(question, /Remove team agent-swarm\? Its agents keep running\./);
@@ -1984,16 +2001,17 @@ for (const width of [390, 1500]) {
       await page.goto(base + '#/');
       const team = page.locator(width < 500 ? '.hive-panel .team-bees-group' : '#agent-sidebar .team-bees-group').first();
       await team.getByRole('button', { name: 'Manage team agent-swarm' }).click();
-      await team.getByRole('textbox', { name: 'Team name', exact: true }).fill('  renamed crew  ');
-      await team.getByRole('button', { name: 'save', exact: true }).click();
-      await team.locator('form.team-manage').waitFor({ state: 'detached' });
+      const dialog = page.getByRole('dialog', {name:'Edit team agent-swarm'});
+      await dialog.getByRole('textbox', { name: 'Team name', exact: true }).fill('  renamed crew  ');
+      await dialog.getByRole('button', { name: 'save', exact: true }).click();
+      await dialog.waitFor({ state: 'detached' });
       await team.getByRole('button', { name: 'Manage team renamed crew', exact: true }).waitFor();
       assert.deepEqual(patches, [{ name: 'renamed crew' }]);
       assert.equal(state.teams[0].queen, 'stoat');
       if (width >= 500) await page.waitForFunction(() => window.teamLabels.some(t => t.startsWith('renamed crew')));
       await page.getByRole('button', { name: /^teams .*K/ }).click();
-      const dialog = page.getByRole('dialog', { name: 'Switch team' });
-      assert.match(await dialog.getByRole('option').first().textContent(), /renamed crew/);
+      const switcher = page.getByRole('dialog', { name: 'Switch team' });
+      assert.match(await switcher.getByRole('option').first().textContent(), /renamed crew/);
       await page.keyboard.press('Escape');
       await page.locator('.hive-task-picker select').selectOption('73');
       assert.equal(await page.locator('.hive-task-detail').getByRole('combobox', { name: 'Assign task #73' }).locator('option[value="t:1"]').textContent(), '⬢ renamed crew · team');
@@ -2001,6 +2019,32 @@ for (const width of [390, 1500]) {
     } finally { await page.close(); }
   });
 }
+
+test('the queen shortcut opens the picker on a folded team and saves its first queen', async () => {
+  const {page, state} = await setup(1280, 900, false);
+  state.teams[0].queen = null;
+  await page.addInitScript(() => localStorage.setItem('agent-swarm:collapsed-teams', '["t:1"]'));
+  await page.route('**/teams/1', async route => {
+    Object.assign(state.teams[0], route.request().postDataJSON());
+    await route.fulfill({json: {ok: true, team: state.teams[0]}});
+  });
+  try {
+    await page.goto(base + '#/');
+    const team = page.locator('#agent-sidebar [data-team-id="1"]');
+    const queen = team.getByRole('button', {name: /Choose queen for agent-swarm/});
+    assert.equal((await queen.innerText()).trim(), 'no queen');
+    await queen.click();
+    const dialog = page.getByRole('dialog', {name: 'Edit team agent-swarm'});
+    const picker = dialog.getByRole('combobox');
+    assert.equal(await picker.evaluate(el => el === document.activeElement), true);
+    assert.equal(await picker.locator('option').first().textContent(), 'no queen');
+    await picker.selectOption('stoat');
+    await dialog.getByRole('button', {name:'save', exact:true}).click();
+    await team.getByRole('button', {name: /currently stoat/}).waitFor();
+    assert.equal((await queen.innerText()).trim(), '♛ stoat');
+    assert.equal(await team.evaluate(el => el.open), false);
+  } finally { await page.close(); }
+});
 
 test('team rename refuses an empty name without sending', async () => {
   const { page, errors } = await setup(1500, 900, false);

@@ -565,13 +565,28 @@ const SIDEBAR_VIEW_KEY = "agent-swarm:sidebar-agents-view";
 const AGENTS_VIEWS = [["teams", "teams"], ["tiles", "tiles"]];
 const COLLAPSED_TEAMS_KEY = "agent-swarm:collapsed-teams";
 
-// A team's ✎ button opens its name and queen settings.
-function TeamManage({ team, members, refresh, onDone }) {
+// Edit one team's settings without expanding its member list.
+function TeamManage({ team, members, focusQueen, refresh, onDone }) {
   const [name, setName] = useState(team.name);
   const [queen, setQueen] = useState(team.queen || "");
   const [objective, setObjective] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const dialog = useRef(null);
+  useLayoutEffect(() => { dialog.current.showModal(); }, []);
+  const close = () => dialog.current?.close();
+  const remove = async () => {
+    if (busy || !await confirmDialog(`Remove team ${team.name}? Its agents keep running.`, { confirmLabel: "remove team" })) return;
+    setBusy(true);
+    const res = await fetch(`/teams/${team.id}`, { method: "DELETE" }).catch(() => null);
+    if (!res?.ok) {
+      setError(`Could not remove ${team.name}.`);
+      setBusy(false);
+      return;
+    }
+    close();
+    refresh();
+  };
   const save = async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -583,7 +598,7 @@ function TeamManage({ team, members, refresh, onDone }) {
       body.queen = queen || null;
       if (queen) body.objective = objective.trim() || null;
     }
-    if (!Object.keys(body).length) { onDone(); return; }
+    if (!Object.keys(body).length) { close(); return; }
     setError("");
     setBusy(true);
     const res = await fetch(`/teams/${team.id}`, jsonInit("PATCH", body)).catch(() => null);
@@ -593,34 +608,32 @@ function TeamManage({ team, members, refresh, onDone }) {
       return;
     }
     setBusy(false);
-    onDone();
+    close();
     refresh();
   };
   const offlineQueen = team.queen && !members.some(r => r.user_id === team.queen);
-  return html`<form class="team-manage" onSubmit=${save}>
-    <label>name <input type="text" aria-label="Team name" value=${name} disabled=${busy}
+  return html`<dialog ref=${dialog} class="page-dialog team-edit-dialog" aria-label=${`Edit team ${team.name}`}
+      onClose=${onDone} onCancel=${e => { if (busy) e.preventDefault(); }} onKeyDown=${e => { if (e.key === "Escape") e.stopPropagation(); }}>
+    <h2>Edit team ${team.name}</h2>
+    <form class="team-manage" onSubmit=${save}>
+    <label>Team name <input autofocus=${!focusQueen} type="text" aria-label="Team name" value=${name} disabled=${busy}
       onInput=${e => { setName(e.target.value); setError(""); }} /></label>
-    <label><span class="crown" aria-hidden="true">♛</span> queen <select aria-label=${`Queen of ${team.name}`} value=${queen} disabled=${busy} onChange=${e => setQueen(e.target.value)}>
+    <label>Queen <select autofocus=${focusQueen} aria-label=${`Queen of ${team.name}`} value=${queen} disabled=${busy} onChange=${e => setQueen(e.target.value)}>
       <option value="">no queen</option>
-      ${members.map(r => html`<option key=${r.user_id} value=${r.user_id}>${r.user_id}</option>`)}
+      ${members.map(r => html`<option key=${r.user_id} value=${r.user_id}>${r.user_id}${r.pane_alive ? "" : " (offline)"}</option>`)}
       ${offlineQueen && html`<option value=${team.queen}>${team.queen} (offline)</option>`}
     </select></label>
     ${queen && queen !== team.queen && html`<input type="text" aria-label="Objective for the queen" placeholder="objective (optional)"
       value=${objective} disabled=${busy} onInput=${e => setObjective(e.target.value)} />`}
     ${error && html`<p class="team-manage-error" role="alert">${error}</p>`}
-    <div class="team-manage-actions">
+    <div class="page-dialog-actions">
+      <button type="button" class="mini" disabled=${busy} onClick=${close}>cancel</button>
       <button class="act" disabled=${busy}>${busy ? "saving…" : "save"}</button>
-      <button type="button" class="mini" onClick=${onDone}>cancel</button>
     </div>
-  </form>`;
-}
-
-// Removing a team leaves its agents running, outside any team.
-async function removeTeam(team, refresh) {
-  if (!await confirmDialog(`Remove team ${team.name}? Its agents keep running.`)) return;
-  const res = await fetch(`/teams/${team.id}`, { method: "DELETE" }).catch(() => null);
-  if (!res?.ok) { await showNotice(`Could not remove ${team.name}.`); return; }
-  refresh();
+    </form>
+    <div class="team-edit-remove"><button type="button" class="mini danger" disabled=${busy}
+      aria-label=${`Remove team ${team.name}`} onClick=${remove}>remove team</button></div>
+  </dialog>`;
 }
 
 // What a teammate chip shows, in the team boxes and the agent page's strip.
@@ -640,8 +653,7 @@ function TeamMate({ r, team, unread, supervisor = false }) {
 // agent is one small chip that opens its page (which has "stop agent", the
 // way to stop one on a touch screen). Chips drag between groups to change
 // team, or onto the stop zone that shows during a drag. The header names the
-// team's queen, each team's ✎ button manages its name and queen, and its ✕
-// removes the team. Offline agents can be retired.
+// team's queen, each team's edit button opens its settings. Offline agents can be retired.
 // New teams and spawning sit at the bottom.
 function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask }) {
   const [dragging, setDragging] = useState(null);
@@ -684,6 +696,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     : teamDrag
       ? groups
       : groups.filter(g => g.teamId !== null || g.members.length || g.gone.length);
+  const editingTeam = teams.find(t => t.id === managing?.id);
   const teamGroups = groups.filter(g => g.teamId !== null);
   // Where the dragged team lands among the others: how many of the other
   // teams sit above the pointer. The dragged team itself does not count.
@@ -757,6 +770,11 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
         if (from && (teams.some(t => t.id === from.team_id) ? from.team_id : null) !== g.teamId)
           setAgentTeam(user, g.teamId).then(refresh);
       });
+    const edit = (e, focusQueen) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setManaging({ id: g.teamId, focusQueen });
+    };
     const team = g.teamId === null ? null : teams.find(t => t.id === g.teamId);
     const empty = !g.members.length && !g.gone.length;
     // The drop line: above the team the dragged one would go before, or
@@ -770,7 +788,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
       else teamRowsRef.current.delete(g.teamId);
     };
     return html`<details key=${g.key} ref=${teamRowRef} data-team-id=${g.teamId} class=${`team-bees-group ${g.key === "none" ? "loose" : ""} ${empty && !dragging ? "empty" : ""} ${over === g.key ? "over" : ""} ${reorderClass} ${teamDrag?.id === g.teamId ? "dragging" : ""}`}
-        open=${!collapsed.has(g.key) || managing === g.key} onToggle=${e => toggle(g.key, e.currentTarget.open)} ...${drop}>
+        open=${!collapsed.has(g.key)} onToggle=${e => toggle(g.key, e.currentTarget.open)} ...${drop}>
       <summary>${team && html`<button type="button" class="team-bees-drag" aria-label=${`Reorder team ${g.name}`} title="Drag or use arrow keys to reorder" disabled=${reorderBusy}
           onClick=${e => { e.preventDefault(); e.stopPropagation(); }}
           onPointerDown=${e => startTeamDrag(e, g)} onPointerMove=${moveTeamDrag} onPointerUp=${finishTeamDrag} onPointerCancel=${resetTeamDrag}
@@ -779,18 +797,19 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
               e.preventDefault(); e.stopPropagation(); moveRelative(g.teamId, e.key === "ArrowUp" ? -1 : 1);
             } else if (e.key === "Escape") { e.preventDefault(); resetTeamDrag(); }
           }}><span aria-hidden="true">⠿</span></button>`}<span class="team-bees-title"><span class="team-bees-name">${g.name}</span>
-        ${team && (team.queen
-          ? html`<span class="team-bees-queen" title=${`queen of ${team.name}: ${team.queen}`}>♛ ${team.queen}</span>`
-          : html`<span class="team-bees-queen none">no queen</span>`)}</span>
+        ${team && html`<button type="button" class=${`team-bees-queen ${team.queen ? "" : "none"}`}
+          aria-label=${`Choose queen for ${team.name}${team.queen ? `, currently ${team.queen}` : ""}`}
+          title=${`Choose queen for ${team.name}`} aria-haspopup="dialog" onClick=${e => edit(e, true)}>
+          ${team.queen ? `♛ ${team.queen}` : "no queen"}</button>`}</span>
         <span class="team-bees-counts" title=${`${g.members.length} agents${busy ? `, ${busy} working` : ""}${attention ? `, ${attention} need you` : ""}`}>${g.members.length}${attention ? html` · <span class="attn">${attention}!</span>` : ""}</span>
-        ${team && html`<span class="team-bees-actions"><button type="button" class="team-bees-manage" aria-pressed=${managing === g.key}
-          aria-label=${`Manage team ${g.name}`} title=${team.queen ? `manage team · queen: ${team.queen}` : "manage team"}
-          onClick=${e => { e.preventDefault(); e.stopPropagation(); setManaging(m => m === g.key ? null : g.key); }}>✎</button>
-        <button type="button" class="team-bees-manage team-bees-remove"
-          aria-label=${`Remove team ${g.name}`} title="remove team (its agents keep running)"
-          onClick=${e => { e.preventDefault(); e.stopPropagation(); removeTeam(team, refresh); }}>✕</button>
-        <${BoardLink} team=${team} /><${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} /></span>`}</summary>
-      ${managing === g.key && team && html`<${TeamManage} key=${`${g.key}:${team.queen}`} team=${team} members=${g.members} refresh=${refresh} onDone=${() => setManaging(null)} />`}
+        ${team && html`<span class="team-bees-actions">
+          <${BoardLink} team=${team} iconOnly />
+          <${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />
+          <button type="button" aria-haspopup="dialog" aria-label=${`Manage team ${g.name}`} title=${`Edit team ${g.name}`}
+            onClick=${e => edit(e, false)}>
+            <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+              <path d="m4 16-.8 4.8L8 20 20 8l-4-4zM14 6l4 4" /></svg>
+          </button></span>`}</summary>
       <div class="team-bees-chips">${empty && dragging && html`<span class="team-bees-empty">drop here</span>`}${g.members.map(r => {
         const st = STATE[agentStatus(r)] || STATE.unknown;
         return html`<a key=${r.user_id} class=${`team-mate ${focusUser === r.user_id ? "here" : ""}`}
@@ -809,6 +828,8 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
         <${RetireButton} ids=${g.gone} refresh=${refresh} label=${g.gone.length > 1 ? `retire all ${g.gone.length}` : "retire"} /></div>`}
     </details>`;
   })}
+    ${editingTeam && html`<${TeamManage} team=${editingTeam}
+      focusQueen=${managing.focusQueen} members=${state.recipients.filter(r => r.team_id === editingTeam.id)} refresh=${refresh} onDone=${() => setManaging(null)} />`}
     ${dragging && html`<div class=${`team-bees-stop ${stopOver ? "over" : ""}`} ...${stopDrop}>drop here to stop ${dragging}</div>`}
     <${NewTeam} refresh=${refresh} />
     <${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />

@@ -873,8 +873,10 @@ button.harness-key[aria-pressed=true] { border-color: var(--honey-dim); color: v
 .team-bees-name { flex: 0 0 auto; max-width: 70%; overflow: hidden; text-overflow: ellipsis; }
 /* The queen's name gives way before the team's. */
 .team-bees-queen { flex: 0 4 auto; min-width: 3ch; max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--honey); font-size: 11px; }
-.team-bees-queen.none { color: var(--cream-dim); opacity: .7; font-style: italic; }
-.team-bees-actions { flex:0 0 100%; display:flex; align-items:center; justify-content:flex-end; gap:8px; }
+.team-bees-queen { border:0; background:transparent; padding:0 2px; font-family:inherit; text-align:left; cursor:pointer; text-decoration:underline dotted; text-underline-offset:3px; }
+.team-bees-queen:hover, .team-bees-queen:focus-visible { color:var(--cream); text-decoration-style:solid; }
+.team-bees-queen.none { color: var(--cream-dim); }
+.team-bees-actions { flex:0 0 100%; display:flex; align-items:center; justify-content:flex-start; gap:4px; padding-bottom:4px; }
 .team-bees-counts { margin-left: 0; color: var(--cream-dim); font-size: 11px; white-space: nowrap; }
 .team-bees-counts .working { color: var(--moss); }
 .team-bees-counts .attn { color: var(--honey); }
@@ -886,22 +888,30 @@ button.mini.retire { flex: none; }
 .team-bees-empty { color: var(--cream-dim); font-size: 11px; padding: 4px 2px; }
 .team-bees-group.empty { border-style: dashed; opacity: .7; }
 .team-bees-group.empty > .team-bees-chips { display: none; }
-.team-bees-manage { flex: none; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 5px; background: none; color: var(--honey-dim); font-size: 12px; cursor: pointer; line-height: 1; padding: 0; }
-.team-bees-manage:hover, .team-bees-manage[aria-pressed=true] { color: var(--honey); border-color: var(--honey-dim); }
-form.team-manage { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 2px 2px 10px; font-size: 11px; color: var(--cream-dim); }
-form.team-manage label { display: flex; align-items: center; gap: 6px; flex: 1 1 100%; min-width: 0; }
-form.team-manage select, form.team-manage input { flex: 1; min-width: 0; width: 100%; box-sizing: border-box; }
-form.team-manage input { flex-basis: 100%; }
-.team-manage-actions { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; }
-.team-manage-error { flex: 1 1 100%; margin: 0; color: var(--alert); overflow-wrap: anywhere; }
-.agent-chats-toggle { margin-top: 14px; }
-.team-bees-remove:hover { color: var(--alert); border-color: var(--alert); }
-@media (pointer: coarse) { .team-bees-drag { min-width: 44px; min-height: 44px; padding: 0 7px; font-size: 20px; } .team-bees-manage { width: 44px; height: 44px; } }
+.team-bees-actions > :is(button, a) {
+  display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  min-width:50px; min-height:28px; padding:0 6px; box-sizing:border-box;
+  background:transparent; border:1px solid var(--line); border-radius:5px;
+  font:inherit; font-size:11px; color:var(--cream-dim); text-decoration:none; cursor:pointer;
+}
+.team-bees-actions > :is(button, a):is(:hover, :focus-visible) { color:var(--honey); border-color:var(--honey-dim); background:var(--panel); }
+.team-bees-actions .board-unread { padding:0 3px; font-size:10px; }
+.team-edit-dialog h2 { margin:0 0 16px; overflow-wrap:anywhere; }
+form.team-manage { display:grid; gap:12px; }
+form.team-manage label { display:grid; gap:4px; color:var(--cream-dim); font-size:12px; }
+form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-box; }
+.team-manage-error { margin:0; color:var(--alert); overflow-wrap:anywhere; }
+.team-edit-remove { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
+.team-edit-remove button { color:var(--alert); }
+@media (pointer: coarse) {
+  .team-bees-drag { min-width:44px; min-height:44px; padding:0 7px; font-size:20px; }
+  .team-bees-actions > :is(button,a) { min-height:44px; }
+}
 .team-bees-stop { border: 1px dashed var(--alert); border-radius: 10px; padding: 14px; text-align: center; color: var(--alert); font-size: 11px; }
 .team-bees-stop.over { background: color-mix(in srgb, var(--alert) 14%, transparent); }
 .team-bees > form.newteam { margin: 6px 0 0; }
 .team-bees > form.spawn { margin-top: 4px; }
-@media (pointer: coarse) { .team-bees-manage { min-width: 44px; min-height: 44px; } }
+
 .compact-hive-empty { color: var(--cream-dim); font-size: 12px; }
 .hive-task-assignment { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
 .hive-task-assignment select { min-width: 0; max-width: 100%; }

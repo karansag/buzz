@@ -32,10 +32,11 @@ function UnreadBadge({ count }) {
   return count > 0 ? html`<span class="board-unread" aria-label=${`${count} unread posts`}>${count}</span>` : null;
 }
 
-export function BoardLink({ team }) {
-  return html`<a class="team-board-link" href=${boardHash(team.id)}
+export function BoardLink({ team, iconOnly = false }) {
+  return html`<a class="team-board-link" href=${boardHash(team.id)} title=${`Open ${team.name} board`}
       aria-label=${`${team.name} board${team.board_unread > 0 ? `, ${team.board_unread} unread posts` : ""}`}>
-    Board <${UnreadBadge} count=${team.board_unread} />
+    ${iconOnly ? html`<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+      <rect x="3" y="4" width="18" height="16" rx="2" /><path d="M12 4v16M6 8h3M6 11h3M15 8h3" /></svg>` : "Board"} <${UnreadBadge} count=${team.board_unread} />
   </a>`;
 }
 
