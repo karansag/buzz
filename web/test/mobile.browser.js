@@ -1187,6 +1187,35 @@ for (const width of [390, 1500]) {
   });
 }
 
+test('agent detail orders peer threads by latest timestamp and id, then promotes new activity', async () => {
+  const { page, state, errors } = await setup(390, 900);
+  const now = Math.floor(state.now);
+  state.messages.push(
+    {id:73, sender:'stoat', recipient:'ferret', content:'older timestamp', ts:now-120, status:'delivered'},
+    {id:71, sender:'stoat', recipient:'tapir', content:'lower tie id', ts:now-60, status:'delivered'},
+    {id:72, sender:'jerboa', recipient:'stoat', content:'higher tie id', ts:now-60, status:'delivered'});
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.getByRole('button', {name:'Show agent chats', exact:true}).click();
+    const headers = page.locator('#agent-chats-stoat .thread-toggle');
+    const order = () => headers.locator('.thread-participants').allTextContents()
+      .then(names => names.map(name => name.replace('stoat', '').replace('⇄', '').trim()));
+    assert.deepEqual(await order(), ['jerboa', 'tapir', 'ferret']);
+    assert.equal(await headers.first().locator('time').getAttribute('datetime'), new Date((now-60)*1000).toISOString());
+    assert.match(await headers.first().locator('.n').innerText(), /1 msg · .+/);
+    const ferret = headers.filter({hasText:'ferret'});
+    await ferret.click();
+    state.messages.push({id:74, sender:'ferret', recipient:'stoat', content:'newest now', ts:now, status:'delivered'});
+    await headers.first().filter({hasText:'ferret'}).waitFor();
+    assert.deepEqual(await order(), ['ferret', 'jerboa', 'tapir']);
+    assert.equal(await ferret.getAttribute('aria-expanded'), 'true');
+    assert.equal(await ferret.locator('time').getAttribute('datetime'), new Date(now*1000).toISOString());
+    assert.match(await ferret.locator('.n').innerText(), /2 msgs · .+/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test("between two agents, the page's agent sits on the right", async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const peer = 'numbat-claude-opus-karansmbp';

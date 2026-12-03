@@ -1304,6 +1304,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
   // In a thread between two agents, the one whose page this is not: a link
   // in the header goes to that agent's page to message them.
   const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
+  const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
+  const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
   // Only a registered agent has a page; the hub (supervisor nudges) has none.
   const peer = other && agents?.has(other) ? other : null;
   const [expanded, setExpanded] = useState(() => returnState?.expanded ?? !!recipient);
@@ -1575,7 +1577,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
           disabled=${focused} onClick=${() => setExpanded(v => !v)}>
         <span class="thread-chevron" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
         <span class="thread-participants">${disp(a)} <span class="swap">⇄</span> ${disp(b)}</span>
-        <span class="n">${plural(msgs.length, "msg")}</span>
+        <span class="n">${plural(msgs.length, "msg")}${lastActive && html`${" · "}<time datetime=${new Date(lastPeerMessage.ts * 1000).toISOString()}
+            title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
       </button>
       ${search && html`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
       ${focused && html`
@@ -1759,10 +1762,6 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
     switchCarry = null;
     if (carry?.composer) requestAnimationFrame(() => document.querySelector(".thread .composer textarea")?.focus());
   }, [user]);
-  // A thread's rank is assigned once, so a new peer message cannot reorder
-  // every existing conversation on the next polling render.
-  const threadOrder = useRef(new Map());
-  const nextThreadOrder = useRef(0);
   const registered = new Set(state.recipients.map(x => x.user_id));
   const r = state.recipients.find(x => x.user_id === user);
   const archived = state.retired_agents?.find(x => x.archive_id === user);
@@ -1788,21 +1787,13 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(m);
   }
-  for (const key of groups.keys()) {
-    if (!threadOrder.current.has(key)) {
-      threadOrder.current.set(key, nextThreadOrder.current++);
-    }
-  }
   const ownerThread = pairKey("owner", user);
-  const threads = [...groups.entries()]
-    .sort(([a], [b]) => {
-      if (a === ownerThread) return -1;
-      if (b === ownerThread) return 1;
-      return threadOrder.current.get(a) - threadOrder.current.get(b);
-    })
-    .map(([, msgs]) => msgs);
   const hasOwnerThread = groups.has(ownerThread);
-  const peerThreads = threads.filter(msgs => pairKey(msgs[0].sender, msgs[0].recipient) !== ownerThread);
+  const peerThreads = [...groups.entries()]
+    .filter(([key]) => key !== ownerThread)
+    .map(([, msgs]) => msgs)
+    .sort((a, b) => b.at(-1).ts - a.at(-1).ts || b.at(-1).id - a.at(-1).id);
+  const threads = hasOwnerThread ? [groups.get(ownerThread), ...peerThreads] : peerThreads;
   // The thread that holds the message the link asked for, if it is loaded: only
   // that thread scrolls there, and a peer thread is revealed to show it.
   const jumpThread = jumpId && threads.find(msgs => msgs.some(m => m.id === jumpId));

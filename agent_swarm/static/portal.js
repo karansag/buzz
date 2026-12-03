@@ -14719,6 +14719,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		};
 	}, [menu]);
 	const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
+	const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
+	const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
 	const peer = other && agents?.has(other) ? other : null;
 	const [expanded, setExpanded] = d(() => returnState?.expanded ?? !!recipient);
 	const [focused, setFocused] = d(() => !!recipient && (savedFocus(recipient) ?? !!switchCarry?.focus));
@@ -14989,7 +14991,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
           disabled=${focused} onClick=${() => setExpanded((v) => !v)}>
         <span class="thread-chevron" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
         <span class="thread-participants">${disp(a)} <span class="swap">⇄</span> ${disp(b)}</span>
-        <span class="n">${plural(msgs.length, "msg")}</span>
+        <span class="n">${plural(msgs.length, "msg")}${lastActive && m$1`${" · "}<time datetime=${(/* @__PURE__ */ new Date(lastPeerMessage.ts * 1e3)).toISOString()}
+            title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
       </button>
       ${search && m$1`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
       ${focused && m$1`
@@ -15172,8 +15175,6 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 		switchCarry = null;
 		if (carry?.composer) requestAnimationFrame(() => document.querySelector(".thread .composer textarea")?.focus());
 	}, [user]);
-	const threadOrder = A(/* @__PURE__ */ new Map());
-	const nextThreadOrder = A(0);
 	const registered = new Set(state.recipients.map((x) => x.user_id));
 	const r = state.recipients.find((x) => x.user_id === user);
 	const archived = state.retired_agents?.find((x) => x.archive_id === user);
@@ -15199,15 +15200,10 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 		if (!groups.has(k)) groups.set(k, []);
 		groups.get(k).push(m);
 	}
-	for (const key of groups.keys()) if (!threadOrder.current.has(key)) threadOrder.current.set(key, nextThreadOrder.current++);
 	const ownerThread = pairKey("owner", user);
-	const threads = [...groups.entries()].sort(([a], [b]) => {
-		if (a === ownerThread) return -1;
-		if (b === ownerThread) return 1;
-		return threadOrder.current.get(a) - threadOrder.current.get(b);
-	}).map(([, msgs]) => msgs);
 	const hasOwnerThread = groups.has(ownerThread);
-	const peerThreads = threads.filter((msgs) => pairKey(msgs[0].sender, msgs[0].recipient) !== ownerThread);
+	const peerThreads = [...groups.entries()].filter(([key]) => key !== ownerThread).map(([, msgs]) => msgs).sort((a, b) => b.at(-1).ts - a.at(-1).ts || b.at(-1).id - a.at(-1).id);
+	const threads = hasOwnerThread ? [groups.get(ownerThread), ...peerThreads] : peerThreads;
 	const jumpThread = jumpId && threads.find((msgs) => msgs.some((m) => m.id === jumpId));
 	const looseGaps = history.gaps.filter((gap) => !threads.some((msgs) => msgs.some((m) => m.id === gap.after) && msgs.some((m) => m.id === gap.before)));
 	const jumpIsPeer = !!jumpThread && pairKey(jumpThread[0].sender, jumpThread[0].recipient) !== ownerThread;
