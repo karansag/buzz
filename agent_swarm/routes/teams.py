@@ -248,6 +248,19 @@ def register_routes(
             raise HTTPException(status_code=422, detail={"error": str(exc)}) from exc
         return {"ok": True, "teams": db.list_teams(conn)}
 
+    def _role_prompt(user_id: str, content: str, context: str) -> dict:
+        """Deliver the prompt for a role that is already saved.
+
+        The role is set whether or not its holder can be reached, so a failed
+        delivery is reported in the result and never as an error status: an
+        error would tell the caller that nothing changed.
+        """
+        try:
+            return _deliver_as(OWNER, user_id, content, context)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {"error": str(exc.detail)}
+            return {"ok": False, "status": "failed", **detail}
+
     def _queen_handover(team: dict, old_queen: str):
         content = f"You are no longer queen of team '{team['name']}'. "
         if team["queen"]:
@@ -302,8 +315,7 @@ def register_routes(
             objective = (req.objective or "").strip() or (
                 "Coordinate your team to execute the shared task board."
             )
-            promotion = _deliver_as(
-                OWNER,
+            promotion = _role_prompt(
                 team["queen"], _queen_prompt(team, objective, old_queen if changed else None), "queen-promotion"
             )
         return {"ok": True, "team": team, "promotion": promotion}
@@ -356,9 +368,7 @@ def register_routes(
         except ValueError as exc:
             raise HTTPException(status_code=404, detail={"error": str(exc)}) from exc
         peers = _annotated_recipients()
-        delivery = _deliver_as(
-            OWNER, req.user_id, _supervisor_prompt(req.user_id, objective, peers), "supervisor"
-        )
+        delivery = _role_prompt(req.user_id, _supervisor_prompt(req.user_id, objective, peers), "supervisor")
         return {"ok": True, "supervisor": row, "delivery": delivery}
 
     @app.delete("/supervisor")

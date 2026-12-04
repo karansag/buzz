@@ -192,6 +192,19 @@ def _queen_messages(client, user):
             if m["context"] in ("queen-promotion", "queen-handover", "queen-status")]
 
 
+def test_promoting_an_offline_queen_succeeds_and_reports_the_failed_prompt(client):
+    shell = _register(client, "0:2.0")  # a bare shell: registered, not running
+    team = _make_team(client)
+    client.post(f"/agents/{shell}/team", json={"team_id": team["id"]})
+    response = client.patch(f"/teams/{team['id']}", json={"queen": shell})
+    # The crown is saved, so the answer must not be an error status.
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True and body["team"]["queen"] == shell
+    assert body["promotion"]["ok"] is False and body["promotion"]["status"] == "failed"
+    assert body["promotion"]["error"] and body["promotion"]["message_id"]
+
+
 @pytest.mark.parametrize("offline", ["old", "member"])
 def test_offline_handover_recipient_does_not_block_promotion(client, offline):
     old = _register(client, "0:0.0")
