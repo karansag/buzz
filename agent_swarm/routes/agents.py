@@ -702,7 +702,7 @@ def register_routes(
             raise HTTPException(status_code=409, detail={"error": f"{node.name} cannot be observed right now"})
         if _stale(row, snap.server) or row["tmux_pane"] not in snap.live:
             raise HTTPException(status_code=409, detail={
-                "error": f"{user_id} is not running; `buzz resume {user_id}` starts it again"})
+                "error": f"{user_id} is not running; `buzz restore {user_id}` starts it again"})
         cwd = row.get("cwd")
         if not cwd:
             place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")

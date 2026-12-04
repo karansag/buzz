@@ -250,7 +250,7 @@ def test_a_tight_budget_drops_old_turns_and_says_so(fake_homes):
     claude_session(fake_homes["home"], "long", CWD, records)
     item = handoff.plan(recipient(agent_id="long"), "pi", max_chars=2000)
     assert item.skip is None and item.dropped > 0
-    written = handoff.write(item, max_chars=2000)
+    written = handoff.write(item)
     turns = handoff.read_turns("pi", written)
     assert "left out" in turns[0].text
     assert "4417" in "\n".join(t.text for t in turns)
@@ -267,15 +267,12 @@ def test_apply_respawns_the_pane_and_launches_the_resume_command(fake_homes, mon
     assert item.session_path.is_file()
 
 
-def test_apply_reports_a_respawn_failure_without_typing(fake_homes, monkeypatch, tmp_path):
+def test_apply_reports_a_respawn_failure(fake_homes, monkeypatch, tmp_path):
     session_id, path = source_for("claude", fake_homes)
-    typed = []
     monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: (False, "no such pane"))
-    monkeypatch.setattr(tmux, "type_line", lambda pane, line: typed.append(line) or (True, None))
     item = handoff.plan(recipient(cwd=str(tmp_path)), "codex")
     state, error = handoff.apply(item)
     assert state == "failed" and "no such pane" in error
-    assert typed == []
 
 
 def test_apply_refuses_a_skipped_plan(fake_homes, monkeypatch):

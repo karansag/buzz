@@ -25,7 +25,7 @@ class FakeLocal(nodes.LocalNode):
     def snapshot(self):
         table = self.results.get("table", {})
         return nodes.PaneSnapshot(
-            self.server, 1.0, frozenset(table),
+            self.server, frozenset(table),
             frozenset(p for p, r in table.items() if r["command"] not in tmux.SHELL_COMMANDS), table,
         )
 

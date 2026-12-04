@@ -93,7 +93,6 @@ class PaneSnapshot:
     """One look at a node's tmux: which panes exist and which hold an agent."""
 
     server: str | None  # tmux server id; None when tmux is not running
-    server_start: float | None
     existing: frozenset[str]
     live: frozenset[str]  # existing panes running something other than a shell
     table: dict[str, dict[str, str]]  # pane id -> {label, command, title}
@@ -208,13 +207,8 @@ class LocalNode:
                 break
         else:
             raise Unavailable("tmux restarted during every attempt to read its panes")
-        try:
-            start = float(server.split(":")[1]) if server else None
-        except (IndexError, ValueError):
-            start = None
         return PaneSnapshot(
             server=server,
-            server_start=start,
             existing=frozenset(table),
             live=frozenset(
                 p for p, row in table.items() if row["command"] not in tmux.SHELL_COMMANDS
@@ -540,13 +534,8 @@ class RemoteNode:
             raise Unavailable(self._last.get("unavailable") or f"node {self.name} cannot read its tmux")
         table = self._last["table"]
         server = self._last.get("tmux_server")
-        try:
-            start = float(server.split(":")[1]) if server else None
-        except (IndexError, ValueError):
-            start = None
         return PaneSnapshot(
             server=server,
-            server_start=start,
             existing=frozenset(table),
             live=frozenset(
                 p for p, row in table.items() if row.get("command") not in tmux.SHELL_COMMANDS

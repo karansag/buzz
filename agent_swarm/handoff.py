@@ -99,6 +99,7 @@ class Switch:
     dropped: int = 0
     chars: int = 0
     route: str = "native"
+    max_chars: int = DEFAULT_MAX_CHARS
     skip: str | None = None
 
     def describe(self) -> dict:
@@ -499,8 +500,8 @@ def fit(turns: list[Turn], max_chars: int) -> tuple[list[Turn], int]:
 # ---------- writing: plain turns into the target harness's format ----------
 
 
-def _token(n: int = 8) -> str:
-    return uuid.uuid4().hex[:n]
+def _token() -> str:
+    return uuid.uuid4().hex[:8]
 
 
 def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None,
@@ -513,8 +514,6 @@ def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None
     now = now if now is not None else _now()
     if flavor == "claude":
         return _write_claude(turns, cwd=cwd, model=model, session_id=session_id, now=now)
-    if flavor == "codex":
-        return _write_codex(turns, cwd=cwd, model=model, session_id=session_id, now=now)
     if flavor == "pi":
         return _write_pi(turns, cwd=cwd, model=model, session_id=session_id, now=now)
     raise ValueError(f"cannot write {flavor} sessions")
@@ -566,48 +565,6 @@ def _write_claude(turns, *, cwd, model, session_id, now) -> Path:
         })
         parent = uid
     return _write_lines(path, lines)
-
-
-def _write_codex(turns, *, cwd, model, session_id, now) -> Path:
-    stamp = datetime.fromtimestamp(now, timezone.utc)
-    folder = codex_home() / "sessions" / f"{stamp:%Y}" / f"{stamp:%m}" / f"{stamp:%d}"
-    name = f"rollout-{stamp:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl"
-    meta = {
-        "session_id": session_id,
-        "id": session_id,
-        "timestamp": _iso(now),
-        "cwd": cwd,
-        "originator": "codex-tui",
-        "cli_version": "unknown",
-        "source": "cli",
-        "thread_source": "user",
-        "model_provider": "openai",
-        "history_mode": "paginated",
-    }
-    lines: list[dict] = [{"timestamp": _iso(now), "ordinal": 0, "type": "session_meta", "payload": meta}]
-    ordinal = 1
-    for index, turn in enumerate(turns):
-        content_type = "input_text" if turn.role == "user" else "output_text"
-        lines.append({
-            "timestamp": _iso(now + index / 1000),
-            "ordinal": ordinal,
-            "type": "response_item",
-            "payload": {
-                "type": "message",
-                "id": f"msg_{uuid.uuid4()}",
-                "role": turn.role,
-                "content": [{"type": content_type, "text": turn.text}],
-            },
-        })
-        ordinal += 1
-    if model:
-        lines.append({
-            "timestamp": _iso(now),
-            "ordinal": ordinal,
-            "type": "turn_context",
-            "payload": {"cwd": cwd, "model": model},
-        })
-    return _write_lines(folder / name, lines)
 
 
 def _write_pi(turns, *, cwd, model, session_id, now) -> Path:
@@ -694,7 +651,7 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
     item = Switch(handle=recipient.get("user_id") or "?", to=to, model=model,
                   from_flavor=recipient.get("flavor") or "",
                   from_agent_id=recipient.get("agent_id"), cwd=recipient.get("cwd"),
-                  pane=recipient.get("tmux_pane"))
+                  pane=recipient.get("tmux_pane"), max_chars=max_chars)
     if to not in FLAVORS:
         item.skip = f"{to} is not a harness this can switch to ({', '.join(FLAVORS)})"
     elif not item.from_flavor:
@@ -737,25 +694,24 @@ def seed_command(item: Switch, model: str | None) -> str | None:
     return f"{launch} {flag}{shlex.quote(prompt)}"
 
 
-def target_path(flavor: str, cwd: str, session_id: str = "SESSION") -> Path | None:
+def target_path(flavor: str, cwd: str, session_id: str) -> Path | None:
     """Where a new session would live for `flavor`, for a dry run to show."""
     if flavor == "claude":
         return claude_home() / "projects" / claude_project_dir(cwd) / f"{session_id}.jsonl"
-    if flavor == "codex":
-        now = datetime.now(timezone.utc)
-        return (codex_home() / "sessions" / f"{now:%Y}" / f"{now:%m}" / f"{now:%d}"
-                / f"rollout-{now:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl")
     if flavor == "pi":
         now = datetime.now(timezone.utc)
         return pi_session_dir(cwd) / f"{now:%Y-%m-%dT%H-%M-%S}-000Z_{session_id}.jsonl"
     return None
 
 
-def write(item: Switch, max_chars: int = DEFAULT_MAX_CHARS) -> Path:
-    """Write the handoff session and return its path. Reads the source only."""
+def write(item: Switch) -> Path:
+    """Write the handoff session and return its path. Reads the source only.
+
+    Trims to the plan's `max_chars`, so the write matches what the dry run showed.
+    """
     if item.skip or item.source_path is None or not item.cwd:
         raise ValueError(item.skip or "nothing to write")
-    turns, dropped = fit(read_turns(item.from_flavor, item.source_path), max_chars)
+    turns, dropped = fit(read_turns(item.from_flavor, item.source_path), item.max_chars)
     item.dropped, item.turns = dropped, len(turns)
     with_preamble = [preamble(item), *turns]
     item.chars = sum(len(turn.text) for turn in with_preamble)
@@ -775,7 +731,7 @@ def write(item: Switch, max_chars: int = DEFAULT_MAX_CHARS) -> Path:
     return item.session_path
 
 
-def apply(item: Switch, own_pane: str | None = None) -> tuple[str, str | None]:
+def apply(item: Switch) -> tuple[str, str | None]:
     """Write the session, respawn the pane and launch the target harness.
 
     Returns the startup state and its optional warning or failure reason.

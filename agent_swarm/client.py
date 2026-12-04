@@ -130,10 +130,11 @@ def harness_session() -> tuple[str | None, str | None]:
         harness = harness_of(command)
         if harness in found:
             return harness, found[harness]
+    names = [var for _, var in SESSION_ENV if os.environ.get(var, "").strip()]
     raise AmbiguousSession(
-        "both CLAUDE_CODE_SESSION_ID and CODEX_THREAD_ID are set and neither harness is in this\n"
+        f"{' and '.join(names)} are set and none of those harnesses is in this\n"
         "  process's ancestry, so it can't tell which session is calling. Pass --agent-id <id>\n"
-        "  (register), or unset the outer harness's variable, e.g. env -u CLAUDE_CODE_SESSION_ID"
+        f"  (register), or unset the outer harness's variable, e.g. env -u {names[0]}"
     )
 
 

@@ -746,15 +746,6 @@ def server_id() -> str | None:
     return val or None
 
 
-def server_start_time() -> float | None:
-    """When the running tmux server started, or None without tmux."""
-    sid = server_id()
-    try:
-        return float(sid.split(":")[1]) if sid else None
-    except (IndexError, ValueError):
-        return None
-
-
 def resolve_pane(target: str) -> tuple[str, str] | None:
     """(pane id, session:window.pane label) for any tmux target, or None."""
     out = _tmux_out("display-message", "-p", "-t", target, "#{pane_id}\t#S:#I.#P")
@@ -787,16 +778,6 @@ def list_panes() -> set[str]:
 # harness exited (typically a reboot) and tmux restored, or fell back to, a
 # plain shell. Delivering there would type the message into the shell.
 SHELL_COMMANDS = {"bash", "zsh", "sh", "dash", "fish", "ksh", "tcsh", "csh"}
-
-
-def pane_commands() -> dict[str, str]:
-    """Map every live pane id to its foreground command; {} if tmux is unavailable."""
-    return {pane_id: row["command"] for pane_id, row in pane_table().items()}
-
-
-def live_agent_panes() -> set[str]:
-    """Panes that exist and are running something other than a bare shell."""
-    return {pane for pane, cmd in pane_commands().items() if cmd not in SHELL_COMMANDS}
 
 
 def offline_reason(
@@ -873,24 +854,6 @@ def respawn_pane(pane: str, cwd: str | None = None, *, launch: str | None = None
         command.extend([shell, "-l", "-i", "-c", f"{launch}\nexec {shlex.quote(shell)} -l"])
     try:
         subprocess.run(command, capture_output=True, text=True, check=True, timeout=5)
-    except subprocess.CalledProcessError as e:
-        return False, _error_text(e)
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
-        raise Uncertain(str(e)) from e
-    return True, None
-
-
-def type_line(pane: str, line: str) -> tuple[bool, str | None]:
-    """Type one literal line at a pane's prompt and press Enter.
-
-    Used to start a harness by command (a resume), where delivering a message
-    would be wrong: no prefix, no paste buffer, just the line.
-    """
-    try:
-        subprocess.run(["tmux", "send-keys", "-t", pane, "-l", line],
-                       capture_output=True, text=True, check=True, timeout=5)
-        subprocess.run(["tmux", "send-keys", "-t", pane, "C-m"],
-                       capture_output=True, text=True, check=True, timeout=5)
     except subprocess.CalledProcessError as e:
         return False, _error_text(e)
     except (subprocess.SubprocessError, FileNotFoundError) as e:

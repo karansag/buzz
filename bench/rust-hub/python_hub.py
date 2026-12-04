@@ -152,7 +152,6 @@ def main():
     if not args.sample_monitor:
         tmux.pane_table = lambda: {}
         tmux.server_id = lambda: None
-        tmux.server_start_time = lambda: None
 
     if args.mode in {"prep", "fixture"}:
         prepare(args.db, args.fixture, args.mode)

@@ -10167,7 +10167,7 @@ md.renderer.rules.link_open = (tokens, i, options, env, self) => {
 	return renderLinkOpen(tokens, i, options, env, self);
 };
 var cache = /* @__PURE__ */ new Map();
-var CACHE_LIMIT = 1e3;
+var CACHE_LIMIT = 5e3;
 function renderMarkdown(text) {
 	const source = text || "";
 	let out = cache.get(source);
@@ -13675,7 +13675,8 @@ function CompactButton({ r }) {
 		setBusy(true);
 		const res = await typeInto(r.user_id, { text: r.compact_command });
 		setBusy(false);
-		if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${await failure(res)}`);
+		if (!res) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
+		else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${await failure(res)}`);
 	};
 	return m$1`<button type="button" class="mini" disabled=${busy}
     title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
@@ -14507,7 +14508,7 @@ var TERMINAL_KEYS = [
 	["Tab", "tab"]
 ];
 var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-var typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body));
+var typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body)).catch(() => null);
 function InterruptAgent({ r }) {
 	const [busy, setBusy] = d(false);
 	const [cooling, setCooling] = d(false);
@@ -14557,6 +14558,10 @@ function TerminalInput({ user }) {
 		setStatus("");
 		const res = await typeInto(user, body);
 		setBusy(false);
+		if (!res) {
+			setStatus("The hub did not answer. Please try again.");
+			return false;
+		}
 		if (!res.ok) {
 			setStatus(await failure(res));
 			return false;
@@ -14790,7 +14795,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
         onInput=${(e) => setText(e.target.value)}
         onPaste=${sending ? void 0 : attachments.onPaste}
         onKeyDown=${(e) => {
-		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey)) send(e);
+		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
 		else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) {
 			e.stopPropagation();
 			cancelReply();
@@ -15475,6 +15480,14 @@ var ROSTER_OPEN_KEY = "swarm-roster-open";
 var LAST_AGENT_KEY = "swarm-last-agent";
 var reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.core?.invoke });
 var reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
+function Clock() {
+	const [time, setTime] = d(() => (/* @__PURE__ */ new Date()).toLocaleTimeString());
+	h(() => {
+		const timer = setInterval(() => setTime((/* @__PURE__ */ new Date()).toLocaleTimeString()), 1e3);
+		return () => clearInterval(timer);
+	}, []);
+	return m$1`<span>${time}</span>`;
+}
 function App() {
 	const compact = useMedia(COMPACT_LAYOUT);
 	const [state, setState] = d(null);
@@ -15519,7 +15532,6 @@ function App() {
 		return () => removeEventListener("keydown", onKey);
 	}, [compact]);
 	const [connected, setConnected] = d(true);
-	const [clock, setClock] = d((/* @__PURE__ */ new Date()).toLocaleTimeString());
 	const [route, setRoute] = d(location.hash);
 	const routeUser = parseAgentRoute(route)?.user ?? null;
 	const routeCrew = T(() => teammates(state?.recipients || [], state?.teams || [], routeUser), [
@@ -15679,7 +15691,6 @@ function App() {
 	h(() => {
 		poll(false);
 		const t = setInterval(() => poll(false), POLL_MS$1);
-		const c = setInterval(() => setClock((/* @__PURE__ */ new Date()).toLocaleTimeString()), 1e3);
 		const onHash = () => setRoute(location.hash);
 		const onKey = (e) => {
 			if (e.key === "Escape" && !e.defaultPrevented && !e.repeat && ![
@@ -15709,7 +15720,6 @@ function App() {
 			polling.current.active = false;
 			polling.current.generation++;
 			clearInterval(t);
-			clearInterval(c);
 			removeEventListener("hashchange", onHash);
 			removeEventListener("keydown", onKey);
 		};
@@ -15754,7 +15764,7 @@ function App() {
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
       <span><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
-      <span>${clock}</span>
+      <${Clock} />
       ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard"
         onClick=${() => location.reload()}>↻ reload</button>`}
     </div>

@@ -6,7 +6,7 @@ panes by id with a positional label, the way the real one does."""
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import db, server, tmux
+from agent_swarm import server, tmux
 
 
 class FakeTmux:
@@ -52,14 +52,9 @@ class FakeTmux:
 def fake(tmp_path, monkeypatch):
     t = FakeTmux()
     monkeypatch.setattr(tmux, "server_id", lambda: t.server)
-    monkeypatch.setattr(tmux, "server_start_time", lambda: 0.0)
     monkeypatch.setattr(tmux, "resolve_pane", t.resolve)
     monkeypatch.setattr(tmux, "pane_table", lambda: {k: dict(v) for k, v in t.panes.items()})
     monkeypatch.setattr(tmux, "list_panes", lambda: set(t.panes))
-    monkeypatch.setattr(
-        tmux, "live_agent_panes",
-        lambda: {k for k, v in t.panes.items() if v["command"] not in tmux.SHELL_COMMANDS},
-    )
 
     def deliver(pane, text, **_):
         t.delivered.append((pane, text))

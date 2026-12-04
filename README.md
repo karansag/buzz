@@ -61,8 +61,8 @@ from the user, and how to reply.
 You need Python 3.12+, [`uv`](https://docs.astral.sh/uv/), and `tmux`.
 
 ```bash
-git clone git@github.com:karansag/agent-swarm.git
-cd agent-swarm
+git clone git@github.com:karansag/buzz.git
+cd buzz
 uv tool install --editable .
 buzz-server
 ```

@@ -133,8 +133,11 @@ def test_rename_recipient_moves_handle_and_references(tmp_path):
     db.record_message(conn, "dormouse", "stoat", None, "out", "delivered")
     db.record_message(conn, "stoat", "dormouse", None, "in", "delivered")
     task_id = db.create_task(conn, "t", assignee="dormouse")["id"]
+    db.set_supervisor(conn, "dormouse", "watch the swarm", 0)
 
     db.rename_recipient(conn, "dormouse", "jax")
+
+    assert db.get_supervisor(conn)["user_id"] == "jax"
 
     assert db.get_recipient(conn, "dormouse") is None
     assert db.get_recipient(conn, "jax")["agent_id"] == "a1"

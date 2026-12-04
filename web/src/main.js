@@ -124,7 +124,8 @@ function CompactButton({ r }) {
     setBusy(true);
     const res = await typeInto(r.user_id, { text: r.compact_command });
     setBusy(false);
-    if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${await failure(res)}`);
+    if (!res) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
+    else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${await failure(res)}`);
   };
   return html`<button type="button" class="mini" disabled=${busy}
     title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
@@ -954,7 +955,8 @@ function Scope({ user }) {
 const TERMINAL_KEYS = [["Escape", "esc"], ["Up", "↑"], ["Down", "↓"], ["Enter", "⏎"], ["Tab", "tab"]];
 
 const terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-const typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body));
+// Resolves to null when the hub cannot be reached, so callers never stay busy.
+const typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body)).catch(() => null);
 
 // Send control keys without a submit/Enter. Two quick Ctrl+C presses can
 // exit Claude Code, so hold that button for two seconds after each send.
@@ -1012,6 +1014,7 @@ function TerminalInput({ user }) {
     setStatus("");
     const res = await typeInto(user, body);
     setBusy(false);
+    if (!res) { setStatus("The hub did not answer. Please try again."); return false; }
     if (!res.ok) { setStatus(await failure(res)); return false; }
     return true;
   };
@@ -1208,7 +1211,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
         onInput=${e => setText(e.target.value)}
         onPaste=${sending ? undefined : attachments.onPaste}
         onKeyDown=${e => {
-          if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey)) send(e);
+          if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
           else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) { e.stopPropagation(); cancelReply(); }
         }}
         placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
@@ -1908,6 +1911,16 @@ const LAST_AGENT_KEY = "swarm-last-agent";
 const reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.core?.invoke });
 const reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 
+// Its own component, so the tick redraws one span and not the whole page.
+function Clock() {
+  const [time, setTime] = useState(() => new Date().toLocaleTimeString());
+  useEffect(() => {
+    const timer = setInterval(() => setTime(new Date().toLocaleTimeString()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return html`<span>${time}</span>`;
+}
+
 function App() {
   const compact = useMedia(COMPACT_LAYOUT);
   const [state, setState] = useState(null);
@@ -1952,7 +1965,6 @@ function App() {
     return () => removeEventListener("keydown", onKey);
   }, [compact]);
   const [connected, setConnected] = useState(true);
-  const [clock, setClock] = useState(new Date().toLocaleTimeString());
   const [route, setRoute] = useState(location.hash);
   // Alt+[ / Alt+] belong to the app, not to the agent page (see the hook).
   const routeUser = parseAgentRoute(route)?.user ?? null;
@@ -2109,7 +2121,6 @@ function App() {
   useEffect(() => {
     poll(false);
     const t = setInterval(() => poll(false), POLL_MS);
-    const c = setInterval(() => setClock(new Date().toLocaleTimeString()), 1000);
     const onHash = () => setRoute(location.hash);
     const onKey = (e) => {
       if (e.key === "Escape" && !e.defaultPrevented && !e.repeat
@@ -2149,7 +2160,7 @@ function App() {
     return () => {
       polling.current.active = false;
       polling.current.generation++;
-      clearInterval(t); clearInterval(c);
+      clearInterval(t);
       removeEventListener("hashchange", onHash);
       removeEventListener("keydown", onKey);
     };
@@ -2195,7 +2206,7 @@ function App() {
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
       <span><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
-      <span>${clock}</span>
+      <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard"
         onClick=${() => location.reload()}>↻ reload</button>`}
     </div>

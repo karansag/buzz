@@ -33,11 +33,11 @@ def register_routes(
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/state")
-    def state(limit: int = 300, _: None = Depends(_require_owner)):
+    def state(_: None = Depends(_require_owner)):
         # All summaries that are kept, so the history search finds older lines too.
         summaries = db.summaries_by_user(conn, db.SUMMARY_HISTORY)
         recipients = _recipients_with_activity(summaries)
-        msgs = db.fetch_messages(conn, None, limit)
+        msgs = db.fetch_messages(conn, None, 300)
         msgs.reverse()  # oldest first for thread rendering
         enrolled = db.list_nodes(conn)
         for n in enrolled:

@@ -288,14 +288,13 @@ def test_cmd_register_sends_requested_name(monkeypatch, capsys):
     capsys.readouterr()
 
 
-def test_live_agent_panes_excludes_bare_shells(monkeypatch):
+def test_pane_table_reads_every_pane(monkeypatch):
     def fake_run(cmd, capture_output, text, check, timeout):
         return SimpleNamespace(stdout=(
             "%1\ta:0.0\tclaude\tt\n%2\ta:0.1\tbash\tt\n%3\tb:2.0\tnode\tt\n%4\tc:0.0\tzsh\tt\n"
         ))
 
     monkeypatch.setattr(tmux.subprocess, "run", fake_run)
-    assert tmux.live_agent_panes() == {"%1", "%3"}
     assert tmux.pane_table()["%3"] == {"label": "b:2.0", "command": "node", "title": "t", "cwd": ""}
 
 

@@ -285,11 +285,6 @@ def create_app(
     # here; others come and go with their connection.
     attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
     fleet = nodes.NodeRegistry(nodes.LocalNode(tmux.local_node(), attachments_root))
-    # Rows from before nodes were recorded were all registered against this
-    # server's own tmux, so they belong to this machine; likewise worktree
-    # paths recorded before they carried a node.
-    db.fill_missing_node(conn, fleet.local.name)
-    db.fill_missing_worktree_node(conn, fleet.local.name)
     # Nothing is in flight at startup, so a pending message was dispatched
     # by a server that stopped before recording its result: unknown. This
     # holds only while one hub process uses the database; a second one
@@ -801,8 +796,6 @@ def create_app(
         if server is None:
             return None  # no tmux to compare against
         bound = r.get("tmux_server")
-        if bound == db.UNBOUND:
-            return "its pane could not be verified when pane ids were introduced"
         if bound is not None and bound != server:
             return "its pane is from an earlier tmux session"
         if bound is None and r["tmux_pane"].startswith("%"):

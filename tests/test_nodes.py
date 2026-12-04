@@ -25,7 +25,6 @@ def test_local_node_snapshot_derives_everything_from_one_pane_read(monkeypatch):
     )
     snap = node.snapshot()
     assert snap.server == "1234:42"
-    assert snap.server_start == 42.0
     assert snap.existing == {"%1", "%2"}
     assert snap.live == {"%1"}
     assert snap.label("%1") == "a:0.0"

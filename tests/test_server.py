@@ -1001,7 +1001,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr(handoff, "apply", lambda item, own_pane=None: ("ok", None))
+    monkeypatch.setattr(handoff, "apply", lambda item: ("ok", None))
     old = db.get_recipient(conn, user)
     client.app.state.activity_registry[user] = {"context": {"percent": 90}}
     r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
@@ -1582,19 +1582,6 @@ def test_legacy_suffixed_handles_reserve_their_bare_name_over_http(client, monke
     assert r.json()["user_id"] in {"otter-2", "ferret-2"}
 
 
-def test_rows_from_before_nodes_belong_to_this_machine(tmp_path):
-    from agent_swarm import db
-
-    conn = db.connect(tmp_path / "old.sqlite")
-    db.register(conn, "otter", "%1", tmux_server="srv-1", pane_label="0:0.0")
-    conn.execute("UPDATE recipients SET node=NULL")
-    conn.commit()
-    conn.close()
-    app = server.create_app(tmp_path / "old.sqlite", monitor=False)
-    rows = TestClient(app, client=("127.0.0.1", 50000)).get("/recipients").json()["recipients"]
-    assert rows[0]["node"] == tmux.local_node()
-
-
 def test_registering_again_without_agent_id_keeps_the_handle(client):
     # Identity falls back to the pane on its node; a second register from the
     # same pane must find the row rather than allocate and evict.
@@ -1787,20 +1774,6 @@ def test_monitor_flags_an_agent_stopped_by_an_error(client):
                if r["user_id"] == "skink")
     assert act["status"] == "idle" and act["error"] == "■ You've hit your usage limit."
     assert asked == [True]  # one capture, with colors
-
-
-def test_worktree_paths_from_before_nodes_belong_to_this_machine(tmp_path):
-    from agent_swarm import db
-
-    conn = db.connect(tmp_path / "old.sqlite")
-    task = db.create_task(conn, "old work")
-    db.update_task(conn, task["id"], worktree="/home/k/repo-1")
-    conn.execute("UPDATE tasks SET worktree_node=NULL")
-    conn.commit()
-    conn.close()
-    app = server.create_app(tmp_path / "old.sqlite", monitor=False)
-    t = TestClient(app, client=("127.0.0.1", 50000)).get("/tasks").json()["tasks"][0]
-    assert t["worktree_node"] == tmux.local_node()
 
 
 def test_importing_the_server_module_builds_no_app():
@@ -2233,7 +2206,7 @@ def test_retire_remote_agent_waits_for_a_confirmed_stop(client, tmp_path):
 
     fleet.add(SimpleNamespace(
         name="retire-test-node", kill=kill,
-        snapshot=lambda: nodes.PaneSnapshot("remote-server", None, {"%8"}, {"%8"}, {}),
+        snapshot=lambda: nodes.PaneSnapshot("remote-server", {"%8"}, {"%8"}, {}),
     ))
     assert client.post("/agents/alpaca/retire").status_code == 502
     assert db.get_recipient(conn, "alpaca") is not None

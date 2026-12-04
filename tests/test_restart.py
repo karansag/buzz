@@ -136,7 +136,6 @@ def test_local_respawn_checks_the_server_and_running_pane_before_launching(monke
         return operation
 
     monkeypatch.setattr(tmux, "respawn_pane", record("respawn"))
-    monkeypatch.setattr(tmux, "type_line", record("type"))
     local = nodes.LocalNode("n1")
     assert not local.respawn("old", "%1", "old-server", "/a folder", "pi --session id").ok
     assert not local.respawn("changed", "%1", SERVER, "/old", "pi --session id").ok

@@ -197,7 +197,6 @@ def test_retention_settings_of_zero_keep_everything(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_SWARM_MESSAGE_RETENTION_DAYS", "0")
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))
     monkeypatch.setattr(tmux, "list_panes", lambda: {"0:0.0"})
-    monkeypatch.setattr(tmux, "live_agent_panes", lambda: {"0:0.0"})
     monkeypatch.setattr(tmux, "rename_window", lambda *a: (True, None))
     monkeypatch.setattr(tmux, "resolve_pane", lambda t: (t, t) if t == "0:0.0" else None)
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")

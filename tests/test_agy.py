@@ -152,7 +152,7 @@ class FakeAgy:
 
     def snapshot(self):
         live = frozenset({"%9"}) if self.running else frozenset()
-        return nodes.PaneSnapshot(None, None, frozenset({"%9"}), live, {})
+        return nodes.PaneSnapshot(None, frozenset({"%9"}), live, {})
 
     def deliver(self, op_id, pane, tmux_server, text, **kw):
         self.typed.append(text)

@@ -1109,7 +1109,7 @@ dialog.quick-switch { margin: auto; width: min(680px, calc(100vw - 24px)); max-h
 .owner-note textarea { width:100%; box-sizing:border-box; min-width:0; resize:vertical; }
 .owner-note-actions { display:flex; flex-wrap:wrap; gap:6px; }
 .owner-note-actions button { padding:6px 8px; }
-.owner-note [role=alert] { display:block; color:var(--red); }
+.owner-note [role=alert] { display:block; color:var(--alert); }
 @media (pointer:coarse), (max-width:1100px) {
   .owner-note button { min-height:44px; min-width:44px; }
 }

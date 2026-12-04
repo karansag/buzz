@@ -10,7 +10,7 @@ wheels/
 .venv
 
 # Frontend dependencies
-node_modules/
+node_modules
 
 # Test/runtime artifacts
 .pytest_cache/
@@ -18,3 +18,6 @@ node_modules/
 
 # Local Claude Code settings
 .claude/settings.local.json
+
+# Playwright run records
+test-results/

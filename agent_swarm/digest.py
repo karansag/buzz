@@ -11,7 +11,6 @@ from __future__ import annotations
 import time
 
 OWNER = "owner"
-HUB = "hub"
 
 # How much of a message or title is shown per line.
 LINE_CHARS = 160

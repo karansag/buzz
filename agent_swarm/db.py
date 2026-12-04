@@ -359,18 +359,6 @@ def register(
 
 
 @_writes
-def fill_missing_node(conn: sqlite3.Connection, node: str) -> int:
-    """Stamp `node` on rows registered before nodes were recorded.
-
-    Every such row was registered against this server's own tmux, so it
-    belongs to this machine. Returns the number of rows updated.
-    """
-    cur = conn.execute("UPDATE recipients SET node=? WHERE node IS NULL", (node,))
-    conn.commit()
-    return cur.rowcount
-
-
-@_writes
 def name_taken_by_other(
     conn: sqlite3.Connection,
     user_id: str,
@@ -419,6 +407,12 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute("UPDATE tasks SET assignee=? WHERE assignee=?", (new_id, old_id))
     conn.execute("UPDATE teams SET queen=? WHERE queen=?", (new_id, old_id))
     conn.execute("UPDATE summaries SET user_id=? WHERE user_id=?", (new_id, old_id))
+    supervisor = _supervisor_row(conn)
+    if supervisor.get("user_id") == old_id:
+        supervisor["user_id"] = new_id
+        conn.execute(
+            "UPDATE meta SET value=? WHERE key=?", (json.dumps(supervisor), SUPERVISOR_KEY)
+        )
 
     # Two historical handles can have used the same sender-scoped retry key.
     # Keep both posts when renaming into that history.
@@ -469,7 +463,7 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE recipients ADD COLUMN node TEXT")
     # A reservation: a handle imported from another hub, holding its history
     # until the agent registers here. It has no pane yet, so it is offline,
-    # it is never swept by the pane migration, and prune leaves it alone.
+    # and prune leaves it alone.
     if "reserved" not in cols:
         conn.execute("ALTER TABLE recipients ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0")
     task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
@@ -547,32 +541,11 @@ def lookup_user_by_restored_label(
     """
     row = conn.execute(
         "SELECT user_id FROM recipients WHERE node=? AND pane_label=? AND flavor IS ? "
-        "AND tmux_server IS NOT NULL AND tmux_server<>? AND tmux_server<>? "
+        "AND tmux_server IS NOT NULL AND tmux_server<>? "
         "ORDER BY registered_at DESC LIMIT 1",
-        (node, pane_label, flavor, tmux_server, UNBOUND),
+        (node, pane_label, flavor, tmux_server),
     ).fetchone()
     return row["user_id"] if row else None
-
-
-# tmux_server value for a row that could not be tied to any pane: offline
-# until the agent registers again.
-UNBOUND = "unbound"
-
-
-@_writes
-def bind_pane(
-    conn: sqlite3.Connection,
-    user_id: str,
-    tmux_pane: str,
-    tmux_server: str,
-    pane_label: str | None,
-) -> None:
-    """Point a registration at a pane id (or mark it UNBOUND)."""
-    conn.execute(
-        "UPDATE recipients SET tmux_pane=?, tmux_server=?, pane_label=? WHERE user_id=?",
-        (tmux_pane, tmux_server, pane_label, user_id),
-    )
-    conn.commit()
 
 
 @_writes
@@ -1354,18 +1327,6 @@ def abandon_pending_messages(conn: sqlite3.Connection, reason: str) -> int:
     cur = conn.execute(
         "UPDATE messages SET status='unknown', delivered=0, delivery_error=? WHERE status='pending'",
         (reason,),
-    )
-    conn.commit()
-    return cur.rowcount
-
-
-@_writes
-def fill_missing_worktree_node(conn: sqlite3.Connection, node: str) -> int:
-    """Stamp `node` on worktree paths recorded before nodes were. Every such
-    path was recorded by an agent on this server's own machine."""
-    cur = conn.execute(
-        "UPDATE tasks SET worktree_node=? WHERE worktree IS NOT NULL AND worktree_node IS NULL",
-        (node,),
     )
     conn.commit()
     return cur.rowcount

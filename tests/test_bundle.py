@@ -457,7 +457,7 @@ def test_reconnection_never_steals_or_guesses_a_pane(case, reason):
     if case == 'shell': table['%1']['command'] = 'zsh'
     if case == 'claimed': state['panes'] = [{'node': 'laptop', 'tmux_server': 'srv-1', 'tmux_pane': '%1'}]
     if case == 'duplicate': data['agents'].append(dict(data['agents'][0], user_id='tapir'))
-    snapshot = nodes.PaneSnapshot('srv-2' if case == 'old-server' else 'srv-1', None, frozenset(table), frozenset(table), table)
+    snapshot = nodes.PaneSnapshot('srv-2' if case == 'old-server' else 'srv-1', frozenset(table), frozenset(table), table)
     plan = bundle.plan(data, 'laptop', state, snapshot=None if case == 'offline' else snapshot)
     assert not bundle.summary(plan)['reconnected']
     assert bundle.summary(plan)['reservations'][0]['reason'] == reason

@@ -87,7 +87,6 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(tmux, "tag_pane", fake_tag_pane)
     # 0:0.0 and 0:1.0 run agents; 0:2.0 exists but holds a bare shell.
     monkeypatch.setattr(tmux, "list_panes", lambda: {"0:0.0", "0:1.0", "0:2.0"})
-    monkeypatch.setattr(tmux, "live_agent_panes", lambda: {"0:0.0", "0:1.0"})
     # Fake panes are their own ids, all from one tmux server; an unknown
     # target resolves to nothing, as tmux would.
     monkeypatch.setattr(
@@ -95,7 +94,6 @@ def client(tmp_path, monkeypatch):
         lambda target: (target, target) if target in tmux.list_panes() else None,
     )
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
-    monkeypatch.setattr(tmux, "server_start_time", lambda: 0.0)
     # Existing and live panes derive from this one table.
     monkeypatch.setattr(
         tmux, "pane_table",

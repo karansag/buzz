@@ -56,7 +56,9 @@ md.renderer.rules.link_open = (tokens, i, options, env, self) => {
 
 // The dashboard re-renders every poll; each message body only needs rendering once.
 const cache = new Map();
-const CACHE_LIMIT = 1000;
+// Larger than any conversation the page loads: a cache smaller than the set of
+// messages on screen misses on every one of them, every render.
+const CACHE_LIMIT = 5000;
 
 export function renderMarkdown(text) {
   const source = text || "";
