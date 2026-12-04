@@ -1782,8 +1782,13 @@ def hub_state(conn: sqlite3.Connection) -> dict:
     """The same snapshot, for a dry run, which writes nothing.
 
     Its queries run in one read transaction, so they all see the same
-    commit; WAL lets that run beside writes, so it needs no write lock.
+    commit. Each thread has its own connection (see Connections), so WAL
+    keeps that transaction apart from other threads' writes, and it needs
+    no write lock. Inside a transaction this thread already has open, it
+    reads within that one.
     """
+    if conn.in_transaction:
+        return _hub_state(conn)
     conn.execute("BEGIN")
     try:
         return _hub_state(conn)
