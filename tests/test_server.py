@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent_swarm import activity, db, handoff, nodes, server, tmux
+from agent_swarm.routes import agents as agents_routes
 
 
 WEB_ROOT = Path(__file__).parents[1] / "web"
@@ -483,6 +484,43 @@ def test_restart_only_advertises_force_for_activity_skips(client, tmp_path):
     assert stale.json()["status"] == "skipped"
     assert "forceable" not in stale.json()
     assert "activity" not in stale.json()
+
+
+def test_restart_wait_does_not_hold_a_worker_thread(client, tmp_path, monkeypatch):
+    # With one worker in the pool, another request must still be served while
+    # a restart waits for its agent to register again.
+    local = client.app.state.nodes.local.name
+    with closing(db.connect(tmp_path / "db.sqlite")) as conn:
+        db.register(conn, "sleepy", "0:0.0", "sleepy-session", flavor="pi", tmux_server="srv-1", node=local)
+        db.set_cwd(conn, "sleepy", "/work")
+    respawned = threading.Event()
+    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: respawned.set() or (True, None))
+    monkeypatch.setattr(agents_routes, "RESTART_WAIT", 1.5)
+
+    async def exercise():
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        original = limiter.total_tokens
+        limiter.total_tokens = 1
+        transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 50000))
+        try:
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+                restarting = asyncio.create_task(http.post("/agents/sleepy/restart", json={"force": True, "dry_run": False}))
+                with anyio.fail_after(3):
+                    while not respawned.is_set():
+                        assert not restarting.done(), restarting.result().text
+                        await asyncio.sleep(0.001)
+                other = await http.get("/recipients")
+                assert other.status_code == 200
+                assert not restarting.done(), "the restart ended before the other request was served"
+                result = (await restarting).json()
+                assert result["status"] == "unknown" and "did not re-register" in result["reason"]
+                # The guard is released: the same agent can be planned again.
+                again = await http.post("/agents/sleepy/restart", json={"force": True, "dry_run": True})
+                assert again.json()["status"] == "planned"
+        finally:
+            limiter.total_tokens = original
+
+    asyncio.run(exercise())
 
 
 def test_state_defaults_activity_to_unknown_without_monitor_data(client):

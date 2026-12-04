@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from typing import Literal
 
+import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -515,8 +517,13 @@ def register_routes(
             "flavor": req.flavor, "model": model, "command": command, "cwd": cwd,
         }
 
-    @app.post("/agents/{user_id}/restart")
-    def agents_restart(user_id: str, req: RestartReq, request: Request):
+    def _begin_restart(user_id: str, req: RestartReq, request: Request):
+        """Plan a restart and respawn the pane.
+
+        Returns (response, None) when there is nothing to wait for, or
+        (None, (row, node, pane)) once the pane is respawned and `user_id` is
+        in `restarting`: the caller then waits for the agent and releases it.
+        """
         row = _own_row_or_403(request, user_id)
         if row is None:
             raise HTTPException(status_code=404, detail={"error": "unknown agent"})
@@ -527,7 +534,7 @@ def register_routes(
             result = {"ok": True, "status": "skipped", "user_id": user_id, "reason": reason}
             if forceable_activity is not None:
                 result.update(forceable=True, activity=forceable_activity)
-            return result
+            return result, None
 
         if node is None or snap is None:
             return skipped(f"cannot observe tmux on node {row['node']}")
@@ -544,29 +551,46 @@ def register_routes(
             return skipped(item.skip, item.forceable_activity)
         if req.dry_run:
             return {"ok": True, "status": "planned", "user_id": user_id,
-                    "node": node.name, "pane": pane, "launch": item.launch}
-
-        identity = ("node", "tmux_pane", "tmux_server", "agent_id")
-
-        def same_agent(current):
-            return current is not None and all(current[key] == row[key] for key in identity)
+                    "node": node.name, "pane": pane, "launch": item.launch}, None
 
         with restart_lock:
             current = db.get_recipient(conn, user_id)
             if user_id in restarting:
                 return skipped("a restart or switch is already in progress")
-            if not same_agent(current) or current["registered_at"] != row["registered_at"]:
+            if not _same_agent(current, row) or current["registered_at"] != row["registered_at"]:
                 return skipped("its registration changed while planning; try again")
             restarting.add(user_id)
         try:
             result = node.respawn(nodes.new_op_id(), pane, snap.server, item.cwd, item.command)
-            if not result.ok:
-                return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}
-            registry.pop(user_id, None)
+        except BaseException:
+            with restart_lock:
+                restarting.discard(user_id)
+            raise
+        if not result.ok:
+            with restart_lock:
+                restarting.discard(user_id)
+            return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}, None
+        registry.pop(user_id, None)
+        return None, (row, node, pane)
+
+    def _same_agent(current: dict | None, row: dict) -> bool:
+        return current is not None and all(
+            current[key] == row[key] for key in ("node", "tmux_pane", "tmux_server", "agent_id"))
+
+    @app.post("/agents/{user_id}/restart")
+    async def agents_restart(user_id: str, req: RestartReq, request: Request):
+        # The wait for the agent to register again can last RESTART_WAIT. It
+        # sleeps on the event loop, so a restart of many agents does not hold
+        # one worker thread each for that long; only the short steps use one.
+        response, waiting = await anyio.to_thread.run_sync(_begin_restart, user_id, req, request)
+        if waiting is None:
+            return response
+        row, node, pane = waiting
+        try:
             deadline = time.monotonic() + RESTART_WAIT
             while True:
-                current = db.get_recipient(conn, user_id)
-                if not same_agent(current):
+                current = await anyio.to_thread.run_sync(db.get_recipient, conn, user_id)
+                if not _same_agent(current, row):
                     return {"ok": False, "status": "unknown", "user_id": user_id,
                             "reason": "the agent's registration changed identity after respawn"}
                 if current["registered_at"] > row["registered_at"]:
@@ -574,13 +598,13 @@ def register_routes(
                             "node": node.name, "pane": pane}
                 if time.monotonic() >= deadline:
                     break
-                time.sleep(0.25)
-            prompt = _blocking_prompt_error(node, row)
+                await asyncio.sleep(0.25)
+            prompt = await anyio.to_thread.run_sync(_blocking_prompt_error, node, row)
             return {"ok": False, "status": "blocked" if prompt else "unknown", "user_id": user_id,
                     "reason": prompt or f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s"}
         finally:
             with restart_lock:
-                restarting.remove(user_id)
+                restarting.discard(user_id)
 
     @app.post("/agents/{user_id}/resume")
     def agents_resume(user_id: str, _: None = Depends(_require_owner)):
