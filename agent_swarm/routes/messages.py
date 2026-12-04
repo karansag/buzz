@@ -112,7 +112,7 @@ def register_routes(
         recipient = db.get_recipient(conn, req.recipient)
         if recipient is None:
             _missing_recipient(sender, req.recipient, req.context, req.content, reply_to=req.reply_to)
-        node = _reach(sender, recipient, req.context, req.content)
+        node = _reach(sender, recipient, req.context, req.content, reply_to=req.reply_to)
         mid, status, err = _dispatch(node, sender, recipient, req.context, req.content, reply_original=original)
         return {
             "ok": status == "delivered",

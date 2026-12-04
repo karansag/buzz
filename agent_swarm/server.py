@@ -835,7 +835,8 @@ def create_app(
         return _is_alive(user_id)
 
     def _reach(
-        sender: str, recipient: dict, context, content, files: list[str] | None = None
+        sender: str, recipient: dict, context, content, files: list[str] | None = None,
+        reply_to: int | None = None,
     ) -> nodes.Node:
         """The node to deliver through, or a 409 recording why not.
 
@@ -848,7 +849,7 @@ def create_app(
             return node
         mid = db.record_message(
             conn, sender, recipient["user_id"], context, content,
-            status="failed", delivery_error=reason, attachments=files,
+            status="failed", delivery_error=reason, attachments=files, reply_to=reply_to,
         )
         raise HTTPException(
             status_code=409,
@@ -886,10 +887,10 @@ def create_app(
         """
         files = files or []
         recipient = db.get_recipient(conn, recipient_id)
+        reply_to = reply_original["id"] if reply_original else None
         if recipient is None:
-            _missing_recipient(sender, recipient_id, context, content, files,
-                               reply_original["id"] if reply_original else None)
-        node = _reach(sender, recipient, context, content, files)
+            _missing_recipient(sender, recipient_id, context, content, files, reply_to)
+        node = _reach(sender, recipient, context, content, files, reply_to)
         mid, status, err = _dispatch(node, sender, recipient, context, content, files, client_id, reply_original)
         return {
             "ok": status == "delivered", "status": status,

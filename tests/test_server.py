@@ -717,6 +717,23 @@ def test_owner_send_unknown_recipient_404(client):
     assert r.status_code == 404
 
 
+@pytest.mark.parametrize("path", ["/send", "/owner/send"])
+def test_a_reply_that_fails_to_an_offline_agent_keeps_its_reply_link(client, path):
+    sender = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    shell = client.post("/register", json={"tmux_pane": "0:2.0"}).json()["user_id"]  # not running
+    original = client.post(
+        "/send", json={"tmux_pane": "0:0.0", "recipient": "owner", "content": "a question"}
+    ).json()["message_id"]
+    payload = {"recipient": shell, "content": "the answer", "reply_to": original}
+    if path == "/send":
+        payload["tmux_pane"] = "0:0.0"
+    response = client.post(path, json=payload)
+    assert response.status_code == 409
+    failed = client.get("/messages", params={"id": response.json()["detail"]["message_id"]}).json()["messages"][0]
+    assert failed["status"] == "failed" and failed["sender"] in (sender, "owner")
+    assert failed["reply_to"] == original
+
+
 def test_agent_can_reply_to_owner_without_tmux_delivery(client):
     user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
     n_calls = len(client._calls)
