@@ -145,8 +145,13 @@ def agy_home() -> Path:
 
 
 def claude_project_dir(cwd: str) -> str:
-    """Claude's directory name for a working directory: /home/karan → -home-karan."""
-    return "-" + str(Path(cwd)).lstrip("/").replace("/", "-")
+    """Claude's directory name for a working directory: /home/karan → -home-karan.
+
+    Claude Code turns every character that is not a letter or a digit into
+    `-`, so `/a/my_repo.git` is `-a-my-repo-git`. A session written under any
+    other name is one `claude --resume` does not find.
+    """
+    return re.sub(r"[^A-Za-z0-9]", "-", str(Path(cwd)))
 
 
 def pi_session_dir(cwd: str, agent_dir: Path | None = None) -> Path:

@@ -258,6 +258,16 @@ def test_a_tight_budget_drops_old_turns_and_says_so(fake_homes):
     assert "4417" in "\n".join(t.text for t in turns)
 
 
+def test_claude_project_dir_replaces_every_character_claude_does():
+    assert handoff.claude_project_dir("/home/karan") == "-home-karan"
+    assert handoff.claude_project_dir("/home/k/agent-swarm/") == "-home-k-agent-swarm"
+    # Folder names Claude Code 2.1 made for these paths on a real machine.
+    assert (handoff.claude_project_dir("/home/k/.cache/repos/marin-community__marin.git")
+            == "-home-k--cache-repos-marin-community--marin-git")
+    assert handoff.claude_project_dir("/home/k/oa/marin/.claude/worktrees/agent-a2") \
+        == "-home-k-oa-marin--claude-worktrees-agent-a2"
+
+
 def test_apply_respawns_the_pane_and_launches_the_resume_command(fake_homes, monkeypatch):
     session_id, path = source_for("claude", fake_homes)
     calls = []
