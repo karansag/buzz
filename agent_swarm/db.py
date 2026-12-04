@@ -370,7 +370,6 @@ def register(
     conn.commit()
 
 
-@_writes
 def name_taken_by_other(
     conn: sqlite3.Connection,
     user_id: str,
@@ -525,7 +524,6 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-@_writes
 def lookup_user_by_pane(
     conn: sqlite3.Connection, node: str, tmux_pane: str, tmux_server: str | None = None
 ) -> str | None:
@@ -560,7 +558,6 @@ def lookup_user_by_restored_label(
     return row["user_id"] if row else None
 
 
-@_writes
 def lookup_user_by_agent_id(
     conn: sqlite3.Connection, agent_id: str, node: str | None = None
 ) -> str | None:
@@ -603,7 +600,6 @@ def adopt_agent_id(
     return cur.rowcount == 1
 
 
-@_writes
 def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
     row = conn.execute(
         "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
@@ -613,7 +609,6 @@ def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-@_writes
 def list_recipients(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
@@ -827,8 +822,10 @@ def summaries_by_user(conn: sqlite3.Connection, per_user: int = 5) -> dict[str, 
 def last_sent(conn: sqlite3.Connection, senders: list[str], recipient: str | None = None) -> dict[str, float]:
     """Each sender's newest message time; only messages to `recipient` when given.
 
-    Walks idx_messages_sender_id backwards, so a sender's newest message is found
-    without reading its whole history.
+    Each is one index lookup. Without a recipient it walks idx_messages_sender_id
+    backwards. With one it takes the largest ts from
+    idx_messages_sender_recipient_ts; ordering by id there walked every message
+    to the recipient until one from this sender turned up.
     """
     out: dict[str, float] = {}
     for sender in senders:
@@ -838,10 +835,11 @@ def last_sent(conn: sqlite3.Connection, senders: list[str], recipient: str | Non
             ).fetchone()
         else:
             row = conn.execute(
-                "SELECT ts FROM messages WHERE sender=? AND recipient=? ORDER BY id DESC LIMIT 1",
+                "SELECT MAX(ts) AS ts FROM messages INDEXED BY idx_messages_sender_recipient_ts"
+                " WHERE sender=? AND recipient=?",
                 (sender, recipient),
             ).fetchone()
-        if row:
+        if row and row["ts"] is not None:
             out[sender] = row["ts"]
     return out
 
@@ -1392,10 +1390,9 @@ def fetch_messages(
     limit: int = 50,
 ) -> list[dict]:
     if user_id:
-        rows = conn.execute(
-            "SELECT * FROM messages WHERE recipient=? OR sender=? ORDER BY ts DESC LIMIT ?",
-            (user_id, user_id, limit),
-        ).fetchall()
+        # Newest first by id, as conversation pages are; one OR over both
+        # columns sorted the user's whole history by ts.
+        rows = _conversation_page(conn, user_id, "<", _NO_ID_LIMIT, limit)
     else:
         rows = conn.execute(
             "SELECT * FROM messages ORDER BY ts DESC LIMIT ?", (limit,)
@@ -1781,10 +1778,17 @@ def _hub_state(conn: sqlite3.Connection) -> dict:
     }
 
 
-@_writes
 def hub_state(conn: sqlite3.Connection) -> dict:
-    """The same snapshot, for a dry run, which writes nothing."""
-    return _hub_state(conn)
+    """The same snapshot, for a dry run, which writes nothing.
+
+    Its queries run in one read transaction, so they all see the same
+    commit; WAL lets that run beside writes, so it needs no write lock.
+    """
+    conn.execute("BEGIN")
+    try:
+        return _hub_state(conn)
+    finally:
+        conn.rollback()
 
 
 class AlreadyImported(Exception):
