@@ -157,8 +157,9 @@
   .crown.supervisor { color: var(--moss, var(--honey)); }
   .fhead .nm .crown { font-size: 15px; }
   .bee-name .crown, .chat-who .crown { font-size: 13px; }
-  form.newteam { display: flex; gap: 6px; margin: 2px 0 14px; }
+  form.newteam { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 14px; }
   form.newteam input { flex: 1; min-width: 0; }
+  form.newteam p { flex-basis: 100%; margin: 0; overflow-wrap: anywhere; }
   form.spawn { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 20px; }
   form.spawn select { flex: 1 1 40%; min-width: 0; }
   form.spawn .act { flex: 1 1 100%; }
@@ -402,6 +403,7 @@
 
   /* ---------- chats: every owner conversation ---------- */
   .chats-search { width: 100%; margin-bottom: 14px; padding: 9px 12px; font-size: 13.5px; box-sizing: border-box; }
+  .chat-load-error { color: var(--alert); overflow-wrap: anywhere; }
   .chat-list { display: grid; gap: 6px; }
   .chat-row {
     display: flex; align-items: flex-start; gap: 10px; padding: 9px 12px; min-width: 0;
@@ -650,6 +652,7 @@
   .h-agentchip.on { border-color: var(--honey); background: rgba(242,169,59,.14); box-shadow: inset 0 0 0 1px var(--honey-dim); }
   .h-label { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--honey-dim); margin-right: 4px; }
   .h-noagent { font-size: 11px; color: var(--cream-dim); font-style: italic; }
+  .h-more { margin-top: 12px; }
   .h-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
   .htile {
     border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 9px;

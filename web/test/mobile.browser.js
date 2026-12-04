@@ -151,7 +151,7 @@ test('task completion has one note-aware action across board, agent, and honeyco
     await unassigned.getByRole('button', { name: 'start work' }).tap();
     await page.waitForFunction(() => [...document.querySelectorAll('.col.picked_up .tcard')]
       .some(e => e.textContent.includes('Long path regression')));
-    assert.deepEqual(patches[2], { id: 74, assignee: 'stoat' });
+    assert.deepEqual(patches[2], { id: 74, assignee: 'stoat', team_id: null });
     assert.deepEqual(patches[3], { id: 74, status: 'picked_up' });
 
     await page.goto(base + '#/agent/stoat');
@@ -1229,7 +1229,8 @@ test("between two agents, the page's agent sits on the right", async () => {
   try {
     await page.goto(base + '#/agent/stoat');
     await page.getByRole('button', {name:'Show agent chats', exact:true}).click();
-    await page.waitForSelector('.thread-goto');
+    await page.locator('.thread').filter({ has: page.locator('.thread-goto') }).locator('.thread-toggle').click();
+    await page.locator('.thread .msg .md').getByText('from stoat', { exact: true }).waitFor();
     let s = await sides();
     assert.equal(s['from stoat'], true);
     assert.equal(s['from numbat'], false);
@@ -1237,7 +1238,8 @@ test("between two agents, the page's agent sits on the right", async () => {
     assert.equal(await page.locator('.thread-goto').count(), 1);
     await page.goto(base + '#/agent/' + peer);
     await page.getByRole('button', {name:'Show agent chats', exact:true}).click();
-    await page.waitForSelector('.thread-goto');
+    await page.locator('.thread').filter({ has: page.locator('.thread-goto') }).locator('.thread-toggle').click();
+    await page.locator('.thread .msg .md').getByText('from stoat', { exact: true }).waitFor();
     s = await sides();
     assert.equal(s['from numbat'], true);
     assert.equal(s['from stoat'], false);

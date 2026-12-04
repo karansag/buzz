@@ -33,7 +33,7 @@ import {
   pairKey,
   disp,
   focusHash,
-  patchTask,
+  assignTask,
   agentShown,
   harnessStyle,
   HarnessFilter,
@@ -279,17 +279,28 @@ function agentDropProps(setOver, onDropUser) {
 
 function NewTeam({ refresh }) {
   const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const create = async (e) => {
     e.preventDefault();
-    if (!name.trim()) return;
-    await fetch("/teams", jsonInit("POST", { name: name.trim() }));
-    setName("");
-    refresh();
+    if (!name.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    const res = await fetch("/teams", jsonInit("POST", { name: name.trim() })).catch(() => null);
+    if (res?.ok) {
+      setName("");
+      refresh();
+    } else {
+      const body = res ? await res.json().catch(() => null) : null;
+      setError(errorText(body) || (res ? `Could not create team (HTTP ${res.status}).` : "Team creation not confirmed. Check the team list before retrying."));
+    }
+    setBusy(false);
   };
   return html`<form class="newteam" onSubmit=${create}>
-    <input type="text" placeholder="team name" value=${name}
-      onInput=${e => setName(e.target.value)} />
-    <button class="act" type="submit">new team</button>
+    <input type="text" placeholder="team name" value=${name} disabled=${busy}
+      onInput=${e => { setName(e.target.value); setError(""); }} />
+    <button class="act" type="submit" disabled=${busy}>${busy ? "creating…" : "new team"}</button>
+    ${error && html`<p class="team-manage-error" role="alert">${error}</p>`}
   </form>`;
 }
 
@@ -362,11 +373,6 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const when = stamp(t.created_at);
   const ids = t.assignee && !agentIds.includes(t.assignee)
     ? agentIds.concat(t.assignee) : agentIds;
-  const act = async (p) => {
-    const r = await patchTask(t.id, p);
-    if (!r.ok) { setErr(r.error); return false; }
-    setErr(""); refresh(); return true;
-  };
   const draggable = t.status !== "done";
   const blocked = blockers.length > 0 && t.status !== "done";
   const deps = t.depends_on || [];
@@ -377,11 +383,11 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
     e.dataTransfer.setData("text/plain", String(t.id));
     setDragging(true);
   };
-  const onAssign = (e) => {
-    const v = e.target.value;
-    if (v.startsWith("t:")) act({ team_id: Number(v.slice(2)) });
-    else if (v) act({ assignee: v });
-    else act({ assignee: null, team_id: null });
+  const onAssign = async (e) => {
+    const result = await assignTask(t.id, e.target.value);
+    if (!result.ok) { setErr(result.error); return; }
+    setErr("");
+    refresh();
   };
   return html`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
@@ -1283,7 +1289,6 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
   const [replyTo, setReplyTo] = useState(null);
   const [menu, setMenu] = useState(null);
   const [openPin, setOpenPin] = useState(null);
-  const pinned = new Set(pins.map(m => m.id));
   const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
@@ -1369,9 +1374,12 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
   // thread: otherwise the list would jump a few hundred messages in silence.
   // When an edge belongs to another thread the page-level notice covers it.
   const gapAt = new Map();
-  for (const gap of gaps) {
-    if (msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)) gapAt.set(gap.before, gap);
+  if (expanded) {
+    for (const gap of gaps) {
+      if (msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)) gapAt.set(gap.before, gap);
+    }
   }
+  const pinned = new Set(expanded ? pins.map(m => m.id) : []);
   // Put the reader back at the anchored place: the newest message when they
   // were following it, otherwise the same distance from the bottom.
   const applyAnchor = () => {
@@ -1601,7 +1609,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
     <div id=${bodyId} class="thread-body" hidden=${!expanded}>
     ${search && html`<${ConversationSearchBar} search=${search} />`}
     <${PinStrip} pins=${pins} open=${setOpenPin} />
-    <div class="msgs" ref=${boxRef} onScroll=${onScroll}
+    ${expanded && html`<div class="msgs" ref=${boxRef} onScroll=${onScroll}
       style=${historyHeight === null ? null : { height: `${historyHeight}px` }}>
       ${older?.more && html`<button type="button" key="older" class="mini older-history" disabled=${older.busy} onClick=${older.load}>
         ${older.busy ? "loading older messages…" : "scroll up or click for older messages"}</button>`}
@@ -1617,7 +1625,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
         </${ChatMessage}>`)}
       ${recipient && html`<div class="jump-dock">${awayFrom !== null && html`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? html` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
-    </div>
+    </div>`}
     ${menu && html`<div class="msg-menu" role="menu" style=${{ left: `${menu.x}px`, top: `${menu.y}px` }}
         onClick=${e => e.stopPropagation()}>
       <button type="button" role="menuitem" autofocus onClick=${() => { setReplyTo({ ...menu.m, quote: menu.quote }); setMenu(null); }}>↩ reply</button>
@@ -1663,7 +1671,7 @@ function Doing({ summaries, now }) {
 function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
   const [error, setError] = useState("");
   const assign = async e => {
-    const result = await patchTask(t.id, { assignee: e.target.value || null });
+    const result = await assignTask(t.id, e.target.value);
     if (!result.ok) { setError(result.error); return; }
     setError("");
     refresh();
@@ -1674,9 +1682,12 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       ${t.note && html`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.assignee || ""}
+    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
       disabled=${t.status === "done"} onChange=${assign}>
       <option value="">unassigned</option>
+      ${teams?.length > 0 && html`<optgroup label="teams">
+        ${teams.map(team => html`<option key=${team.id} value=${`t:${team.id}`}>${teamOption(team)}</option>`)}
+      </optgroup>`}
       ${taskIds.map(a => html`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
     </select>
     <${TaskStatusActions} task=${t} refresh=${refresh} />

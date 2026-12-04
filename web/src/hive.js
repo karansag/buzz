@@ -4,9 +4,9 @@ import { TaskTrash, trashTask } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
 import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
-import { Bee, ERROR_RED, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, patchTask, setAgentTeam, stopAgentPrompt, stopRequest } from "./shared.js";
+import { Bee, ERROR_RED, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, assignTask, setAgentTeam, stopAgentPrompt, stopRequest } from "./shared.js";
 
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 
@@ -15,6 +15,7 @@ import { Crown, queenSuffix, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 
 const TASK_CELL_RADIUS = 18;
+const MAX_TASK_CELLS = 15;
 const TASK_CELL_CLEARANCE = TASK_CELL_RADIUS + 4;
 const DANCE_MS = 7000;
 
@@ -86,16 +87,12 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const assign = async e => {
-    const value = e.target.value;
+    const target = e.target.value;
     setBusy(true); setError("");
-    try {
-      const result = await patchTask(task.id, value.startsWith("t:")
-        ? { team_id: Number(value.slice(2)) }
-        : { assignee: value || null, team_id: null });
-      if (!result.ok) setError(result.error);
-      else refresh();
-    } catch { setError("Could not assign task. Try again."); }
-    finally { setBusy(false); }
+    const result = await assignTask(task.id, target);
+    if (!result.ok) setError(result.error);
+    else refresh();
+    setBusy(false);
   };
   const agents = [...new Set([...(state.recipients || []).map(r => r.user_id), ...(task.assignee ? [task.assignee] : [])])];
   return html`<section class="hive-task-detail" aria-label=${`Task #${task.id} details`}>
@@ -120,12 +117,39 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
   </section>`;
 }
 
+function indexHiveTasks(tasks, recipients) {
+  const live = new Set(recipients.filter(r => r.pane_alive).map(r => r.user_id));
+  const byId = new Map(), order = new Map(), doneIds = new Set();
+  const waiting = [], carriedIds = new Set(), byAssignee = new Map();
+  for (const task of tasks) {
+    order.set(task.id, byId.size);
+    byId.set(task.id, task);
+    if (task.status === "done") {
+      doneIds.add(task.id);
+    } else if (!live.has(task.assignee)) {
+      waiting.push(task);
+    } else {
+      carriedIds.add(task.id);
+      if (!byAssignee.has(task.assignee)) byAssignee.set(task.assignee, []);
+      byAssignee.get(task.assignee).push(task);
+    }
+  }
+  for (const mine of byAssignee.values()) {
+    mine.sort((a, b) => (b.status === "picked_up") - (a.status === "picked_up") || b.updated_at - a.updated_at);
+  }
+  return { byId, order, doneIds, waiting, carriedIds, byAssignee };
+}
+
 // `compactBody`, when given, replaces the tile grid in the compact layout
 // (the overview's phone agents panel with its view switcher).
 export function HiveView({ state, refresh, machine, harness = null, setHarness = () => {}, compactBody = null }) {
   const compact = useMedia(COMPACT_LAYOUT);
   const [selectedTask, setSelectedTask] = useState(null);
-  const taskDetail = (state.tasks || []).find(t => t.id === selectedTask);
+  const taskIndex = useMemo(() => indexHiveTasks(state.tasks || [], state.recipients || []),
+    [state.tasks, state.recipients]);
+  const taskDetail = taskIndex.byId.get(selectedTask);
+  const taskIndexRef = useRef(taskIndex);
+  taskIndexRef.current = taskIndex;
   const machineRef = useRef(machine);
   machineRef.current = machine;
   const harnessRef = useRef(harness);
@@ -168,13 +192,14 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
     if (!compact) pendingRef.current.push(...messages.filter(m => m.id > lastSeenRef.current).slice(-8));
     lastSeenRef.current = maxId;
   }
-  const taskSnapshot = new Map((state.tasks || []).map(t => [t.id, t]));
-  if (taskStatusesRef.current === null) taskStatusesRef.current = taskSnapshot;
-  else {
-    for (const task of state.tasks || []) {
-      const before = taskStatusesRef.current.get(task.id);
-      if (!compact && before && before.status !== "done" && task.status === "done")
-        pendingShipmentsRef.current.push(task);
+  const taskSnapshot = taskIndex.byId;
+  if (taskStatusesRef.current !== taskSnapshot) {
+    const previous = taskStatusesRef.current;
+    if (!compact && previous) {
+      for (const id of taskIndex.doneIds) {
+        const before = previous.get(id);
+        if (before && before.status !== "done") pendingShipmentsRef.current.push(taskSnapshot.get(id));
+      }
     }
     taskStatusesRef.current = taskSnapshot;
   }
@@ -296,7 +321,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       // in the comb and is now carried by a live bee gets fetched; a task
       // that just went done with a live assignee gets shipped by that bee.
       const flights = flightsRef.current;
-      const taskById = new Map((data.tasks || []).map(t => [t.id, t]));
+      const { byId: taskById, order, doneIds, waiting, carriedIds, byAssignee } = taskIndexRef.current;
       for (const name of flights.keys()) if (!live.has(name)) flights.delete(name);
       const errand = (name) => {
         if (!flights.has(name)) flights.set(name, { queue: [], leg: null });
@@ -306,12 +331,9 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       const shipments = [];
       if (still) flights.clear();
       else {
-        const lastCells = new Map(taskCellsRef.current.map(c => [c.task.id, { x: c.x, y: c.y }]));
-        for (const task of data.tasks || []) {
-          if (task.status === "done" || !task.assignee || !live.has(task.assignee)) continue;
-          const cell = lastCells.get(task.id);
-          if (cell && !queued("fetch", task.id))
-            errand(task.assignee).queue.push({ kind: "fetch", id: task.id, cell });
+        for (const { task: { id }, x, y } of taskCellsRef.current) {
+          if (carriedIds.has(id) && !queued("fetch", id))
+            errand(taskById.get(id).assignee).queue.push({ kind: "fetch", id, cell: { x, y } });
         }
         for (const task of pendingShipmentsRef.current.splice(0)) {
           if (task.assignee && live.has(task.assignee))
@@ -325,10 +347,10 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       for (const f of flights.values())
         f.queue.forEach((e, i) => {
           const out = i > 0 || !f.leg || f.leg.n === 0;
-          if (out && e.kind === "fetch") inComb.add(e.id);
-          if (out && e.kind === "ship") unshipped.add(e.id);
+          if (out && e.kind === "fetch" && carriedIds.has(e.id)) inComb.add(e.id);
+          if (out && e.kind === "ship" && doneIds.has(e.id)) unshipped.add(e.id);
         });
-      const done = (data.tasks || []).filter(t => t.status === "done" && !unshipped.has(t.id)).length;
+      const done = doneIds.size - unshipped.size;
       hex(doneX - 7, 34, 11, "rgba(143,191,111,.07)", "#567546");
       hex(doneX, 28, 14, "rgba(143,191,111,.15)", "#8fbf6f");
       ctx.fillStyle = "#8fbf6f"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
@@ -423,11 +445,15 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         }
       }
 
-      const waiting = (data.tasks || []).filter(t =>
-        t.status !== "done" && (!t.assignee || !live.has(t.assignee) || inComb.has(t.id)));
-      const carriedCount = (data.tasks || []).filter(t =>
-        t.status !== "done" && t.assignee && live.has(t.assignee) && !inComb.has(t.id)).length;
-      const visible = waiting.slice(0, 15);
+      const waitingCount = waiting.length + inComb.size;
+      const carriedCount = carriedIds.size - inComb.size;
+      // A bee flying out to fetch a task temporarily leaves its cell visible.
+      const visible = waiting.slice(0, MAX_TASK_CELLS);
+      if (inComb.size) {
+        for (const id of inComb) visible.push(taskById.get(id));
+        visible.sort((a, b) => order.get(a.id) - order.get(b.id));
+        visible.length = Math.min(visible.length, MAX_TASK_CELLS);
+      }
       const cols = Math.min(5, Math.max(1, Math.ceil(Math.sqrt(visible.length || 1))));
       const rows = Math.ceil(visible.length / cols);
       const cellX = 38, cellY = 34;
@@ -435,10 +461,8 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       if (dragTaskRef.current === null && !dragBeeRef.current && dragBoxRef.current === null) {
         ctx.fillStyle = "#a89878"; ctx.font = "10px ui-monospace, monospace";
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        ctx.fillText(`task comb · ${waiting.length} waiting · ${carriedCount} carried`, center.x, 17);
+        ctx.fillText(`task comb · ${waitingCount} waiting · ${carriedCount} carried`, center.x, 17);
       }
-      const doneIds = new Set((data.tasks || [])
-        .filter(t => t.status === "done").map(t => t.id));
       const occupiedTaskCells = [];
       visible.forEach((task, i) => {
         const col = i % cols, row = Math.floor(i / cols);
@@ -480,10 +504,10 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         ctx.fillText(`#${task.id}`, x, y + .5);
         if (lifted) ctx.globalAlpha = 1;
       }
-      if (waiting.length > visible.length) {
+      if (waitingCount > visible.length) {
         ctx.fillStyle = "#a89878"; ctx.font = "9px ui-monospace, monospace";
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        ctx.fillText(`+${waiting.length - visible.length} more`, center.x, 202);
+        ctx.fillText(`+${waitingCount - visible.length} more`, center.x, 202);
       }
 
       hex(ownerNode.x, ownerNode.y, 8, "rgba(242,169,59,.09)", "#b97f27");
@@ -502,9 +526,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const name = r.user_id;
         const seed = hue(name);
         const harness = harnessStyle(r.flavor);
-        const mine = (data.tasks || []).filter(t => t.assignee === name && t.status !== "done")
-          .sort((a, b) => (a.status === "picked_up" ? -1 : 1) - (b.status === "picked_up" ? -1 : 1)
-            || b.updated_at - a.updated_at);
+        const mine = byAssignee.get(name) || [];
         // A task still in the comb or in flight is not drawn on the bee yet,
         // but already sets its pace, so the bee does not jump when it lands.
         const held = mine.filter(t => !inComb.has(t.id) && !carried(name, t.id));
@@ -664,7 +686,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       }
 
       if (dragTaskRef.current !== null && dragPointRef.current) {
-        const dragged = (data.tasks || []).find(t => t.id === dragTaskRef.current);
+        const dragged = taskById.get(dragTaskRef.current);
         if (dragged) token(dragged, dragPointRef.current.x, dragPointRef.current.y);
       }
       const dragBee = dragBeeRef.current && bees.get(dragBeeRef.current);
@@ -838,7 +860,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       refresh();
     };
     const removeTask = async (id) => {
-      const task = (stateRef.current.tasks || []).find(t => t.id === id);
+      const task = taskIndexRef.current.byId.get(id);
       if (!task) return;
       try {
         if (!await trashTask(task)) return;
@@ -880,13 +902,13 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       const box = teamBoxesRef.current.find(b => b.id === id);
       return box ? { x: box.x + box.w / 2, y: box.y + box.h / 2 } : null;
     };
-    const patchDropped = async (id, patch, target) => {
-      const result = await patchTask(id, patch);
-      setDropStatus(result.ok ? `Assigned #${id} to ${target}.` : `Could not assign #${id}; task was not changed.`);
+    const patchDropped = async (id, target, label = target) => {
+      const result = await assignTask(id, target);
+      setDropStatus(result.ok ? `Assigned #${id} to ${label}.` : result.error);
       if (result.ok) refresh();
     };
     const assign = async (id, assignee) => {
-      const task = (stateRef.current.tasks || []).find(t => t.id === id);
+      const task = taskIndexRef.current.byId.get(id);
       if (!task || task.status === "done") {
         setDropStatus(`Task #${id} cannot be assigned by drag.`);
         return;
@@ -895,10 +917,10 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         setDropStatus(`#${id} is already assigned to ${assignee}.`);
         return;
       }
-      await patchDropped(id, { assignee }, assignee);
+      await patchDropped(id, assignee);
     };
     const assignTeam = async (id, box) => {
-      const task = (stateRef.current.tasks || []).find(t => t.id === id);
+      const task = taskIndexRef.current.byId.get(id);
       if (!task || task.status === "done") {
         setDropStatus(`Task #${id} cannot be assigned by drag.`);
         return;
@@ -907,7 +929,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         setDropStatus(`#${id} is already assigned to team ${box.name}.`);
         return;
       }
-      await patchDropped(id, { team_id: box.id }, `team ${box.name}`);
+      await patchDropped(id, `t:${box.id}`, `team ${box.name}`);
     };
     const setBeeTeam = async (user, teamId, doneLabel) => {
       const moved = await setAgentTeam(user, teamId);

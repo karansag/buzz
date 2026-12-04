@@ -161,6 +161,12 @@ export async function patchTask(id, patch) {
   }
 }
 
+export function assignTask(id, target) {
+  return patchTask(id, target.startsWith("t:")
+    ? { team_id: Number(target.slice(2)) }
+    : { assignee: target || null, team_id: null });
+}
+
 export function Avatar({ name, size }) {
   const base = name.replace(/-\d+$/, "");
   const emoji = ANIMAL_EMOJI[base];

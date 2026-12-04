@@ -854,6 +854,12 @@ async function patchTask(id, patch) {
 		};
 	}
 }
+function assignTask(id, target) {
+	return patchTask(id, target.startsWith("t:") ? { team_id: Number(target.slice(2)) } : {
+		assignee: target || null,
+		team_id: null
+	});
+}
 function Avatar({ name, size }) {
 	const base = name.replace(/-\d+$/, "");
 	const emoji = ANIMAL_EMOJI[base];
@@ -11184,21 +11190,56 @@ var dayOf = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleDateString([], 
 	month: "short",
 	day: "numeric"
 });
+function useChatRows(path, field, version = "", delay = 0) {
+	const [rows, setRows] = d(null);
+	const [error, setError] = d("");
+	const [attempt, setAttempt] = d(0);
+	h(() => {
+		const controller = new AbortController();
+		const timer = setTimeout(async () => {
+			try {
+				const response = await fetch(path, { signal: controller.signal });
+				const body = await response.json().catch(() => null);
+				if (!response.ok) throw new Error(errorText(body) || `HTTP ${response.status}`);
+				if (!Array.isArray(body?.[field])) throw new Error("Unexpected response");
+				if (!controller.signal.aborted) {
+					setRows(body[field]);
+					setError("");
+				}
+			} catch (error) {
+				if (!controller.signal.aborted) {
+					setRows(null);
+					setError(error.message);
+				}
+			}
+		}, delay);
+		return () => {
+			clearTimeout(timer);
+			controller.abort();
+		};
+	}, [
+		path,
+		field,
+		version,
+		delay,
+		attempt
+	]);
+	return {
+		rows,
+		error,
+		retry: () => setAttempt((n) => n + 1)
+	};
+}
+function ChatLoadError({ name, error, retry }) {
+	return m$1`<p class="chat-load-error" role="alert">
+    Could not load ${name}. ${error}
+    <button type="button" class="mini" onClick=${retry}>try again</button>
+  </p>`;
+}
 function AgentTalk({ state }) {
-	const [full, setFull] = d(null);
 	const [query, setQuery] = d(chatsQuery);
 	const [team, setTeam] = d("");
-	h(() => {
-		let live = true;
-		fetch(`/messages?limit=${AGENT_TALK_LIMIT}`).then((r) => r.json()).then((d) => {
-			if (live) setFull(d.messages || []);
-		}).catch(() => {
-			if (live) setFull([]);
-		});
-		return () => {
-			live = false;
-		};
-	}, []);
+	const { rows: full, error, retry } = useChatRows(`/messages?limit=${AGENT_TALK_LIMIT}`, "messages");
 	const update = (q) => {
 		setQuery(q);
 		history.replaceState(null, "", `${CHATS_ROUTE}?view=agents${q ? `&q=${encodeURIComponent(q)}` : ""}`);
@@ -11218,7 +11259,7 @@ function AgentTalk({ state }) {
 	const oldest = full && full.length >= AGENT_TALK_LIMIT ? full[full.length - 1].ts : null;
 	let day = null;
 	return m$1`
-    <h2>between agents <span class="count">· ${plural(threads.length, "conversation")}${full === null ? " · loading…" : ""}</span></h2>
+    <h2>between agents <span class="count">· ${plural(threads.length, "conversation")}${full === null && !error ? " · loading…" : ""}</span></h2>
     <div class="agent-talk-filters">
       <input type="text" class="h-search chats-search" value=${query} autofocus
         placeholder="search agent talk: a name, a task, a word…"
@@ -11237,7 +11278,8 @@ function AgentTalk({ state }) {
     <p class="agent-talk-note">Grouped by pair. A 15 min gap starts a new conversation. Text sent to several agents shows once.
       ${selfNotes > 0 && ` ${selfNotes} notes agents left themselves are hidden.`}
       ${oldest && ` Showing talk since ${dayOf(oldest)} ${clock(oldest)}.`}</p>
-    ${threads.length === 0 ? m$1`<div class="empty">${full === null ? "Loading…" : query || team ? "No agent talk matches." : "No agent talk yet."}</div>` : m$1`<div class="agent-talk">${threads.map((t) => {
+    ${error && m$1`<${ChatLoadError} name="agent chat history" error=${error} retry=${retry} />`}
+    ${threads.length === 0 ? !error && m$1`<div class="empty">${full === null ? "Loading…" : query || team ? "No agent talk matches." : "No agent talk yet."}</div>` : m$1`<div class="agent-talk">${threads.map((t) => {
 		const d = dayOf(t.end);
 		return m$1`${d !== day ? (day = d, m$1`<h3 class="agent-talk-day">${d}</h3>`) : null}<${TalkThread} key=${t.key} t=${t} words=${words} />`;
 	})}</div>`}`;
@@ -11258,33 +11300,18 @@ function TalkThread({ t, words }) {
   </details>`;
 }
 function OwnerChats({ state, unreadFor, queensOnly = false }) {
-	const [chats, setChats] = d(null);
 	const [query, setQuery] = d(chatsQuery);
 	const newest = state.messages.reduce((n, m) => Math.max(n, m.id), 0);
 	const queens = (state.teams || []).map((t) => t.queen || "").join(",");
 	const archives = new Map((state.retired_agents || []).map((r) => [r.archive_id, retiredLabel(r)]));
-	h(() => {
-		let live = true;
-		const params = new URLSearchParams({ q: query });
-		if (queensOnly) params.set("queens", "true");
-		const timer = setTimeout(() => {
-			fetch(`/api/chats?${params}`).then((r) => r.json()).then((d) => {
-				if (live) setChats(d.chats || []);
-			}).catch(() => {
-				if (live) setChats((c) => c || []);
-			});
-		}, query ? 150 : 0);
-		return () => {
-			live = false;
-			clearTimeout(timer);
-		};
-	}, [
-		query,
-		queensOnly,
+	const params = new URLSearchParams({ q: query });
+	if (queensOnly) params.set("queens", "true");
+	const version = JSON.stringify([
 		newest,
 		queens,
-		[...archives.keys()].join(",")
+		...archives.keys()
 	]);
+	const { rows: chats, error, retry } = useChatRows(`/api/chats?${params}`, "chats", version, query ? 150 : 0);
 	const update = (q) => {
 		setQuery(q);
 		const params = new URLSearchParams();
@@ -11293,10 +11320,9 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
 		history.replaceState(null, "", params.size ? `${CHATS_ROUTE}?${params}` : CHATS_ROUTE);
 	};
 	const words = searchWords(query);
-	if (chats === null) return m$1`<h2>${queensOnly ? "you and queens" : "with you"} <span class="count">· loading…</span></h2>`;
 	const byId = new Map(state.recipients.map((r) => [r.user_id, r]));
 	return m$1`
-    <h2>${queensOnly ? "you and queens" : "with you"} <span class="count">· ${chats.length}</span></h2>
+    <h2>${queensOnly ? "you and queens" : "with you"} ${!error && m$1`<span class="count">· ${chats?.length ?? "loading…"}</span>`}</h2>
     <input type="text" class="h-search chats-search" value=${query} autofocus
       placeholder=${queensOnly ? "search your conversations with queens…" : "search your conversations: who did I ask about…"}
       aria-label=${queensOnly ? "Search your conversations with queens" : "Search your conversations"} onInput=${(e) => update(e.target.value)}
@@ -11306,7 +11332,7 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
 			update("");
 		}
 	}} />
-    ${chats.length === 0 ? m$1`<div class="empty">${query ? m$1`No conversation mentions "<b>${query}</b>".` : queensOnly ? "No conversations with current team queens yet." : "No conversations yet."}</div>` : m$1`<div class="chat-list">${chats.map((c) => {
+    ${error ? m$1`<${ChatLoadError} name="conversations" error=${error} retry=${retry} />` : chats === null ? null : chats.length === 0 ? m$1`<div class="empty">${query ? m$1`No conversation mentions "<b>${query}</b>".` : queensOnly ? "No conversations with current team queens yet." : "No conversations yet."}</div>` : m$1`<div class="chat-list">${chats.map((c) => {
 		const r = byId.get(c.agent);
 		const st = STATE[r ? agentStatus(r) : "unknown"] || STATE.unknown;
 		const m = c.match || c.last;
@@ -11339,6 +11365,7 @@ function useMedia(query) {
 //#endregion
 //#region web/src/hive.js
 var TASK_CELL_RADIUS = 18;
+var MAX_TASK_CELLS = 15;
 var TASK_CELL_CLEARANCE = 22;
 var DANCE_MS = 7e3;
 function taskCellClearsTeams(point, boxes) {
@@ -11398,21 +11425,13 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
 	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
 	const assign = async (e) => {
-		const value = e.target.value;
+		const target = e.target.value;
 		setBusy(true);
 		setError("");
-		try {
-			const result = await patchTask(task.id, value.startsWith("t:") ? { team_id: Number(value.slice(2)) } : {
-				assignee: value || null,
-				team_id: null
-			});
-			if (!result.ok) setError(result.error);
-			else refresh();
-		} catch {
-			setError("Could not assign task. Try again.");
-		} finally {
-			setBusy(false);
-		}
+		const result = await assignTask(task.id, target);
+		if (!result.ok) setError(result.error);
+		else refresh();
+		setBusy(false);
 	};
 	const agents = [.../* @__PURE__ */ new Set([...(state.recipients || []).map((r) => r.user_id), ...task.assignee ? [task.assignee] : []])];
 	return m$1`<section class="hive-task-detail" aria-label=${`Task #${task.id} details`}>
@@ -11436,10 +11455,38 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
     <${TaskTrash} task=${task} refresh=${refresh} onDeleted=${onClose} />
   </section>`;
 }
+function indexHiveTasks(tasks, recipients) {
+	const live = new Set(recipients.filter((r) => r.pane_alive).map((r) => r.user_id));
+	const byId = /* @__PURE__ */ new Map(), order = /* @__PURE__ */ new Map(), doneIds = /* @__PURE__ */ new Set();
+	const waiting = [], carriedIds = /* @__PURE__ */ new Set(), byAssignee = /* @__PURE__ */ new Map();
+	for (const task of tasks) {
+		order.set(task.id, byId.size);
+		byId.set(task.id, task);
+		if (task.status === "done") doneIds.add(task.id);
+		else if (!live.has(task.assignee)) waiting.push(task);
+		else {
+			carriedIds.add(task.id);
+			if (!byAssignee.has(task.assignee)) byAssignee.set(task.assignee, []);
+			byAssignee.get(task.assignee).push(task);
+		}
+	}
+	for (const mine of byAssignee.values()) mine.sort((a, b) => (b.status === "picked_up") - (a.status === "picked_up") || b.updated_at - a.updated_at);
+	return {
+		byId,
+		order,
+		doneIds,
+		waiting,
+		carriedIds,
+		byAssignee
+	};
+}
 function HiveView({ state, refresh, machine, harness = null, setHarness = () => {}, compactBody = null }) {
 	const compact = useMedia(COMPACT_LAYOUT);
 	const [selectedTask, setSelectedTask] = d(null);
-	const taskDetail = (state.tasks || []).find((t) => t.id === selectedTask);
+	const taskIndex = T(() => indexHiveTasks(state.tasks || [], state.recipients || []), [state.tasks, state.recipients]);
+	const taskDetail = taskIndex.byId.get(selectedTask);
+	const taskIndexRef = A(taskIndex);
+	taskIndexRef.current = taskIndex;
 	const machineRef = A(machine);
 	machineRef.current = machine;
 	const harnessRef = A(harness);
@@ -11476,12 +11523,12 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 		if (!compact) pendingRef.current.push(...messages.filter((m) => m.id > lastSeenRef.current).slice(-8));
 		lastSeenRef.current = maxId;
 	}
-	const taskSnapshot = new Map((state.tasks || []).map((t) => [t.id, t]));
-	if (taskStatusesRef.current === null) taskStatusesRef.current = taskSnapshot;
-	else {
-		for (const task of state.tasks || []) {
-			const before = taskStatusesRef.current.get(task.id);
-			if (!compact && before && before.status !== "done" && task.status === "done") pendingShipmentsRef.current.push(task);
+	const taskSnapshot = taskIndex.byId;
+	if (taskStatusesRef.current !== taskSnapshot) {
+		const previous = taskStatusesRef.current;
+		if (!compact && previous) for (const id of taskIndex.doneIds) {
+			const before = previous.get(id);
+			if (before && before.status !== "done") pendingShipmentsRef.current.push(taskSnapshot.get(id));
 		}
 		taskStatusesRef.current = taskSnapshot;
 	}
@@ -11642,7 +11689,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				y: 28
 			};
 			const flights = flightsRef.current;
-			const taskById = new Map((data.tasks || []).map((t) => [t.id, t]));
+			const { byId: taskById, order, doneIds, waiting, carriedIds, byAssignee } = taskIndexRef.current;
 			for (const name of flights.keys()) if (!live.has(name)) flights.delete(name);
 			const errand = (name) => {
 				if (!flights.has(name)) flights.set(name, {
@@ -11655,19 +11702,14 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			const shipments = [];
 			if (still) flights.clear();
 			else {
-				const lastCells = new Map(taskCellsRef.current.map((c) => [c.task.id, {
-					x: c.x,
-					y: c.y
-				}]));
-				for (const task of data.tasks || []) {
-					if (task.status === "done" || !task.assignee || !live.has(task.assignee)) continue;
-					const cell = lastCells.get(task.id);
-					if (cell && !queued("fetch", task.id)) errand(task.assignee).queue.push({
-						kind: "fetch",
-						id: task.id,
-						cell
-					});
-				}
+				for (const { task: { id }, x, y } of taskCellsRef.current) if (carriedIds.has(id) && !queued("fetch", id)) errand(taskById.get(id).assignee).queue.push({
+					kind: "fetch",
+					id,
+					cell: {
+						x,
+						y
+					}
+				});
 				for (const task of pendingShipmentsRef.current.splice(0)) if (task.assignee && live.has(task.assignee)) errand(task.assignee).queue.push({
 					kind: "ship",
 					id: task.id
@@ -11677,10 +11719,10 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			const inComb = /* @__PURE__ */ new Set(), unshipped = /* @__PURE__ */ new Set();
 			for (const f of flights.values()) f.queue.forEach((e, i) => {
 				const out = i > 0 || !f.leg || f.leg.n === 0;
-				if (out && e.kind === "fetch") inComb.add(e.id);
-				if (out && e.kind === "ship") unshipped.add(e.id);
+				if (out && e.kind === "fetch" && carriedIds.has(e.id)) inComb.add(e.id);
+				if (out && e.kind === "ship" && doneIds.has(e.id)) unshipped.add(e.id);
 			});
-			const done = (data.tasks || []).filter((t) => t.status === "done" && !unshipped.has(t.id)).length;
+			const done = doneIds.size - unshipped.size;
 			hex(doneX - 7, 34, 11, "rgba(143,191,111,.07)", "#567546");
 			hex(doneX, 28, 14, "rgba(143,191,111,.15)", "#8fbf6f");
 			ctx.fillStyle = "#8fbf6f";
@@ -11801,9 +11843,14 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 					ctx.fillText(box.queen ? `${box.name} · ♛ ${box.queen}` : box.name, box.x + 8, box.y + 11);
 				}
 			}
-			const waiting = (data.tasks || []).filter((t) => t.status !== "done" && (!t.assignee || !live.has(t.assignee) || inComb.has(t.id)));
-			const carriedCount = (data.tasks || []).filter((t) => t.status !== "done" && t.assignee && live.has(t.assignee) && !inComb.has(t.id)).length;
-			const visible = waiting.slice(0, 15);
+			const waitingCount = waiting.length + inComb.size;
+			const carriedCount = carriedIds.size - inComb.size;
+			const visible = waiting.slice(0, MAX_TASK_CELLS);
+			if (inComb.size) {
+				for (const id of inComb) visible.push(taskById.get(id));
+				visible.sort((a, b) => order.get(a.id) - order.get(b.id));
+				visible.length = Math.min(visible.length, MAX_TASK_CELLS);
+			}
 			const cols = Math.min(5, Math.max(1, Math.ceil(Math.sqrt(visible.length || 1))));
 			const rows = Math.ceil(visible.length / cols);
 			const cellX = 38, cellY = 34;
@@ -11813,9 +11860,8 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				ctx.font = "10px ui-monospace, monospace";
 				ctx.textAlign = "center";
 				ctx.textBaseline = "middle";
-				ctx.fillText(`task comb · ${waiting.length} waiting · ${carriedCount} carried`, center.x, 17);
+				ctx.fillText(`task comb · ${waitingCount} waiting · ${carriedCount} carried`, center.x, 17);
 			}
-			const doneIds = new Set((data.tasks || []).filter((t) => t.status === "done").map((t) => t.id));
 			const occupiedTaskCells = [];
 			visible.forEach((task, i) => {
 				const col = i % cols, row = Math.floor(i / cols);
@@ -11867,12 +11913,12 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				ctx.fillText(`#${task.id}`, x, y + .5);
 				if (lifted) ctx.globalAlpha = 1;
 			}
-			if (waiting.length > visible.length) {
+			if (waitingCount > visible.length) {
 				ctx.fillStyle = "#a89878";
 				ctx.font = "9px ui-monospace, monospace";
 				ctx.textAlign = "center";
 				ctx.textBaseline = "middle";
-				ctx.fillText(`+${waiting.length - visible.length} more`, center.x, 202);
+				ctx.fillText(`+${waitingCount - visible.length} more`, center.x, 202);
 			}
 			hex(ownerNode.x, ownerNode.y, 8, "rgba(242,169,59,.09)", "#b97f27");
 			ctx.fillStyle = "#f2a93b";
@@ -11889,7 +11935,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				const name = r.user_id;
 				const seed = hue(name);
 				const harness = harnessStyle(r.flavor);
-				const mine = (data.tasks || []).filter((t) => t.assignee === name && t.status !== "done").sort((a, b) => (a.status === "picked_up" ? -1 : 1) - (b.status === "picked_up" ? -1 : 1) || b.updated_at - a.updated_at);
+				const mine = byAssignee.get(name) || [];
 				const held = mine.filter((t) => !inComb.has(t.id) && !carried(name, t.id));
 				const picked = held.find((t) => t.status === "picked_up");
 				const assigned = !picked && held.find((t) => t.status === "open");
@@ -12101,7 +12147,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				ctx.restore();
 			}
 			if (dragTaskRef.current !== null && dragPointRef.current) {
-				const dragged = (data.tasks || []).find((t) => t.id === dragTaskRef.current);
+				const dragged = taskById.get(dragTaskRef.current);
 				if (dragged) token(dragged, dragPointRef.current.x, dragPointRef.current.y);
 			}
 			const dragBee = dragBeeRef.current && bees.get(dragBeeRef.current);
@@ -12306,7 +12352,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			refresh();
 		};
 		const removeTask = async (id) => {
-			const task = (stateRef.current.tasks || []).find((t) => t.id === id);
+			const task = taskIndexRef.current.byId.get(id);
 			if (!task) return;
 			try {
 				if (!await trashTask(task)) return;
@@ -12348,13 +12394,13 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				y: box.y + box.h / 2
 			} : null;
 		};
-		const patchDropped = async (id, patch, target) => {
-			const result = await patchTask(id, patch);
-			setDropStatus(result.ok ? `Assigned #${id} to ${target}.` : `Could not assign #${id}; task was not changed.`);
+		const patchDropped = async (id, target, label = target) => {
+			const result = await assignTask(id, target);
+			setDropStatus(result.ok ? `Assigned #${id} to ${label}.` : result.error);
 			if (result.ok) refresh();
 		};
 		const assign = async (id, assignee) => {
-			const task = (stateRef.current.tasks || []).find((t) => t.id === id);
+			const task = taskIndexRef.current.byId.get(id);
 			if (!task || task.status === "done") {
 				setDropStatus(`Task #${id} cannot be assigned by drag.`);
 				return;
@@ -12363,10 +12409,10 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				setDropStatus(`#${id} is already assigned to ${assignee}.`);
 				return;
 			}
-			await patchDropped(id, { assignee }, assignee);
+			await patchDropped(id, assignee);
 		};
 		const assignTeam = async (id, box) => {
-			const task = (stateRef.current.tasks || []).find((t) => t.id === id);
+			const task = taskIndexRef.current.byId.get(id);
 			if (!task || task.status === "done") {
 				setDropStatus(`Task #${id} cannot be assigned by drag.`);
 				return;
@@ -12375,7 +12421,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				setDropStatus(`#${id} is already assigned to team ${box.name}.`);
 				return;
 			}
-			await patchDropped(id, { team_id: box.id }, `team ${box.name}`);
+			await patchDropped(id, `t:${box.id}`, `team ${box.name}`);
 		};
 		const setBeeTeam = async (user, teamId, doneLabel) => {
 			const moved = await setAgentTeam(user, teamId);
@@ -13286,13 +13332,17 @@ var TILE = {
 	task: TaskTile,
 	status: StatusTile
 };
+var HISTORY_PAGE_SIZE = 50;
 function HistoryView({ state, refresh }) {
 	const [s, setS] = d(() => parseHash(location.hash));
 	const [showLines, setShowLines] = d(readLines);
+	const [limit, setLimit] = d(HISTORY_PAGE_SIZE);
 	const inputRef = A(null);
 	h(() => {
 		const onHash = () => {
-			if (location.hash.startsWith("#/tasks")) setS(parseHash(location.hash));
+			if (!location.hash.startsWith("#/tasks")) return;
+			setS(parseHash(location.hash));
+			setLimit(HISTORY_PAGE_SIZE);
 		};
 		const onKey = (e) => {
 			if (e.key === "/" && !document.querySelector("dialog[open]") && ![
@@ -13317,6 +13367,7 @@ function HistoryView({ state, refresh }) {
 			...patch
 		};
 		setS(next);
+		setLimit(HISTORY_PAGE_SIZE);
 		history.replaceState(null, "", historyHash(next));
 	};
 	const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
@@ -13373,6 +13424,7 @@ function HistoryView({ state, refresh }) {
         onClick=${() => {
 		saveLines(!showLines);
 		setShowLines(!showLines);
+		setLimit(HISTORY_PAGE_SIZE);
 	}}>status lines <span class="n">${lineCount}</span></button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
@@ -13391,11 +13443,13 @@ function HistoryView({ state, refresh }) {
 	})}>clear filters</button>`}
     </div>
     ${shown.length === 0 ? m$1`<div class="empty">No tasks match${s.q ? m$1` "<b>${s.q}</b>"` : ""}.</div>` : m$1`<div class="h-grid">
-          ${shown.map((r) => {
+          ${shown.slice(0, limit).map((r) => {
 		return m$1`<${TILE[r.kind]} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
               filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
 	})}
         </div>`}
+    ${shown.length > limit && m$1`<button type="button" class="mini h-more"
+      onClick=${() => setLimit((value) => value + HISTORY_PAGE_SIZE)}>show more · ${shown.length - limit} remaining</button>`}
   </div>`;
 }
 //#endregion
@@ -13818,17 +13872,31 @@ function agentDropProps(setOver, onDropUser) {
 }
 function NewTeam({ refresh }) {
 	const [name, setName] = d("");
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
 	const create = async (e) => {
 		e.preventDefault();
-		if (!name.trim()) return;
-		await fetch("/teams", jsonInit("POST", { name: name.trim() }));
-		setName("");
-		refresh();
+		if (!name.trim() || busy) return;
+		setBusy(true);
+		setError("");
+		const res = await fetch("/teams", jsonInit("POST", { name: name.trim() })).catch(() => null);
+		if (res?.ok) {
+			setName("");
+			refresh();
+		} else {
+			const body = res ? await res.json().catch(() => null) : null;
+			setError(errorText(body) || (res ? `Could not create team (HTTP ${res.status}).` : "Team creation not confirmed. Check the team list before retrying."));
+		}
+		setBusy(false);
 	};
 	return m$1`<form class="newteam" onSubmit=${create}>
-    <input type="text" placeholder="team name" value=${name}
-      onInput=${(e) => setName(e.target.value)} />
-    <button class="act" type="submit">new team</button>
+    <input type="text" placeholder="team name" value=${name} disabled=${busy}
+      onInput=${(e) => {
+		setName(e.target.value);
+		setError("");
+	}} />
+    <button class="act" type="submit" disabled=${busy}>${busy ? "creating…" : "new team"}</button>
+    ${error && m$1`<p class="team-manage-error" role="alert">${error}</p>`}
   </form>`;
 }
 async function ownerSend(message) {
@@ -13892,16 +13960,6 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 	const [err, setErr] = d("");
 	const when = stamp(t.created_at);
 	const ids = t.assignee && !agentIds.includes(t.assignee) ? agentIds.concat(t.assignee) : agentIds;
-	const act = async (p) => {
-		const r = await patchTask(t.id, p);
-		if (!r.ok) {
-			setErr(r.error);
-			return false;
-		}
-		setErr("");
-		refresh();
-		return true;
-	};
 	const draggable = t.status !== "done";
 	const blocked = blockers.length > 0 && t.status !== "done";
 	const deps = t.depends_on || [];
@@ -13912,14 +13970,14 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 		e.dataTransfer.setData("text/plain", String(t.id));
 		setDragging(true);
 	};
-	const onAssign = (e) => {
-		const v = e.target.value;
-		if (v.startsWith("t:")) act({ team_id: Number(v.slice(2)) });
-		else if (v) act({ assignee: v });
-		else act({
-			assignee: null,
-			team_id: null
-		});
+	const onAssign = async (e) => {
+		const result = await assignTask(t.id, e.target.value);
+		if (!result.ok) {
+			setErr(result.error);
+			return;
+		}
+		setErr("");
+		refresh();
 	};
 	return m$1`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
@@ -14856,7 +14914,6 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const [replyTo, setReplyTo] = d(null);
 	const [menu, setMenu] = d(null);
 	const [openPin, setOpenPin] = d(null);
-	const pinned = new Set(pins.map((m) => m.id));
 	const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
@@ -14927,7 +14984,10 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	}, [expanded]);
 	const lastId = msgs.length ? msgs[msgs.length - 1].id : null;
 	const gapAt = /* @__PURE__ */ new Map();
-	for (const gap of gaps) if (msgs.some((m) => m.id === gap.after) && msgs.some((m) => m.id === gap.before)) gapAt.set(gap.before, gap);
+	if (expanded) {
+		for (const gap of gaps) if (msgs.some((m) => m.id === gap.after) && msgs.some((m) => m.id === gap.before)) gapAt.set(gap.before, gap);
+	}
+	const pinned = new Set(expanded ? pins.map((m) => m.id) : []);
 	const applyAnchor = () => {
 		const el = boxRef.current;
 		const anchor = scrollAnchor.current;
@@ -15179,7 +15239,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
     <div id=${bodyId} class="thread-body" hidden=${!expanded}>
     ${search && m$1`<${ConversationSearchBar} search=${search} />`}
     <${PinStrip} pins=${pins} open=${setOpenPin} />
-    <div class="msgs" ref=${boxRef} onScroll=${onScroll}
+    ${expanded && m$1`<div class="msgs" ref=${boxRef} onScroll=${onScroll}
       style=${historyHeight === null ? null : { height: `${historyHeight}px` }}>
       ${older?.more && m$1`<button type="button" key="older" class="mini older-history" disabled=${older.busy} onClick=${older.load}>
         ${older.busy ? "loading older messages…" : "scroll up or click for older messages"}</button>`}
@@ -15195,7 +15255,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
         </${ChatMessage}>`)}
       ${recipient && m$1`<div class="jump-dock">${awayFrom !== null && m$1`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? m$1` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
-    </div>
+    </div>`}
     ${menu && m$1`<div class="msg-menu" role="menu" style=${{
 		left: `${menu.x}px`,
 		top: `${menu.y}px`
@@ -15253,7 +15313,7 @@ function Doing({ summaries, now }) {
 function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
 	const [error, setError] = d("");
 	const assign = async (e) => {
-		const result = await patchTask(t.id, { assignee: e.target.value || null });
+		const result = await assignTask(t.id, e.target.value);
 		if (!result.ok) {
 			setError(result.error);
 			return;
@@ -15267,9 +15327,12 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.assignee || ""}
+    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
       disabled=${t.status === "done"} onChange=${assign}>
       <option value="">unassigned</option>
+      ${teams?.length > 0 && m$1`<optgroup label="teams">
+        ${teams.map((team) => m$1`<option key=${team.id} value=${`t:${team.id}`}>${teamOption(team)}</option>`)}
+      </optgroup>`}
       ${taskIds.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
     </select>
     <${TaskStatusActions} task=${t} refresh=${refresh} />

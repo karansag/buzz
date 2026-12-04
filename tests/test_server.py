@@ -360,7 +360,7 @@ def test_portal_task_drag_drop_contract(client):
 
 def test_portal_task_honeycomb_contract(client):
     portal = portal_source()
-    assert "task comb · ${waiting.length} waiting · ${carriedCount} carried" in portal
+    assert "task comb · ${waitingCount} waiting · ${carriedCount} carried" in portal
     assert "taskCellsRef.current.push" in portal
     assert "placeTaskCell(" in portal
     assert "taskCellClearsTeams" in portal

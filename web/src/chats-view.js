@@ -9,7 +9,7 @@ import { shellNewlines } from "./newlines.js";
 import { PinnedList } from "./pins.js";
 import { Crown } from "./queen.js";
 import { ReplyPreview } from "./reply-preview.js";
-import { Bee, ErrorMark, STATE, agentStatus, plural, rel, retiredLabel } from "./shared.js";
+import { Bee, ErrorMark, STATE, agentStatus, errorText, plural, rel, retiredLabel } from "./shared.js";
 
 // "with you": every conversation the owner has had, one row per
 // agent, newest first, to find whom you asked about something that never
@@ -57,18 +57,45 @@ export function ChatsView({ state, unreadFor, refresh }) {
 const clock = (ts) => new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const dayOf = (ts) => new Date(ts * 1000).toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
 
+function useChatRows(path, field, version = "", delay = 0) {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const response = await fetch(path, { signal: controller.signal });
+        const body = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(errorText(body) || `HTTP ${response.status}`);
+        if (!Array.isArray(body?.[field])) throw new Error("Unexpected response");
+        if (!controller.signal.aborted) {
+          setRows(body[field]);
+          setError("");
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setRows(null);
+          setError(error.message);
+        }
+      }
+    }, delay);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [path, field, version, delay, attempt]);
+  return { rows, error, retry: () => setAttempt(n => n + 1) };
+}
+
+function ChatLoadError({ name, error, retry }) {
+  return html`<p class="chat-load-error" role="alert">
+    Could not load ${name}. ${error}
+    <button type="button" class="mini" onClick=${retry}>try again</button>
+  </p>`;
+}
+
 function AgentTalk({ state }) {
-  const [full, setFull] = useState(null);
   const [query, setQuery] = useState(chatsQuery);
   const [team, setTeam] = useState("");
-  useEffect(() => {
-    let live = true;
-    fetch(`/messages?limit=${AGENT_TALK_LIMIT}`)
-      .then(r => r.json())
-      .then(d => { if (live) setFull(d.messages || []); })
-      .catch(() => { if (live) setFull([]); });
-    return () => { live = false; };
-  }, []);
+  const { rows: full, error, retry } = useChatRows(`/messages?limit=${AGENT_TALK_LIMIT}`, "messages");
   const update = (q) => {
     setQuery(q);
     history.replaceState(null, "", `${CHATS_ROUTE}?view=agents${q ? `&q=${encodeURIComponent(q)}` : ""}`);
@@ -86,7 +113,7 @@ function AgentTalk({ state }) {
   const oldest = full && full.length >= AGENT_TALK_LIMIT ? full[full.length - 1].ts : null;
   let day = null;
   return html`
-    <h2>between agents <span class="count">· ${plural(threads.length, "conversation")}${full === null ? " · loading…" : ""}</span></h2>
+    <h2>between agents <span class="count">· ${plural(threads.length, "conversation")}${full === null && !error ? " · loading…" : ""}</span></h2>
     <div class="agent-talk-filters">
       <input type="text" class="h-search chats-search" value=${query} autofocus
         placeholder="search agent talk: a name, a task, a word…"
@@ -100,8 +127,9 @@ function AgentTalk({ state }) {
     <p class="agent-talk-note">Grouped by pair. A 15 min gap starts a new conversation. Text sent to several agents shows once.
       ${selfNotes > 0 && ` ${selfNotes} notes agents left themselves are hidden.`}
       ${oldest && ` Showing talk since ${dayOf(oldest)} ${clock(oldest)}.`}</p>
+    ${error && html`<${ChatLoadError} name="agent chat history" error=${error} retry=${retry} />`}
     ${threads.length === 0
-      ? html`<div class="empty">${full === null ? "Loading…" : query || team ? "No agent talk matches." : "No agent talk yet."}</div>`
+      ? !error && html`<div class="empty">${full === null ? "Loading…" : query || team ? "No agent talk matches." : "No agent talk yet."}</div>`
       : html`<div class="agent-talk">${threads.map(t => {
           const d = dayOf(t.end);
           const heading = d !== day ? (day = d, html`<h3 class="agent-talk-day">${d}</h3>`) : null;
@@ -130,26 +158,16 @@ function TalkThread({ t, words }) {
 }
 
 function OwnerChats({ state, unreadFor, queensOnly = false }) {
-  const [chats, setChats] = useState(null);
   const [query, setQuery] = useState(chatsQuery);
   // The server builds the rows (one per conversation, search included). The
   // list is fetched again when the search or the newest message changes.
   const newest = state.messages.reduce((n, m) => Math.max(n, m.id), 0);
   const queens = (state.teams || []).map(t => t.queen || "").join(",");
   const archives = new Map((state.retired_agents || []).map(r => [r.archive_id, retiredLabel(r)]));
-  const archiveVersion = [...archives.keys()].join(",");
-  useEffect(() => {
-    let live = true;
-    const params = new URLSearchParams({ q: query });
-    if (queensOnly) params.set("queens", "true");
-    const timer = setTimeout(() => {
-      fetch(`/api/chats?${params}`)
-        .then(r => r.json())
-        .then(d => { if (live) setChats(d.chats || []); })
-        .catch(() => { if (live) setChats(c => c || []); });
-    }, query ? 150 : 0);
-    return () => { live = false; clearTimeout(timer); };
-  }, [query, queensOnly, newest, queens, archiveVersion]);
+  const params = new URLSearchParams({ q: query });
+  if (queensOnly) params.set("queens", "true");
+  const version = JSON.stringify([newest, queens, ...archives.keys()]);
+  const { rows: chats, error, retry } = useChatRows(`/api/chats?${params}`, "chats", version, query ? 150 : 0);
   const update = (q) => {
     setQuery(q);
     const params = new URLSearchParams();
@@ -158,16 +176,16 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
     history.replaceState(null, "", params.size ? `${CHATS_ROUTE}?${params}` : CHATS_ROUTE);
   };
   const words = searchWords(query);
-  if (chats === null) return html`<h2>${queensOnly ? "you and queens" : "with you"} <span class="count">· loading…</span></h2>`;
   const byId = new Map(state.recipients.map(r => [r.user_id, r]));
   return html`
-    <h2>${queensOnly ? "you and queens" : "with you"} <span class="count">· ${chats.length}</span></h2>
+    <h2>${queensOnly ? "you and queens" : "with you"} ${!error && html`<span class="count">· ${chats?.length ?? "loading…"}</span>`}</h2>
     <input type="text" class="h-search chats-search" value=${query} autofocus
       placeholder=${queensOnly ? "search your conversations with queens…" : "search your conversations: who did I ask about…"}
       aria-label=${queensOnly ? "Search your conversations with queens" : "Search your conversations"} onInput=${e => update(e.target.value)}
       onKeyDown=${e => { if (e.key === "Escape" && query) { e.stopPropagation(); update(""); } }} />
-    ${chats.length === 0
-      ? html`<div class="empty">${query ? html`No conversation mentions "<b>${query}</b>".` : queensOnly ? "No conversations with current team queens yet." : "No conversations yet."}</div>`
+    ${error ? html`<${ChatLoadError} name="conversations" error=${error} retry=${retry} />`
+      : chats === null ? null
+      : chats.length === 0 ? html`<div class="empty">${query ? html`No conversation mentions "<b>${query}</b>".` : queensOnly ? "No conversations with current team queens yet." : "No conversations yet."}</div>`
       : html`<div class="chat-list">${chats.map(c => {
           const r = byId.get(c.agent);
           const st = STATE[r ? agentStatus(r) : "unknown"] || STATE.unknown;

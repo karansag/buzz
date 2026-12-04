@@ -277,14 +277,21 @@ function StatusTile({ rec, re, now, teams, filterAgent, agentLabel }) {
 
 const TILE = { task: TaskTile, status: StatusTile };
 
+const HISTORY_PAGE_SIZE = 50;
+
 export function HistoryView({ state, refresh }) {
   const [s, setS] = useState(() => parseHash(location.hash));
   const [showLines, setShowLines] = useState(readLines);
+  const [limit, setLimit] = useState(HISTORY_PAGE_SIZE);
   const inputRef = useRef(null);
 
   // Follow real navigation (links, back button, a pasted URL).
   useEffect(() => {
-    const onHash = () => { if (location.hash.startsWith(HISTORY_ROUTE)) setS(parseHash(location.hash)); };
+    const onHash = () => {
+      if (!location.hash.startsWith(HISTORY_ROUTE)) return;
+      setS(parseHash(location.hash));
+      setLimit(HISTORY_PAGE_SIZE);
+    };
     const onKey = (e) => {
       if (e.key === "/" && !document.querySelector("dialog[open]")
           && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
@@ -302,6 +309,7 @@ export function HistoryView({ state, refresh }) {
   const update = (patch) => {
     const next = { ...s, ...patch };
     setS(next);
+    setLimit(HISTORY_PAGE_SIZE);
     history.replaceState(null, "", historyHash(next));
   };
   const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
@@ -363,7 +371,7 @@ export function HistoryView({ state, refresh }) {
       </div>
       ${linesPossible && html`<button type="button" class=${`h-chip h-lines ${showLines ? "on" : ""}`} aria-pressed=${showLines}
         title=${showLines ? "Hide agents' status lines" : "Also search agents' status lines"}
-        onClick=${() => { saveLines(!showLines); setShowLines(!showLines); }}>status lines <span class="n">${lineCount}</span></button>`}
+        onClick=${() => { saveLines(!showLines); setShowLines(!showLines); setLimit(HISTORY_PAGE_SIZE); }}>status lines <span class="n">${lineCount}</span></button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
@@ -381,11 +389,13 @@ export function HistoryView({ state, refresh }) {
     ${shown.length === 0
       ? html`<div class="empty">No tasks match${s.q ? html` "<b>${s.q}</b>"` : ""}.</div>`
       : html`<div class="h-grid">
-          ${shown.map(r => {
+          ${shown.slice(0, limit).map(r => {
             const Tile = TILE[r.kind];
             return html`<${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
               filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
           })}
         </div>`}
+    ${shown.length > limit && html`<button type="button" class="mini h-more"
+      onClick=${() => setLimit(value => value + HISTORY_PAGE_SIZE)}>show more · ${shown.length - limit} remaining</button>`}
   </div>`;
 }
