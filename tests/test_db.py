@@ -1,6 +1,8 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from agent_swarm import db
 
 
@@ -146,6 +148,27 @@ def test_rename_recipient_moves_handle_and_references(tmp_path):
     assert "jax" in senders and "dormouse" not in senders
     assert "jax" in recipients and "dormouse" not in recipients
     assert db.get_task(conn, task_id)["assignee"] == "jax"
+
+
+@pytest.mark.parametrize("takeover", ["pane", "session"])
+def test_register_that_evicts_a_row_clears_the_roles_it_held(tmp_path, takeover):
+    conn = db.connect(tmp_path / "t.sqlite")
+    db.register(conn, "badger", "%1", agent_id="a1", node="hub", tmux_server="srv-1")
+    team = db.create_team(conn, "hive")
+    db.set_agent_team(conn, "badger", team["id"])
+    db.update_team(conn, team["id"], queen="badger")
+    db.set_supervisor(conn, "badger", "watch the swarm", 0)
+    db.record_summary(conn, "badger", "working", "status")
+
+    if takeover == "pane":
+        db.register(conn, "stoat", "%1", agent_id="a2", node="hub", tmux_server="srv-1")
+    else:
+        db.register(conn, "stoat", "%2", agent_id="a1", node="hub", tmux_server="srv-1")
+
+    assert db.get_recipient(conn, "badger") is None
+    assert db.get_team(conn, team["id"])["queen"] is None
+    assert db.get_supervisor(conn) is None
+    assert "badger" not in db.summaries_by_user(conn, db.SUMMARY_HISTORY)
 
 
 def test_name_taken_by_other_distinguishes_self_from_peer(tmp_path):

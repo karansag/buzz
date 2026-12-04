@@ -296,6 +296,20 @@ def connect(path: str | Path) -> Connections:
     return conns
 
 
+def _drop_recipient(conn: sqlite3.Connection, user_id: str) -> bool:
+    """Delete a registration and the roles that name it. No commit.
+
+    The handle is a bare string in `teams.queen` and the supervisor record,
+    so a row deleted alone leaves both pointing at an agent that is gone.
+    """
+    cur = conn.execute("DELETE FROM recipients WHERE user_id=?", (user_id,))
+    conn.execute("UPDATE teams SET queen=NULL WHERE queen=?", (user_id,))
+    conn.execute("DELETE FROM summaries WHERE user_id=?", (user_id,))
+    if _supervisor_row(conn).get("user_id") == user_id:
+        conn.execute("DELETE FROM meta WHERE key=?", (SUPERVISOR_KEY,))
+    return cur.rowcount > 0
+
+
 @_writes
 def register(
     conn: sqlite3.Connection,
@@ -313,15 +327,13 @@ def register(
 ) -> None:
     # One agent per pane. A row holding the same id under an earlier tmux
     # server is a different pane, so it stays (offline) with its history.
-    conn.execute(
-        "DELETE FROM recipients WHERE node IS ? AND tmux_pane=? AND tmux_server IS ? AND user_id<>?",
-        (node, tmux_pane, tmux_server, user_id),
-    )
-    if agent_id:
-        conn.execute(
-            "DELETE FROM recipients WHERE agent_id=? AND user_id<>?",
-            (agent_id, user_id),
-        )
+    evicted = conn.execute(
+        "SELECT user_id FROM recipients WHERE user_id<>? AND "
+        "((node IS ? AND tmux_pane=? AND tmux_server IS ?) OR (? IS NOT NULL AND agent_id=?))",
+        (user_id, node, tmux_pane, tmux_server, agent_id or None, agent_id),
+    ).fetchall()
+    for row in evicted:
+        _drop_recipient(conn, row["user_id"])
     conn.execute(
         "INSERT INTO recipients("
         "user_id, tmux_pane, agent_id, model, flavor, instructions, message_prefix, submit_key, registered_at, "
@@ -613,12 +625,7 @@ def list_recipients(conn: sqlite3.Connection) -> list[dict]:
 @_writes
 def delete_recipient(conn: sqlite3.Connection, user_id: str) -> bool:
     with conn:
-        cur = conn.execute("DELETE FROM recipients WHERE user_id=?", (user_id,))
-        conn.execute("UPDATE teams SET queen=NULL WHERE queen=?", (user_id,))
-        conn.execute("DELETE FROM summaries WHERE user_id=?", (user_id,))
-        if _supervisor_row(conn).get("user_id") == user_id:
-            conn.execute("DELETE FROM meta WHERE key='supervisor'")
-    return cur.rowcount > 0
+        return _drop_recipient(conn, user_id)
 
 
 def retired_agents(conn: sqlite3.Connection) -> list[dict]:
