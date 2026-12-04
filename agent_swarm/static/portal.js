@@ -10544,6 +10544,169 @@ function RestartAgentButton({ r, refresh }) {
     ${review && m$1`<${RestartDialog} user=${user} initial=${review} onClose=${confirm} />`}`;
 }
 //#endregion
+//#region web/src/switch-harness.js
+var TARGETS = [
+	"claude",
+	"codex",
+	"pi",
+	"agy"
+];
+async function switchRequest(user, { to, model }, dryRun, signal) {
+	const response = await fetch(`/agents/${encodeURIComponent(user)}/switch`, {
+		...jsonInit("POST", {
+			to,
+			...model && { model },
+			dry_run: dryRun
+		}),
+		signal
+	}).catch(() => {
+		throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
+	});
+	const body = await response.json().catch(() => null);
+	if (!response.ok) throw new Error(errorText(body) || body?.error || `The hub returned HTTP ${response.status}.`);
+	return body;
+}
+function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
+	const dialog = A(null);
+	const applying = A(false);
+	const [harnesses, setHarnesses] = d([]);
+	const [optionsError, setOptionsError] = d(false);
+	const [choice, setChoice] = d({
+		to: "",
+		model: ""
+	});
+	const [preview, setPreview] = d(null);
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const user = r.user_id;
+	const targets = TARGETS.filter((target) => target !== r.flavor);
+	const models = harnesses.find((h) => h.flavor === choice.to)?.models ?? [];
+	const available = !reason && targets.includes(choice.to);
+	const currentPreview = available && preview?.choice === choice && preview.flavor === r.flavor ? preview : null;
+	const plan = currentPreview?.plan;
+	h(() => {
+		dialog.current.showModal();
+		const controller = new AbortController();
+		fetch("/api/spawn-options", { signal: controller.signal }).then(async (response) => {
+			if (!response.ok) throw new Error("Could not load model options.");
+			const { harnesses } = await response.json();
+			if (!Array.isArray(harnesses)) throw new Error("Model options are missing.");
+			if (!controller.signal.aborted) setHarnesses(harnesses);
+		}).catch(() => {
+			if (!controller.signal.aborted) setOptionsError(true);
+		});
+		return () => controller.abort();
+	}, []);
+	h(() => {
+		if (!available) return;
+		const controller = new AbortController();
+		const save = (result) => {
+			if (!controller.signal.aborted) setPreview({
+				choice,
+				flavor: r.flavor,
+				...result
+			});
+		};
+		switchRequest(user, choice, true, controller.signal).then((result) => {
+			const plan = result?.plan;
+			if (result?.applied !== false || plan?.from_flavor !== r.flavor || plan?.to !== choice.to) save({ error: "The hub did not return a matching switch plan." });
+			else save({ plan });
+		}).catch((error) => save({ error: error.message }));
+		return () => controller.abort();
+	}, [
+		user,
+		r.flavor,
+		choice,
+		available
+	]);
+	const changeChoice = (next) => {
+		setError("");
+		setChoice(next);
+	};
+	const apply = async () => {
+		if (!plan || error || applying.current) return;
+		applying.current = true;
+		setBusy(true);
+		setError("");
+		try {
+			const result = await switchRequest(user, choice, false);
+			if (result?.applied !== true || result.plan?.to !== choice.to) throw new Error("Switch not confirmed. Check the agent before retrying.");
+			dialog.current?.close();
+			onApplied(choice.to, result.warning);
+		} catch (error) {
+			setError(error.message);
+		} finally {
+			applying.current = false;
+			setBusy(false);
+		}
+	};
+	return m$1`<dialog ref=${dialog} class="page-dialog switch-harness-dialog" aria-label=${`Switch harness for ${user}`}
+      onClose=${onClose} onCancel=${(event) => {
+		if (applying.current) event.preventDefault();
+	}}
+      onKeyDown=${(event) => {
+		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
+	}}>
+    <h2>Switch harness for ${user}</h2>
+    <label>Target harness
+      <select autofocus disabled=${busy} value=${targets.includes(choice.to) ? choice.to : ""}
+          onChange=${(event) => changeChoice({
+		to: event.currentTarget.value,
+		model: ""
+	})}>
+        <option value="">Choose a harness</option>
+        ${targets.map((target) => m$1`<option key=${target} value=${target}>${target}</option>`)}
+      </select>
+    </label>
+    ${available && m$1`<label>Model
+      <select disabled=${busy} value=${choice.model}
+          onChange=${(event) => changeChoice({
+		...choice,
+		model: event.currentTarget.value
+	})}>
+        <option value="">Harness default</option>
+        ${models.map((model) => m$1`<option key=${model} value=${model}>${model}</option>`)}
+      </select>
+    </label>`}
+    ${optionsError && m$1`<p>Model options are unavailable. You can use the harness default.</p>`}
+    ${(error || reason || currentPreview?.error) && m$1`<p class="switch-harness-error" role="alert">
+      ${error || reason || currentPreview?.error}
+    </p>`}
+    ${plan && m$1`<p class="switch-harness-plan" aria-live="polite">
+      Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
+      ${plan.cwd && m$1` in <code>${plan.cwd}</code>`}.${" "}
+      <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped.</span>
+    </p>`}
+    ${plan && r.activity?.status === "working" && m$1`<p class="switch-harness-warning">
+      This agent is working. Switching will interrupt its active turn.
+    </p>`}
+    ${available && !currentPreview && m$1`<p role="status">Checking switch plan…</p>`}
+    ${busy && m$1`<p role="status">Switching to ${choice.to}…</p>`}
+    <div class="page-dialog-actions">
+      <button type="button" class="mini" disabled=${busy} onClick=${() => dialog.current.close()}>cancel</button>
+      <button type="button" class="act" disabled=${busy || !plan || !!error} onClick=${apply}>switch</button>
+    </div>
+  </dialog>`;
+}
+function SwitchHarnessButton({ r, hub, refresh }) {
+	const [open, setOpen] = d(false);
+	const [result, setResult] = d("");
+	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `The agent runs on ${r.node}. Switch harnesses on that machine.` : !r.pane_alive ? "The agent is not running." : "";
+	return m$1`
+    <button type="button" class="mini" disabled=${!!reason} title=${reason || null} onClick=${(event) => {
+		event.currentTarget.focus();
+		setResult("");
+		setOpen(true);
+	}}>switch harness</button>
+    ${result && m$1`<span class="agent-action-result" role="status">${result}</span>`}
+    ${open && m$1`<${SwitchHarnessDialog} r=${r} reason=${reason} onClose=${() => setOpen(false)}
+        onApplied=${(to, warning) => {
+		setResult(warning ? `now ${to} · ${warning}` : `now ${to}`);
+		refresh();
+	}} />`}
+  `;
+}
+//#endregion
 //#region web/src/model-label.js
 var SWITCHABLE = [
 	"claude",
@@ -13475,7 +13638,7 @@ function CopyPaneCommand({ command, paneLabel }) {
 	return m$1`<button type="button" class="mini" title=${`Copy "${command}". Paste it at tmux's command prompt (prefix, then :) to go to ${paneLabel}.`} onClick=${copy}>${copied ? "copied" : "copy pane"}</button>`;
 }
 var AGENT_MORE_KEY = "agent-swarm:agent-controls-open";
-function AgentControls({ r, refresh }) {
+function AgentControls({ r, hub, refresh }) {
 	const [more, setMore] = d(() => readJSON(AGENT_MORE_KEY, false) === true);
 	const command = (r.pane_alive || (r.offline_reason || "").includes("bare shell")) && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
 	const toggle = () => {
@@ -13493,6 +13656,7 @@ function AgentControls({ r, refresh }) {
       <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
         <span class="agent-control-label" aria-hidden="true">Agent</span>
         <${RestartAgentButton} r=${r} refresh=${refresh} />
+        <${SwitchHarnessButton} r=${r} hub=${hub} refresh=${refresh} />
         <${StopAgentButton} r=${r} refresh=${refresh} />
       </div>
       <${InterruptAgent} r=${r} />
@@ -15245,7 +15409,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
           ${ctx && m$1`· <span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span>`}
           · <span style=${`color:${st.color}`}>${st.word}</span>${status === "needs_attention" && detail ? m$1` <span class="attn">${detail}</span>` : ""}${r.activity?.error ? m$1` <span class="agent-error">! ${r.activity.error}</span>` : ""}
         </div>
-        <${AgentControls} key=${user} r=${r} refresh=${refresh} />
+        <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find((node) => node.local)?.name} refresh=${refresh} />
         ${r.instructions && m$1`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>

@@ -1,0 +1,145 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { launch, openPage } from "./fixtures/browser.js";
+import { mock } from "./fixtures/mobile-state.js";
+
+let browser, base;
+launch(started => ({ browser, base } = started));
+
+for (const width of [390, 1280]) {
+  test(`switch harness previews, applies and reports a trust prompt at ${width}px`, async () => {
+    const { page, errors } = await openPage(browser, {
+      viewport: { width, height: 800 }, isMobile: width === 390, hasTouch: width === 390,
+    });
+    const state = await mock(page);
+    const agent = state.recipients.find(row => row.user_id === "stoat");
+    agent.flavor = "claude";
+    agent.activity.status = "working";
+    const requests = [];
+    let warning;
+    let release;
+    await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [
+      { flavor: "codex", models: ["codex-test-model"] },
+    ] } }));
+    await page.route("**/agents/stoat/switch", async route => {
+      assert.equal(route.request().method(), "POST");
+      const request = route.request().postDataJSON();
+      requests.push(request);
+      const plan = {
+        from_flavor: agent.flavor, to: request.to, model: request.model || null,
+        turns: 14, chars: 3200, cwd: "/tmp/fictional-project", dropped: 3,
+      };
+      if (!request.dry_run) {
+        await new Promise(resolve => { release = resolve; });
+        agent.flavor = request.to;
+      }
+      await route.fulfill({ json: { ok: true, applied: !request.dry_run, plan, warning } });
+    });
+
+    try {
+      await page.goto(base + "#/agent/stoat");
+      const controls = page.locator(".agent-controls");
+      await controls.getByRole("button", { name: "more", exact: true }).click();
+      const trigger = controls.getByRole("button", { name: "switch harness" });
+      await trigger.click();
+
+      const dialog = page.getByRole("dialog", { name: "Switch harness for stoat" });
+      const target = dialog.getByRole("combobox", { name: "Target harness" });
+      const model = dialog.getByRole("combobox", { name: "Model" });
+      const apply = dialog.getByRole("button", { name: "switch", exact: true });
+      const cancel = dialog.getByRole("button", { name: "cancel" });
+      assert.deepEqual(await target.locator("option").allTextContents(), ["Choose a harness", "codex", "pi", "agy"]);
+      assert.equal(await target.evaluate(el => document.activeElement === el), true);
+      assert.equal(await apply.isDisabled(), true);
+      await target.selectOption("codex");
+      await dialog.getByText("Moves 14 turns (3200 chars) from claude to codex in /tmp/fictional-project. 3 older turns dropped.", { exact: true }).waitFor();
+      await dialog.getByText("This agent is working. Switching will interrupt its active turn.").waitFor();
+      assert.equal(await model.inputValue(), "");
+      await model.selectOption("codex-test-model");
+      await apply.click();
+      await dialog.getByText("Switching to codex…").waitFor();
+      for (const control of [apply, cancel, target, model]) assert.equal(await control.isDisabled(), true);
+      await page.keyboard.press("Escape");
+      assert.equal(await dialog.isVisible(), true);
+      assert.ok(await dialog.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth;
+      }));
+      release();
+      await dialog.waitFor({ state: "detached" });
+      await controls.getByText("now codex", { exact: true }).waitFor();
+      assert.deepEqual(requests, [
+        { to: "codex", dry_run: true },
+        { to: "codex", model: "codex-test-model", dry_run: true },
+        { to: "codex", model: "codex-test-model", dry_run: false },
+      ]);
+      assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+
+      warning = "Answer the trust prompt in the pane.";
+      await trigger.click();
+      assert.equal(await target.locator('option[value="codex"]').count(), 0);
+      await target.selectOption("pi");
+      await apply.click();
+      await dialog.getByText("Switching to pi…").waitFor();
+      release();
+      await controls.getByText("now pi · Answer the trust prompt in the pane.", { exact: true }).waitFor();
+      assert.deepEqual(requests.slice(3), [{ to: "pi", dry_run: true }, { to: "pi", dry_run: false }]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("hub rejection and launch failure stay in the switch dialog", async () => {
+  const { page, errors } = await openPage(browser);
+  const state = await mock(page);
+  const requests = [];
+  await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [] } }));
+  await page.route("**/agents/stoat/switch", route => {
+    const request = route.request().postDataJSON();
+    requests.push(request);
+    const plan = { from_flavor: "codex", to: request.to, turns: 3, chars: 151, cwd: "/tmp/demo", dropped: 0 };
+    if (request.to === "pi") {
+      return route.fulfill({ status: 409, json: { detail: { error: "No transcript for this session." } } });
+    }
+    if (request.dry_run) return route.fulfill({ json: { ok: true, applied: false, plan } });
+    return route.fulfill({ status: 502, json: { detail: { error: "The target did not start.", plan } } });
+  });
+
+  try {
+    await page.goto(base + "#/agent/stoat");
+    const controls = page.locator(".agent-controls");
+    await controls.getByRole("button", { name: "more", exact: true }).click();
+    const trigger = controls.getByRole("button", { name: "switch harness" });
+    await trigger.click();
+    const dialog = page.getByRole("dialog", { name: "Switch harness for stoat" });
+    const target = dialog.getByRole("combobox", { name: "Target harness" });
+    const apply = dialog.getByRole("button", { name: "switch", exact: true });
+    await target.selectOption("pi");
+    await dialog.getByRole("alert").getByText("No transcript for this session.").waitFor();
+    assert.equal(await apply.isDisabled(), true);
+    await target.selectOption("agy");
+    await apply.click();
+    await dialog.getByRole("alert").getByText("The target did not start.").waitFor();
+    await dialog.getByText(/Moves 3 turns/).waitFor();
+    await dialog.getByRole("button", { name: "cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+    assert.deepEqual(requests, [
+      { to: "pi", dry_run: true }, { to: "agy", dry_run: true }, { to: "agy", dry_run: false },
+    ]);
+
+    const agent = state.recipients.find(row => row.user_id === "stoat");
+    agent.node = "karans-mbp";
+    await page.reload();
+    await trigger.waitFor();
+    assert.equal(await trigger.isDisabled(), true);
+    assert.match(await trigger.getAttribute("title"), /runs on karans-mbp/);
+    agent.node = "karans-linux";
+    agent.pane_alive = false;
+    await page.reload();
+    await trigger.waitFor();
+    assert.equal(await trigger.isDisabled(), true);
+    assert.equal(await trigger.getAttribute("title"), "The agent is not running.");
+    assert.equal(requests.length, 3);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

@@ -10,6 +10,7 @@ import { TaskTrash } from "./task-trash.js";
 import { confirmDialog, showNotice } from "./dialogs.js";
 import { TaskStatusActions } from "./task-status.js";
 import { RestartAgentButton } from "./restart-agent.js";
+import { SwitchHarnessButton } from "./switch-harness.js";
 import { ModelLabel } from "./model-label.js";
 import { SpawnControl } from "./spawn-control.js";
 import { CHATS_ROUTE, ChatsView } from "./chats-view.js";
@@ -82,7 +83,7 @@ function CopyPaneCommand({ command, paneLabel }) {
 
 const AGENT_MORE_KEY = "agent-swarm:agent-controls-open";
 
-function AgentControls({ r, refresh }) {
+function AgentControls({ r, hub, refresh }) {
   const [more, setMore] = useState(() => readJSON(AGENT_MORE_KEY, false) === true);
   const paneExists = r.pane_alive || (r.offline_reason || "").includes("bare shell");
   const command = paneExists && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
@@ -101,6 +102,7 @@ function AgentControls({ r, refresh }) {
       <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
         <span class="agent-control-label" aria-hidden="true">Agent</span>
         <${RestartAgentButton} r=${r} refresh=${refresh} />
+        <${SwitchHarnessButton} r=${r} hub=${hub} refresh=${refresh} />
         <${StopAgentButton} r=${r} refresh=${refresh} />
       </div>
       <${InterruptAgent} r=${r} />
@@ -1832,7 +1834,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
           ${ctx && html`· <span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span>`}
           · <span style=${`color:${st.color}`}>${st.word}</span>${status === "needs_attention" && detail ? html` <span class="attn">${detail}</span>` : ""}${r.activity?.error ? html` <span class="agent-error">! ${r.activity.error}</span>` : ""}
         </div>
-        <${AgentControls} key=${user} r=${r} refresh=${refresh} />
+        <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find(node => node.local)?.name} refresh=${refresh} />
         ${r.instructions && html`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>
