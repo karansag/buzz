@@ -1105,6 +1105,11 @@ def update_team(
 
 @_writes
 def delete_team(conn: sqlite3.Connection, team_id: int) -> bool:
+    """Remove a team; its members and tasks stay, on no team.
+
+    Board posts and read cursors are kept on purpose: the board of a deleted
+    team stays readable as an archive, and team ids are never reused.
+    """
     if get_team(conn, team_id) is None:
         return False
     conn.execute("UPDATE recipients SET team_id=NULL WHERE team_id=?", (team_id,))
