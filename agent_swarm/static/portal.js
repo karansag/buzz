@@ -11722,7 +11722,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				if (out && e.kind === "fetch" && carriedIds.has(e.id)) inComb.add(e.id);
 				if (out && e.kind === "ship" && doneIds.has(e.id)) unshipped.add(e.id);
 			});
-			const done = doneIds.size - unshipped.size;
+			const done = (data.task_counts?.done ?? doneIds.size) - unshipped.size;
 			hex(doneX - 7, 34, 11, "rgba(143,191,111,.07)", "#567546");
 			hex(doneX, 28, 14, "rgba(143,191,111,.15)", "#8fbf6f");
 			ctx.fillStyle = "#8fbf6f";
@@ -13371,7 +13371,25 @@ function HistoryView({ state, refresh }) {
 		history.replaceState(null, "", historyHash(next));
 	};
 	const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
-	const tasks = T(() => taskRecords(state.tasks, state.teams), [state.tasks, state.teams]);
+	const [allTasks, setAllTasks] = d([]);
+	h(() => {
+		let live = true;
+		fetch("/tasks").then((r) => r.ok ? r.json() : null).then((body) => {
+			if (live && body) setAllTasks(body.tasks);
+		}).catch(() => {});
+		return () => {
+			live = false;
+		};
+	}, [state.task_counts]);
+	const tasks = T(() => {
+		const byId = new Map(allTasks.map((t) => [t.id, t]));
+		for (const t of state.tasks) byId.set(t.id, t);
+		return taskRecords([...byId.values()].sort((a, b) => b.id - a.id), state.teams);
+	}, [
+		allTasks,
+		state.tasks,
+		state.teams
+	]);
 	const archives = new Map((state.retired_agents || []).map((r) => [r.archive_id, retiredLabel(r)]));
 	const agentLabel = (id) => archives.get(id) || id;
 	const lines = T(() => statusRecords([...state.recipients, ...(state.retired_agents || []).map((r) => ({
@@ -14009,6 +14027,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   </div>`;
 }
 var DONE_ON_BOARD = 10;
+var CLOCK_REFRESH_MS = 3e4;
 var taskFocusPending = false;
 function focusTaskBox() {
 	const input = document.querySelector("dialog.team-task-dialog[open] .task-title") || document.querySelector(".task-title");
@@ -14136,8 +14155,14 @@ function Kanban({ state, refresh }) {
 	const agentIds = state.recipients.filter((r) => r.pane_alive).map((r) => r.user_id);
 	const teams = state.teams || [];
 	const byId = new Map(state.tasks.map((t) => [t.id, t]));
+	const count = (status) => state.task_counts?.[status] ?? state.tasks.filter((t) => t.status === status).length;
+	const total = [
+		"open",
+		"picked_up",
+		"done"
+	].reduce((n, status) => n + count(status), 0);
 	return m$1`<div>
-    <h2>tasks ${state.tasks.length > 0 && m$1`<span class="count">· ${state.tasks.length}</span>`}</h2>
+    <h2>tasks ${total > 0 && m$1`<span class="count">· ${total}</span>`}</h2>
     <${TaskComposer} key="board" state=${state} refresh=${refresh} />
     <div class="board">
       ${[
@@ -14148,7 +14173,7 @@ function Kanban({ state, refresh }) {
 		const all = state.tasks.filter((t) => t.status === status);
 		const items = status === "done" ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD) : all;
 		return m$1`<div key=${status} class=${`col ${status}`}>
-          <div class="colhead">${label}<span class="n">${all.length}</span></div>
+          <div class="colhead">${label}<span class="n">${count(status)}</span></div>
           <div class="cards">
             ${items.length === 0 ? m$1`<div class="colempty">none</div>` : items.map((t) => m$1`<${TaskCard} key=${t.id} t=${t}
                   agentIds=${agentIds} teams=${teams}
@@ -14156,7 +14181,7 @@ function Kanban({ state, refresh }) {
                   refresh=${refresh} />`)}
           </div>
           ${status === "done" && all.length > 0 && m$1`<a class="col-more" href=${historyHash({ status: "done" })}
-            title="Search every task in the history view">${all.length > items.length ? `all ${all.length} done tasks →` : "search done tasks →"}</a>`}
+            title="Search every task in the history view">${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
 	})}
     </div>
@@ -15614,7 +15639,8 @@ function App() {
 		generation: 0,
 		inFlight: null,
 		queued: false,
-		active: true
+		active: true,
+		shown: null
 	});
 	const [pending, setPending] = d([]);
 	h(() => {
@@ -15718,10 +15744,34 @@ function App() {
 				job.queued = false;
 				const generation = job.generation;
 				try {
-					const r = await fetch("/api/state");
+					const r = await fetch("/api/state", {
+						cache: "no-store",
+						headers: job.shown?.etag ? { "If-None-Match": job.shown.etag } : {}
+					});
+					if (r.status === 304) {
+						if (!job.active || generation !== job.generation) continue;
+						setConnected(true);
+						if (Date.now() - job.shown.at > CLOCK_REFRESH_MS) {
+							job.shown.at = Date.now();
+							const now = Date.now() / 1e3 + job.shown.skew;
+							setState((prev) => prev && {
+								...prev,
+								now
+							});
+						}
+						continue;
+					}
 					if (!r.ok) throw new Error("Snapshot unavailable");
 					const s = await r.json();
 					if (!job.active || generation !== job.generation) continue;
+					const last = job.shown?.state;
+					for (const [key, stamp] of Object.entries(s.stamps || {})) if (last?.stamps?.[key] === stamp) s[key] = last[key];
+					job.shown = {
+						state: s,
+						etag: r.headers.get("ETag"),
+						at: Date.now(),
+						skew: s.now - Date.now() / 1e3
+					};
 					const st = seen.current;
 					const maxId = Math.max(st.maxId, ...s.messages.map((m) => m.id), 0);
 					const fresh = s.messages.filter((m) => m.id > st.maxId);

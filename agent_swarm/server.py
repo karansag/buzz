@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import math
 import os
@@ -32,7 +33,7 @@ log = logging.getLogger("agent_swarm.monitor")
 _JSON_SCALARS = {str, int, bool, type(None)}
 
 
-def _plain_json(value: dict) -> bool:
+def _plain_json(value: dict | list) -> bool:
     """Check without copying the JSON tree or walking the contents of strings.
 
     orjson silently writes NaN and infinity as null and handles some Python
@@ -52,18 +53,58 @@ def _plain_json(value: dict) -> bool:
     return True
 
 
-def _read_json(value: dict) -> Response:
-    if _plain_json(value):
+def _json_bytes(value) -> bytes:
+    """The JSON FastAPI would send for `value`, through orjson when that is the same."""
+    if type(value) not in (dict, list) or _plain_json(value):
         try:
-            return Response(orjson.dumps(value), media_type="application/json")
+            return orjson.dumps(value)
         except orjson.JSONEncodeError:
             pass
-    return JSONResponse(jsonable_encoder(value))
+    return JSONResponse(jsonable_encoder(value)).body
+
+
+def _read_json(value: dict) -> Response:
+    return Response(_json_bytes(value), media_type="application/json")
 
 
 # Default activity shown when the monitor is off or hasn't observed an agent
 # yet. The dashboard must tolerate this shape.
 UNKNOWN_ACTIVITY = {"status": "unknown", "detail": None, "error": None, "since": None, "context": None}
+
+# The tmux snapshots one HTTP request has taken, by node name. A read-only
+# request (GET) may also use the monitor's recent snapshot instead of its own.
+# Outside a request (the monitor, background work) every look is fresh.
+_request_snapshots: contextvars.ContextVar[_SnapshotScope | None] = contextvars.ContextVar(
+    "request_snapshots", default=None
+)
+
+
+@dataclass
+class _SnapshotScope:
+    read_only: bool
+    taken: dict  # node name -> (node, PaneSnapshot | None)
+
+
+class _SnapshotScopeMiddleware:
+    """Give each HTTP request its own snapshot scope.
+
+    A plain ASGI middleware, so the context variable it sets reaches the
+    endpoint, including sync endpoints run in worker threads.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        token = _request_snapshots.set(
+            _SnapshotScope(read_only=scope["method"] in ("GET", "HEAD"), taken={})
+        )
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_snapshots.reset(token)
 
 DB_PATH = Path(os.environ.get("AGENT_SWARM_DB", "~/.agent-swarm/db.sqlite")).expanduser()
 PORTAL_PATH = Path(__file__).parent / "portal.html"
@@ -339,13 +380,15 @@ def create_app(
             if node is None:
                 return None
             try:
-                return await asyncio.to_thread(node.snapshot)
+                snap = await asyncio.to_thread(node.snapshot)
             except nodes.Unavailable as e:
                 log.warning("node %s could not be observed: %s", node.name, e)
                 return None
             except Exception:
                 log.exception("snapshot of node %s failed", node.name)
                 return None
+            _remember_snapshot(node, snap)
+            return snap
 
         snaps = dict(zip(held, await asyncio.gather(*(_observe(n) for n in held.values()))))
         observations = []
@@ -467,6 +510,7 @@ def create_app(
                     await task
 
     app = FastAPI(title="agent-swarm", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(_SnapshotScopeMiddleware)
 
     logins = owner_logins()
 
@@ -748,16 +792,47 @@ def create_app(
         """The node holding a registered agent's pane, or None if unreachable."""
         return fleet.get(r.get("node"))
 
+    # The newest snapshot of each node: (node, snapshot, monotonic time).
+    # The monitor refreshes it every tick, and so does every fresh look.
+    recent_snapshots: dict[str, tuple[nodes.Node, nodes.PaneSnapshot, float]] = {}
+    # A read may use a snapshot up to two monitor ticks old. Without the
+    # monitor nothing keeps snapshots recent, so every read looks again.
+    snapshot_max_age = 2 * interval if monitor else 0.0
+
+    def _remember_snapshot(node: nodes.Node, snap: nodes.PaneSnapshot) -> None:
+        recent_snapshots[node.name] = (node, snap, time.monotonic())
+
     def _try_snapshot(node: nodes.Node | None) -> nodes.PaneSnapshot | None:
         """A node's snapshot, or None when it is absent or cannot observe
-        its tmux right now. None means nothing is known, not nothing there."""
+        its tmux right now. None means nothing is known, not nothing there.
+
+        One look per node per request: a write request takes one fresh
+        snapshot and reuses it; a read uses the monitor's recent one when
+        there is one. The node object must match, so a reconnected node is
+        looked at again.
+        """
         if node is None:
             return None
+        scope = _request_snapshots.get()
+        if scope is not None:
+            held = scope.taken.get(node.name)
+            if held is not None and held[0] is node:
+                return held[1]
+            if scope.read_only and snapshot_max_age > 0:
+                recent = recent_snapshots.get(node.name)
+                if recent is not None and recent[0] is node and time.monotonic() - recent[2] <= snapshot_max_age:
+                    scope.taken[node.name] = (node, recent[1])
+                    return recent[1]
         try:
-            return node.snapshot()
+            snap = node.snapshot()
         except nodes.Unavailable as e:
             log.warning("node %s could not be observed: %s", node.name, e)
-            return None
+            snap = None
+        if snap is not None:
+            _remember_snapshot(node, snap)
+        if scope is not None:
+            scope.taken[node.name] = (node, snap)
+        return snap
 
     def _pane_ref(target: str, node: nodes.Node) -> tuple[str, str, str | None]:
         """(pane id, session:window.pane label, tmux server) for a pane target.

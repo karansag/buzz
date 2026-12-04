@@ -905,10 +905,37 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
 
 
 def list_tasks(conn: sqlite3.Connection) -> list[dict]:
+    return _tasks_where(conn, "1", ())
+
+
+def current_tasks(conn: sqlite3.Connection, done_since: float, min_done: int) -> list[dict]:
+    """Every unfinished task, plus the done ones a live view still needs.
+
+    Done tasks are kept when they closed after `done_since`, when they are
+    among the newest `min_done` closed, or when an unfinished task depends on
+    them (the board shows a dependency as blocking unless it is done). Older
+    done tasks are history: GET /tasks has them all.
+    """
+    return _tasks_where(
+        conn,
+        "status != 'done' OR updated_at >= ?"
+        " OR id IN (SELECT id FROM tasks WHERE status = 'done' ORDER BY updated_at DESC LIMIT ?)"
+        " OR id IN (SELECT d.depends_on FROM task_deps d JOIN tasks t ON t.id = d.task_id"
+        " WHERE t.status != 'done')",
+        (done_since, min_done),
+    )
+
+
+def task_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Tasks per status, over every task."""
+    return {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status")}
+
+
+def _tasks_where(conn: sqlite3.Connection, where: str, args: tuple) -> list[dict]:
     deps: dict[int, list[int]] = {}
     for r in conn.execute("SELECT task_id, depends_on FROM task_deps ORDER BY depends_on"):
         deps.setdefault(r["task_id"], []).append(r["depends_on"])
-    rows = conn.execute("SELECT * FROM tasks ORDER BY id DESC").fetchall()
+    rows = conn.execute(f"SELECT * FROM tasks WHERE {where} ORDER BY id DESC", args).fetchall()
     tasks = []
     for row in rows:
         task = dict(row)

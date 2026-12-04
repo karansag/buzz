@@ -420,6 +420,8 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 }
 
 const DONE_ON_BOARD = 10;
+// How often a quiet dashboard (every poll 304) still moves its clock on.
+const CLOCK_REFRESH_MS = 30000;
 
 // Alt+T: focus the page's create-task box. A page without one (chats,
 // history, a tab) goes to the overview, whose board mounts the box and
@@ -531,13 +533,16 @@ function Kanban({ state, refresh }) {
   const agentIds = state.recipients.filter(r => r.pane_alive).map(r => r.user_id);
   const teams = state.teams || [];
   const byId = new Map(state.tasks.map(t => [t.id, t]));
+  // The state carries only recent done tasks; the counts cover all of them.
+  const count = (status) => state.task_counts?.[status] ?? state.tasks.filter(t => t.status === status).length;
+  const total = ["open", "picked_up", "done"].reduce((n, status) => n + count(status), 0);
   const cols = [
     ["open", "open"],
     ["picked_up", "picked up"],
     ["done", "done"],
   ];
   return html`<div>
-    <h2>tasks ${state.tasks.length > 0 && html`<span class="count">· ${state.tasks.length}</span>`}</h2>
+    <h2>tasks ${total > 0 && html`<span class="count">· ${total}</span>`}</h2>
     <${TaskComposer} key="board" state=${state} refresh=${refresh} />
     <div class="board">
       ${cols.map(([status, label]) => {
@@ -548,7 +553,7 @@ function Kanban({ state, refresh }) {
           ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD)
           : all;
         return html`<div key=${status} class=${`col ${status}`}>
-          <div class="colhead">${label}<span class="n">${all.length}</span></div>
+          <div class="colhead">${label}<span class="n">${count(status)}</span></div>
           <div class="cards">
             ${items.length === 0
               ? html`<div class="colempty">none</div>`
@@ -558,7 +563,7 @@ function Kanban({ state, refresh }) {
                   refresh=${refresh} />`)}
           </div>
           ${status === "done" && all.length > 0 && html`<a class="col-more" href=${historyHash({ status: "done" })}
-            title="Search every task in the history view">${all.length > items.length ? `all ${all.length} done tasks →` : "search done tasks →"}</a>`}
+            title="Search every task in the history view">${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
       })}
     </div>
@@ -1987,7 +1992,7 @@ function App() {
   const [freshIds, setFreshIds] = useState(new Set());
   const seen = useRef({ maxId: 0, first: true, byAgent: {}, archives: new Set() });
   // Snapshot ownership is independent of message read cursors.
-  const polling = useRef({ generation: 0, inFlight: null, queued: false, active: true });
+  const polling = useRef({ generation: 0, inFlight: null, queued: false, active: true, shown: null });
   const [pending, setPending] = useState([]);
   useEffect(() => {
     const add = (e) => setPending(p => [...p, e.detail]);
@@ -2085,10 +2090,30 @@ function App() {
         job.queued = false;
         const generation = job.generation;
         try {
-          const r = await fetch("/api/state");
+          // The hub answers 304 when nothing changed since the state shown.
+          const r = await fetch("/api/state", {
+            cache: "no-store", headers: job.shown?.etag ? { "If-None-Match": job.shown.etag } : {},
+          });
+          if (r.status === 304) {
+            if (!job.active || generation !== job.generation) continue;
+            setConnected(true);
+            // Keep relative times moving through a quiet spell, now and then.
+            if (Date.now() - job.shown.at > CLOCK_REFRESH_MS) {
+              job.shown.at = Date.now();
+              const now = Date.now() / 1000 + job.shown.skew;
+              setState(prev => prev && { ...prev, now });
+            }
+            continue;
+          }
           if (!r.ok) throw new Error("Snapshot unavailable");
           const s = await r.json();
           if (!job.active || generation !== job.generation) continue;
+          // A section whose stamp did not change keeps its old object, so
+          // views memoized on it do not recompute.
+          const last = job.shown?.state;
+          for (const [key, stamp] of Object.entries(s.stamps || {}))
+            if (last?.stamps?.[key] === stamp) s[key] = last[key];
+          job.shown = { state: s, etag: r.headers.get("ETag"), at: Date.now(), skew: s.now - Date.now() / 1000 };
           const st = seen.current;
           const maxId = Math.max(st.maxId, ...s.messages.map(m => m.id), 0);
           const fresh = s.messages.filter(m => m.id > st.maxId);

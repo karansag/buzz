@@ -350,7 +350,8 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
           if (out && e.kind === "fetch" && carriedIds.has(e.id)) inComb.add(e.id);
           if (out && e.kind === "ship" && doneIds.has(e.id)) unshipped.add(e.id);
         });
-      const done = doneIds.size - unshipped.size;
+      // The state lists only recent done tasks; the count covers all of them.
+      const done = (data.task_counts?.done ?? doneIds.size) - unshipped.size;
       hex(doneX - 7, 34, 11, "rgba(143,191,111,.07)", "#567546");
       hex(doneX, 28, 14, "rgba(143,191,111,.15)", "#8fbf6f");
       ctx.fillStyle = "#8fbf6f"; ctx.textAlign = "right"; ctx.textBaseline = "middle";

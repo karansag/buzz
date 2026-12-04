@@ -4021,3 +4021,38 @@ for (const width of [390, 1280]) {
     } finally { await page.close(); }
   });
 }
+
+test('an unchanged state answers 304 and the page keeps what it shows', async () => {
+  const {page,state,errors} = await setup(1440,900,false);
+  const sent = [];
+  await page.route('**/api/state', async route => {
+    const tag = route.request().headers()['if-none-match'] || null;
+    sent.push(tag);
+    if (tag === '"e1"') return route.fulfill({status:304,headers:{ETag:'"e1"'}});
+    await route.fulfill({json:{...state,stamps:{tasks:'t1'}},headers:{ETag:'"e1"'}});
+  });
+  try {
+    await page.goto(base+'#/agent/stoat');
+    await page.locator('.doing-box .now').filter({hasText:'Reviewing mobile'}).waitFor();
+    await page.waitForTimeout(4500);
+    assert.ok(sent.length >= 3, `polls: ${sent.length}`);
+    assert.equal(sent[0], null);
+    assert.ok(sent.slice(1).every(tag => tag === '"e1"'), JSON.stringify(sent));
+    assert.match(await page.locator('.doing-box .now').innerText(), /Reviewing mobile/);
+    assert.equal(await page.locator('header.top .beacon.down').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('task history searches done tasks the polled state leaves out', async () => {
+  const {page,state,errors} = await setup(1440,900,false);
+  state.task_counts = {open:1, picked_up:1, done:2};
+  const old = {id:12,title:'Archived spreadsheet cleanup',status:'done',assignee:'ferret',created_at:now-90000,updated_at:now-86000,note:'done long ago',depends_on:[],attachments:[]};
+  await page.route('**/tasks', route => route.fulfill({json:{tasks:[...state.tasks, old]}}));
+  try {
+    await page.goto(base+'#/tasks');
+    await page.locator('.h-title').filter({hasText:'Archived spreadsheet cleanup'}).waitFor();
+    await page.locator('.h-title').filter({hasText:'Preserve working halos'}).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

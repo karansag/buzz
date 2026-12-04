@@ -7,11 +7,17 @@ import time
 
 import anyio
 import httpx
+import orjson
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from .. import boards, db, server
-from ..server import OWNER, _read_json, extra_tabs
+from ..server import OWNER, _json_bytes, extra_tabs
+
+# /api/state carries done tasks closed within this many seconds, and at least
+# this many of the newest done ones (the task board shows the latest few).
+STATE_DONE_TASK_AGE = 24 * 3600
+STATE_MIN_DONE_TASKS = 20
 
 
 def register_routes(
@@ -33,7 +39,15 @@ def register_routes(
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/state")
-    def state(_: None = Depends(_require_owner)):
+    def state(request: Request, _: None = Depends(_require_owner)):
+        """The dashboard's poll: everything it shows, by section.
+
+        Each section carries a stamp (a hash of its JSON), so the page can
+        keep an unchanged section as it was, and the whole body has an ETag:
+        a poll that sends it back gets 304 when nothing changed. "now" is
+        left out of both; it changes every time.
+        """
+        now = time.time()
         # All summaries that are kept, so the history search finds older lines too.
         summaries = db.summaries_by_user(conn, db.SUMMARY_HISTORY)
         recipients = _recipients_with_activity(summaries)
@@ -49,8 +63,7 @@ def register_routes(
         teams = db.list_teams(conn)
         for team in teams:
             team["board_unread"] = boards.unread_count(conn, team["id"], OWNER)
-        return _read_json({
-            "now": time.time(),
+        sections = {
             "recipients": recipients,
             "retired_agents": [
                 {"archive_id": r["archive_id"], "original_id": r["original_id"],
@@ -60,11 +73,25 @@ def register_routes(
             "nodes": [local, *enrolled],
             "messages": msgs,
             "pins": db.list_pins(conn),
-            "tasks": db.list_tasks(conn),
+            # Unfinished tasks and recently closed ones; the history view
+            # fetches the rest from GET /tasks. Counts cover every task.
+            "tasks": db.current_tasks(conn, now - STATE_DONE_TASK_AGE, STATE_MIN_DONE_TASKS),
+            "task_counts": db.task_counts(conn),
             "teams": teams,
             "supervisor": db.get_supervisor(conn),
             "tabs": [t["name"] for t in extra_tabs()],
-        })
+        }
+        encoded = {key: _json_bytes(value) for key, value in sections.items()}
+        stamps = {key: hashlib.blake2b(raw, digest_size=8).hexdigest() for key, raw in encoded.items()}
+        etag = '"' + hashlib.blake2b(orjson.dumps(stamps), digest_size=12).hexdigest() + '"'
+        headers = {"ETag": etag, "Cache-Control": "no-store"}
+        if etag in request.headers.get("if-none-match", ""):
+            return Response(status_code=304, headers=headers)
+        body = b",".join(
+            [b'{"now":' + orjson.dumps(now), b'"stamps":' + orjson.dumps(stamps)]
+            + [orjson.dumps(key) + b":" + raw for key, raw in encoded.items()]
+        ) + b"}"
+        return Response(body, media_type="application/json", headers=headers)
 
     # Response headers worth passing back from a tab's page. The body arrives
     # decoded, so length and encoding are the hub's to set.

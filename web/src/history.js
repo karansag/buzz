@@ -314,10 +314,22 @@ export function HistoryView({ state, refresh }) {
   };
   const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
 
-  const tasks = useMemo(
-    () => taskRecords(state.tasks, state.teams),
-    [state.tasks, state.teams],
-  );
+  // The polled state holds only current tasks; history searches all of them.
+  // Fetch the full list again when the counts change (a task added, closed
+  // or deleted); the polled copy of a task is the fresher one.
+  const [allTasks, setAllTasks] = useState([]);
+  useEffect(() => {
+    let live = true;
+    fetch("/tasks").then(r => r.ok ? r.json() : null)
+      .then(body => { if (live && body) setAllTasks(body.tasks); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [state.task_counts]);
+  const tasks = useMemo(() => {
+    const byId = new Map(allTasks.map(t => [t.id, t]));
+    for (const t of state.tasks) byId.set(t.id, t);
+    return taskRecords([...byId.values()].sort((a, b) => b.id - a.id), state.teams);
+  }, [allTasks, state.tasks, state.teams]);
   const archives = new Map((state.retired_agents || []).map(r => [r.archive_id, retiredLabel(r)]));
   const agentLabel = (id) => archives.get(id) || id;
   const lines = useMemo(() => statusRecords([
