@@ -554,7 +554,7 @@ def register_routes(
         with restart_lock:
             current = db.get_recipient(conn, user_id)
             if user_id in restarting:
-                return skipped("a restart is already in progress")
+                return skipped("a restart or switch is already in progress")
             if not same_agent(current) or current["registered_at"] != row["registered_at"]:
                 return skipped("its registration changed while planning; try again")
             restarting.add(user_id)
@@ -713,7 +713,17 @@ def register_routes(
             raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
         if req.dry_run:
             return {"ok": True, "applied": False, "plan": item.describe()}
-        state, detail = handoff.apply(item)
+        with restart_lock:
+            if user_id in restarting:
+                raise HTTPException(status_code=409, detail={
+                    "error": f"a restart or switch of {user_id} is already in progress"})
+            restarting.add(user_id)
+        try:
+            state, detail = handoff.apply(item, lambda cwd, command: node.respawn(
+                nodes.new_op_id(), row["tmux_pane"], snap.server, cwd, command))
+        finally:
+            with restart_lock:
+                restarting.remove(user_id)
         if state == "failed":
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         db.record_harness_switch(

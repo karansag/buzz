@@ -731,8 +731,12 @@ def write(item: Switch) -> Path:
     return item.session_path
 
 
-def apply(item: Switch) -> tuple[str, str | None]:
+def apply(item: Switch, respawn) -> tuple[str, str | None]:
     """Write the session, respawn the pane and launch the target harness.
+
+    `respawn(cwd, command)` replaces the pane's process through the agent's
+    node and returns its Result, so the node's checks (same tmux server, pane
+    still live, same folder) apply here as they do to a restart.
 
     Returns the startup state and its optional warning or failure reason.
     The caller registers the new session id and flavor; this only touches the
@@ -742,18 +746,14 @@ def apply(item: Switch) -> tuple[str, str | None]:
         return "failed", item.skip
     if not item.command:
         return "failed", f"no launch command for {item.to}"
+    if not item.pane:
+        return "failed", "no pane to switch"
     try:
         write(item)
     except (OSError, ValueError) as error:
         return "failed", f"could not write the {item.to} session: {error}"
-    pane = item.pane
-    if not pane:
-        return "failed", "no pane to switch"
-    # A bare respawn repeats the pane's original command, which can start
-    # the source harness again and consume any subsequent launch keystrokes.
-    line = f"cd {shlex.quote(item.cwd)} && {item.command}"
     launched_at = time.monotonic()
-    ok, error = tmux.respawn_pane(pane, item.cwd, launch=line)
-    if not ok:
-        return "failed", f"could not respawn the pane: {error}"
-    return restore.startup(pane, launched_at, wait=restore.SETTLE, settle=restore.SETTLE, expected_flavor=item.to)
+    result = respawn(item.cwd, item.command)
+    if not result.ok:
+        return "failed", f"could not respawn the pane: {result.error}"
+    return restore.startup(item.pane, launched_at, wait=restore.SETTLE, settle=restore.SETTLE, expected_flavor=item.to)

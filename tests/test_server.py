@@ -1001,7 +1001,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr(handoff, "apply", lambda item: ("ok", None))
+    monkeypatch.setattr(handoff, "apply", lambda item, respawn: ("ok", None))
     old = db.get_recipient(conn, user)
     client.app.state.activity_registry[user] = {"context": {"percent": 90}}
     r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
@@ -1050,6 +1050,52 @@ def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, 
         assert "Answer it in that pane" in response.json()["warning"]
         row = db.get_recipient(conn, user)
         assert row["flavor"] == "codex" and row["agent_id"] is None
+
+
+def _switchable(client, monkeypatch, tmp_path):
+    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
+                                          "flavor": "claude"}).json()["user_id"]
+    conn = db.connect(tmp_path / "db.sqlite")
+    db.set_cwd(conn, user, str(tmp_path))
+    source = tmp_path / "claude" / "projects" / "work" / "switch-src.jsonl"
+    source.parent.mkdir(parents=True)
+    source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
+    return user, conn
+
+
+def test_switch_reports_a_tmux_timeout_and_keeps_the_registration(client, monkeypatch, tmp_path):
+    # The respawn goes through the node, which turns a tmux timeout into a
+    # result. Calling tmux directly let the exception out as a bare 500.
+    user, conn = _switchable(client, monkeypatch, tmp_path)
+
+    def timed_out(pane, cwd, *, launch):
+        raise tmux.Uncertain("tmux did not answer")
+
+    monkeypatch.setattr(tmux, "respawn_pane", timed_out)
+    before = db.get_recipient(conn, user)
+    response = client.post(f"/agents/{user}/switch", json={"to": "codex"})
+    assert response.status_code == 502
+    assert "tmux did not answer" in response.json()["detail"]["error"]
+    assert db.get_recipient(conn, user) == before
+
+
+def test_switch_refuses_while_another_switch_of_the_agent_runs(client, monkeypatch, tmp_path):
+    user, conn = _switchable(client, monkeypatch, tmp_path)
+    second = []
+
+    def apply(item, respawn):
+        second.append(client.post(f"/agents/{user}/switch", json={"to": "codex"}))
+        return "ok", None
+
+    monkeypatch.setattr(handoff, "apply", apply)
+    assert client.post(f"/agents/{user}/switch", json={"to": "codex"}).status_code == 200
+    assert second[0].status_code == 409
+    assert "already in progress" in second[0].json()["detail"]["error"]
+    # The guard is released afterwards.
+    later = client.post(f"/agents/{user}/switch", json={"to": "pi"})
+    assert "already in progress" not in later.text
 
 
 def test_stop_reports_tmux_failure(client, monkeypatch):
