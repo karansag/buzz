@@ -10399,6 +10399,32 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
 	})}</div>`}`;
 }
 //#endregion
+//#region web/src/use-poll.js
+function usePoll(tick, ms, deps = [], { visible = false } = {}) {
+	const latest = A(tick);
+	latest.current = tick;
+	h(() => {
+		if (ms === null) return;
+		const controller = new AbortController();
+		const run = () => {
+			if (visible && document.hidden) return;
+			latest.current(controller.signal);
+		};
+		run();
+		const timer = setInterval(run, ms);
+		if (visible) document.addEventListener("visibilitychange", run);
+		return () => {
+			controller.abort();
+			clearInterval(timer);
+			if (visible) document.removeEventListener("visibilitychange", run);
+		};
+	}, [
+		ms,
+		visible,
+		...deps
+	]);
+}
+//#endregion
 //#region web/src/use-media.js
 var COMPACT_LAYOUT = "(max-width: 1000px), (max-width: 1200px) and (pointer: coarse)";
 function useMedia(query) {
@@ -11904,34 +11930,22 @@ function ProviderUsage({ provider }) {
 }
 function UsageSummary({ tabs }) {
 	const [summary, setSummary] = d(null);
-	h(() => {
-		const controller = new AbortController();
-		const { signal } = controller;
-		let loading = false;
-		const refresh = async () => {
-			if (document.hidden || loading || signal.aborted) return;
-			loading = true;
-			const { ok, body: next } = await api("/api/usage-summary", {
-				signal,
-				cache: "no-store"
-			});
-			loading = false;
-			if (signal.aborted) return;
-			if (ok && Array.isArray(next?.providers)) setSummary(next);
-			else setSummary((current) => current && {
-				...current,
-				stale: true
-			});
-		};
-		refresh();
-		const timer = setInterval(refresh, REFRESH_MS);
-		document.addEventListener("visibilitychange", refresh);
-		return () => {
-			controller.abort();
-			clearInterval(timer);
-			document.removeEventListener("visibilitychange", refresh);
-		};
-	}, []);
+	const loading = A(false);
+	usePoll(async (signal) => {
+		if (loading.current) return;
+		loading.current = true;
+		const { ok, body: next } = await api("/api/usage-summary", {
+			signal,
+			cache: "no-store"
+		});
+		loading.current = false;
+		if (signal.aborted) return;
+		if (ok && Array.isArray(next?.providers)) setSummary(next);
+		else setSummary((current) => current && {
+			...current,
+			stale: true
+		});
+	}, REFRESH_MS, [], { visible: true });
 	const providers = summary?.providers.filter((p) => typeof p?.label === "string" && p.label);
 	if (!providers?.length) return null;
 	const detailsTab = tabs.includes("usage");
@@ -12772,6 +12786,7 @@ function useAgentHistory(user, returnState = null) {
 		status: "idle"
 	});
 	const commands = A({
+		poll: () => {},
 		older: () => {},
 		around: () => {},
 		gap: () => {}
@@ -12947,18 +12962,18 @@ function useAgentHistory(user, returnState = null) {
 				}));
 			}
 		};
-		poll();
-		const timer = setInterval(poll, POLL_MS$1);
+		commands.current.poll = poll;
 		return () => {
 			active = false;
 			abort.abort();
-			clearInterval(timer);
+			commands.current.poll = () => {};
 			if (returnState) Object.assign(returnState, {
 				spans,
 				newest
 			});
 		};
 	}, [user]);
+	usePoll(() => commands.current.poll(), POLL_MS$1, [user]);
 	if (returnState) returnState.history = {
 		...history,
 		busy: false
@@ -13479,21 +13494,13 @@ function Scope({ user }) {
 	const preRef = A(null);
 	const pinned = A(true);
 	h(() => {
-		let live = true;
 		setData(null);
-		if (!open) return;
 		pinned.current = true;
-		const load = async () => {
-			const { body } = await api(`/api/peek/${encodeURIComponent(user)}`);
-			if (live && body) setData(body);
-		};
-		load();
-		const t = setInterval(load, PEEK_MS);
-		return () => {
-			live = false;
-			clearInterval(t);
-		};
 	}, [user, open]);
+	usePoll(async (signal) => {
+		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
+		if (!signal.aborted && body) setData(body);
+	}, open ? PEEK_MS : null, [user]);
 	h(() => {
 		const pre = preRef.current;
 		if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
@@ -15541,10 +15548,7 @@ var reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.c
 var reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 function Clock() {
 	const [time, setTime] = d(() => (/* @__PURE__ */ new Date()).toLocaleTimeString());
-	h(() => {
-		const timer = setInterval(() => setTime((/* @__PURE__ */ new Date()).toLocaleTimeString()), 1e3);
-		return () => clearInterval(timer);
-	}, []);
+	usePoll(() => setTime((/* @__PURE__ */ new Date()).toLocaleTimeString()), 1e3);
 	return m$1`<span>${time}</span>`;
 }
 function App() {
@@ -15772,9 +15776,8 @@ function App() {
 		});
 		return job.inFlight;
 	};
+	usePoll(() => poll(false), POLL_MS$1);
 	h(() => {
-		poll(false);
-		const t = setInterval(() => poll(false), POLL_MS$1);
 		const onHash = () => setRoute(location.hash);
 		const onKey = (e) => {
 			if (e.key === "Escape" && !e.defaultPrevented && !e.repeat && ![
@@ -15803,7 +15806,6 @@ function App() {
 		return () => {
 			polling.current.active = false;
 			polling.current.generation++;
-			clearInterval(t);
 			removeEventListener("hashchange", onHash);
 			removeEventListener("keydown", onKey);
 		};

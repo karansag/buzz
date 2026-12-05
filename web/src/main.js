@@ -4,6 +4,7 @@ import { CHATS_ROUTE, ChatsView } from "./chats-view.js";
 import { html, render } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
+import { usePoll } from "./use-poll.js";
 import { POLL_MS, IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
@@ -85,10 +86,7 @@ const reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 // Its own component, so the tick redraws one span and not the whole page.
 function Clock() {
   const [time, setTime] = useState(() => new Date().toLocaleTimeString());
-  useEffect(() => {
-    const timer = setInterval(() => setTime(new Date().toLocaleTimeString()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  usePoll(() => setTime(new Date().toLocaleTimeString()), 1000);
   return html`<span>${time}</span>`;
 }
 
@@ -309,9 +307,8 @@ function App() {
     });
     return job.inFlight;
   };
+  usePoll(() => poll(false), POLL_MS);
   useEffect(() => {
-    poll(false);
-    const t = setInterval(() => poll(false), POLL_MS);
     const onHash = () => setRoute(location.hash);
     const onKey = (e) => {
       if (e.key === "Escape" && !e.defaultPrevented && !e.repeat
@@ -351,7 +348,6 @@ function App() {
     return () => {
       polling.current.active = false;
       polling.current.generation++;
-      clearInterval(t);
       removeEventListener("hashchange", onHash);
       removeEventListener("keydown", onKey);
     };

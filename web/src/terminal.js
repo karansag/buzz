@@ -4,6 +4,7 @@ import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PEEK_MS, IS_MAC, platformModifier } from "./shared.js";
 import { api, controlRequest } from "./api.js";
+import { usePoll } from "./use-poll.js";
 import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
 
 // The pane's text with its terminal colors, as text nodes: nothing from the
@@ -42,18 +43,13 @@ export function Scope({ user }) {
   const preRef = useRef(null);
   const pinned = useRef(true);
   useEffect(() => {
-    let live = true;
     setData(null);
-    if (!open) return;
     pinned.current = true;
-    const load = async () => {
-      const { body } = await api(`/api/peek/${encodeURIComponent(user)}`);
-      if (live && body) setData(body);
-    };
-    load();
-    const t = setInterval(load, PEEK_MS);
-    return () => { live = false; clearInterval(t); };
   }, [user, open]);
+  usePoll(async signal => {
+    const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
+    if (!signal.aborted && body) setData(body);
+  }, open ? PEEK_MS : null, [user]);
   useEffect(() => {
     const pre = preRef.current;
     if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;

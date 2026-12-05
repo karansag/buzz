@@ -1,7 +1,8 @@
 import { html } from "htm/preact";
-import { useEffect, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { tabHash } from "./views.js";
 import { api } from "./api.js";
+import { usePoll } from "./use-poll.js";
 
 const REFRESH_MS = 120_000;
 const resetFormat = new Intl.DateTimeFormat(undefined, {
@@ -29,28 +30,16 @@ function ProviderUsage({ provider }) {
 export function UsageSummary({ tabs }) {
   const [summary, setSummary] = useState(null);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    let loading = false;
-    const refresh = async () => {
-      if (document.hidden || loading || signal.aborted) return;
-      loading = true;
-      const { ok, body: next } = await api("/api/usage-summary", { signal, cache: "no-store" });
-      loading = false;
-      if (signal.aborted) return;
-      if (ok && Array.isArray(next?.providers)) setSummary(next);
-      else setSummary(current => current && { ...current, stale: true });
-    };
-    refresh();
-    const timer = setInterval(refresh, REFRESH_MS);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      controller.abort();
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", refresh);
-    };
-  }, []);
+  const loading = useRef(false);
+  usePoll(async signal => {
+    if (loading.current) return;
+    loading.current = true;
+    const { ok, body: next } = await api("/api/usage-summary", { signal, cache: "no-store" });
+    loading.current = false;
+    if (signal.aborted) return;
+    if (ok && Array.isArray(next?.providers)) setSummary(next);
+    else setSummary(current => current && { ...current, stale: true });
+  }, REFRESH_MS, [], { visible: true });
 
   const providers = summary?.providers.filter(p => typeof p?.label === "string" && p.label);
   if (!providers?.length) return null;

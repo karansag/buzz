@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { POLL_MS } from "./shared.js";
 import { api } from "./api.js";
+import { usePoll } from "./use-poll.js";
 import { addSpan, gapsOf, spanOf } from "./history-spans.js";
 
 const PAGE = 300;
@@ -22,7 +23,7 @@ export function useAgentHistory(user, returnState = null) {
   // conversation has no such message) or failed (try again).
   const [caughtUp, setCaughtUp] = useState(false);
   const [lookup, setLookup] = useState({ id: null, status: "idle" });
-  const commands = useRef({ older: () => {}, around: () => {}, gap: () => {} });
+  const commands = useRef({ poll: () => {}, older: () => {}, around: () => {}, gap: () => {} });
   useEffect(() => {
     let active = true, polling = false, busy = false;
     // Ids loaded so far, as ascending, disjoint, non-touching spans.
@@ -168,15 +169,16 @@ export function useAgentHistory(user, returnState = null) {
       }
     };
 
-    poll();
-    const timer = setInterval(poll, POLL_MS);
+    commands.current.poll = poll;
     return () => {
       active = false;
       abort.abort();
-      clearInterval(timer);
+      commands.current.poll = () => {};
       if (returnState) Object.assign(returnState, { spans, newest });
     };
   }, [user]);
+  // The effect above installs this run's poll; it runs now and every POLL_MS.
+  usePoll(() => commands.current.poll(), POLL_MS, [user]);
   if (returnState) returnState.history = { ...history, busy: false };
   return {
     ...history,
