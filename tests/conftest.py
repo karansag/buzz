@@ -33,6 +33,31 @@ def _isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [])
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "real_network: the test may open real HTTP connections")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_network(request, monkeypatch):
+    """No test may open a real HTTP connection.
+
+    The CLI's default hub is the live one on 127.0.0.1:8765, and this file
+    clears AGENT_SWARM_URL, so a CLI test whose fake misses a call would
+    otherwise act on the live hub as its owner. TestClient uses its own
+    transport and is unaffected. A test that runs its own server marks
+    itself real_network.
+    """
+    if request.node.get_closest_marker("real_network"):
+        return
+    import httpx
+
+    def refuse(self, request, *args, **kwargs):
+        raise AssertionError(f"test reached a real network: {request.method} {request.url}")
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse)
+
+
 @pytest.fixture(autouse=True)
 def _no_optional_harness_flags(monkeypatch):
     """Tests that care about optional harness flags opt in by patching harness_accepts."""

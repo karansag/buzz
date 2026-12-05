@@ -9,6 +9,9 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import server
 
+# These tests run their own page server on a free local port.
+pytestmark = pytest.mark.real_network
+
 
 @pytest.fixture()
 def upstream():
