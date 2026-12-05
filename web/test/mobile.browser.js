@@ -104,7 +104,7 @@ test('touch navigation, filtering, agent chips, task details and assignment', as
     await page.waitForFunction(() => document.querySelector('.hive-task-detail p').textContent.includes('team agent-swarm'));
     await page.locator('.hive-task-detail').getByRole('combobox', { name: 'Assign task #73' }).selectOption('ferret');
     await page.waitForFunction(() => document.querySelector('.hive-task-detail p').textContent.includes('ferret'));
-    assert.deepEqual(patches, [{team_id:1}, {assignee:'ferret',team_id:null}]);
+    assert.deepEqual(patches, [{team_id:1,assignee:null}, {assignee:'ferret'}]);
     await fit(page);
     // Phones have no sidebar: the agents panel at the top holds the agents,
     // and its teams view has the management controls.
@@ -175,6 +175,8 @@ test('task completion has one note-aware action across board, agent, and honeyco
 
 test("a queen's page lists the team's tasks; a member's page lists only theirs", async () => {
   const { page, state, errors } = await setup(1280, 900, false);
+  // The hub files a member's task on the member's team (#72 here).
+  state.tasks.find(t => t.id === 72).team_id = 1;
   state.tasks.push({id:75,title:'Team-wide sweep',status:'open',team_id:1,created_at:now,updated_at:now,depends_on:[],attachments:[]},
     {id:76,title:'Outside work',status:'open',assignee:names[5],created_at:now,updated_at:now,depends_on:[],attachments:[]});
   const ids = () => page.$$eval('.trow .tid', els => els.map(e => e.textContent).sort());
