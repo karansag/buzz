@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { stepTeammate, teammates } from "../src/teammates.js";
+import { agentStatus } from "../src/shared.js";
 
 const teams = [{ id: 1, name: "swarm", queen: "stoat" }];
 const recipients = [
@@ -23,4 +24,10 @@ test("stepping wraps around and needs someone else", () => {
   assert.equal(stepTeammate(members, "otter", 1), "stoat");
   assert.equal(stepTeammate(members, "stoat", -1), "otter");
   assert.equal(stepTeammate(members.slice(0, 1), "stoat", 1), null);
+});
+
+test("a dead pane is stopped, whatever activity was last seen", () => {
+  assert.equal(agentStatus({ pane_alive: false, activity: { status: "working" } }), "stopped");
+  assert.equal(agentStatus({ pane_alive: true, activity: { status: "working" } }), "working");
+  assert.equal(agentStatus({ pane_alive: true }), "unknown");
 });

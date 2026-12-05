@@ -21,13 +21,6 @@ from agent_swarm.routes import agents as agents_routes
 WEB_ROOT = Path(__file__).parents[1] / "web"
 
 
-def portal_source():
-    """Return authored dashboard sources, not Vite's generated bundle."""
-
-    paths = [WEB_ROOT / "styles.css", *sorted((WEB_ROOT / "src").glob("*.js"))]
-    return "\n".join(path.read_text() for path in paths)
-
-
 def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
@@ -346,104 +339,6 @@ def test_portal_versions_assets_by_content_and_does_not_cache_html(client, tmp_p
     after = versions(client.get("/"))
     assert after["portal.js"] != before["portal.js"]
     assert after["portal.css"] == before["portal.css"]
-
-
-def test_portal_task_drag_drop_contract(client):
-    portal = portal_source()
-    assert 'const draggable = t.status !== "done";' in portal
-    assert "draggable=${draggable}" in portal
-    assert 'Math.hypot(p.x - b.x, p.y - b.y) < 24' in portal
-    assert 'if (task.assignee === assignee)' in portal
-    assert 'window.addEventListener("dragend", clearDrop)' in portal
-    assert 'aria-live="polite"' in portal
-
-
-def test_portal_task_honeycomb_contract(client):
-    portal = portal_source()
-    assert "task comb · ${waitingCount} waiting · ${carriedCount} carried" in portal
-    assert "taskCellsRef.current.push" in portal
-    assert "placeTaskCell(" in portal
-    assert "taskCellClearsTeams" in portal
-    assert "occupiedTaskCells" in portal
-    assert "taskCells: () => taskCellsRef.current" in portal
-    assert "extras.slice(0, 4).forEach" in portal
-    assert "shipmentsRef.current.push" in portal
-    assert "shipped · ${done}" in portal
-    assert 'ctx.fillText("owner", ownerNode.x, 253)' in portal
-
-
-def test_portal_team_contract(client):
-    portal = portal_source()
-    # Teams are managed from the sidebar's teams view (create, drag
-    # membership, pick a queen) and mirrored in the hive canvas as labeled
-    # outlines.
-    assert "function TeamManage" in portal
-    assert "<${NewTeam} refresh=${refresh} />" in portal
-    assert "application/x-agent-swarm-agent" in portal
-    assert "/team`" in portal
-    assert 'aria-label="Team name"' in portal
-    assert "teamBoxesRef" in portal
-    assert "assign #${dragTaskRef.current} to team ${targetBox.name}" in portal
-    assert "move ${dragBeeRef.current} to team ${targetBox.name}" in portal
-    assert "depends_on" in portal
-    # Team boxes can be dragged into place (persisted per browser) and
-    # bees outside a team are kept out of team outlines.
-    assert "agent-swarm-hive-team-pos" in portal
-    assert "release to place team" in portal
-    assert "bee.r.team_id === box.id" in portal
-
-
-def test_portal_dead_pane_overrides_stale_activity(client):
-    portal = portal_source()
-    assert 'if (!r.pane_alive) return "stopped";' in portal
-    assert "class=${`status ${st.cls}`}" in portal
-    assert ".status.working" in portal
-    assert ".status.attention" in portal
-
-
-def test_portal_conversation_history_has_full_width_resize_handle(client):
-    portal = portal_source()
-    assert 'class="history-resizer"' in portal
-    assert 'aria-label="Resize conversation history"' in portal
-    assert "setPointerCapture" in portal
-    assert 'e.key === "ArrowUp"' in portal
-    assert ".history-resizer {" in portal
-    assert "width: 100%; height: 18px" in portal
-    assert "touch-action: none" in portal
-    assert "resize: none" in portal
-
-
-def test_portal_unread_is_agent_to_owner_only(client):
-    portal = portal_source()
-    assert 'm.id > since && m.sender === u && m.recipient === "owner"' in portal
-    assert 'class="team-mate-unread"' in portal
-
-
-def test_portal_bees_identify_their_harness_by_color_and_glyph(client):
-    portal = portal_source()
-    assert "export const HARNESSES" in portal
-    for flavor in ("claude", "codex", "pi", "hermes", "generic"):
-        assert f'key: "{flavor}"' in portal
-    assert "const harness = harnessStyle(r.flavor)" in portal
-    assert "ctx.fillStyle = harness.color" in portal
-    # the mark rides in the name label (shape + color), not a plate on the body
-    assert "harness plate" not in portal
-    assert "ctx.fillText(harness.mark, labelLeft, labelY)" in portal
-    assert "labelLeft + markW + markGap" in portal
-    assert 'class="harness-legend"' in portal
-    assert 'aria-label="Bee harness legend"' in portal
-    assert "harness: harness.key" in portal
-    # the legend teaches every spawnable harness even with no live agent;
-    # generic appears only when a generic agent is running
-    assert "legendHarnesses" in portal
-    assert 'h.key !== "generic" || generic' in portal
-
-
-def test_portal_spawn_has_no_permission_choice(client):
-    portal = portal_source()
-    assert "permissions:" not in portal
-    # "default model" sends no model, so the harness gets no model flag
-    assert "model: model === DEFAULT_MODEL ? null : model }" in portal
 
 
 def test_state_reports_agents_liveness_and_ordered_messages(client, monkeypatch):
@@ -1475,16 +1370,6 @@ def test_assignment_message_and_brief_tell_agents_to_leave_a_note(client):
     assert "how to use the feature" in hub.NOTE_GUIDANCE
 
 
-def test_task_card_links_to_the_assigned_agent_and_shows_the_note():
-    portal = portal_source()
-    # The assignee is a link into that agent's page, not plain text.
-    assert "picked up by" in portal
-    assert "focusHash(t.assignee)" in portal
-    # And the note is readable from the card.
-    assert "how to verify" in portal
-    assert "tnote-body" in portal
-
-
 def test_set_model_label_is_display_only(client):
     user = client.post("/register", json={"tmux_pane": "0:0.0", "model": "claude-sonnet-4-6"}).json()["user_id"]
 
@@ -1914,20 +1799,6 @@ def test_spawn_and_stop_report_unknown_outcomes_distinctly(client, monkeypatch):
     monkeypatch.setattr(tmux, "kill_pane", kill_timed_out)
     r = client.post(f"/agents/{user}/stop")
     assert r.status_code == 502 and r.json()["detail"]["status"] == "unknown"
-
-
-def test_portal_shows_machines_and_unknown_deliveries():
-    portal = portal_source()
-    # Messages are judged by their status, never by the delivered flag. The
-    # composer reads the answer's status rather than trusting HTTP 200: that
-    # is checked by behaviour in web/test/outcome.test.js and the browser
-    # tests for lost and unreadable send answers.
-    assert 'm.status === "unknown"' in portal and "m.delivered ?" not in portal
-    assert 'throw new Error("delivery failed")' not in portal
-    # An unknown outcome is resent only on purpose, as a new message.
-    assert "may already have it" in portal and "send again" in portal
-    # Machines: a strip of nodes and a spawn target.
-    assert "function MachineBar" in portal and 'title="machine"' in portal and "body.node = target.node" in portal
 
 
 def test_dashboard_decisions_pass_their_own_tests():

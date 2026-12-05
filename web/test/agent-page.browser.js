@@ -420,6 +420,9 @@ test('the spawn form offers each machine its own start folders and sends the pic
     await form.locator('button[type=submit]', { hasText: 'spawn agent' }).waitFor();
     for (let i = 0; i < 20 && sent.length < 2; i++) await page.waitForTimeout(50);
     assert.equal(sent[0].cwd, '~/oa/marin');
+    // The default model sends no model, and there is no permission choice to send.
+    assert.equal(sent[0].model, null);
+    assert.ok(!('permissions' in sent[0]));
     assert.equal(sent[0].node, undefined);
     assert.deepEqual([sent[1].node, sent[1].cwd], ['karans-mbp', '~/agents']);
     // A machine that lists none shows no folder choice and sends none.

@@ -239,3 +239,21 @@ test('chats tab: between agents groups talk into bursts and broadcasts, filters 
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('only a new message from an agent to the owner marks its chat unread', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const message = (id, sender, recipient) => ({ id, sender, recipient, content: `message ${id}`,
+    ts: state.now + id, status: 'delivered', attachments: [] });
+  state.messages.push(message(80, 'tapir', 'owner'), message(81, 'ferret', 'owner'));
+  try {
+    await page.goto(base + '#/chats');
+    const row = name => page.locator('.chat-row', { has: page.locator('.chat-who', { hasText: name }) });
+    await row('tapir').waitFor();
+    // What was there when the page opened counts as seen.
+    assert.equal(await page.locator('.chat-row .team-mate-unread').count(), 0);
+    state.messages.push(message(90, 'tapir', 'owner'), message(91, 'owner', 'ferret'), message(92, 'ferret', 'stoat'));
+    await row('tapir').locator('.team-mate-unread').waitFor({ timeout: 15000 });
+    await row('ferret').getByText('message 91').waitFor({ timeout: 15000 });
+    assert.equal(await row('ferret').locator('.team-mate-unread').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

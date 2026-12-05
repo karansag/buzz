@@ -650,3 +650,33 @@ for (const width of [390, 1280]) {
     } finally { await page.close(); }
   });
 }
+test('the history resize handle works from the keyboard and by dragging', async () => {
+  const { page, errors } = await setup(1500, 900, false);
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const thread = page.locator('.thread', { has: page.locator('textarea') }).first();
+    const box = thread.locator('.msgs');
+    const handle = thread.getByRole('separator', { name: 'Resize conversation history' });
+    await handle.waitFor();
+    const height = () => box.evaluate(e => Math.round(e.getBoundingClientRect().height));
+    const becomes = async want => {
+      for (let i = 0; i < 40 && await height() !== want; i++) await page.waitForTimeout(25);
+      assert.equal(await height(), want);
+    };
+    const start = await height();
+    await handle.focus();
+    await page.keyboard.press('ArrowUp');
+    await becomes(start - 40);
+    await page.keyboard.press('Home');
+    await becomes(120);
+    assert.equal(await handle.getAttribute('aria-valuenow'), '120');
+    // Dragging the handle down by 60px makes the history 60px taller.
+    const at = await handle.boundingBox();
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(at.x + at.width / 2, at.y + at.height / 2 + 60, { steps: 4 });
+    await page.mouse.up();
+    await becomes(180);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
