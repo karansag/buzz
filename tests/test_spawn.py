@@ -145,9 +145,9 @@ def test_deliver_is_failed_only_while_nothing_reached_the_pane(monkeypatch):
     calls = _run_sequence(monkeypatch, [subprocess.CalledProcessError(1, "tmux", stderr="no server")])
     assert tmux.deliver("%1", "hi") == (False, "no server")
     assert calls == ["load-buffer"]
-    calls = _run_sequence(monkeypatch, [None, subprocess.CalledProcessError(1, "tmux", stderr="can't find pane")])
+    calls = _run_sequence(monkeypatch, [None, subprocess.CalledProcessError(1, "tmux", stderr="can't find pane"), None])
     assert tmux.deliver("%1", "hi") == (False, "can't find pane")
-    assert calls == ["load-buffer", "paste-buffer"]
+    assert calls == ["load-buffer", "paste-buffer", "delete-buffer"]
 
 
 def test_deliver_is_uncertain_once_the_paste_may_have_landed(monkeypatch):
@@ -313,3 +313,8 @@ def test_spawn_window_does_not_use_a_session_whose_name_only_starts_the_same(scr
     assert err is None and again.label.startswith("agents:")
     assert scratch_tmux("list-windows", "-t", "=agents:", "-F", "x").stdout.count("x") == 2
 
+
+def test_a_refused_paste_leaves_no_message_in_a_tmux_buffer(scratch_tmux):
+    ok, err = tmux.deliver("%999", "a private message")
+    assert not ok and "can't find pane" in err
+    assert scratch_tmux("list-buffers").stdout == ""

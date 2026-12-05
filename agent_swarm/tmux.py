@@ -283,6 +283,19 @@ def _error_text(e: Exception) -> str:
     return str(e)
 
 
+def _drop_buffer(buf: str) -> None:
+    """Delete a paste buffer that tmux kept.
+
+    `paste-buffer -d` deletes the buffer only after a paste. When the paste
+    fails, the message text stays in the tmux server, where `list-buffers`
+    shows it and a later paste can use it.
+    """
+    try:
+        subprocess.run(["tmux", "delete-buffer", "-b", buf], capture_output=True, timeout=5)
+    except (subprocess.SubprocessError, FileNotFoundError):
+        pass
+
+
 def deliver(
     pane: str,
     text: str,
@@ -324,6 +337,7 @@ def deliver(
         )
     except subprocess.CalledProcessError as e:
         # tmux answered and said no (bad target, no such buffer): no paste.
+        _drop_buffer(buf)
         return False, _error_text(e)
     except (subprocess.SubprocessError, FileNotFoundError) as e:
         raise Uncertain(f"paste did not report back: {_error_text(e)}") from e
