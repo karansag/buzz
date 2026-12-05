@@ -29,9 +29,8 @@ def _state(recipient: dict) -> str:
 
 
 def team_tasks(team: dict, tasks: list[dict]) -> list[dict]:
-    """The team's work: tasks held by any member, and tasks assigned to the team."""
-    members = set(team["members"])
-    return [t for t in tasks if t["assignee"] in members or t["team_id"] == team["id"]]
+    """The team's work: the tasks filed to the team, whoever now holds them."""
+    return [t for t in tasks if t["team_id"] == team["id"]]
 
 
 def build(

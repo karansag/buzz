@@ -175,7 +175,6 @@ test("board, hive, and agent page send the same task assignment patches", async 
   await page.route("**/tasks/74", route => {
     const patch = route.request().postDataJSON();
     patches.push(patch);
-    if (patch.team_id) task.assignee = null;
     Object.assign(task, patch);
     return route.fulfill({ json: { ok: true, task } });
   });
@@ -202,9 +201,9 @@ test("board, hive, and agent page send the same task assignment patches", async 
     await row.selectOption("");
     await row.waitFor({ state: "detached" });
     assert.deepEqual(patches, [
-      { assignee: "stoat", team_id: null }, { team_id: 1 },
-      { assignee: "stoat", team_id: null }, { team_id: 1 },
-      { assignee: "stoat", team_id: null }, { assignee: null, team_id: null },
+      { assignee: "stoat" }, { team_id: 1, assignee: null },
+      { assignee: "stoat" }, { team_id: 1, assignee: null },
+      { assignee: "stoat" }, { assignee: null, team_id: null },
     ]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

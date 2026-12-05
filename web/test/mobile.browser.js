@@ -151,7 +151,7 @@ test('task completion has one note-aware action across board, agent, and honeyco
     await unassigned.getByRole('button', { name: 'start work' }).tap();
     await page.waitForFunction(() => [...document.querySelectorAll('.col.picked_up .tcard')]
       .some(e => e.textContent.includes('Long path regression')));
-    assert.deepEqual(patches[2], { id: 74, assignee: 'stoat', team_id: null });
+    assert.deepEqual(patches[2], { id: 74, assignee: 'stoat' });
     assert.deepEqual(patches[3], { id: 74, status: 'picked_up' });
 
     await page.goto(base + '#/agent/stoat');

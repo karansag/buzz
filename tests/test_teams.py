@@ -310,7 +310,7 @@ def test_queen_clearing_or_leaving_notifies_only_the_old_queen(client, change):
 
 
 
-def test_team_task_reaches_queen_and_clears_assignee(client):
+def test_team_task_reaches_queen_and_stays_on_the_team(client):
     a = _register(client, "0:0.0")
     b = _register(client, "0:1.0")
     team = _make_team(client, "buildcrew")
@@ -332,21 +332,34 @@ def test_team_task_reaches_queen_and_clears_assignee(client):
     assert "You are on team" not in delivered[0]
     assert len(delivered[0]) < 400
 
-    # queen hands it to a member: assignee set, team cleared, and the member
-    # gets the same short assignment hint as any other assignment
+    # queen hands it to a member: assignee set, still on the team's board, and
+    # the member gets the same short assignment hint as any other assignment
     calls_before = len(client._calls)
     r = client.patch(f"/tasks/{task['id']}", json={"assignee": a})
     task = r.json()["task"]
-    assert task["assignee"] == a and task["team_id"] is None
+    assert task["assignee"] == a and task["team_id"] == team["id"]
     delivered = [text for _, text, *_ in client._calls[calls_before:]]
     assert len(delivered) == 1
     assert f"You are assigned task #{task['id']}" in delivered[0]
     assert "You are on team" not in delivered[0]
 
-    # and back to the team: assignee cleared again
-    r = client.patch(f"/tasks/{task['id']}", json={"team_id": team["id"]})
+    # and back to the team: the assignee is cleared and the queen hears of it
+    calls_before = len(client._calls)
+    r = client.patch(f"/tasks/{task['id']}", json={"assignee": None})
     task = r.json()["task"]
     assert task["team_id"] == team["id"] and task["assignee"] is None
+    delivered = [text for _, text, *_ in client._calls[calls_before:]]
+    assert len(delivered) == 1 and "for your team 'buildcrew'" in delivered[0]
+
+    # filing a task for a member with no team named puts it on their team
+    small = client.post("/tasks", json={"title": "small fix", "assignee": a}).json()["task"]
+    assert small["team_id"] == team["id"]
+    # and it stays there when the member moves on
+    client.post(f"/agents/{a}/team", json={"team_id": None})
+    by_id = {t["id"]: t for t in client.get("/tasks").json()["tasks"]}
+    assert by_id[small["id"]]["team_id"] == team["id"] and by_id[small["id"]]["assignee"] == a
+    titles = {t["title"] for t in client.get(f"/teams/{team['id']}/tasks").json()["tasks"]}
+    assert titles == {"big feature", "small fix"}
 
     # unknown team rejected
     r = client.post("/tasks", json={"title": "nope", "team_id": 999})

@@ -140,7 +140,7 @@ def register_routes(
 ) -> None:
     @app.get("/teams/{team_ref}/tasks")
     def team_tasks(team_ref: str):
-        """The team's work: tasks held by any member, and tasks assigned to the team."""
+        """The team's work: the tasks filed to the team, whoever now holds them."""
         team = _find_team(team_ref)
         tasks = team_view.team_tasks(team, db.list_tasks(conn))
         return {"team": {"id": team["id"], "name": team["name"], "queen": team["queen"]}, "tasks": tasks}

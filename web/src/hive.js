@@ -8,7 +8,7 @@ import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { Bee, ERROR_RED, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, stopAgentPrompt } from "./shared.js";
-import { assignTask, setAgentTeam, stopRequest } from "./api.js";
+import { assignTask, setAgentTeam, stopRequest, taskTarget } from "./api.js";
 
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 
@@ -108,7 +108,7 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
     <${AttachmentList} files=${task.attachments} />
     ${task.note && html`<p class="task-description">${task.note}</p>`}
     <label class="hive-task-assignment">Assign to
-      <select aria-label=${`Assign task #${task.id}`} value=${task.team_id ? `t:${task.team_id}` : task.assignee || ""} disabled=${busy || task.status === "done"} onChange=${assign}>
+      <select aria-label=${`Assign task #${task.id}`} value=${taskTarget(task)} disabled=${busy || task.status === "done"} onChange=${assign}>
         <option value="">unassigned</option>
         <optgroup label="Teams">${(state.teams || []).map(t => html`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>
         <optgroup label="Agents">${agents.map(a => html`<option value=${a}>${a}${queenSuffix(state.teams, a)}</option>`)}</optgroup>

@@ -193,8 +193,11 @@ def register_routes(
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         if task is None:
             raise HTTPException(status_code=404, detail={"error": "unknown task"})
+        # A new holder hears about it; a task that comes to a team with no
+        # holder (newly filed, or handed back) goes to the queen.
         if task["assignee"] and task["assignee"] != before["assignee"]:
             _notify_assignment(task, actor)
-        elif task["team_id"] and task["team_id"] != before["team_id"]:
+        elif task["team_id"] and not task["assignee"] and (
+                task["team_id"] != before["team_id"] or before["assignee"]):
             _notify_team_assignment(task, actor)
         return {"ok": True, "task": task}

@@ -9590,10 +9590,17 @@ async function patchTask(id, patch) {
 	};
 }
 function assignTask(id, target) {
-	return patchTask(id, target.startsWith("t:") ? { team_id: Number(target.slice(2)) } : {
-		assignee: target || null,
+	if (target.startsWith("t:")) return patchTask(id, {
+		team_id: Number(target.slice(2)),
+		assignee: null
+	});
+	return patchTask(id, target ? { assignee: target } : {
+		assignee: null,
 		team_id: null
 	});
+}
+function taskTarget(t) {
+	return t.assignee || (t.team_id ? `t:${t.team_id}` : "");
 }
 //#endregion
 //#region web/src/board-mentions.js
@@ -10671,7 +10678,7 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
     <${AttachmentList} files=${task.attachments} />
     ${task.note && m$1`<p class="task-description">${task.note}</p>`}
     <label class="hive-task-assignment">Assign to
-      <select aria-label=${`Assign task #${task.id}`} value=${task.team_id ? `t:${task.team_id}` : task.assignee || ""} disabled=${busy || task.status === "done"} onChange=${assign}>
+      <select aria-label=${`Assign task #${task.id}`} value=${taskTarget(task)} disabled=${busy || task.status === "done"} onChange=${assign}>
         <option value="">unassigned</option>
         <optgroup label="Teams">${(state.teams || []).map((t) => m$1`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>
         <optgroup label="Agents">${agents.map((a) => m$1`<option value=${a}>${a}${queenSuffix(state.teams, a)}</option>`)}</optgroup>
@@ -14190,7 +14197,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
     <div class="foot">
       <${TaskTrash} task=${t} refresh=${refresh} />
       <select title="assignee" aria-label=${`Assign task #${t.id}`} disabled=${t.status === "done"}
-        value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
+        value=${taskTarget(t)}
         onChange=${onAssign}>
         <option value="">unassigned</option>
         ${teams.length > 0 && m$1`<optgroup label="teams">
@@ -14370,7 +14377,7 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
+    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${taskTarget(t)}
       disabled=${t.status === "done"} onChange=${assign}>
       <option value="">unassigned</option>
       ${teams?.length > 0 && m$1`<optgroup label="teams">
@@ -15431,10 +15438,8 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	const st = STATE[status] || STATE.unknown;
 	const detail = r?.activity?.detail;
 	const ctx = r?.pane_alive ? contextChip(r.activity?.context) : null;
-	const queened = (state.teams || []).filter((t) => t.queen === user);
-	const crewIds = /* @__PURE__ */ new Set([user, ...queened.flatMap((t) => t.members || [])]);
-	const teamIds = new Set(queened.map((t) => t.id));
-	const myTasks = state.tasks.filter((t) => crewIds.has(t.assignee) || teamIds.has(t.team_id));
+	const teamIds = new Set((state.teams || []).filter((t) => t.queen === user).map((t) => t.id));
+	const myTasks = state.tasks.filter((t) => t.assignee === user || teamIds.has(t.team_id));
 	const agentIds = state.recipients.filter((x) => x.pane_alive).map((x) => x.user_id);
 	const taskIds = archived || agentIds.includes(user) ? agentIds : agentIds.concat(user);
 	const groups = /* @__PURE__ */ new Map();

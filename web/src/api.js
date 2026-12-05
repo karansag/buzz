@@ -59,8 +59,15 @@ export async function patchTask(id, patch) {
   return { ok: false, error: res.status ? res.error : "Update not confirmed. Refresh the board before retrying." };
 }
 
+// A task's team is whose board it is on; its assignee is who works it.
+// Picking a member keeps the team. Picking a team hands the task to the team
+// (its queen parcels it out). Picking nothing clears both.
 export function assignTask(id, target) {
-  return patchTask(id, target.startsWith("t:")
-    ? { team_id: Number(target.slice(2)) }
-    : { assignee: target || null, team_id: null });
+  if (target.startsWith("t:")) return patchTask(id, { team_id: Number(target.slice(2)), assignee: null });
+  return patchTask(id, target ? { assignee: target } : { assignee: null, team_id: null });
+}
+
+// The selector value for a task: its assignee, else its team, else nothing.
+export function taskTarget(t) {
+  return t.assignee || (t.team_id ? `t:${t.team_id}` : "");
 }

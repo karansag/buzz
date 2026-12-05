@@ -6,7 +6,7 @@ import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "./dialogs.js";
 import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
-import { api, assignTask } from "./api.js";
+import { api, assignTask, taskTarget } from "./api.js";
 import { machineName } from "./machines.js";
 import { historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
@@ -53,7 +53,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
     <div class="foot">
       <${TaskTrash} task=${t} refresh=${refresh} />
       <select title="assignee" aria-label=${`Assign task #${t.id}`} disabled=${t.status === "done"}
-        value=${t.team_id ? `t:${t.team_id}` : (t.assignee || "")}
+        value=${taskTarget(t)}
         onChange=${onAssign}>
         <option value="">unassigned</option>
         ${teams.length > 0 && html`<optgroup label="teams">
@@ -233,7 +233,7 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       ${t.note && html`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
+    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${taskTarget(t)}
       disabled=${t.status === "done"} onChange=${assign}>
       <option value="">unassigned</option>
       ${teams?.length > 0 && html`<optgroup label="teams">

@@ -23,8 +23,8 @@ def create_task(
     depends_on: list[int] | None = None,
 ) -> dict:
     now = time.time()
-    if team_id is not None:
-        assignee = None
+    if team_id is None:
+        team_id = _team_of(conn, assignee)
     deps = sorted(set(depends_on or []))
     for dep in deps:
         if conn.execute("SELECT 1 FROM tasks WHERE id=?", (dep,)).fetchone() is None:
@@ -50,6 +50,14 @@ def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
                          ", ".join(f"#{i}" for i in dependents) + " first")
     conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
     return conn.execute("DELETE FROM tasks WHERE id=?", (task_id,)).rowcount > 0
+
+
+def _team_of(conn: sqlite3.Connection, user_id: str | None) -> int | None:
+    """The team `user_id` is on now, for a task that names no team of its own."""
+    if user_id is None:
+        return None
+    row = conn.execute("SELECT team_id FROM recipients WHERE user_id=?", (user_id,)).fetchone()
+    return row["team_id"] if row else None
 
 
 def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
@@ -166,16 +174,16 @@ def update_task(
         task["title"] = title
     if description is not _UNSET:
         task["description"] = description
-    # A task is owned by an individual or a team, never both; setting one
-    # side clears the other.
+    # team_id is the team whose board the task is on; assignee is who works
+    # it. They are independent: handing a team's task to a member keeps it on
+    # the team. A task with no team takes its assignee's team at assignment,
+    # so later member moves and renames leave it where it is.
     if assignee is not _UNSET:
         task["assignee"] = assignee
-        if assignee is not None:
-            task["team_id"] = None
     if team_id is not _UNSET:
         task["team_id"] = team_id
-        if team_id is not None:
-            task["assignee"] = None
+    elif assignee is not _UNSET and task["team_id"] is None:
+        task["team_id"] = _team_of(conn, assignee)
     if worktree is not _UNSET:
         task["worktree"] = worktree
     # A path only means something on the machine it is on; the two are set

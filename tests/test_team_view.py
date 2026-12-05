@@ -14,7 +14,7 @@ def _rec(handle, node="linux", alive=True, activity="working", status=None):
             "activity": {"status": activity}, "summaries": summaries}
 
 
-def _task(id, title, assignee=None, status="open", deps=(), team_id=None, updated=NOW - 60):
+def _task(id, title, assignee=None, status="open", deps=(), team_id=7, updated=NOW - 60):
     return {"id": id, "title": title, "assignee": assignee, "status": status, "team_id": team_id,
             "depends_on": list(deps), "updated_at": updated, "created_at": updated}
 
@@ -35,7 +35,7 @@ def _view(tasks, recipients=None, last_sent=None, **kw):
 
 def test_task_states_follow_deps_and_silence():
     tasks = [
-        _task(1, "outside dep, done", "someone", status="done"),
+        _task(1, "outside dep, done", "someone", status="done", team_id=None),
         _task(2, "in progress", "gannet", status="picked_up", deps=[1]),
         _task(3, "waits on 2", "skink", deps=[2]),
         _task(4, "deps done", "vole", deps=[1]),
