@@ -391,46 +391,60 @@ def create_app(
             return snap
 
         snaps = dict(zip(held, await asyncio.gather(*(_observe(n) for n in held.values()))))
+        def _look(r: dict, node: nodes.Node) -> tuple[str | None, str | None, str | None, int | None]:
+            """One live pane's screen, and what it says: colored text, plain
+            text, the model shown, and agy's context use when the screen has
+            none. Runs in a worker thread: the capture is a subprocess, and
+            reading an agy model can run `agy models`."""
+            # With colors, for the error check; the rest reads it plain.
+            try:
+                text, err = node.capture(r["tmux_pane"], r.get("tmux_server"), True)
+            except Exception:
+                log.exception("capture of %s on %s failed", r["tmux_pane"], node.name)
+                text, err = None, "capture failed"
+            colored = text if err is None else None
+            capture = activity.strip_colors(colored) if colored is not None else None
+            seen = model_switch.screen_model(r.get("flavor"), capture)
+            fallback_context = None
+            if node is fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
+                fallback_context = context_usage.agy_transcript_context(handoff.agy_home(), r.get("agent_id"))
+            return colored, capture, seen, fallback_context
+
+        async def _look_safely(r: dict, node: nodes.Node):
+            # One pane's failure must not end the tick for the others.
+            try:
+                return await asyncio.to_thread(_look, r, node)
+            except Exception:
+                log.exception("reading the screen of %s failed", r["user_id"])
+                return None, None, None, None
+
+        live = []
+        for r in recipients:
+            pane, snap = r["tmux_pane"], snaps[r["node"]]
+            # An id from an earlier tmux server now names some other pane.
+            if snap is None or pane not in snap.live or _stale(r, snap.server) is not None:
+                continue
+            live.append(r)
+            # Claude Code and Codex title their pane with the current topic.
+            topic = tmux.title_summary(snap.title(pane) or "")
+            if topic:
+                db.record_summary(conn, r["user_id"], topic, "title")
+            # Remember where the harness runs: resuming its session after
+            # the pane is gone starts it there again.
+            cwd = snap.cwd(pane)
+            if cwd and cwd != r.get("cwd"):
+                db.set_cwd(conn, r["user_id"], cwd)
+        # All panes at once: one slow pane or node does not delay the rest.
+        looks = await asyncio.gather(*(_look_safely(r, held[r["node"]]) for r in live))
+        seen_on = {r["user_id"]: look for r, look in zip(live, looks)}
         observations = []
         for r in recipients:
-            pane, node, snap = r["tmux_pane"], held[r["node"]], snaps[r["node"]]
-            # An id from an earlier tmux server now names some other pane.
-            alive = (
-                snap is not None and pane in snap.live and _stale(r, snap.server) is None
-            )
-            capture = colored = None
-            if alive:
-                # Claude Code and Codex title their pane with the current topic.
-                topic = tmux.title_summary(snap.title(pane) or "")
-                if topic:
-                    db.record_summary(conn, r["user_id"], topic, "title")
-                # Remember where the harness runs: resuming its session after
-                # the pane is gone starts it there again.
-                cwd = snap.cwd(pane)
-                if cwd and cwd != r.get("cwd"):
-                    db.set_cwd(conn, r["user_id"], cwd)
-                # Subprocess capture must not block the event loop, and one
-                # pane's failure must not end the tick for the others.
-                # With colors, for the error check; the rest reads it plain.
-                try:
-                    text, err = await asyncio.to_thread(
-                        node.capture, pane, r.get("tmux_server"), True
-                    )
-                except Exception:
-                    log.exception("capture of %s on %s failed", pane, node.name)
-                    text, err = None, "capture failed"
-                colored = text if err is None else None
-                capture = activity.strip_colors(colored) if colored is not None else None
-                # Keep the model label in step with what the harness shows,
-                # whoever changed it (/model typed in the pane, a switch).
-                seen = model_switch.screen_model(r.get("flavor"), capture)
-                if seen and seen != r.get("model"):
-                    db.record_observed_model(conn, r, seen)
-            fallback_context = None
-            if alive and node is fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
-                fallback_context = await asyncio.to_thread(
-                    context_usage.agy_transcript_context, handoff.agy_home(), r.get("agent_id")
-                )
+            alive = r["user_id"] in seen_on
+            colored, capture, seen, fallback_context = seen_on.get(r["user_id"], (None, None, None, None))
+            # Keep the model label in step with what the harness shows,
+            # whoever changed it (/model typed in the pane, a switch).
+            if seen and seen != r.get("model"):
+                db.record_observed_model(conn, r, seen)
             observations.append(
                 activity.Observation(r["user_id"], r.get("flavor"), alive, capture, colored, fallback_context)
             )

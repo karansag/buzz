@@ -2314,3 +2314,23 @@ def test_retire_remote_agent_waits_for_a_confirmed_stop(client, tmp_path):
     assert client.post("/agents/alpaca/retire").status_code == 200
     assert calls == [("%8", "remote-server")] * 2
     assert db.get_recipient(conn, "alpaca") is None
+
+
+def test_the_monitor_reads_all_panes_at_once(client, monkeypatch):
+    """One slow pane must not delay the others: both captures run together."""
+    import asyncio
+    import threading
+
+    for pane in ("0:0.0", "0:1.0"):
+        client.post("/register", json={"tmux_pane": pane})
+    together = threading.Barrier(2, timeout=5)
+
+    def capture(pane, colors=False):
+        together.wait()  # passes only when both captures are in flight
+        return "idle", None
+
+    monkeypatch.setattr(tmux, "capture_pane", capture)
+    asyncio.run(client.app.state.monitor_tick())
+    assert not together.broken
+    activity = {r["user_id"]: r["activity"] for r in client.get("/api/state").json()["recipients"]}
+    assert len(activity) == 2 and all(a and a["status"] != "stopped" for a in activity.values())
