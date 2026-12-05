@@ -14,7 +14,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import activity, db, handoff, nodes, server, tmux
+from agent_swarm import activity, db, handoff, hub, nodes, server, tmux
 from agent_swarm.routes import agents as agents_routes
 
 
@@ -328,13 +328,13 @@ def test_portal_page_served_at_root(client):
 
 def test_portal_versions_assets_by_content_and_does_not_cache_html(client, tmp_path, monkeypatch):
     import re
-    from agent_swarm import server
+    from agent_swarm.routes import dashboard
 
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "portal.js").write_text("first build")
     (assets / "portal.css").write_text("styles")
-    monkeypatch.setattr(server, "PORTAL_STATIC_PATH", assets)
+    monkeypatch.setattr(dashboard, "PORTAL_STATIC_PATH", assets)
     def versions(response):
         return dict(re.findall(r'/static/(portal\.(?:js|css))\?v=([0-9a-f]+)', response.text))
     first = client.get("/")
@@ -465,13 +465,13 @@ def test_state_reports_agents_liveness_and_ordered_messages(client, monkeypatch)
 
 
 def test_restart_only_advertises_force_for_activity_skips(client, tmp_path):
-    local = client.app.state.nodes.local.name
+    local = client.app.state.hub.fleet.local.name
     with closing(db.connect(tmp_path / "db.sqlite")) as conn:
         db.register(conn, "busy", "0:0.0", "busy-session", flavor="pi", tmux_server="srv-1", node=local)
         db.set_cwd(conn, "busy", "/work")
         db.register(conn, "stale", "0:1.0", "stale-session", flavor="pi", tmux_server="previous-server", node=local)
     for user in ("busy", "stale"):
-        client.app.state.activity_registry[user] = {"status": "working"}
+        client.app.state.hub.registry[user] = {"status": "working"}
 
     busy = client.post("/agents/busy/restart", json={"force": False, "dry_run": True})
     assert busy.status_code == 200
@@ -489,7 +489,7 @@ def test_restart_only_advertises_force_for_activity_skips(client, tmp_path):
 def test_restart_wait_does_not_hold_a_worker_thread(client, tmp_path, monkeypatch):
     # With one worker in the pool, another request must still be served while
     # a restart waits for its agent to register again.
-    local = client.app.state.nodes.local.name
+    local = client.app.state.hub.fleet.local.name
     with closing(db.connect(tmp_path / "db.sqlite")) as conn:
         db.register(conn, "sleepy", "0:0.0", "sleepy-session", flavor="pi", tmux_server="srv-1", node=local)
         db.set_cwd(conn, "sleepy", "/work")
@@ -532,7 +532,7 @@ def test_state_defaults_activity_to_unknown_without_monitor_data(client):
 
 def test_state_carries_seeded_activity(client):
     user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
-    client.app.state.activity_registry[user] = {
+    client.app.state.hub.registry[user] = {
         "hash": "abc", "changed_at": 1.0, "status": "needs_attention",
         "detail": "Do you want to proceed?", "error": "API Error: 402", "since": 2.0,
         "notified": True, "context": {"percent": 55.0, "window": None},
@@ -557,7 +557,7 @@ def test_peek_returns_pane_capture(client, monkeypatch):
     def unexpected_snapshot():
         pytest.fail("peek should use the registered label without listing panes")
 
-    monkeypatch.setattr(client.app.state.nodes.local, "snapshot", unexpected_snapshot)
+    monkeypatch.setattr(client.app.state.hub.fleet.local, "snapshot", unexpected_snapshot)
     r = client.get(f"/api/peek/{user}")
     assert asked == [True]  # the terminal view shows the pane's colors
     assert r.status_code == 200
@@ -1058,12 +1058,12 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(handoff, "apply", lambda item, respawn: ("ok", None))
     old = db.get_recipient(conn, user)
-    client.app.state.activity_registry[user] = {"context": {"percent": 90}}
+    client.app.state.hub.registry[user] = {"context": {"percent": 90}}
     r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
     assert r.status_code == 200, r.text
     row = db.get_recipient(conn, user)
     assert row["model"] == model
-    assert user not in client.app.state.activity_registry
+    assert user not in client.app.state.hub.registry
     if model:
         assert model in r.json()["plan"]["command"]
     assert row["flavor"] == to
@@ -1423,7 +1423,7 @@ def test_closing_a_task_requires_a_verification_note(client):
     detail = r.json()["detail"]
     assert "note" in detail["error"]
     # The refusal carries the note guidance, in one sentence.
-    assert detail["note"] == server.NOTE_GUIDANCE
+    assert detail["note"] == hub.NOTE_GUIDANCE
     assert "how to use the feature" in detail["note"]
     assert client.get("/tasks").json()["tasks"][0]["status"] == "open"
 
@@ -1471,8 +1471,8 @@ def test_assignment_message_and_brief_tell_agents_to_leave_a_note(client):
     # something repeated in every task message.
     assert "how to use the feature" not in delivered
     refusal = client.patch("/tasks/1", json={"status": "done"})
-    assert refusal.json()["detail"]["note"] == server.NOTE_GUIDANCE
-    assert "how to use the feature" in server.NOTE_GUIDANCE
+    assert refusal.json()["detail"]["note"] == hub.NOTE_GUIDANCE
+    assert "how to use the feature" in hub.NOTE_GUIDANCE
 
 
 def test_task_card_links_to_the_assigned_agent_and_shows_the_note():
@@ -1530,7 +1530,7 @@ def test_monitor_records_harness_pane_titles_as_summaries(client, monkeypatch):
         tmux, "pane_table",
         lambda: {"0:0.0": {"label": "0:0.0", "command": "claude", "title": title["t"]}},
     )
-    tick = client.app.state.monitor_tick
+    tick = client.app.state.hub.monitor_tick
     asyncio.run(tick())
     # The spinner turning into Claude's idle mark is not a new topic.
     title["t"] = "✳ Fix the flaky upload test"
@@ -1560,7 +1560,7 @@ def _connect_node(client, name):
     from agent_swarm import nodes
 
     node = nodes.LocalNode(name)
-    client.app.state.nodes.add(node)
+    client.app.state.hub.fleet.add(node)
     return node
 
 
@@ -1625,7 +1625,7 @@ def test_agents_on_a_disconnected_node_read_offline_and_are_never_pruned(client)
     user = client.post(
         "/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"}
     ).json()["user_id"]
-    client.app.state.nodes.remove("macbook")
+    client.app.state.hub.fleet.remove("macbook")
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == user)
     assert row["alive"] is False
     assert row["offline_reason"] == "recipient offline: node macbook is not connected"
@@ -1733,7 +1733,7 @@ class _AnsweringNode(nodes.LocalNode):
 
 def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(client, tmp_path):
     node = _AnsweringNode("macbook", nodes.Result("unknown", "socket closed"), tmp_path / "db.sqlite")
-    client.app.state.nodes.add(node)
+    client.app.state.hub.fleet.add(node)
     client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
     client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"})
     r = client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"})
@@ -1754,7 +1754,7 @@ def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(clie
 
 def test_failed_and_delivered_results_settle_the_message(client, tmp_path):
     node = _AnsweringNode("macbook", nodes.Result("failed", "pane vanished"), tmp_path / "db.sqlite")
-    client.app.state.nodes.add(node)
+    client.app.state.hub.fleet.add(node)
     client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "x"})
     assert r.json()["status"] == "failed" and r.json()["ok"] is False
@@ -1794,7 +1794,7 @@ def test_an_exception_during_delivery_leaves_the_message_unknown(client, tmp_pat
         def deliver(self, *a, **k):
             raise TimeoutError("socket read timed out")
 
-    client.app.state.nodes.add(Exploding("macbook"))
+    client.app.state.hub.fleet.add(Exploding("macbook"))
     client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "x"})
     assert r.status_code == 200
@@ -1823,7 +1823,7 @@ def test_a_node_that_cannot_observe_its_tmux_is_unavailable_not_empty(client):
         def snapshot(self):
             raise nodes.Unavailable("tmux restarting")
 
-    client.app.state.nodes.add(Blind("macbook"))
+    client.app.state.hub.fleet.add(Blind("macbook"))
     client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == "puffin")
     assert row["alive"] is False and row["observed"] is False
@@ -1834,7 +1834,7 @@ def test_a_node_that_cannot_observe_its_tmux_is_unavailable_not_empty(client):
     assert client.post("/agents/puffin/stop").status_code == 409
     peek = client.get("/api/peek/puffin")
     assert peek.status_code == 200
-    asyncio.run(client.app.state.monitor_tick())
+    asyncio.run(client.app.state.hub.monitor_tick())
     state = client.get("/api/state").json()
     assert next(r for r in state["recipients"] if r["user_id"] == "puffin")["activity"]["status"] == "stopped"
 
@@ -1844,10 +1844,10 @@ def test_a_failing_capture_does_not_end_the_monitor_tick(client):
         def capture(self, pane, tmux_server, colors=False):
             raise RuntimeError("tmux hiccup")
 
-    client.app.state.nodes.add(Jumpy("macbook"))
+    client.app.state.hub.fleet.add(Jumpy("macbook"))
     client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
     client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"})
-    asyncio.run(client.app.state.monitor_tick())
+    asyncio.run(client.app.state.hub.monitor_tick())
     by_user = {r["user_id"]: r["activity"]["status"] for r in client.get("/api/state").json()["recipients"]}
     assert by_user["puffin"] == "unknown"  # alive, but nothing could be read
     assert by_user["otter"] == "working"
@@ -1862,15 +1862,15 @@ def test_monitor_flags_an_agent_stopped_by_an_error(client):
             asked.append(colors)
             return (screen if colors else activity.strip_colors(screen)), None
 
-    client.app.state.nodes.add(Limited("macbook"))
+    client.app.state.hub.fleet.add(Limited("macbook"))
     client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook",
                                    "requested_user": "skink", "flavor": "codex"})
     # The screen has been still for a while.
-    client.app.state.activity_registry["skink"] = {
+    client.app.state.hub.registry["skink"] = {
         "hash": activity.snapshot_hash(activity.strip_colors(screen)), "changed_at": 0.0,
         "status": "idle", "detail": None, "error": None, "since": 0.0, "notified": False,
     }
-    asyncio.run(client.app.state.monitor_tick())
+    asyncio.run(client.app.state.hub.monitor_tick())
     act = next(r["activity"] for r in client.get("/api/state").json()["recipients"]
                if r["user_id"] == "skink")
     assert act["status"] == "idle" and act["error"] == "■ You've hit your usage limit."
@@ -1965,7 +1965,7 @@ def test_node_cannot_trash_tasks(client):
 
 def test_owner_reminder_follows_per_agent_conversation_inactivity(client, monkeypatch):
     clock = [10000.0]
-    monkeypatch.setattr(server.time, 'time', lambda: clock[0])
+    monkeypatch.setattr(hub.time, 'time', lambda: clock[0])
     a = client.post('/register', json={'tmux_pane': '0:0.0'}).json()['user_id']
     b = client.post('/register', json={'tmux_pane': '0:1.0'}).json()['user_id']
     def send(user, text='hello'):
@@ -2187,7 +2187,7 @@ def test_monitor_records_the_folder_each_agent_runs_in(client, monkeypatch, tmp_
         tmux, "pane_table",
         lambda: {"0:0.0": {"label": "0:0.0", "command": "claude", "title": "", "cwd": "/work/a"}},
     )
-    asyncio.run(client.app.state.monitor_tick())
+    asyncio.run(client.app.state.hub.monitor_tick())
     assert db.get_recipient(db.connect(tmp_path / "db.sqlite"), user)["cwd"] == "/work/a"
 
 
@@ -2299,7 +2299,7 @@ def test_retire_remote_agent_waits_for_a_confirmed_stop(client, tmp_path):
     conn = db.connect(tmp_path / "db.sqlite")
     db.register(conn, "alpaca", "%8", agent_id="remote-session", node="retire-test-node",
                 tmux_server="remote-server")
-    fleet = client.app.state.nodes
+    fleet = client.app.state.hub.fleet
     assert client.post("/agents/alpaca/retire").status_code == 409
     assert db.get_recipient(conn, "alpaca") is not None
     calls = []
@@ -2333,7 +2333,7 @@ def test_the_monitor_reads_all_panes_at_once(client, monkeypatch):
         return "idle", None
 
     monkeypatch.setattr(tmux, "capture_pane", capture)
-    asyncio.run(client.app.state.monitor_tick())
+    asyncio.run(client.app.state.hub.monitor_tick())
     assert not together.broken
     activity = {r["user_id"]: r["activity"] for r in client.get("/api/state").json()["recipients"]}
     assert len(activity) == 2 and all(a and a["status"] != "stopped" for a in activity.values())

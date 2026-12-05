@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db
-from ..server import ActorFields, OWNER, _read_json
+from ..hub import ActorFields, Hub, OWNER, read_json
 
 
 class PinReq(BaseModel):
@@ -54,14 +54,11 @@ class NotifyReq(ActorFields):
     context: str | None = None
 
 
-def register_routes(
-    app: FastAPI, *, _caller, _claimed_node, _deliver_as, _dispatch, _find_team,
-    _missing_recipient, _reach, _replayed, _require_owner, attachments_root, conn,
-) -> None:
+def register_routes(app: FastAPI, hub: Hub) -> None:
     def _reply_original(reply_to: int | None) -> dict | None:
         if reply_to is None:
             return None
-        original = db.get_message(conn, reply_to)
+        original = db.get_message(hub.conn, reply_to)
         if original is None:
             raise HTTPException(status_code=422, detail={"error": f"no message {reply_to}"})
         return original
@@ -75,7 +72,7 @@ def register_routes(
         """
         if not spec.lower().startswith("queen:"):
             return spec, None
-        team = _find_team(spec[len("queen:"):].strip())
+        team = hub.find_team(spec[len("queen:"):].strip())
         if not team["queen"]:
             raise HTTPException(status_code=409, detail={
                 "error": "team has no queen", "team": team["name"], "team_id": team["id"]})
@@ -83,12 +80,12 @@ def register_routes(
 
     @app.post("/notify")
     def notify(req: NotifyReq, request: Request):
-        node = _claimed_node(request, req.node)
-        sender = _caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
+        node = hub.claimed_node(request, req.node)
+        sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
         if not req.content.strip() or "\0" in req.content:
             raise HTTPException(status_code=422, detail="notification text must be nonempty and contain no NUL characters")
         try:
-            mid = db.record_notification(conn, sender, req.content, req.context)
+            mid = db.record_notification(hub.conn, sender, req.content, req.context)
         except db.NotificationLimit as exc:
             raise HTTPException(status_code=429, detail=str(exc),
                                 headers={"Retry-After": str(exc.retry_after)}) from exc
@@ -96,8 +93,8 @@ def register_routes(
 
     @app.post("/send")
     def send(req: SendReq, request: Request):
-        node = _claimed_node(request, req.node)
-        sender = _caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
+        node = hub.claimed_node(request, req.node)
+        sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
         original = _reply_original(req.reply_to)
         target, via_team = _queen_target(req.recipient)
         req = req.model_copy(update={"recipient": target})
@@ -105,15 +102,15 @@ def register_routes(
             # Messages to the human are recorded for the dashboard, not
             # injected into a pane.
             mid = db.record_message(
-                conn, sender, OWNER, req.context, req.content, status="delivered", reply_to=req.reply_to
+                hub.conn, sender, OWNER, req.context, req.content, status="delivered", reply_to=req.reply_to
             )
             return {"ok": True, "status": "delivered", "message_id": mid,
                     "delivered_to_pane": None, "delivery_error": None}
-        recipient = db.get_recipient(conn, req.recipient)
+        recipient = db.get_recipient(hub.conn, req.recipient)
         if recipient is None:
-            _missing_recipient(sender, req.recipient, req.context, req.content, reply_to=req.reply_to)
-        node = _reach(sender, recipient, req.context, req.content, reply_to=req.reply_to)
-        mid, status, err = _dispatch(node, sender, recipient, req.context, req.content, reply_original=original)
+            hub.missing_recipient(sender, req.recipient, req.context, req.content, reply_to=req.reply_to)
+        node = hub.reach(sender, recipient, req.context, req.content, reply_to=req.reply_to)
+        mid, status, err = hub.dispatch(node, sender, recipient, req.context, req.content, reply_original=original)
         return {
             "ok": status == "delivered",
             "status": status,
@@ -127,53 +124,53 @@ def register_routes(
     def messages(user: str | None = None, limit: int = 50, id: int | None = None):
         if id is not None:
             # One message by id, e.g. the one an owner reply points at.
-            found = db.get_message(conn, id)
+            found = db.get_message(hub.conn, id)
             if found is None:
                 raise HTTPException(status_code=404, detail={"error": f"no message {id}"})
             return {"messages": [found]}
-        return _read_json({"messages": db.fetch_messages(conn, user, limit)})
+        return read_json({"messages": db.fetch_messages(hub.conn, user, limit)})
 
     @app.get("/api/chats")
     def owner_chats(q: str = Query("", max_length=1000), queens: bool = False,
-                    _: None = Depends(_require_owner)):
+                    _: None = Depends(hub.require_owner)):
         """One row per owner conversation; `queens` keeps current team queens."""
         agents = None
         if queens:
-            agents = sorted({t["queen"] for t in db.list_teams(conn) if t.get("queen")})
-        return _read_json({"chats": db.owner_chats(conn, q, agents)})
+            agents = sorted({t["queen"] for t in db.list_teams(hub.conn) if t.get("queen")})
+        return read_json({"chats": db.owner_chats(hub.conn, q, agents)})
 
     @app.get("/api/agents/{user_id}/messages")
     def agent_messages(user_id: str, limit: int = Query(300, ge=1, le=500),
                        before: int | None = Query(None, ge=1),
                        after: int | None = Query(None, ge=0),
                        around: int | None = Query(None, ge=1),
-                       _: None = Depends(_require_owner)):
+                       _: None = Depends(hub.require_owner)):
         if sum(option is not None for option in (before, after, around)) > 1:
             raise HTTPException(status_code=422, detail="Use only one of before, after or around")
-        return _read_json(db.agent_messages_page(conn, user_id, limit, before, after, around))
+        return read_json(db.agent_messages_page(hub.conn, user_id, limit, before, after, around))
 
     @app.post("/api/messages/{message_id}/pin")
-    def pin_message(message_id: int, req: PinReq, _: None = Depends(_require_owner)):
-        if not db.set_pinned(conn, message_id, req.pinned):
+    def pin_message(message_id: int, req: PinReq, _: None = Depends(hub.require_owner)):
+        if not db.set_pinned(hub.conn, message_id, req.pinned):
             raise HTTPException(status_code=404, detail={"error": f"no message {message_id}"})
-        return {"ok": True, "pins": db.list_pins(conn)}
+        return {"ok": True, "pins": db.list_pins(hub.conn)}
 
     @app.get("/api/agents/{user_id}/messages/count")
     def agent_messages_count(user_id: str, after: int = Query(..., ge=0), before: int = Query(..., ge=1),
-                             _: None = Depends(_require_owner)):
+                             _: None = Depends(hub.require_owner)):
         if before <= after:
             raise HTTPException(status_code=422, detail="before must be greater than after")
-        return {"count": db.count_agent_messages_between(conn, user_id, after, before)}
+        return {"count": db.count_agent_messages_between(hub.conn, user_id, after, before)}
 
     @app.get("/api/agents/{user_id}/messages/search")
     def search_agent_messages(user_id: str, q: str = Query("", max_length=1000),
                               limit: int = Query(100, ge=1, le=500),
                               offset: int = Query(0, ge=0),
-                              _: None = Depends(_require_owner)):
-        return db.search_agent_messages(conn, user_id, q, limit, offset)
+                              _: None = Depends(hub.require_owner)):
+        return db.search_agent_messages(hub.conn, user_id, q, limit, offset)
 
     @app.post("/owner/send")
-    def owner_send(req: OwnerSendReq, _: None = Depends(_require_owner)):
+    def owner_send(req: OwnerSendReq, _: None = Depends(hub.require_owner)):
         content = req.content.strip()
         if not content and not req.attachments:
             raise HTTPException(
@@ -181,23 +178,23 @@ def register_routes(
             )
         unknown = [
             name for name in req.attachments
-            if attachments.resolve(attachments_root, name) is None
+            if attachments.resolve(hub.attachments_root, name) is None
         ]
         if unknown:
             raise HTTPException(
                 status_code=400,
                 detail={"error": "unknown attachment", "attachments": unknown},
             )
-        if req.client_id and (earlier := db.message_by_client_id(conn, OWNER, req.client_id)):
+        if req.client_id and (earlier := db.message_by_client_id(hub.conn, OWNER, req.client_id)):
             # A retry after a lost answer: report the first attempt, even if
             # the recipient has gone offline since.
-            mid, status, err = _replayed(earlier)
+            mid, status, err = hub.replayed(earlier)
             return {"ok": status == "delivered", "status": status,
                     "message_id": mid, "delivery_error": err}
-        return _deliver_as(OWNER, req.recipient, content, req.context, req.attachments, req.client_id, _reply_original(req.reply_to))
+        return hub.deliver_as(OWNER, req.recipient, content, req.context, req.attachments, req.client_id, _reply_original(req.reply_to))
 
     @app.post("/attachments")
-    async def attachments_upload(request: Request, _: None = Depends(_require_owner)):
+    async def attachments_upload(request: Request, _: None = Depends(hub.require_owner)):
         """Store raw file bytes; raster images are inline, other files download."""
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > attachments.MAX_BYTES:
@@ -210,7 +207,7 @@ def register_routes(
         from urllib.parse import unquote
         filename = unquote(request.headers.get("x-attachment-filename", "")) or None
         try:
-            name = await asyncio.to_thread(attachments.save, attachments_root, bytes(data), filename)
+            name = await asyncio.to_thread(attachments.save, hub.attachments_root, bytes(data), filename)
         except ValueError as exc:
             status = 413 if len(data) > attachments.MAX_BYTES else 415
             raise HTTPException(status_code=status, detail={"error": str(exc)})
@@ -218,12 +215,12 @@ def register_routes(
             "ok": True,
             "name": name,
             "url": f"/attachments/{name}",
-            "path": str(attachments_root / name),
+            "path": str(hub.attachments_root / name),
         }
 
     @app.get("/attachments/{name}")
     def attachments_get(name: str):
-        path = attachments.resolve(attachments_root, name)
+        path = attachments.resolve(hub.attachments_root, name)
         if path is None:
             raise HTTPException(status_code=404, detail={"error": "unknown attachment"})
         return FileResponse(

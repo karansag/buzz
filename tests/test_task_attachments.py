@@ -30,9 +30,9 @@ def test_unassigned_and_completed_tasks_keep_files_through_cleanup(client):
     task = client.post('/tasks', json={'title': 'Later', 'attachments': [file['name']]}).json()['task']
     old = time.time() - 400 * 86400
     os.utime(file['path'], (old, old))
-    assert file['name'] not in client.app.state.cleanup()['images']
+    assert file['name'] not in client.app.state.hub.cleanup()['images']
     client.patch('/tasks/' + str(task['id']), json={'status': 'done', 'note': 'checked'})
-    assert file['name'] not in client.app.state.cleanup()['images']
+    assert file['name'] not in client.app.state.hub.cleanup()['images']
     assert client.get(file['url']).status_code == 200
 
 

@@ -548,7 +548,7 @@ def test_monitor_keeps_the_label_in_step_with_the_screen(client, monkeypatch):
     user = client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "claude", "model": "claude-opus-5-5"}).json()["user_id"]
     monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: ("❯ \n  /x  [Haiku 5.5 | wk:1%]\n", None))
     import asyncio
-    asyncio.run(client.app.state.monitor_tick())
+    asyncio.run(client.app.state.hub.monitor_tick())
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == user)
     assert row["model"] == "claude-haiku-5-5"
 

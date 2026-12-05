@@ -1046,7 +1046,9 @@ demo against a throwaway hub. See [demo/README.md](demo/README.md).
 
 ```text
 agent_swarm/
-  server.py    FastAPI app: API, dashboard, monitor, protocol brief
+  server.py    FastAPI app: authentication, middleware, background loops
+  hub.py       the Hub every route shares: database, nodes, monitor, delivery
+  routes/      the HTTP endpoints, one module per area
   client.py    the CLI
   db/          SQLite: one module per kind of record
   tmux.py      pane detection, delivery, capture

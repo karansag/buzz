@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import boards, db, digest, team_view
-from ..server import ActorFields, OWNER, _read_json
+from ..hub import ActorFields, Hub, OWNER, read_json
 
 
 class BoardPostReq(ActorFields):
@@ -134,21 +134,18 @@ def _supervisor_prompt(user_id: str, objective: str, peers: list[dict]) -> str:
     )
 
 
-def register_routes(
-    app: FastAPI, *, _actor, _annotated_recipients, _deliver_as, _find_team,
-    _recipients_with_activity, _require_owner, conn, fleet,
-) -> None:
+def register_routes(app: FastAPI, hub: Hub) -> None:
     @app.get("/teams/{team_ref}/tasks")
     def team_tasks(team_ref: str):
         """The team's work: the tasks filed to the team, whoever now holds them."""
-        team = _find_team(team_ref)
-        tasks = team_view.team_tasks(team, db.list_tasks(conn))
+        team = hub.find_team(team_ref)
+        tasks = team_view.team_tasks(team, db.list_tasks(hub.conn))
         return {"team": {"id": team["id"], "name": team["name"], "queen": team["queen"]}, "tasks": tasks}
 
     def _board_summary_for(request, caller, team_id):
         try:
-            actor = _actor(request, caller)
-            return boards.summary(conn, team_id, actor)
+            actor = hub.actor(request, caller)
+            return boards.summary(hub.conn, team_id, actor)
         except (HTTPException, boards.BoardError):
             return None
 
@@ -159,12 +156,12 @@ def register_routes(
         tasks; each open task's dependencies and whether it can move; and flags
         (free members, tasks on offline or sleep-prone machines, stale work).
         `since` (epoch seconds) keeps only members and tasks that changed after it."""
-        team = _find_team(team_ref)
+        team = hub.find_team(team_ref)
         members = team["members"]
         view = team_view.build(
-            time.time(), team, _recipients_with_activity(), db.list_tasks(conn),
-            db.last_sent(conn, members, team["queen"]) if team["queen"] else {},
-            db.last_sent(conn, members), fleet.local.name, stale_hours, since,
+            time.time(), team, hub.recipients_with_activity(), db.list_tasks(hub.conn),
+            db.last_sent(hub.conn, members, team["queen"]) if team["queen"] else {},
+            db.last_sent(hub.conn, members), hub.fleet.local.name, stale_hours, since,
         )
         if (stats := _board_summary_for(request, caller, team["id"])) is not None:
             view["board"] = stats
@@ -179,7 +176,7 @@ def register_routes(
                 return int(digits)
             raise HTTPException(status_code=404, detail={"error": "no such board"})
         try:
-            return _find_team(ref)["id"]
+            return hub.find_team(ref)["id"]
         except HTTPException as exc:
             if exc.status_code != 404 and actor == OWNER:
                 raise
@@ -187,13 +184,13 @@ def register_routes(
 
     def _board_call(fn, *args, **kwargs):
         try:
-            return fn(conn, *args, **kwargs)
+            return fn(hub.conn, *args, **kwargs)
         except boards.BoardError as exc:
             raise HTTPException(status_code=exc.status, detail={"error": exc.error}) from exc
 
     @app.post("/teams/{team}/board", status_code=201)
     def board_post(team: str, req: BoardPostReq, request: Request):
-        actor = _actor(request, req)
+        actor = hub.actor(request, req)
         result, created = _board_call(
             boards.post, _board_team_id(team, actor), actor,
             body=req.body, subject=req.subject, reply_to=req.reply_to, client_id=req.client_id,
@@ -210,29 +207,29 @@ def register_routes(
         limit: int = Query(20, ge=1, le=50),
     ):
         """List previews. With mark=1, unread counts what remains after this page."""
-        actor = _actor(request, caller)
+        actor = hub.actor(request, caller)
         if sum((after is not None, before is not None, unread)) > 1:
             raise HTTPException(status_code=422, detail={"error": "use one of after, before, or unread"})
-        return _read_json(_board_call(
+        return read_json(_board_call(
             boards.page, _board_team_id(team, actor), actor,
             after=after, before=before, unread=unread, thread=thread, limit=limit, mark=mark,
         ))
 
     @app.get("/teams/{team}/board/{post_id}")
     def board_detail(team: str, post_id: int, request: Request, caller: ActorFields = Depends()):
-        actor = _actor(request, caller)
+        actor = hub.actor(request, caller)
         if not 0 < post_id < 2**63:
             raise HTTPException(status_code=404, detail={"error": "no such board post"})
-        return _read_json(_board_call(boards.detail, _board_team_id(team, actor), actor, post_id))
+        return read_json(_board_call(boards.detail, _board_team_id(team, actor), actor, post_id))
 
     @app.get("/teams")
-    def teams_list(_: None = Depends(_require_owner)):
-        return {"teams": db.list_teams(conn)}
+    def teams_list(_: None = Depends(hub.require_owner)):
+        return {"teams": db.list_teams(hub.conn)}
 
     @app.post("/teams")
-    def teams_create(req: TeamCreateReq, _: None = Depends(_require_owner)):
+    def teams_create(req: TeamCreateReq, _: None = Depends(hub.require_owner)):
         try:
-            team = db.create_team(conn, req.name)
+            team = db.create_team(hub.conn, req.name)
         except db.TeamNameConflict as exc:
             raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
         except ValueError as exc:
@@ -240,13 +237,13 @@ def register_routes(
         return {"ok": True, "team": team}
 
     @app.post("/teams/reorder")
-    def teams_reorder(req: TeamReorderReq, _: None = Depends(_require_owner)):
+    def teams_reorder(req: TeamReorderReq, _: None = Depends(hub.require_owner)):
         """Set the sidebar's team order after a drag."""
         try:
-            db.reorder_teams(conn, req.order)
+            db.reorder_teams(hub.conn, req.order)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail={"error": str(exc)}) from exc
-        return {"ok": True, "teams": db.list_teams(conn)}
+        return {"ok": True, "teams": db.list_teams(hub.conn)}
 
     def _role_prompt(user_id: str, content: str, context: str) -> dict:
         """Deliver the prompt for a role that is already saved.
@@ -256,7 +253,7 @@ def register_routes(
         error would tell the caller that nothing changed.
         """
         try:
-            return _deliver_as(OWNER, user_id, content, context)
+            return hub.deliver_as(OWNER, user_id, content, context)
         except HTTPException as exc:
             detail = exc.detail if isinstance(exc.detail, dict) else {"error": str(exc.detail)}
             return {"ok": False, "status": "failed", **detail}
@@ -273,14 +270,14 @@ def register_routes(
             )
         content += "Stop coordinating this team."
         try:
-            _deliver_as(OWNER, old_queen, content, "queen-handover")
+            hub.deliver_as(OWNER, old_queen, content, "queen-handover")
         except HTTPException:
             pass  # Failed delivery is recorded; continue notifying the new team.
         if team["queen"]:
             for member in team["members"]:
                 if member not in (old_queen, team["queen"]):
                     try:
-                        _deliver_as(
+                        hub.deliver_as(
                             OWNER, member,
                             f"The queen of team '{team['name']}' is now {team['queen']}.",
                             "queen-status",
@@ -289,8 +286,8 @@ def register_routes(
                         pass  # An offline member must not block the promotion.
 
     @app.patch("/teams/{team_id}")
-    def teams_update(team_id: int, req: TeamUpdateReq, _: None = Depends(_require_owner)):
-        previous = db.get_team(conn, team_id)
+    def teams_update(team_id: int, req: TeamUpdateReq, _: None = Depends(hub.require_owner)):
+        previous = db.get_team(hub.conn, team_id)
         kwargs = {}
         if req.name is not None:
             kwargs["name"] = req.name.strip()
@@ -299,7 +296,7 @@ def register_routes(
         if "queen" in req.model_fields_set:
             kwargs["queen"] = req.queen or None
         try:
-            team = db.update_team(conn, team_id, **kwargs)
+            team = db.update_team(hub.conn, team_id, **kwargs)
         except db.TeamNameConflict as exc:
             raise HTTPException(status_code=409, detail={"error": str(exc)}) from exc
         except ValueError as exc:
@@ -321,21 +318,21 @@ def register_routes(
         return {"ok": True, "team": team, "promotion": promotion}
 
     @app.delete("/teams/{team_id}")
-    def teams_delete(team_id: int, _: None = Depends(_require_owner)):
-        if not db.delete_team(conn, team_id):
+    def teams_delete(team_id: int, _: None = Depends(hub.require_owner)):
+        if not db.delete_team(hub.conn, team_id):
             raise HTTPException(status_code=404, detail={"error": "unknown team"})
         return {"ok": True}
 
     @app.post("/agents/{user_id}/team")
     def agents_set_team(user_id: str, req: AgentTeamReq, request: Request):
-        actor = _actor(request, req)
-        previous_recipient = db.get_recipient(conn, user_id)
+        actor = hub.actor(request, req)
+        previous_recipient = db.get_recipient(hub.conn, user_id)
         previous_team = (
-            db.get_team(conn, previous_recipient["team_id"])
+            db.get_team(hub.conn, previous_recipient["team_id"])
             if previous_recipient and previous_recipient.get("team_id") is not None else None
         )
         try:
-            recipient = db.set_agent_team(conn, user_id, req.team_id, queen=None if actor == OWNER else actor)
+            recipient = db.set_agent_team(hub.conn, user_id, req.team_id, queen=None if actor == OWNER else actor)
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail={"error": str(exc)}) from exc
         except ValueError as exc:
@@ -349,10 +346,10 @@ def register_routes(
 
     @app.get("/supervisor")
     def supervisor_get():
-        return {"supervisor": db.get_supervisor(conn)}
+        return {"supervisor": db.get_supervisor(hub.conn)}
 
     @app.put("/supervisor")
-    def supervisor_set(req: SupervisorReq, _: None = Depends(_require_owner)):
+    def supervisor_set(req: SupervisorReq, _: None = Depends(hub.require_owner)):
         """Appoint the swarm supervisor and deliver its role prompt.
 
         Like the queen, this is a prompt the agent is given, stored on the hub
@@ -364,21 +361,21 @@ def register_routes(
             "Keep the owner informed about the swarm and act on their requests."
         )
         try:
-            row = db.set_supervisor(conn, req.user_id, objective, db.newest_message_id(conn))
+            row = db.set_supervisor(hub.conn, req.user_id, objective, db.newest_message_id(hub.conn))
         except ValueError as exc:
             raise HTTPException(status_code=404, detail={"error": str(exc)}) from exc
-        peers = _annotated_recipients()
+        peers = hub.annotated_recipients()
         delivery = _role_prompt(req.user_id, _supervisor_prompt(req.user_id, objective, peers), "supervisor")
         return {"ok": True, "supervisor": row, "delivery": delivery}
 
     @app.delete("/supervisor")
-    def supervisor_clear(_: None = Depends(_require_owner)):
-        row = db.clear_supervisor(conn)
+    def supervisor_clear(_: None = Depends(hub.require_owner)):
+        row = db.clear_supervisor(hub.conn)
         if row is None:
             raise HTTPException(status_code=404, detail={"error": "no supervisor is set"})
         delivery = None
         try:
-            delivery = _deliver_as(
+            delivery = hub.deliver_as(
                 OWNER, row["user_id"],
                 "The owner has ended your swarm supervisor role. Stop sending digests "
                 "and swarm reports; carry on as a normal agent.", "supervisor",
@@ -400,21 +397,21 @@ def register_routes(
         now = time.time()
         since_ts = now - max(minutes, 0) * 60
         if after_message > 0:
-            since_ts = db.message_ts(conn, after_message) or since_ts
-            msgs = db.fetch_messages_after(conn, after_message)
+            since_ts = db.message_ts(hub.conn, after_message) or since_ts
+            msgs = db.fetch_messages_after(hub.conn, after_message)
         else:
-            msgs = db.fetch_messages_after(conn, 0, since_ts)
-        sup = db.get_supervisor(conn)
-        recipients, tasks = _recipients_with_activity(), db.list_tasks(conn)
+            msgs = db.fetch_messages_after(hub.conn, 0, since_ts)
+        sup = db.get_supervisor(hub.conn)
+        recipients, tasks = hub.recipients_with_activity(), db.list_tasks(hub.conn)
         if team is not None:
-            found = _find_team(team)
+            found = hub.find_team(team)
             members = set(found["members"])
             recipients = [r for r in recipients if r["user_id"] in members]
             tasks = team_view.team_tasks(found, tasks)
             msgs = [m for m in msgs if m["sender"] in members or m["recipient"] in members]
         rendered = digest.render(
             now, recipients, tasks, msgs,
-            after_message, since_ts, sup["user_id"] if sup else None, db.list_teams(conn),
+            after_message, since_ts, sup["user_id"] if sup else None, db.list_teams(hub.conn),
         )
         if team is not None and (stats := _board_summary_for(request, caller, found["id"])) is not None:
             rendered["board"] = stats

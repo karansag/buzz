@@ -217,7 +217,7 @@ def adopt_agent_id(
     node: str, tmux_pane: str, tmux_server: str | None, replacing: str | None = None,
 ) -> bool:
     """Record a session id on a registration that has none, or, with
-    `replacing`, swap that id for this one (see server._resolve_caller).
+    `replacing`, swap that id for this one (see Hub.resolve_caller).
     One statement, so it can't half-happen: it only applies while the row
     still holds the expected id (empty, or `replacing`) and no row holds
     this id. True when this call recorded it."""

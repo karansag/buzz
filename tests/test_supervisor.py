@@ -3,7 +3,7 @@ reads and the throttled nudge that tells it something changed."""
 
 import asyncio
 
-from agent_swarm import digest, server
+from agent_swarm import digest, hub, server
 
 
 def _register(client, pane, name):
@@ -151,10 +151,10 @@ def test_digest_shows_attention_and_working_agents(client, monkeypatch):
         "0:0.0": "Do you want to run rm -rf build?\n❯ 1. Yes\n  2. No\nEsc to cancel",
         "0:1.0": "streaming output",
     }
-    monkeypatch.setattr(server.tmux, "capture_pane", lambda pane, colors=False: (screens[pane], None))
+    monkeypatch.setattr(hub.tmux, "capture_pane", lambda pane, colors=False: (screens[pane], None))
     clock = {"t": 1_000_000.0}
-    monkeypatch.setattr(server.time, "time", lambda: clock["t"])
-    tick = client.app.state.monitor_tick
+    monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
+    tick = client.app.state.hub.monitor_tick
     for _ in range(4):  # static screens: the prompt is attention, the other idle
         asyncio.run(tick())
         clock["t"] += 30
@@ -171,9 +171,9 @@ def test_nudge_is_throttled_and_only_about_other_peoples_traffic(client, monkeyp
     _register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     monkeypatch.setenv("AGENT_SWARM_SUPERVISOR_INTERVAL", "300")
-    tick = client.app.state.monitor_tick
+    tick = client.app.state.hub.monitor_tick
     clock = {"t": client.get("/supervisor").json()["supervisor"]["since"]}
-    monkeypatch.setattr(server.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
 
     pasted_before = len(_pasted(client, "0:0.0"))
     # Traffic the supervisor is party to does not trigger a nudge.
@@ -216,12 +216,12 @@ def test_no_nudge_when_disabled_or_supervisor_offline(client, monkeypatch):
     _register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     clock = {"t": client.get("/supervisor").json()["supervisor"]["since"]}
-    monkeypatch.setattr(server.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
     client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "owner", "content": "hi"})
-    tick = client.app.state.monitor_tick
+    tick = client.app.state.hub.monitor_tick
     n = len(_pasted(client, "0:0.0"))
 
-    monkeypatch.setattr(server.tmux, "pane_table", lambda: {
+    monkeypatch.setattr(hub.tmux, "pane_table", lambda: {
         "0:0.0": {"label": "0:0.0", "command": "bash", "title": ""},  # the agent exited
         "0:1.0": {"label": "0:1.0", "command": "claude", "title": ""},
     })
@@ -251,11 +251,11 @@ def test_interval_zero_disables_nudges(tmp_path, monkeypatch):
     c.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "vole"})
     c.put("/supervisor", json={"user_id": "heron"})
     clock = {"t": c.get("/supervisor").json()["supervisor"]["since"]}
-    monkeypatch.setattr(server.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
     c.post("/send", json={"tmux_pane": "0:1.0", "recipient": "owner", "content": "hi"})
     n = len(calls)
     clock["t"] += 100000
-    asyncio.run(c.app.state.monitor_tick())
+    asyncio.run(c.app.state.hub.monitor_tick())
     assert len(calls) == n
 
 
@@ -277,18 +277,18 @@ def test_nudge_delivery_runs_off_the_event_loop(client, monkeypatch):
             return super().deliver(op_id, pane, tmux_server, text, **kw)
 
     node = LoopBoundNode("macbook")
-    client.app.state.nodes.add(node)
+    client.app.state.hub.fleet.add(node)
     client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "heron", "node": "macbook"})
     _register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     clock = {"t": client.get("/supervisor").json()["supervisor"]["since"]}
-    monkeypatch.setattr(server.time, "time", lambda: clock["t"])
+    monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
     client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "owner", "content": "hi"})
     clock["t"] += 301
 
     async def run():
         node.loop = asyncio.get_running_loop()
-        await client.app.state.monitor_tick()
+        await client.app.state.hub.monitor_tick()
 
     asyncio.run(run())
     nudge = client.get("/messages", params={"user": "heron", "limit": 1}).json()["messages"][0]

@@ -9,7 +9,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import bundle, db, names, nodes, protocol
-from ..server import log
+from ..hub import Hub, log
 
 
 class ImportReq(BaseModel):
@@ -32,10 +32,7 @@ class NodeSnapshotReq(BaseModel):
     snapshot: dict
 
 
-def register_routes(
-    app: FastAPI, *, _disconnect, _refresh_watch, _require_owner, _try_snapshot, _watch_list, conn,
-    fleet, fleet_lock, interval,
-) -> None:
+def register_routes(app: FastAPI, hub: Hub) -> None:
     generations = iter(range(1, 1 << 62))
 
     @app.websocket("/nodes/ws")
@@ -43,7 +40,7 @@ def register_routes(
         """A node's connection. HTTP middleware does not see websockets, so
         the token is checked here, on the handshake, before accepting."""
         auth = ws.headers.get("authorization", "")
-        name = db.node_for_token(conn, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
+        name = db.node_for_token(hub.conn, auth[7:].strip()) if auth.lower().startswith("bearer ") else None
         if name is None:
             await ws.close(code=1008, reason="unknown or missing token")
             return
@@ -61,7 +58,7 @@ def register_routes(
             return
         loop = asyncio.get_running_loop()
         node = nodes.RemoteNode(
-            name, next(generations), loop, ws.send_json, ws.close, interval
+            name, next(generations), loop, ws.send_json, ws.close, hub.interval
         )
         node.hello(hello)
         # The token was checked before the hello, which took time: a rotation
@@ -70,24 +67,24 @@ def register_routes(
         # so a rotation cannot slip between them.
         # Nothing awaits inside the lock: a threading lock held across an
         # await could block the loop that has to release it.
-        with fleet_lock:
-            admitted = db.node_for_token(conn, auth[7:].strip()) == name
+        with hub.fleet_lock:
+            admitted = db.node_for_token(hub.conn, auth[7:].strip()) == name
             if admitted:
                 # A newer connection replaces an older one from the same
                 # node; the older is fenced so nothing in flight on it can
                 # be believed.
-                previous = fleet.get(name)
+                previous = hub.fleet.get(name)
                 if isinstance(previous, nodes.RemoteNode):
                     previous.fence("replaced by a newer connection")
-                fleet.add(node)
+                hub.fleet.add(node)
         if not admitted:
             await ws.close(code=1008, reason="token no longer valid")
             return
-        db.touch_node(conn, name, node.version, node.tmux_server, node.harnesses)
+        db.touch_node(hub.conn, name, node.version, node.tmux_server, node.harnesses)
         log.info("node %s connected (generation %d)", name, node.generation)
         try:
             await ws.send_json(
-                protocol.welcome(interval, _watch_list(name), node.generation, db.hub_id(conn))
+                protocol.welcome(hub.interval, hub.watch_list(name), node.generation, db.hub_id(hub.conn))
             )
             observed = 0
             while True:
@@ -97,7 +94,7 @@ def register_routes(
                     node.observed(frame)
                     observed += 1
                     if observed % 12 == 1:  # about once a minute at the default interval
-                        db.touch_node(conn, name, tmux_server=node.tmux_server)
+                        db.touch_node(hub.conn, name, tmux_server=node.tmux_server)
                 elif kind == "result":
                     node.resolved(frame)
         except WebSocketDisconnect:
@@ -106,13 +103,13 @@ def register_routes(
             log.exception("node %s connection failed", name)
         finally:
             node.fence("node disconnected")
-            with fleet_lock:
-                if fleet.get(name) is node:
-                    fleet.remove(name)
+            with hub.fleet_lock:
+                if hub.fleet.get(name) is node:
+                    hub.fleet.remove(name)
             log.info("node %s disconnected (generation %d)", name, node.generation)
 
     @app.post("/import")
-    def import_bundle(req: ImportReq, _: None = Depends(_require_owner)):
+    def import_bundle(req: ImportReq, _: None = Depends(hub.require_owner)):
         """Take in the agents, teams, and tasks of another hub.
 
         The node must be one this hub knows, so a typo cannot strand an
@@ -120,7 +117,7 @@ def register_routes(
         reports without writing; the task ids it shows are the bundle's own,
         since the real ones are assigned when it is applied.
         """
-        known = {n["name"] for n in db.list_nodes(conn)} | {fleet.local.name}
+        known = {n["name"] for n in db.list_nodes(hub.conn)} | {hub.fleet.local.name}
         if req.node not in known:
             raise HTTPException(
                 status_code=422,
@@ -132,17 +129,17 @@ def register_routes(
         except bundle.Invalid as e:
             raise HTTPException(status_code=400, detail={"error": str(e)}) from e
 
-        import_node = fleet.get(req.node)
-        snapshot = _try_snapshot(import_node) if import_node is not None else None
+        import_node = hub.fleet.get(req.node)
+        snapshot = hub.try_snapshot(import_node) if import_node is not None else None
 
         def make_plan(hub: dict) -> dict:
             hub["merge_teams"] = req.merge_teams
             return bundle.plan(req.bundle, req.node, hub, snapshot=snapshot)
 
-        earlier = db.imported_report(conn, source)
+        earlier = db.imported_report(hub.conn, source)
         try:
             if req.dry_run:
-                plan = make_plan(db.hub_state(conn))
+                plan = make_plan(db.hub_state(hub.conn))
                 report = bundle.summary(plan)
             else:
                 plan = None
@@ -153,9 +150,9 @@ def register_routes(
                     return plan
 
                 report = db.apply_import(
-                    conn, source, req.node, planning, bundle.summary, again=req.again
+                    hub.conn, source, req.node, planning, bundle.summary, again=req.again
                 )
-                _refresh_watch(req.node)
+                hub.refresh_watch(req.node)
         except bundle.Invalid as e:
             raise HTTPException(status_code=400, detail={"error": str(e)}) from e
         except db.AlreadyImported as e:
@@ -176,7 +173,7 @@ def register_routes(
     def nodes_me(request: Request):
         """What the hub takes the caller for; `buzz join` checks this."""
         p = request.state.principal
-        return {"kind": p.kind, "node": p.node if p.kind == "node" else fleet.local.name}
+        return {"kind": p.kind, "node": p.node if p.kind == "node" else hub.fleet.local.name}
 
     @app.post("/nodes/snapshot")
     def node_snapshot_post(req: NodeSnapshotReq, request: Request):
@@ -196,12 +193,12 @@ def register_routes(
                     status_code=403,
                     detail={"error": f"node {principal.node} may not post a snapshot for {name}"},
                 )
-        elif name != fleet.local.name and not any(n["name"] == name for n in db.list_nodes(conn)):
+        elif name != hub.fleet.local.name and not any(n["name"] == name for n in db.list_nodes(hub.conn)):
             # The owner posts the hub's own snapshot, or one from an enrolled node.
             raise HTTPException(status_code=404, detail={"error": f"unknown node {name}"})
         if not isinstance(snapshot.get("sessions"), list):
             raise HTTPException(status_code=422, detail={"error": "a snapshot needs its sessions"})
-        db.save_node_snapshot(conn, name, snapshot)
+        db.save_node_snapshot(hub.conn, name, snapshot)
         return {"ok": True, "node": name, "taken_at": snapshot.get("taken_at")}
 
     @app.get("/nodes/snapshot")
@@ -216,8 +213,8 @@ def register_routes(
                 )
             wanted = principal.node
         else:
-            wanted = node or fleet.local.name
-        snapshot = db.node_snapshot(conn, wanted)
+            wanted = node or hub.fleet.local.name
+        snapshot = db.node_snapshot(hub.conn, wanted)
         if snapshot is None:
             raise HTTPException(
                 status_code=404,
@@ -227,33 +224,33 @@ def register_routes(
         return snapshot
 
     @app.get("/nodes")
-    def nodes_list(_: None = Depends(_require_owner)):
-        rows = db.list_nodes(conn)
+    def nodes_list(_: None = Depends(hub.require_owner)):
+        rows = db.list_nodes(hub.conn)
         for row in rows:
-            row["connected"] = row["name"] in fleet.names()
-        return {"nodes": rows, "local": fleet.local.name}
+            row["connected"] = row["name"] in hub.fleet.names()
+        return {"nodes": rows, "local": hub.fleet.local.name}
 
     @app.post("/nodes/{name}/token")
-    def nodes_token(name: str, _: None = Depends(_require_owner)):
+    def nodes_token(name: str, _: None = Depends(hub.require_owner)):
         """Enrol a machine, or rotate its token. The token is shown once."""
         try:
             name = names.normalize_requested(name)
         except names.InvalidName as e:
             raise HTTPException(status_code=400, detail={"error": str(e)}) from e
-        if name == fleet.local.name:
+        if name == hub.fleet.local.name:
             raise HTTPException(
                 status_code=400, detail={"error": f"{name} is this hub's own node; it needs no token"}
             )
         token = secrets.token_urlsafe(32)
-        db.set_node_token(conn, name, token)
+        db.set_node_token(hub.conn, name, token)
         # A connection made with the old token does not outlive it.
-        _disconnect(name, "token rotated")
+        hub.disconnect(name, "token rotated")
         return {"ok": True, "name": name, "token": token}
 
     @app.delete("/nodes/{name}")
-    def nodes_delete(name: str, _: None = Depends(_require_owner)):
+    def nodes_delete(name: str, _: None = Depends(hub.require_owner)):
         """Revoke a machine: its token stops working and it is disconnected."""
-        if not db.delete_node(conn, name):
+        if not db.delete_node(hub.conn, name):
             raise HTTPException(status_code=404, detail={"error": "unknown node"})
-        _disconnect(name, "node revoked")
+        hub.disconnect(name, "node revoked")
         return {"ok": True, "name": name}

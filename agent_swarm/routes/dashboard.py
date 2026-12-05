@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import hashlib
 import time
+from pathlib import Path
 
 import anyio
 import httpx
 import orjson
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
 
-from .. import boards, db, server
-from ..server import OWNER, _json_bytes, extra_tabs
+from .. import boards, db
+from ..hub import extra_tabs, Hub, json_bytes, OWNER
+
+PORTAL_PATH = Path(__file__).parent.parent / "portal.html"
+PORTAL_STATIC_PATH = Path(__file__).parent.parent / "static"
 
 # /api/state carries done tasks closed within this many seconds, and at least
 # this many of the newest done ones (the task board shows the latest few).
@@ -20,26 +25,25 @@ STATE_DONE_TASK_AGE = 24 * 3600
 STATE_MIN_DONE_TASKS = 20
 
 
-def register_routes(
-    app: FastAPI, *, conn, db_path, fleet,
-    _require_owner, _recipients_with_activity, _agent_or_404, _node_of,
-) -> None:
+def register_routes(app: FastAPI, hub: Hub) -> None:
+    app.mount("/static", StaticFiles(directory=PORTAL_STATIC_PATH), name="portal-static")
+
     @app.get("/health")
     def health():
-        return {"ok": True, "db": str(db_path)}
+        return {"ok": True, "db": str(hub.db_path)}
 
     @app.get("/", response_class=HTMLResponse)
-    def portal(_: None = Depends(_require_owner)):
+    def portal(_: None = Depends(hub.require_owner)):
         # Asset filenames are stable across builds. Version their URLs by
         # content so a normal refresh cannot reuse an older JS/CSS bundle.
-        page = server.PORTAL_PATH.read_text()
+        page = PORTAL_PATH.read_text()
         for name in ("portal.js", "portal.css"):
-            digest = hashlib.sha256((server.PORTAL_STATIC_PATH / name).read_bytes()).hexdigest()[:16]
+            digest = hashlib.sha256((PORTAL_STATIC_PATH / name).read_bytes()).hexdigest()[:16]
             page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={digest}"')
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/state")
-    def state(request: Request, _: None = Depends(_require_owner)):
+    def state(request: Request, _: None = Depends(hub.require_owner)):
         """The dashboard's poll: everything it shows, by section.
 
         Each section carries a stamp (a hash of its JSON), so the page can
@@ -49,39 +53,39 @@ def register_routes(
         """
         now = time.time()
         # All summaries that are kept, so the history search finds older lines too.
-        summaries = db.summaries_by_user(conn, db.SUMMARY_HISTORY)
-        recipients = _recipients_with_activity(summaries)
-        msgs = db.fetch_messages(conn, None, 300)
+        summaries = db.summaries_by_user(hub.conn, db.SUMMARY_HISTORY)
+        recipients = hub.recipients_with_activity(summaries)
+        msgs = db.fetch_messages(hub.conn, None, 300)
         msgs.reverse()  # oldest first for thread rendering
-        enrolled = db.list_nodes(conn)
+        enrolled = db.list_nodes(hub.conn)
         for n in enrolled:
-            live = fleet.get(n["name"])
+            live = hub.fleet.get(n["name"])
             n["connected"] = live is not None
             n["spawn_dirs"] = live.spawn_dirs if live is not None else []
-        local = {"name": fleet.local.name, "local": True, "connected": True,
-                 "spawn_dirs": fleet.local.spawn_dirs}
-        teams = db.list_teams(conn)
+        local = {"name": hub.fleet.local.name, "local": True, "connected": True,
+                 "spawn_dirs": hub.fleet.local.spawn_dirs}
+        teams = db.list_teams(hub.conn)
         for team in teams:
-            team["board_unread"] = boards.unread_count(conn, team["id"], OWNER)
+            team["board_unread"] = boards.unread_count(hub.conn, team["id"], OWNER)
         sections = {
             "recipients": recipients,
             "retired_agents": [
                 {"archive_id": r["archive_id"], "original_id": r["original_id"],
                  "retired_at": r["retired_at"], "summaries": summaries.get(r["archive_id"], [])}
-                for r in db.retired_agents(conn)
+                for r in db.retired_agents(hub.conn)
             ],
             "nodes": [local, *enrolled],
             "messages": msgs,
-            "pins": db.list_pins(conn),
+            "pins": db.list_pins(hub.conn),
             # Unfinished tasks and recently closed ones; the history view
             # fetches the rest from GET /tasks. Counts cover every task.
-            "tasks": db.current_tasks(conn, now - STATE_DONE_TASK_AGE, STATE_MIN_DONE_TASKS),
-            "task_counts": db.task_counts(conn),
+            "tasks": db.current_tasks(hub.conn, now - STATE_DONE_TASK_AGE, STATE_MIN_DONE_TASKS),
+            "task_counts": db.task_counts(hub.conn),
             "teams": teams,
-            "supervisor": db.get_supervisor(conn),
+            "supervisor": db.get_supervisor(hub.conn),
             "tabs": [t["name"] for t in extra_tabs()],
         }
-        encoded = {key: _json_bytes(value) for key, value in sections.items()}
+        encoded = {key: json_bytes(value) for key, value in sections.items()}
         stamps = {key: hashlib.blake2b(raw, digest_size=8).hexdigest() for key, raw in encoded.items()}
         etag = '"' + hashlib.blake2b(orjson.dumps(stamps), digest_size=12).hexdigest() + '"'
         headers = {"ETag": etag, "Cache-Control": "no-store"}
@@ -98,12 +102,12 @@ def register_routes(
     tab_headers = ("content-type", "cache-control", "etag", "last-modified", "location")
 
     @app.get("/tabs/{name}")
-    def tab_root(name: str, _: None = Depends(_require_owner)):
+    def tab_root(name: str, _: None = Depends(hub.require_owner)):
         # The page's relative links need the trailing slash.
         return RedirectResponse(f"/tabs/{name}/", status_code=307)
 
     @app.api_route("/tabs/{name}/{path:path}", methods=["GET", "HEAD"])
-    async def tab_page(name: str, path: str, request: Request, _: None = Depends(_require_owner)):
+    async def tab_page(name: str, path: str, request: Request, _: None = Depends(hub.require_owner)):
         tab = next((t for t in extra_tabs() if t["name"] == name), None)
         if tab is None:
             raise HTTPException(status_code=404, detail={"error": "no such tab"})
@@ -127,8 +131,8 @@ def register_routes(
     peek_workers = anyio.CapacityLimiter(8)
 
     def _capture_peek(user_id: str) -> dict:
-        recipient = _agent_or_404(user_id)
-        node = _node_of(recipient)
+        recipient = hub.agent_or_404(user_id)
+        node = hub.node_of(recipient)
         pane = recipient["tmux_pane"]
         if node is None:
             text, err = None, f"node {recipient['node']} is not connected"
@@ -146,5 +150,5 @@ def register_routes(
     async def peek(user_id: str, request: Request):
         # The owner check is in-memory. A sync dependency would still queue
         # behind the same default workers before reaching the capture pool.
-        _require_owner(request)
+        hub.require_owner(request)
         return await anyio.to_thread.run_sync(_capture_peek, user_id, limiter=peek_workers)

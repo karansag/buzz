@@ -150,7 +150,7 @@ what an agent does wherever it runs. If that becomes a
 problem (a supervisor on a node that should be able to spawn, or a hub
 machine with agents that should not), the next step is a `role` column
 on recipients and endpoints that accept an acting agent with that role,
-checked through `_actor` like task notifications are. Not built, because
+checked through `Hub.actor` like task notifications are. Not built, because
 nothing needs it yet.
 
 ## What was deliberately not built

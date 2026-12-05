@@ -147,7 +147,7 @@ def test_cleanup_drops_stale_drafts_but_keeps_fresh_ones(client, tmp_path):
     fresh = upload(client, png(2)).json()
     age_file(stale["path"], 2)
 
-    assert client.app.state.cleanup()["images"] == [stale["name"]]
+    assert client.app.state.hub.cleanup()["images"] == [stale["name"]]
     assert client.get(stale["url"]).status_code == 404
     assert client.get(fresh["url"]).status_code == 200
 
@@ -156,7 +156,7 @@ def test_repasting_an_old_upload_restarts_its_grace(client):
     image = upload(client, png()).json()
     age_file(image["path"], 2)
     upload(client, png())
-    assert client.app.state.cleanup()["images"] == []
+    assert client.app.state.hub.cleanup()["images"] == []
 
 
 def test_cleanup_keeps_sent_images_within_retention(client, tmp_path):
@@ -164,7 +164,7 @@ def test_cleanup_keeps_sent_images_within_retention(client, tmp_path):
     image = send_image(client, user)
     age_file(image["path"], 10)  # file is old, but a recent message uses it
     age_messages(tmp_path, 10)
-    assert client.app.state.cleanup() == {"messages": 0, "images": []}
+    assert client.app.state.hub.cleanup() == {"messages": 0, "images": []}
     assert client.get(image["url"]).status_code == 200
 
 
@@ -174,7 +174,7 @@ def test_cleanup_expires_images_past_retention_and_the_thread_keeps_the_message(
     age_file(image["path"], 40)
     age_messages(tmp_path, 40)
 
-    assert client.app.state.cleanup() == {"messages": 0, "images": [image["name"]]}
+    assert client.app.state.hub.cleanup() == {"messages": 0, "images": [image["name"]]}
     msg = client.get("/api/state").json()["messages"][-1]
     assert msg["attachments"] == [image["name"]]  # the dashboard shows it as expired
     assert client.get(image["url"]).status_code == 404
@@ -187,7 +187,7 @@ def test_cleanup_deletes_old_messages_and_their_images(client, tmp_path):
     age_messages(tmp_path, 121)
     client.post("/owner/send", json={"recipient": user, "content": "recent"})
 
-    result = client.app.state.cleanup()
+    result = client.app.state.hub.cleanup()
     assert result == {"messages": 1, "images": [image["name"]]}
     assert [m["content"] for m in client.get("/api/state").json()["messages"]] == ["recent"]
 
@@ -209,7 +209,7 @@ def test_retention_settings_of_zero_keep_everything(tmp_path, monkeypatch):
     image = send_image(c, user)
     age_file(image["path"], 400)
     age_messages(tmp_path, 400)
-    assert c.app.state.cleanup() == {"messages": 0, "images": []}
+    assert c.app.state.hub.cleanup() == {"messages": 0, "images": []}
 
 
 def test_sweep_leaves_foreign_files_and_clears_interrupted_uploads(tmp_path):

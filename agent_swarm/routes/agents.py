@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, tmux
-from ..server import ActorFields, OWNER, _protocol_brief, log
+from ..hub import ActorFields, Hub, log, OWNER, protocol_brief
 
 RESTART_WAIT = 30.0
 
@@ -152,12 +152,7 @@ class AgentModelReq(BaseModel):
     )
 
 
-def register_routes(
-    app: FastAPI, *, _actor, _agent_or_404, _annotated_recipients, _blocking_prompt_error, _caller,
-    _claimed_node, _is_alive, _live_elsewhere, _node_of, _node_or_422, _offline, _pane_lock,
-    _pane_ref,
-    _refresh_watch, _require_owner, _resolve_caller, _stale, _try_snapshot, conn, fleet, registry,
-) -> None:
+def register_routes(app: FastAPI, hub: Hub) -> None:
     retirement_lock = threading.Lock()
     restart_lock = threading.Lock()
     restarting: set[str] = set()
@@ -169,7 +164,7 @@ def register_routes(
         between machines, or clearing someone else's registration, is the
         owner's to do.
         """
-        row = db.get_recipient(conn, user_id)
+        row = db.get_recipient(hub.conn, user_id)
         principal = request.state.principal
         if row is not None and principal.kind == "node" and row.get("node") != principal.node:
             raise HTTPException(
@@ -192,8 +187,8 @@ def register_routes(
 
     @app.post("/register")
     def register(req: RegisterReq, request: Request):
-        node = _claimed_node(request, req.node)
-        pane, label, server = _pane_ref(req.tmux_pane, node)
+        node = hub.claimed_node(request, req.node)
+        pane, label, server = hub.pane_ref(req.tmux_pane, node)
         if server is None:
             raise HTTPException(status_code=404, detail={
                 "error": f"pane {req.tmux_pane} does not resolve on node {node.name}; "
@@ -203,13 +198,13 @@ def register_routes(
         existing_id = None
         session = req.agent_id or None
         if session:
-            if db.is_retired(conn, agent_id=session):
+            if db.is_retired(hub.conn, agent_id=session):
                 raise HTTPException(status_code=409, detail={"error": "this agent session has been retired"})
-            existing_id = db.lookup_user_by_agent_id(conn, session)
+            existing_id = db.lookup_user_by_agent_id(hub.conn, session)
             if existing_id is not None:
                 # A node naming another machine's agent is refused outright.
                 _own_row_or_403(request, existing_id)
-            if existing_id and _live_elsewhere(existing_id, node.name, pane, server):
+            if existing_id and hub.live_elsewhere(existing_id, node.name, pane, server):
                 # A copy of a live agent's session in another pane: this pane
                 # is its own agent. It does not record the id, which would
                 # replace the live agent's (one row per session id).
@@ -218,10 +213,10 @@ def register_routes(
                 existing_id = None
                 session = None
         if existing_id is None:
-            existing_id = db.lookup_user_by_pane(conn, node.name, pane, server)
+            existing_id = db.lookup_user_by_pane(hub.conn, node.name, pane, server)
         if existing_id is None and server is not None and label and flavor_hint:
             existing_id = db.lookup_user_by_restored_label(
-                conn, node.name, label, flavor_hint, server
+                hub.conn, node.name, label, flavor_hint, server
             )
 
         if existing_id is not None:
@@ -234,7 +229,7 @@ def register_routes(
             out does not make the handle anybody's, or a second agent on the
             same machine could take it.
             """
-            row = db.get_recipient(conn, handle) if handle else None
+            row = db.get_recipient(hub.conn, handle) if handle else None
             if row and row.get("reserved") and row.get("agent_id"):
                 if session != row["agent_id"]:
                     raise HTTPException(
@@ -258,14 +253,14 @@ def register_routes(
             # A handle whose agent is offline can be reclaimed, so a restarted
             # agent gets its name and history back from a new pane; but only
             # on the machine it was on, unless the owner is doing it.
-            if db.is_retired(conn, archive_id=requested):
+            if db.is_retired(hub.conn, archive_id=requested):
                 raise HTTPException(status_code=409, detail={"error": "this handle is a retired archive"})
             _own_row_or_403(request, requested)
             if (
                 db.name_taken_by_other(
-                    conn, requested, session, node.name, pane, server
+                    hub.conn, requested, session, node.name, pane, server
                 )
-                and _is_alive(requested)
+                and hub.is_alive(requested)
             ):
                 raise HTTPException(
                     status_code=409,
@@ -282,7 +277,7 @@ def register_routes(
             # Honor the request, moving an already-registered agent's history
             # over when it is asking for a different handle than it holds.
             if existing_id is not None and existing_id != requested:
-                if db.get_recipient(conn, requested) is not None:
+                if db.get_recipient(hub.conn, requested) is not None:
                     raise HTTPException(
                         status_code=409,
                         detail={
@@ -291,7 +286,7 @@ def register_routes(
                             "requested_user": requested,
                         },
                     )
-                db.rename_recipient(conn, existing_id, requested)
+                db.rename_recipient(hub.conn, existing_id, requested)
                 renamed_from = existing_id
             user_id = requested
         elif existing_id is not None:
@@ -299,15 +294,15 @@ def register_routes(
         else:
             # A brand new registration has no stored flavor to fall back on,
             # so what the agent just told us is the whole picture.
-            user_id = names.pick_unused(conn)
+            user_id = names.pick_unused(hub.conn)
         # A re-register that omits both model and flavor must not downgrade a
         # known harness to 'generic': the write COALESCEs, but only over NULL,
         # so fall back to what is already stored before defaulting.
-        current = db.get_recipient(conn, user_id)
+        current = db.get_recipient(hub.conn, user_id)
         flavor = flavor_hint or (current["flavor"] if current else None) or harnesses.infer_flavor(None)
         submit_key = req.submit_key or harnesses.submit_key_for_flavor(flavor)
         db.register(
-            conn,
+            hub.conn,
             user_id,
             pane,
             session,
@@ -323,11 +318,11 @@ def register_routes(
             node=node.name,
         )
         # Whatever it was before, this row is a live registration now.
-        db.clear_reservation(conn, user_id)
+        db.clear_reservation(hub.conn, user_id)
         node.tag_pane(nodes.new_op_id(), pane, server, user_id)
-        _refresh_watch(node.name)
-        registered = db.get_recipient(conn, user_id)
-        peers = [r for r in _annotated_recipients() if r["user_id"] != user_id]
+        hub.refresh_watch(node.name)
+        registered = db.get_recipient(hub.conn, user_id)
+        peers = [r for r in hub.annotated_recipients() if r["user_id"] != user_id]
         return {
             "ok": True,
             "user_id": user_id,
@@ -346,7 +341,7 @@ def register_routes(
             "requested_user": requested,
             "renamed_from": renamed_from,
             "owner_note": registered.get("owner_note") if registered else None,
-            "protocol_brief": _protocol_brief(
+            "protocol_brief": protocol_brief(
                 user_id, peers, registered.get("owner_note") if registered else None,
                 on_team=bool(registered and registered.get("team_id") is not None),
             ),
@@ -354,9 +349,9 @@ def register_routes(
 
     @app.get("/recipients")
     def recipients(include_retired_sessions: bool = False):
-        result = {"recipients": _annotated_recipients()}
+        result = {"recipients": hub.annotated_recipients()}
         if include_retired_sessions:
-            result["retired_sessions"] = [r["agent_id"] for r in db.retired_agents(conn) if r["agent_id"]]
+            result["retired_sessions"] = [r["agent_id"] for r in db.retired_agents(hub.conn) if r["agent_id"]]
         return result
 
     @app.get("/whoami")
@@ -370,25 +365,25 @@ def register_routes(
         harness: str | None = None,
     ):
         """Which agent, if any, the caller is: by its harness session id when
-        it sends one, else by its pane (see _resolve_caller).
+        it sends one, else by its pane (see Hub.resolve_caller).
 
         The pane is resolved on its own node and matched with that node's
         tmux server, so the same pane id on another machine, or from an
         earlier tmux, is never mistaken for this one.
         """
-        owner_node = _claimed_node(request, node)
-        user_id, how, why_not, (pane, label) = _resolve_caller(
+        owner_node = hub.claimed_node(request, node)
+        user_id, how, why_not, (pane, label) = hub.resolve_caller(
             owner_node, tmux_pane, agent_id, pane_verified, pane_in_tree, harness
         )
         return {
             "user_id": user_id, "node": owner_node.name,
             "tmux_pane": pane, "pane_label": label,
             "identified_by": how if user_id else None, "detail": why_not,
-            "owner_note": (db.get_recipient(conn, user_id) or {}).get("owner_note") if user_id else None,
+            "owner_note": (db.get_recipient(hub.conn, user_id) or {}).get("owner_note") if user_id else None,
         }
 
     @app.post("/recipients/prune")
-    def prune_recipients(req: PruneReq, _: None = Depends(_require_owner)):
+    def prune_recipients(req: PruneReq, _: None = Depends(hub.require_owner)):
         """Drop registrations that can't come back on their own.
 
         By default only panes that no longer exist are removed: a pane that
@@ -396,7 +391,7 @@ def register_routes(
         restarted in that pane gets the same identity back.
         """
         removed, kept_offline = [], []
-        for r in _annotated_recipients():
+        for r in hub.annotated_recipients():
             if r["alive"]:
                 continue
             # A reservation has no pane to lose; it is dropped by name, with
@@ -412,15 +407,15 @@ def register_routes(
                 continue
             gone = "no longer exists" in r["offline_reason"]
             if gone or req.include_shells:
-                db.delete_recipient(conn, r["user_id"])
+                db.delete_recipient(hub.conn, r["user_id"])
                 removed.append(r["user_id"])
-                _refresh_watch(r["node"])
+                hub.refresh_watch(r["node"])
             else:
                 kept_offline.append(r["user_id"])
         return {"ok": True, "removed": removed, "kept_offline": kept_offline}
 
     @app.post("/recipients/retire")
-    def retire_recipients(req: RetireReq, _: None = Depends(_require_owner)):
+    def retire_recipients(req: RetireReq, _: None = Depends(hub.require_owner)):
         """Archive stopped agents. The bulk action never stops a running pane."""
         retired, live, unknown, failures = [], [], [], {}
         for user_id in dict.fromkeys(req.user_ids):
@@ -441,15 +436,15 @@ def register_routes(
     @app.delete("/recipients/{user_id}")
     def unregister(user_id: str, request: Request):
         row = _own_row_or_403(request, user_id)
-        if not db.delete_recipient(conn, user_id):
+        if not db.delete_recipient(hub.conn, user_id):
             raise HTTPException(status_code=404, detail="recipient not registered")
         if row:
-            _refresh_watch(row["node"])
+            hub.refresh_watch(row["node"])
         return {"ok": True, "user_id": user_id}
 
     @app.put("/agents/{user_id}/owner-note")
-    def owner_note(user_id: str, req: OwnerNoteReq, _: None = Depends(_require_owner)):
-        recipient = db.set_owner_note(conn, user_id, " ".join(req.text.split()))
+    def owner_note(user_id: str, req: OwnerNoteReq, _: None = Depends(hub.require_owner)):
+        recipient = db.set_owner_note(hub.conn, user_id, " ".join(req.text.split()))
         if recipient is None:
             raise HTTPException(status_code=404, detail={"error": "unknown agent"})
         return {"ok": True, "owner_note": recipient["owner_note"]}
@@ -457,25 +452,25 @@ def register_routes(
     @app.post("/status")
     def set_status(req: StatusReq, request: Request):
         """An agent says, in a line, what it is working on."""
-        node = _claimed_node(request, req.node)
-        user_id = _caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
+        node = hub.claimed_node(request, req.node)
+        user_id = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
         text = " ".join(req.text.split())
         if not text:
             raise HTTPException(status_code=422, detail={"error": "status is empty"})
-        db.record_summary(conn, user_id, text, "agent")
+        db.record_summary(hub.conn, user_id, text, "agent")
         return {"ok": True, "user_id": user_id, "status": text}
 
     @app.get("/api/spawn-options")
-    def spawn_options(_: None = Depends(_require_owner)):
+    def spawn_options(_: None = Depends(hub.require_owner)):
         return {"harnesses": harnesses.spawn_options()}
 
     @app.post("/agents/spawn")
-    def agents_spawn(req: SpawnReq, _: None = Depends(_require_owner)):
+    def agents_spawn(req: SpawnReq, _: None = Depends(hub.require_owner)):
         command = harnesses.spawn_launch_command(req.flavor, req.model)
         # Only record the model when it is one that actually launched.
         spec = harnesses.HARNESSES.get(req.flavor)
         model = req.model if (spec and req.model in spec.models) else None
-        node = _node_or_422(req.node)
+        node = hub.node_or_422(req.node)
         dirs = node.spawn_dirs
         if req.cwd is not None and req.cwd not in dirs:
             raise HTTPException(
@@ -489,10 +484,10 @@ def register_routes(
             # leave a second window behind, so the caller decides.
             raise _node_failure("could not create tmux window", spawned)
         pane = spawned.pane
-        user_id = names.pick_unused(conn)
+        user_id = names.pick_unused(hub.conn)
         label, server = spawned.label or pane, spawned.tmux_server
         db.register(
-            conn,
+            hub.conn,
             user_id,
             pane,
             None,
@@ -507,7 +502,7 @@ def register_routes(
         )
         node.tag_pane(nodes.new_op_id(), pane, server, user_id)
         node.rename_window(nodes.new_op_id(), pane, server, user_id)
-        _refresh_watch(node.name)
+        hub.refresh_watch(node.name)
         return {
             "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label,
             "node": node.name,
@@ -528,8 +523,8 @@ def register_routes(
         row = _own_row_or_403(request, user_id)
         if row is None:
             raise HTTPException(status_code=404, detail={"error": "unknown agent"})
-        node = _node_of(row)
-        snap = _try_snapshot(node)
+        node = hub.node_of(row)
+        snap = hub.try_snapshot(node)
 
         def skipped(reason: str, forceable_activity: str | None = None):
             result = {"ok": True, "status": "skipped", "user_id": user_id, "reason": reason}
@@ -539,12 +534,12 @@ def register_routes(
 
         if node is None or snap is None:
             return skipped(f"cannot observe tmux on node {row['node']}")
-        if row.get("reserved") or not snap.server or _stale(row, snap.server):
+        if row.get("reserved") or not snap.server or hub.stale(row, snap.server):
             return skipped("its pane is not verified on the current tmux server")
         pane = row["tmux_pane"]
         observed = snap.table.get(pane)
         item = restart.plan(
-            {**row, "activity": registry.get(user_id)},
+            {**row, "activity": hub.registry.get(user_id)},
             observed if observed and observed.get("command") else None,
             node.name, snap.server, force=req.force,
         )
@@ -555,7 +550,7 @@ def register_routes(
                     "node": node.name, "pane": pane, "launch": item.launch}, None
 
         with restart_lock:
-            current = db.get_recipient(conn, user_id)
+            current = db.get_recipient(hub.conn, user_id)
             if user_id in restarting:
                 return skipped("a restart or switch is already in progress")
             if not _same_agent(current, row) or current["registered_at"] != row["registered_at"]:
@@ -571,7 +566,7 @@ def register_routes(
             with restart_lock:
                 restarting.discard(user_id)
             return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}, None
-        registry.pop(user_id, None)
+        hub.registry.pop(user_id, None)
         return None, (row, node, pane)
 
     def _same_agent(current: dict | None, row: dict) -> bool:
@@ -590,7 +585,7 @@ def register_routes(
         try:
             deadline = time.monotonic() + RESTART_WAIT
             while True:
-                current = await anyio.to_thread.run_sync(db.get_recipient, conn, user_id)
+                current = await anyio.to_thread.run_sync(db.get_recipient, hub.conn, user_id)
                 if not _same_agent(current, row):
                     return {"ok": False, "status": "unknown", "user_id": user_id,
                             "reason": "the agent's registration changed identity after respawn"}
@@ -600,7 +595,7 @@ def register_routes(
                 if time.monotonic() >= deadline:
                     break
                 await asyncio.sleep(0.25)
-            prompt = await anyio.to_thread.run_sync(_blocking_prompt_error, node, row)
+            prompt = await anyio.to_thread.run_sync(hub.blocking_prompt_error, node, row)
             return {"ok": False, "status": "blocked" if prompt else "unknown", "user_id": user_id,
                     "reason": prompt or f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s"}
         finally:
@@ -608,25 +603,25 @@ def register_routes(
                 restarting.discard(user_id)
 
     @app.post("/agents/{user_id}/resume")
-    def agents_resume(user_id: str, _: None = Depends(_require_owner)):
+    def agents_resume(user_id: str, _: None = Depends(hub.require_owner)):
         """Start a stopped agent's own session again in a new window, in the
         folder it last ran in, on its own machine. It keeps its handle,
         conversation, tasks and history. Its old pane is left alone."""
-        recipient = _agent_or_404(user_id)
+        recipient = hub.agent_or_404(user_id)
         if not recipient.get("agent_id") or not recipient.get("flavor"):
             raise HTTPException(status_code=409, detail={"error": f"{user_id} has no saved session to resume"})
-        node = _node_of(recipient)
+        node = hub.node_of(recipient)
         if node is None:
             raise HTTPException(status_code=409, detail={"error": f"node {recipient['node']} is not connected"})
-        snap = _try_snapshot(node)
+        snap = hub.try_snapshot(node)
         if snap is None:
             raise HTTPException(
                 status_code=409, detail={"error": f"node {recipient['node']} cannot be observed right now"}
             )
-        if _stale(recipient, snap.server) is None and recipient["tmux_pane"] in snap.live:
+        if hub.stale(recipient, snap.server) is None and recipient["tmux_pane"] in snap.live:
             raise HTTPException(status_code=409, detail={"error": f"{user_id} is already running"})
         cwd = recipient.get("cwd")
-        if not cwd and node is fleet.local:
+        if not cwd and node is hub.fleet.local:
             place = restore.saved_place(restore.SNAPSHOT_DIR, recipient["agent_id"])
             cwd = place[2]["cwd"] if place else None
         if not cwd:
@@ -642,10 +637,10 @@ def register_routes(
         pane, label, server = spawned.pane, spawned.label or spawned.pane, spawned.tmux_server
         # Bound to the new pane now, so the harness's own registration from
         # there finds this handle by its session id.
-        db.register(conn, user_id, pane, tmux_server=server, pane_label=label, node=node.name)
+        db.register(hub.conn, user_id, pane, tmux_server=server, pane_label=label, node=node.name)
         node.tag_pane(nodes.new_op_id(), pane, server, user_id)
         node.rename_window(nodes.new_op_id(), pane, server, user_id)
-        _refresh_watch(node.name)
+        hub.refresh_watch(node.name)
         return {
             "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label, "node": node.name,
             "launch": "ok" if spawned.ok else spawned.status, "launch_error": spawned.error,
@@ -653,20 +648,20 @@ def register_routes(
         }
 
     @app.post("/agents/{user_id}/stop")
-    def agents_stop(user_id: str, _: None = Depends(_require_owner)):
-        recipient = _agent_or_404(user_id)
+    def agents_stop(user_id: str, _: None = Depends(hub.require_owner)):
+        recipient = hub.agent_or_404(user_id)
         return _stop_agent(recipient)
 
     def _stop_agent(recipient: dict, *, stop_live: bool = True) -> dict:
         user_id = recipient["user_id"]
         pane = recipient["tmux_pane"]
-        node = _node_of(recipient)
+        node = hub.node_of(recipient)
         if node is None:
             raise HTTPException(
                 status_code=409,
                 detail={"error": f"node {recipient['node']} is not connected"},
             )
-        snap = _try_snapshot(node)
+        snap = hub.try_snapshot(node)
         if snap is None:
             raise HTTPException(
                 status_code=409,
@@ -674,7 +669,7 @@ def register_routes(
             )
         # A pane that is gone, or that only holds a bare shell, has no agent
         # to stop; leave the shell (and the registration) alone.
-        if _stale(recipient, snap.server) or pane not in snap.live:
+        if hub.stale(recipient, snap.server) or pane not in snap.live:
             return {
                 "ok": True, "user_id": user_id, "tmux_pane": pane,
                 "already_stopped": True,
@@ -691,21 +686,21 @@ def register_routes(
 
     def _retire(user_id: str, *, stop_live: bool) -> dict:
         with retirement_lock:
-            recipient = _agent_or_404(user_id)
+            recipient = hub.agent_or_404(user_id)
             stopped = _stop_agent(recipient, stop_live=stop_live)
-            archived = db.retire_recipient(conn, recipient)
+            archived = db.retire_recipient(hub.conn, recipient)
             if archived is None:
                 raise HTTPException(status_code=409, detail={"error": "registration changed during retirement"})
-            registry.pop(user_id, None)
-            _refresh_watch(recipient["node"])
+            hub.registry.pop(user_id, None)
+            hub.refresh_watch(recipient["node"])
             return {**stopped, **archived}
 
     @app.post("/agents/{user_id}/retire")
-    def agents_retire(user_id: str, _: None = Depends(_require_owner)):
+    def agents_retire(user_id: str, _: None = Depends(hub.require_owner)):
         return _retire(user_id, stop_live=True)
 
     @app.post("/agents/{user_id}/switch")
-    def agents_switch(user_id: str, req: SwitchReq, _: None = Depends(_require_owner)):
+    def agents_switch(user_id: str, req: SwitchReq, _: None = Depends(hub.require_owner)):
         """Move an agent to another harness in its own pane, keeping its conversation.
 
         Reads the source harness's transcript, writes a new resumable session in
@@ -714,18 +709,18 @@ def register_routes(
         hub does this for agents on its own machine, where the pane and the
         transcripts are.
         """
-        row = _agent_or_404(user_id)
-        node = _node_of(row)
+        row = hub.agent_or_404(user_id)
+        node = hub.node_of(row)
         if node is None:
             raise HTTPException(status_code=409, detail={"error": f"node {row['node']} is not connected"})
-        if node is not fleet.local:
+        if node is not hub.fleet.local:
             raise HTTPException(status_code=409, detail={
                 "error": f"{user_id} runs on {node.name}; switching needs the pane and the harness "
                          f"transcripts, which are on that machine. Run it there."})
-        snap = _try_snapshot(node)
+        snap = hub.try_snapshot(node)
         if snap is None:
             raise HTTPException(status_code=409, detail={"error": f"{node.name} cannot be observed right now"})
-        if _stale(row, snap.server) or row["tmux_pane"] not in snap.live:
+        if hub.stale(row, snap.server) or row["tmux_pane"] not in snap.live:
             raise HTTPException(status_code=409, detail={
                 "error": f"{user_id} is not running; `buzz restore {user_id}` starts it again"})
         cwd = row.get("cwd")
@@ -752,18 +747,18 @@ def register_routes(
         if state == "failed":
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         db.record_harness_switch(
-            conn, row, req.to, None if item.route == "seed" else item.session_id,
+            hub.conn, row, req.to, None if item.route == "seed" else item.session_id,
             req.model, harnesses.submit_key_for_flavor(req.to),
         )
-        registry.pop(user_id, None)
-        _refresh_watch(node.name)
+        hub.registry.pop(user_id, None)
+        hub.refresh_watch(node.name)
         result = {"ok": True, "applied": True, "plan": item.describe()}
         if state == "blocked":
             result["warning"] = detail
         return result
 
     @app.post("/agents/{user_id}/terminal")
-    def agents_terminal(user_id: str, req: TerminalReq, _: None = Depends(_require_owner)):
+    def agents_terminal(user_id: str, req: TerminalReq, _: None = Depends(hub.require_owner)):
         """Type straight into an agent's pane, as if at its keyboard.
 
         `text` is pasted and submitted, like a line typed at the prompt
@@ -780,9 +775,9 @@ def register_routes(
             )
         if req.text is not None and not req.text.strip():
             raise HTTPException(status_code=422, detail={"error": "text is empty"})
-        recipient = _agent_or_404(user_id)
-        node = _node_of(recipient)
-        reason = _offline(recipient, node, _try_snapshot(node))
+        recipient = hub.agent_or_404(user_id)
+        node = hub.node_of(recipient)
+        reason = hub.offline(recipient, node, hub.try_snapshot(node))
         if reason is not None:
             raise HTTPException(status_code=409, detail={"error": reason})
         pane, server = recipient["tmux_pane"], recipient.get("tmux_server")
@@ -813,8 +808,8 @@ def register_routes(
         switch any agent; an agent may switch the members of a team it is
         queen of.
         """
-        actor = _actor(request, req)
-        recipient = _agent_or_404(user_id)
+        actor = hub.actor(request, req)
+        recipient = hub.agent_or_404(user_id)
         if actor == user_id:
             # The switch types into the pane, which would land in the caller's own turn.
             raise HTTPException(
@@ -823,7 +818,7 @@ def register_routes(
                         "detail": "run /model in your own harness instead"},
             )
         if actor != OWNER:
-            team = db.get_team(conn, recipient["team_id"]) if recipient.get("team_id") else None
+            team = db.get_team(hub.conn, recipient["team_id"]) if recipient.get("team_id") else None
             if team is None or team.get("queen") != actor:
                 raise HTTPException(
                     status_code=403,
@@ -845,8 +840,8 @@ def register_routes(
                 detail={"error": f"Pi needs a provider/id model, not {req.model!r}",
                         "models": harnesses.pi_models()},
             )
-        node = _node_of(recipient)
-        reason = _offline(recipient, node, _try_snapshot(node))
+        node = hub.node_of(recipient)
+        reason = hub.offline(recipient, node, hub.try_snapshot(node))
         if reason is not None:
             raise HTTPException(status_code=409, detail={"error": reason})
         with switching_lock:
@@ -854,8 +849,8 @@ def register_routes(
                 raise HTTPException(status_code=409, detail={"error": f"{user_id} is already switching models"})
             switching.add(user_id)
         try:
-            # Messages wait for the picker to close; see server._pane_lock.
-            pane_lock = _pane_lock(user_id)
+            # Messages wait for the picker to close; see Hub.pane_lock.
+            pane_lock = hub.pane_lock(user_id)
             if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
                 raise HTTPException(
                     status_code=409,
@@ -878,14 +873,14 @@ def register_routes(
         finally:
             with switching_lock:
                 switching.discard(user_id)
-        updated = db.set_recipient_model(conn, user_id, seen)
+        updated = db.set_recipient_model(hub.conn, user_id, seen)
         log.info("%s switched %s to %s", actor, user_id, seen)
         return {"ok": True, "user_id": user_id, "model": seen, "recipient": updated}
 
     @app.post("/agents/{user_id}/model")
-    def agents_set_model(user_id: str, req: AgentModelReq, _: None = Depends(_require_owner)):
+    def agents_set_model(user_id: str, req: AgentModelReq, _: None = Depends(hub.require_owner)):
         model = (req.model or "").strip() or None
-        recipient = db.set_recipient_model(conn, user_id, model)
+        recipient = db.set_recipient_model(hub.conn, user_id, model)
         if recipient is None:
             raise HTTPException(status_code=404, detail={"error": "unknown agent"})
         return {"ok": True, "recipient": recipient}

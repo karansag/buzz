@@ -7,7 +7,7 @@ import pytest
 from fastapi.encoders import jsonable_encoder
 from starlette.responses import JSONResponse
 
-from agent_swarm.server import _read_json
+from agent_swarm.hub import read_json
 
 
 @pytest.mark.parametrize("value", [
@@ -19,7 +19,7 @@ from agent_swarm.server import _read_json
 ])
 def test_read_json_matches_fastapi(value):
     expected = JSONResponse(jsonable_encoder(value))
-    actual = _read_json(value)
+    actual = read_json(value)
     assert actual.status_code == expected.status_code
     assert actual.headers["content-type"] == expected.headers["content-type"]
     assert json.dumps(json.loads(actual.body), sort_keys=True) == json.dumps(
@@ -30,4 +30,4 @@ def test_read_json_matches_fastapi(value):
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_read_json_keeps_rejecting_nonfinite_numbers(value):
     with pytest.raises(ValueError, match="Out of range float"):
-        _read_json({"rows": [{"ts": value}]})
+        read_json({"rows": [{"ts": value}]})

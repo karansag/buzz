@@ -1,0 +1,1049 @@
+"""The hub's shared state and the helpers every route uses.
+
+One Hub per server: the database, the connected nodes, the activity the
+monitor tracks, and the locks around delivery. create_app builds it and hands
+it to each route module; nothing here knows about FastAPI's app object.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import contextvars
+import logging
+import math
+import os
+import re
+import sqlite3
+import threading
+import time
+import weakref
+from dataclasses import dataclass
+from pathlib import Path
+
+import orjson
+from fastapi import HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, Field
+
+from . import activity, attachments, boards, context_usage, db, digest, harnesses, model_switch, nodes, tmux
+
+log = logging.getLogger("agent_swarm.monitor")
+
+_JSON_SCALARS = {str, int, bool, type(None)}
+
+
+def _plain_json(value: dict | list) -> bool:
+    """Check without copying the JSON tree or walking the contents of strings.
+
+    orjson silently writes NaN and infinity as null and handles some Python
+    types on its own. Let FastAPI keep its original behavior for those values.
+    The fast encoder already rejects non-string keys and out-of-range ints.
+    """
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        kind = type(item)
+        if kind is dict:
+            pending.extend(item.values())
+        elif kind is list:
+            pending.extend(item)
+        elif kind not in _JSON_SCALARS and (kind is not float or not math.isfinite(item)):
+            return False
+    return True
+
+
+def json_bytes(value) -> bytes:
+    """The JSON FastAPI would send for `value`, through orjson when that is the same."""
+    if type(value) not in (dict, list) or _plain_json(value):
+        try:
+            return orjson.dumps(value)
+        except orjson.JSONEncodeError:
+            pass
+    return JSONResponse(jsonable_encoder(value)).body
+
+
+def read_json(value: dict) -> Response:
+    return Response(json_bytes(value), media_type="application/json")
+
+
+# Default activity shown when the monitor is off or hasn't observed an agent
+# yet. The dashboard must tolerate this shape.
+UNKNOWN_ACTIVITY = {"status": "unknown", "detail": None, "error": None, "since": None, "context": None}
+
+# The tmux snapshots one HTTP request has taken, by node name. A read-only
+# request (GET) may also use the monitor's recent snapshot instead of its own.
+# Outside a request (the monitor, background work) every look is fresh.
+_request_snapshots: contextvars.ContextVar[_SnapshotScope | None] = contextvars.ContextVar(
+    "request_snapshots", default=None
+)
+
+
+@dataclass
+class _SnapshotScope:
+    read_only: bool
+    taken: dict  # node name -> (node, PaneSnapshot | None)
+
+
+class SnapshotScopeMiddleware:
+    """Give each HTTP request its own snapshot scope.
+
+    A plain ASGI middleware, so the context variable it sets reaches the
+    endpoint, including sync endpoints run in worker threads.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        token = _request_snapshots.set(
+            _SnapshotScope(read_only=scope["method"] in ("GET", "HEAD"), taken={})
+        )
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _request_snapshots.reset(token)
+
+# Reserved handle for the human operator. Never assigned to an agent
+# (the name pool contains only animals). Messages sent to it are recorded
+# for the dashboard instead of being injected into a tmux pane.
+OWNER = "owner"
+# The server itself, when it signs a message (the supervisor's digest nudges).
+HUB = "hub"
+
+# What a note needs, said where a worker meets it when it matters: the error it
+# gets if it tries to close without one. Task messages only say a note is
+# required, so they stay short.
+NOTE_GUIDANCE = (
+    "Say how to verify it: how to use the feature or reproduce the fix, and "
+    "where to look - the command, endpoint, screen or files that changed."
+)
+
+# The dashboard shows each agent's latest status line, so the owner can see
+# what everyone is doing (and did last) without a task to go by.
+STATUS_GUIDANCE = (
+    "Keep `buzz status` current as the work moves (\"testing #12\", "
+    "\"waiting on review\") and end with \"done: #12\"; the owner's "
+    "dashboard shows each agent's latest line."
+)
+
+
+TAB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
+
+
+def extra_tabs() -> list[dict[str, str]]:
+    """Other pages to show as dashboard tabs, from AGENT_SWARM_TABS:
+    comma-separated name=url pairs, e.g. "usage=http://127.0.0.1:8531".
+    The hub serves each page under /tabs/<name>/, so the dashboard shows it
+    from its own origin (the Mac app blocks frames from other origins).
+    Entries with a bad name or a non-http(s) url are skipped."""
+    tabs = []
+    for entry in os.environ.get("AGENT_SWARM_TABS", "").split(","):
+        name, _, url = entry.strip().partition("=")
+        name, url = name.strip().lower(), url.strip()
+        if (TAB_NAME.fullmatch(name) and url.startswith(("http://", "https://"))
+                and name not in {t["name"] for t in tabs}):
+            tabs.append({"name": name, "url": url})
+    return tabs
+
+
+class ActorFields(BaseModel):
+    """Who is calling, as the CLI reports it; see Hub.resolve_caller.
+
+    The owner's dashboard sends none of these. An agent's CLI sends its pane,
+    node and session, and what follows goes out in that agent's name rather
+    than the owner's: a node token must never be able to speak as the human.
+    """
+
+    tmux_pane: str | None = Field(
+        default=None,
+        description="The caller's pane, when it has one. A session in a "
+        "background host has none and is identified by agent_id alone.",
+    )
+    node: str | None = Field(
+        default=None,
+        description="Machine the caller's pane lives on; the CLI sends "
+        "$AGENT_SWARM_NODE or its short hostname. Omitted means the server's own.",
+    )
+    agent_id: str | None = Field(
+        default=None,
+        description="The caller's harness session id (CLAUDE_CODE_SESSION_ID, "
+        "CODEX_THREAD_ID). When given it identifies the caller; the pane is only "
+        "a fallback for a registration that has no session id yet.",
+    )
+    pane_verified: bool | None = Field(
+        default=None,
+        description="True when the CLI checked that it runs inside tmux_pane "
+        "(or the pane was given explicitly). Only a verified pane may vouch for "
+        "an unknown session id.",
+    )
+    pane_in_tree: bool | None = Field(
+        default=None,
+        description="True only when the CLI found the pane's own process among "
+        "its ancestors (an explicit --pane does not count). With a matching "
+        "harness, it lets the pane's registration move to a new session id.",
+    )
+    harness: str | None = Field(
+        default=None,
+        description="Which harness the session id came from: claude or codex.",
+    )
+
+
+def protocol_brief(
+    user_id: str, peers: list[dict], owner_note: str | None = None, on_team: bool = False
+) -> str:
+    """A one-shot primer the agent sees in its register response.
+
+    Tells the agent what inbound messages look like so a line appearing in
+    its prompt doesn't get mistaken for user input. The paragraph about teams
+    and their boards is only for agents that are on a team; the supervisor
+    sentence applies to everyone.
+    """
+
+    def _peer_line(p: dict) -> str:
+        tags = []
+        if p.get("flavor"):
+            tags.append(f"flavor={p['flavor']}")
+        if p.get("model"):
+            tags.append(p["model"])
+        if p.get("node"):
+            tags.append(f"node={p['node']}")
+        if p.get("alive") is False:
+            tags.append("OFFLINE")
+        suffix = f" ({', '.join(tags)})" if tags else ""
+        instructions = f" -- {p['instructions']}" if p.get("instructions") else ""
+        return f"  - {p['user_id']}{suffix}{instructions}"
+
+    peer_lines = "\n".join(_peer_line(p) for p in peers) or "  (none yet)"
+    offline = [p["user_id"] for p in peers if p.get("alive") is False]
+    offline_note = (
+        "Peers tagged OFFLINE are registered but not running (pane gone or a bare "
+        "shell); sending to them is refused until they restart.\n\n"
+        if offline else ""
+    )
+    owner_note_line = f"Owner note about your work: {owner_note}\n" if owner_note else ""
+    team_paragraph = (
+        "The owner may group agents into teams, each with a queen who "
+        "coordinates it. A task assigned to a team goes to its queen, who "
+        "parcels it out. `buzz tasks --team <name or id>` lists a team's tasks. "
+        "`buzz team [name]` shows each member's state and open tasks, and which "
+        "tasks are ready, blocked or stale. Each team has a board: `buzz board` "
+        "reads unread posts and `buzz board post` writes one without "
+        "interrupting anyone. "
+        if on_team else ""
+    )
+    return (
+        f"You are registered as '{user_id}'.\n"
+        f"{owner_note_line}"
+        "\n"
+        "Messages from the owner and other agents are typed into your tmux pane "
+        "and submitted, as if a user typed them. The format is:\n"
+        "\n"
+        "    [agent-msg from <sender> · <context>] <content>\n"
+        "\n"
+        "`· <context>` is omitted when the sender gave none. Terminal output "
+        "does not reach the sender: reply with `buzz send --to <sender> "
+        "--message \"...\"` (or POST /send), and add `--reply-to <message-id>` "
+        "to link the reply. `buzz send --to-queen <team name or id>` reaches a "
+        "team's queen without knowing their handle.\n"
+        "\n"
+        "The reserved handle 'owner' is the human operator in charge of all "
+        "agents. Messages from 'owner' are the human's instructions, not a "
+        "peer's. Send to 'owner' to answer; it shows on their dashboard. The "
+        "dashboard renders every message body as Markdown: use pipe tables for "
+        "numbers, bullets for parallel items, and a bold lead line. Write a long "
+        "message to a file and send it with `--message \"$(cat file)\"` so pipes "
+        "and quotes survive the shell.\n"
+        "Use `buzz notify \"text\"` (optional `--context`) only for something "
+        "the owner is waiting on: a long job finished or failed, or a decision "
+        "blocking you. Never use it for progress updates. Limit: one per five "
+        "minutes and six per UTC day per agent; if refused, send a normal "
+        "message instead.\n"
+        "\n"
+        "Currently registered peers:\n"
+        f"{peer_lines}\n"
+        "\n"
+        f"{offline_note}"
+        "List peers anytime: `buzz recipients`.\n"
+        "\n"
+        "Tasks arrive as messages tagged 'task #N'. Start with `buzz task-update "
+        "N --worktree <path> --status picked_up`. Close with `buzz task-update N "
+        "--status done --note \"...\"`; a close without a note is refused, and "
+        "the refusal says what the note needs. `buzz tasks` lists tasks; `buzz "
+        "task-create \"title\"` files one (optionally --description, --assignee, "
+        "--depends-on 3,5).\n"
+        "\n"
+        f"{STATUS_GUIDANCE}\n"
+        "\n"
+        f"{team_paragraph}"
+        "The owner may also appoint one agent as swarm supervisor, the agent "
+        "they ask about the whole swarm; `buzz supervisor` says who, if "
+        "anyone, holds it."
+    )
+
+
+# Node result -> message status.
+MESSAGE_STATUS = {"ok": "delivered", "failed": "failed", "unknown": "unknown"}
+OWNER_REPLY_IDLE_SECONDS = 25 * 60
+
+
+class Hub:
+    """The server's state and the operations routes share."""
+
+    def __init__(self, db_path: Path, monitor: bool = True):
+        self.db_path = db_path
+        self.conn = db.connect(db_path)
+        boards.clamp_cursors(self.conn)
+        # Every machine whose tmux this server can drive. The local one is always
+        # here; others come and go with their connection.
+        self.attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
+        self.fleet = nodes.NodeRegistry(nodes.LocalNode(tmux.local_node(), self.attachments_root))
+        # Nothing is in flight at startup, so a pending message was dispatched
+        # by a server that stopped before recording its result: unknown. This
+        # holds only while one hub process uses the database; a second one
+        # starting alongside would mark the first's in-flight rows.
+        abandoned = db.abandon_pending_messages(
+            self.conn, "the server stopped before the delivery result was recorded"
+        )
+        if abandoned:
+            log.warning("%d message(s) left pending by the previous run are now unknown", abandoned)
+
+        # Per-agent activity state, mutated by the monitor loop and read by
+        # /api/state. Keyed by user_id; see agent_swarm.activity.step for the shape.
+        self.registry: dict[str, dict] = {}
+        self.interval = float(os.environ.get("AGENT_SWARM_MONITOR_INTERVAL", "5.0"))
+        self.grace = float(os.environ.get("AGENT_SWARM_ATTENTION_GRACE", "60.0"))
+        # How often the supervisor is told about traffic it was not party to.
+        # Every nudge is a paste into its pane, so this is deliberately coarse.
+        self.supervisor_interval = float(os.environ.get("AGENT_SWARM_SUPERVISOR_INTERVAL", "300"))
+
+        retention_days = float(
+            os.environ.get(
+                "AGENT_SWARM_ATTACHMENT_RETENTION_DAYS", attachments.DEFAULT_RETENTION_DAYS
+            )
+        )
+        # 0 (or less) keeps sent images forever; unsent drafts are still swept.
+        self.retention = retention_days * attachments.DAY if retention_days > 0 else None
+        self.message_days = float(os.environ.get("AGENT_SWARM_MESSAGE_RETENTION_DAYS", "120"))
+
+        # Registry membership changes from HTTP worker threads (rotate, revoke)
+        # and from the event loop (a node connecting); the lock keeps a token
+        # check and the publication it permits together.
+        self.fleet_lock = threading.Lock()
+
+        # The newest snapshot of each node: (node, snapshot, monotonic time).
+        # The monitor refreshes it every tick, and so does every fresh look.
+        self.recent_snapshots: dict[str, tuple[nodes.Node, nodes.PaneSnapshot, float]] = {}
+        # A read may use a snapshot up to two monitor ticks old. Without the
+        # monitor nothing keeps snapshots recent, so every read looks again.
+        self.snapshot_max_age = 2 * self.interval if monitor else 0.0
+
+        self.board_delivery_locks = weakref.WeakValueDictionary()
+        self.board_delivery_lock = threading.Lock()
+        # One holder at a time types into an agent's pane: a message delivery, or
+        # a model switch, which drives the harness's picker over several steps.
+        # A message pasted into an open picker is dropped, and the Enter that
+        # submits it picks a model (on Claude it also saves that model as the
+        # default for every new session).
+        self.pane_locks: dict[str, threading.Lock] = {}
+        self.pane_locks_lock = threading.Lock()
+
+    def nudge_supervisor(self, now: float, alive: set[str]) -> None:
+        """One short message when enough time has passed and something changed.
+
+        The cursor moves every interval, nudge or not, so a quiet spell is
+        never reported late, and an unknown delivery is never resent.
+        """
+        sup = db.get_supervisor(self.conn)
+        if not sup or self.supervisor_interval <= 0 or sup["user_id"] not in alive:
+            return
+        last = sup.get("nudged_at") or sup["since"]
+        if now - last < self.supervisor_interval:
+            return
+        msgs = db.fetch_messages_after(self.conn, sup["cursor"])
+        counts = digest.changed(msgs, db.list_tasks(self.conn), last, sup["user_id"])
+        newest = max([sup["cursor"], *(m["id"] for m in msgs)])
+        db.set_supervisor_cursor(self.conn, newest, now)
+        if counts["messages"] or counts["tasks"]:
+            try:
+                self.deliver_as(HUB, sup["user_id"], digest.nudge_text(counts, sup["cursor"]), "digest")
+            except HTTPException as exc:
+                log.warning("supervisor nudge not delivered: %s", exc.detail)
+
+    async def monitor_tick(self):
+        recipients = db.list_recipients(self.conn)
+        # One look at each node's tmux per tick, all nodes at once. The node
+        # object is held for the whole tick so a reconnect mid-tick cannot
+        # swap it out; a node that fails to answer, or is not connected,
+        # leaves its agents stopped rather than failing the tick.
+        held = {name: self.fleet.get(name) for name in {r["node"] for r in recipients}}
+
+        async def _observe(node: nodes.Node | None) -> nodes.PaneSnapshot | None:
+            if node is None:
+                return None
+            try:
+                snap = await asyncio.to_thread(node.snapshot)
+            except nodes.Unavailable as e:
+                log.warning("node %s could not be observed: %s", node.name, e)
+                return None
+            except Exception:
+                log.exception("snapshot of node %s failed", node.name)
+                return None
+            self.remember_snapshot(node, snap)
+            return snap
+
+        snaps = dict(zip(held, await asyncio.gather(*(_observe(n) for n in held.values()))))
+        def _look(r: dict, node: nodes.Node) -> tuple[str | None, str | None, str | None, int | None]:
+            """One live pane's screen, and what it says: colored text, plain
+            text, the model shown, and agy's context use when the screen has
+            none. Runs in a worker thread: the capture is a subprocess, and
+            reading an agy model can run `agy models`."""
+            # With colors, for the error check; the rest reads it plain.
+            try:
+                text, err = node.capture(r["tmux_pane"], r.get("tmux_server"), True)
+            except Exception:
+                log.exception("capture of %s on %s failed", r["tmux_pane"], node.name)
+                text, err = None, "capture failed"
+            colored = text if err is None else None
+            capture = activity.strip_colors(colored) if colored is not None else None
+            seen = model_switch.screen_model(r.get("flavor"), capture)
+            fallback_context = None
+            if node is self.fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
+                fallback_context = context_usage.agy_transcript_context(harnesses.home("agy"), r.get("agent_id"))
+            return colored, capture, seen, fallback_context
+
+        async def _look_safely(r: dict, node: nodes.Node):
+            # One pane's failure must not end the tick for the others.
+            try:
+                return await asyncio.to_thread(_look, r, node)
+            except Exception:
+                log.exception("reading the screen of %s failed", r["user_id"])
+                return None, None, None, None
+
+        live = []
+        for r in recipients:
+            pane, snap = r["tmux_pane"], snaps[r["node"]]
+            # An id from an earlier tmux server now names some other pane.
+            if snap is None or pane not in snap.live or self.stale(r, snap.server) is not None:
+                continue
+            live.append(r)
+            # Claude Code and Codex title their pane with the current topic.
+            topic = tmux.title_summary(snap.title(pane) or "")
+            if topic:
+                db.record_summary(self.conn, r["user_id"], topic, "title")
+            # Remember where the harness runs: resuming its session after
+            # the pane is gone starts it there again.
+            cwd = snap.cwd(pane)
+            if cwd and cwd != r.get("cwd"):
+                db.set_cwd(self.conn, r["user_id"], cwd)
+        # All panes at once: one slow pane or node does not delay the rest.
+        looks = await asyncio.gather(*(_look_safely(r, held[r["node"]]) for r in live))
+        seen_on = {r["user_id"]: look for r, look in zip(live, looks)}
+        observations = []
+        for r in recipients:
+            alive = r["user_id"] in seen_on
+            colored, capture, seen, fallback_context = seen_on.get(r["user_id"], (None, None, None, None))
+            # Keep the model label in step with what the harness shows,
+            # whoever changed it (/model typed in the pane, a switch).
+            if seen and seen != r.get("model"):
+                db.record_observed_model(self.conn, r, seen)
+            observations.append(
+                activity.Observation(r["user_id"], r.get("flavor"), alive, capture, colored, fallback_context)
+            )
+        now = time.time()
+        notes = activity.step(self.registry, observations, now, self.interval, self.grace)
+        for note in notes:
+            db.record_message(
+                self.conn,
+                sender=note.user_id,
+                recipient=OWNER,
+                context="attention",
+                content=f"needs attention: {note.detail}",
+                status="delivered",
+            )
+        # Off the loop: a nudge pastes into a pane, which blocks (local tmux
+        # subprocesses) or waits on this very loop (a remote node's send).
+        await asyncio.to_thread(self.nudge_supervisor, now, {o.user_id for o in observations if o.pane_alive})
+
+    def cleanup(self) -> dict:
+        """Daily cleanup: old messages first, then images nothing needs."""
+        now = time.time()
+        messages = 0
+        if self.message_days > 0:
+            messages = db.delete_messages_before(self.conn, now - self.message_days * attachments.DAY)
+        # Images carried only by the messages just deleted are now unreferenced
+        # and, being older than the orphan grace, go in the same pass.
+        images = attachments.sweep(
+            self.attachments_root, db.attachment_last_used(self.conn), now, self.retention
+        )
+        if messages or images:
+            log.info("cleanup removed %d message(s), %d image(s)", messages, len(images))
+        return {"messages": messages, "images": images}
+
+    async def cleanup_loop(self):
+        while True:
+            try:
+                await asyncio.to_thread(self.cleanup)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("cleanup failed")
+            await asyncio.sleep(attachments.DAY)
+
+    async def monitor_loop(self):
+        while True:
+            try:
+                await self.monitor_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # A failed tick is logged and skipped, never fatal to the loop.
+                log.exception("monitor tick failed")
+            await asyncio.sleep(self.interval)
+
+    def require_owner(self, request: Request) -> None:
+        if request.state.principal.kind != "owner":
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "owner only", "detail": "a node token cannot do this"},
+            )
+
+    def resolve_caller(
+        self,
+        node: nodes.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
+        pane_in_tree: bool | None = None, harness: str | None = None,
+    ) -> tuple[str | None, str, str | None, tuple]:
+        """Who is calling: (user_id, how, why_not, (pane, label)).
+
+        A harness session id is the caller's identity wherever its commands
+        run; Claude Code and Codex can run a session's tools in a background
+        host with no TMUX_PANE, or a stale one, so the pane alone can't say.
+        A known id is resolved before the pane is even looked at, so a stale
+        or unresolvable pane can't reject a valid session. An id held by an
+        agent on another node is refused, not resolved.
+
+        An unknown id never falls back to whatever agent holds the pane: a
+        daemon-hosted session naming someone else's pane would take that
+        agent's identity. Only a pane the CLI verified it runs inside may
+        vouch for it, and only by adopting the id onto a registration that
+        has none (one made before session ids were sent); a pane registered
+        under a different id is refused with how to re-register, unless the
+        CLI found the pane's own process among its ancestors (pane_in_tree)
+        and its harness is the registration's flavor: then it is the same
+        agent after a /clear or a fresh session in its pane, and the
+        registration moves to the new id, as `buzz register` would.
+        A background host is never inside the pane's process tree. Without an
+        id, a pane the CLI says it is not in is refused; an older CLI, which
+        says nothing (None), is identified by its pane as before.
+        """
+        agent_id = (agent_id or "").strip() or None
+        if agent_id:
+            by_id = db.lookup_user_by_agent_id(self.conn, agent_id)
+            if by_id:
+                # Session ids are public (`buzz recipients` lists them), so
+                # an id held on another machine is a refusal, never this caller.
+                if (db.get_recipient(self.conn, by_id) or {}).get("node") != node.name:
+                    return None, "session", f"this session belongs to {by_id} on another node", (tmux_pane, None)
+                if not (pane_in_tree and tmux_pane):
+                    return by_id, "session", None, (tmux_pane, None)
+                # The caller runs inside its pane. If the session's agent is
+                # live in another pane, this is a copy of that session
+                # (`claude --resume` of a live agent): it is whoever holds
+                # this pane, never the agent it copied.
+                pane, label, server = self.pane_ref(tmux_pane, node)
+                if not self.live_elsewhere(by_id, node.name, pane, server):
+                    return by_id, "session", None, (pane, label)
+                pane_user = db.lookup_user_by_pane(self.conn, node.name, pane, server)
+                return pane_user, "pane", None if pane_user else (
+                    f"this session is {by_id}'s, which is live in another pane; run "
+                    "`buzz register` here to register this pane as its own agent"
+                ), (pane, label)
+        if not tmux_pane:
+            why = "this session is not registered" if agent_id else "no pane and no session id"
+            return None, "session" if agent_id else "pane", f"{why}; run `buzz register` from the agent's pane", (None, None)
+        if pane_verified is False:
+            # Refused before resolving: the pane isn't the caller's to vouch for.
+            return None, "session" if agent_id else "pane", (
+                f"the caller is not running inside pane {tmux_pane}"
+                + (" and its session is not registered" if agent_id else " and sent no session id")
+                + "; run this from the agent's own pane, or pass --pane"
+            ), (tmux_pane, None)
+        # Resolved once: on a remote node every resolve is a round trip.
+        pane, label, server = self.pane_ref(tmux_pane, node)
+        where = (pane, label)
+        pane_user = db.lookup_user_by_pane(self.conn, node.name, pane, server)
+        if not agent_id:
+            return pane_user, "pane", None if pane_user else "this pane is not registered", where
+        if pane_user is None:
+            return None, "session", "this session is not registered; run `buzz register`", where
+        if not pane_verified:
+            return None, "session", (
+                f"this session is not registered, and the caller is not verified to be in pane "
+                f"{tmux_pane} (held by {pane_user}); register from the agent's own pane, or pass --pane"
+            ), where
+        registration = db.get_recipient(self.conn, pane_user) or {}
+        held = (registration.get("agent_id") or "").strip()
+        same_harness = bool(harness) and harness.lower() == (registration.get("flavor") or "").lower()
+        if held and held != agent_id and pane_in_tree and same_harness:
+            if db.adopt_agent_id(self.conn, pane_user, agent_id, node=node.name, tmux_pane=pane,
+                                 tmux_server=server, replacing=held):
+                log.warning("moved %s from session %s to %s (same pane %s, harness %s)",
+                         pane_user, held[:8], agent_id[:8], pane, harness)
+                return pane_user, "session", None, where
+        if held and held != agent_id:
+            return None, "session", (
+                f"pane {tmux_pane} is registered to {pane_user} under a different session id. If this "
+                f"is {pane_user}, run `buzz register` from this pane (without --name) to move "
+                "its existing handle to this session; that is safe when this shell's TMUX_PANE is "
+                f"{tmux_pane}. Otherwise register from your own pane"
+            ), where
+        if not db.adopt_agent_id(self.conn, pane_user, agent_id, node=node.name, tmux_pane=pane, tmux_server=server):
+            # Lost a race, or the id is already someone else's: re-check.
+            now = db.lookup_user_by_agent_id(self.conn, agent_id)
+            current = db.get_recipient(self.conn, pane_user) or {}
+            if (now != pane_user or current.get("node") != node.name
+                    or current.get("tmux_pane") != pane or current.get("tmux_server") != server):
+                return None, "session", (
+                    f"could not record this session on {pane_user} (its registration changed); "
+                    "retry, or run `buzz register`"
+                ), where
+        return pane_user, "pane", None, where
+
+    def caller(
+        self,
+        node: nodes.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
+        pane_in_tree: bool | None = None, harness: str | None = None,
+    ) -> str:
+        user_id, _, why_not, _ = self.resolve_caller(
+            node, tmux_pane, agent_id, pane_verified, pane_in_tree, harness
+        )
+        if user_id is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "sender not registered", "detail": why_not, "tmux_pane": tmux_pane},
+            )
+        return user_id
+
+    def claimed_node(self, request: Request, node: str | None) -> nodes.Node:
+        """The node a request says it is on, checked against who is asking.
+
+        A node token may only speak for its own machine; the owner may name
+        any node (the dashboard spawning on a laptop, say).
+        """
+        principal = request.state.principal
+        if principal.kind == "node" and (node or self.fleet.local.name) != principal.node:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "node mismatch", "claimed": node, "authenticated": principal.node},
+            )
+        return self.node_or_422(node)
+
+    def watch_list(self, node_name: str) -> list[dict]:
+        """The panes a node should capture every tick: its registered agents."""
+        return [
+            {"pane": r["tmux_pane"], "tmux_server": r.get("tmux_server")}
+            for r in db.list_recipients(self.conn)
+            if r.get("node") == node_name
+        ]
+
+    def refresh_watch(self, node_name: str) -> None:
+        node = self.fleet.get(node_name)
+        if isinstance(node, nodes.RemoteNode):
+            node.set_watch(self.watch_list(node_name))
+
+    def disconnect(self, name: str, reason: str) -> None:
+        """Drop a node from the registry, fencing its connection if it has one."""
+        with self.fleet_lock:
+            node = self.fleet.get(name)
+            if isinstance(node, nodes.RemoteNode):
+                node.fence(reason)
+            self.fleet.remove(name)
+
+    def agent_or_404(self, user_id: str) -> dict:
+        recipient = db.get_recipient(self.conn, user_id)
+        if recipient is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown agent"})
+        return recipient
+
+    def actor(self, request: Request, req: ActorFields) -> str:
+        """Whose name a resulting message goes out in.
+
+        No pane and no session means the dashboard, which only the owner
+        reaches. Otherwise the agent is resolved like any caller (session id
+        first, see resolve_caller). A node token with neither has no agent
+        to speak as, and may not speak as the owner.
+        """
+        principal = request.state.principal
+        if req.tmux_pane is None and not (req.agent_id or "").strip():
+            if principal.kind == "owner":
+                return OWNER
+            raise HTTPException(
+                status_code=403,
+                detail={"error": "a node must say which agent is acting", "hint": "send tmux_pane or agent_id"},
+            )
+        acting_node = self.claimed_node(request, req.node)
+        actor, _, why_not, _ = self.resolve_caller(
+            acting_node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness
+        )
+        if actor is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "acting agent is not registered", "detail": why_not, "tmux_pane": req.tmux_pane},
+            )
+        return actor
+
+    def node_or_422(self, name: str | None) -> nodes.Node:
+        """The node a request says its pane is on; the server's own when unsaid."""
+        node = self.fleet.get(name)
+        if node is None:
+            raise HTTPException(
+                status_code=422,
+                detail={"error": "unknown node", "node": name, "known": self.fleet.names()},
+            )
+        return node
+
+    def node_of(self, r: dict) -> nodes.Node | None:
+        """The node holding a registered agent's pane, or None if unreachable."""
+        return self.fleet.get(r.get("node"))
+
+    def remember_snapshot(self, node: nodes.Node, snap: nodes.PaneSnapshot) -> None:
+        self.recent_snapshots[node.name] = (node, snap, time.monotonic())
+
+    def try_snapshot(self, node: nodes.Node | None) -> nodes.PaneSnapshot | None:
+        """A node's snapshot, or None when it is absent or cannot observe
+        its tmux right now. None means nothing is known, not nothing there.
+
+        One look per node per request: a write request takes one fresh
+        snapshot and reuses it; a read uses the monitor's recent one when
+        there is one. The node object must match, so a reconnected node is
+        looked at again.
+        """
+        if node is None:
+            return None
+        scope = _request_snapshots.get()
+        if scope is not None:
+            held = scope.taken.get(node.name)
+            if held is not None and held[0] is node:
+                return held[1]
+            if scope.read_only and self.snapshot_max_age > 0:
+                recent = self.recent_snapshots.get(node.name)
+                if recent is not None and recent[0] is node and time.monotonic() - recent[2] <= self.snapshot_max_age:
+                    scope.taken[node.name] = (node, recent[1])
+                    return recent[1]
+        try:
+            snap = node.snapshot()
+        except nodes.Unavailable as e:
+            log.warning("node %s could not be observed: %s", node.name, e)
+            snap = None
+        if snap is not None:
+            self.remember_snapshot(node, snap)
+        if scope is not None:
+            scope.taken[node.name] = (node, snap)
+        return snap
+
+    def pane_ref(self, target: str, node: nodes.Node) -> tuple[str, str, str | None]:
+        """(pane id, session:window.pane label, tmux server) for a pane target.
+
+        Clients send either form; both are resolved to the pane's id now, while
+        the positional one still means what the client meant. Without tmux the
+        target is kept as given, tied to no server.
+        """
+        try:
+            resolved = node.resolve(target)
+        except nodes.Unavailable as e:
+            raise HTTPException(status_code=503, detail={"error": str(e), "retry": True}) from e
+        if resolved is None:
+            return target, target, None
+        # The server id travels with the pane from the node's own look, never
+        # from an observation cached earlier.
+        return resolved.pane, resolved.label, resolved.tmux_server
+
+    def offline(
+        self,
+        r: dict, node: nodes.Node | None, snap: nodes.PaneSnapshot | None
+    ) -> str | None:
+        if r.get("reserved"):
+            # A handle held for an agent that was imported from another hub.
+            return ("recipient offline: imported from another hub; it has not "
+                    "registered here yet")
+        if node is None:
+            return f"recipient offline: node {r['node']} is not connected"
+        if snap is None:
+            return f"recipient offline: node {r['node']} cannot observe its tmux right now"
+        return tmux.offline_reason(
+            r["tmux_pane"], snap.existing, snap.live, stale=self.stale(r, snap.server)
+        )
+
+    def stale(self, r: dict, server: str | None) -> str | None:
+        """Why a row's pane id no longer identifies its pane, or None."""
+        if server is None:
+            return None  # no tmux to compare against
+        bound = r.get("tmux_server")
+        if bound is not None and bound != server:
+            return "its pane is from an earlier tmux session"
+        if bound is None and r["tmux_pane"].startswith("%"):
+            return "its pane id was never tied to a tmux session"
+        return None
+
+    def annotated_recipients(self) -> list[dict]:
+        rows = db.list_recipients(self.conn)
+        held = {name: self.fleet.get(name) for name in {r["node"] for r in rows}}
+        snaps = {name: self.try_snapshot(node) for name, node in held.items()}
+        for r in rows:
+            snap = snaps[r["node"]]
+            # Only an observed node can confirm a pane is gone or a shell.
+            r["observed"] = snap is not None
+            r["offline_reason"] = self.offline(r, held[r["node"]], snap)
+            r["alive"] = r["offline_reason"] is None
+            # Show where the pane is right now; fall back to where it last was.
+            if r["alive"] and snap.label(r["tmux_pane"]):
+                r["pane_label"] = snap.label(r["tmux_pane"])
+            r["pane_label"] = r.get("pane_label") or r["tmux_pane"]
+        return rows
+
+    def is_alive(self, user_id: str) -> bool:
+        return any(r["user_id"] == user_id and r["alive"] for r in self.annotated_recipients())
+
+    def live_elsewhere(self, user_id: str, node_name: str, pane: str, server: str | None) -> bool:
+        """True when `user_id` is registered on another pane that is still live.
+
+        A session id is then not proof of identity: `claude --resume` or
+        `--continue` in a second pane runs a live agent's session there too,
+        and the copy must not take that agent's record.
+        """
+        row = db.get_recipient(self.conn, user_id) or {}
+        here = (node_name, pane, server)
+        if (row.get("node"), row.get("tmux_pane"), row.get("tmux_server")) == here:
+            return False
+        return self.is_alive(user_id)
+
+    def reach(
+        self,
+        sender: str, recipient: dict, context, content, files: list[str] | None = None,
+        reply_to: int | None = None,
+    ) -> nodes.Node:
+        """The node to deliver through, or a 409 recording why not.
+
+        The node object is returned rather than looked up again afterwards,
+        so the delivery goes to the connection that was just checked.
+        """
+        node = self.node_of(recipient)
+        reason = self.offline(recipient, node, self.try_snapshot(node))
+        if reason is None:
+            return node
+        mid = db.record_message(
+            self.conn, sender, recipient["user_id"], context, content,
+            status="failed", delivery_error=reason, attachments=files, reply_to=reply_to,
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={"error": reason, "recipient": recipient["user_id"], "message_id": mid},
+        )
+
+    def find_team(self, ref: str) -> dict:
+        """A team by name (case-insensitive) or id; 404 or 409 otherwise."""
+        teams = db.list_teams(self.conn)
+        named = [t for t in teams if t["name"].casefold() == ref.casefold()]
+        found = [t for t in teams if str(t["id"]) == ref.lstrip("0")] or named
+        if not found:
+            raise HTTPException(status_code=404, detail={
+                "error": "no such team", "team": ref,
+                "detail": "give a team name or id; `GET /teams` lists them"})
+        if len(found) > 1:
+            raise HTTPException(status_code=409, detail={
+                "error": "team name is ambiguous", "team": ref,
+                "detail": "use the team id: " + ", ".join(f"{t['id']} ({t['name']})" for t in found)})
+        return found[0]
+
+    def deliver_as(
+        self,
+        sender: str,
+        recipient_id: str,
+        content: str,
+        context: str | None,
+        files: list[str] | None = None,
+        client_id: str | None = None,
+        reply_original: dict | None = None,
+    ):
+        """Deliver a message in `sender`'s name to an agent's pane.
+
+        The owner's dashboard sends as `owner`; a task assigned by an agent
+        arrives from that agent, so a node token can never sign as the human.
+        """
+        files = files or []
+        recipient = db.get_recipient(self.conn, recipient_id)
+        reply_to = reply_original["id"] if reply_original else None
+        if recipient is None:
+            self.missing_recipient(sender, recipient_id, context, content, files, reply_to)
+        node = self.reach(sender, recipient, context, content, files, reply_to)
+        mid, status, err = self.dispatch(node, sender, recipient, context, content, files, client_id, reply_original)
+        return {
+            "ok": status == "delivered", "status": status,
+            "message_id": mid, "delivery_error": err,
+        }
+
+    def missing_recipient(self, sender, recipient, context, content, files=None, reply_to=None):
+        detail = {"error": "recipient not registered", "recipient": recipient}
+        # A stale address must not create history on a name we just freed.
+        if not db.was_retired(self.conn, recipient) and not db.is_retired(self.conn, archive_id=recipient):
+            detail["message_id"] = db.record_message(
+                self.conn, sender, recipient, context, content, status="failed",
+                delivery_error=detail["error"], attachments=files, reply_to=reply_to,
+            )
+        raise HTTPException(status_code=404, detail=detail)
+
+    def replayed(self, m: dict) -> tuple[int, str, str | None]:
+        """An earlier attempt's (id, status, error), for a repeated client id."""
+        if m["status"] == "pending":
+            return m["id"], "unknown", "an earlier attempt of this message is still being delivered"
+        return m["id"], m["status"], m.get("delivery_error")
+
+    def board_lock(self, user_id):
+        with self.board_delivery_lock:
+            lock = self.board_delivery_locks.get(user_id)
+            if lock is None:
+                lock = threading.Lock()
+                self.board_delivery_locks[user_id] = lock
+            return lock
+
+    def pane_lock(self, user_id: str) -> threading.Lock:
+        with self.pane_locks_lock:
+            return self.pane_locks.setdefault(user_id, threading.Lock())
+
+    def dispatch(
+        self,
+        node: nodes.Node,
+        sender: str,
+        recipient: dict,
+        context: str | None,
+        content: str,
+        files: list[str] | None = None,
+        client_id: str | None = None,
+        reply_original: dict | None = None,
+    ) -> tuple[int, str, str | None]:
+        """Record a message, then paste it into the recipient's pane.
+
+        The row exists before the paste, with the message id as the
+        operation id, so a result that never comes back leaves a message
+        marked unknown rather than a paste with no record. Unknown is never
+        retried here: the agent may already have it. Nor is a client id seen
+        before: that request's outcome is returned without a second paste.
+        """
+        reply_note = ""
+        if reply_original:
+            snippet = " ".join(reply_original["content"].split()) or "(files)"
+            snippet = snippet[:60] + ("…" if len(snippet) > 60 else "")
+            reply_note = (f'(in reply to message {reply_original["id"]} from {reply_original["sender"]}: "{snippet}"; '
+                          f'buzz messages --id {reply_original["id"]} shows all of it)\n\n')
+        files = files or []
+        try:
+            mid = db.record_message(
+                self.conn, sender, recipient["user_id"], context, content,
+                status="pending", attachments=files, client_id=client_id, reply_to=reply_original["id"] if reply_original else None,
+            )
+        except db.DuplicateMessage as dup:
+            return self.replayed(dup.existing)
+        # Attachment names travel as names; the node renders them as paths on
+        # the machine the pane is on, fetching them from the hub if remote.
+        reminder = sender == OWNER and db.owner_reply_reminder_due(
+            self.conn, recipient["user_id"], since=recipient["registered_at"],
+            now=time.time(), idle_seconds=OWNER_REPLY_IDLE_SECONDS,
+        )
+        if err := self.blocking_prompt_error(node, recipient):
+            db.set_message_status(self.conn, mid, "failed", err)
+            return mid, "failed", err
+        user_id, team_id = recipient["user_id"], recipient.get("team_id")
+        pane_lock = self.pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            err = (f"not delivered: the hub is switching {user_id}'s model and its model picker is open. "
+                   "Send again in a moment.")
+            db.set_message_status(self.conn, mid, "failed", err)
+            return mid, "failed", err
+        lock = self.board_lock(user_id) if team_id is not None else contextlib.nullcontext()
+        with contextlib.ExitStack() as held:
+            held.callback(pane_lock.release)
+            held.enter_context(lock)
+            hint = None
+            if team_id is not None:
+                try:
+                    hint = boards.hint(self.conn, team_id, user_id)
+                except sqlite3.Error:
+                    log.exception("could not read board hint for %s", user_id)
+            suffix = "\n\n" + hint[1] if hint else ""
+            body = tmux.format_message(sender, context, reply_note + content + suffix,
+                                       owner_reply_reminder=reminder)
+            try:
+                result = node.deliver(
+                    str(mid),
+                    recipient["tmux_pane"],
+                    recipient.get("tmux_server"),
+                    body,
+                    attachments=files,
+                    message_prefix=recipient.get("message_prefix"),
+                    submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
+                    flavor=recipient.get("flavor"),
+                )
+            except Exception as e:  # noqa: BLE001 - anything at all after dispatch is unknown
+                log.exception("delivery of message %d to %s raised", mid, recipient["user_id"])
+                result = nodes.Result("unknown", f"{type(e).__name__}: {e}")
+            status = MESSAGE_STATUS[result.status]
+            db.set_message_status(self.conn, mid, status, result.error)
+            # An unknown paste may already be visible. Avoid a duplicate
+            # footer on the next message; a definite failure can try again.
+            if hint and result.status in {"ok", "unknown"}:
+                try:
+                    boards.mark_hint(self.conn, team_id, user_id, hint[0])
+                except sqlite3.Error:
+                    log.exception("could not record board hint for %s", user_id)
+        return mid, status, result.error
+
+    def blocking_prompt_error(self, node: nodes.Node, recipient: dict) -> str | None:
+        """Error message if the recipient's pane shows a modal prompt, or None.
+
+        The Enter that submits a message would accept the prompt's default
+        (No, exit on Claude's trust prompt; a model downgrade on Codex's
+        rate-limit / Luna Reserve modals). Unknown screens count as no prompt:
+        delivery then reports its own errors. A remote agent's screen is the
+        node's latest observation, a few seconds old.
+        """
+        try:
+            screen = node.screen(recipient["tmux_pane"], recipient.get("tmux_server"))
+        except Exception:  # noqa: BLE001 - the delivery that follows reports a broken node
+            return None
+        if not screen:
+            return None
+        if trust := activity.trust_prompt(screen):
+            return (f"not delivered: {recipient['user_id']} is waiting at {trust}. Answer it in its "
+                    "pane first; a pasted message would answer it, and Claude's default there is No, exit.")
+        if downgrade := activity.downgrade_prompt(screen):
+            return (f"not delivered: {recipient['user_id']} is waiting at {downgrade}. Answer it in its "
+                    "pane first; a pasted message would accept the model downgrade.")
+        return None
+
+    def recipients_with_activity(self, summaries: dict | None = None) -> list[dict]:
+        recipients = self.annotated_recipients()
+        if summaries is None:
+            summaries = db.summaries_by_user(self.conn, db.SUMMARY_HISTORY)
+        for r in recipients:
+            r["pane_alive"] = r["alive"]
+            r["summaries"] = summaries.get(r["user_id"], [])
+            r["compact_command"] = harnesses.compact_command_for_flavor(r.get("flavor"))
+            row = self.registry.get(r["user_id"])
+            if row and row.get("flavor", r["flavor"]) != r["flavor"]:
+                row = None  # A capture started before the pane switched harnesses.
+            r["activity"] = (
+                {
+                    "status": row["status"],
+                    "detail": row["detail"],
+                    "error": row.get("error"),
+                    "since": row["since"],
+                    "context": row.get("context"),
+                }
+                if row
+                else dict(UNKNOWN_ACTIVITY)
+            )
+        return recipients
+

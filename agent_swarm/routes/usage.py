@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from time import monotonic
 from typing import Literal
 
 import httpx
 from fastapi import Depends, FastAPI
 from pydantic import BaseModel, Field
+
+from ..hub import Hub
 
 CACHE_SECONDS = 60
 FETCH_TIMEOUT = 9
@@ -42,14 +45,15 @@ async def _fetch(url: str) -> dict:
     return Summary.model_validate_json(body).model_dump(exclude_unset=True)
 
 
-def register_routes(app: FastAPI, *, url: str, _require_owner) -> None:
+def register_routes(app: FastAPI, hub: Hub) -> None:
+    url = os.environ.get("AGENT_SWARM_USAGE_URL", "").strip()
     lock = asyncio.Lock()
     expires = 0.0
     last_good: dict | None = None
     cached: dict = {"providers": [], "configured": False}
 
     @app.get("/api/usage-summary")
-    async def usage_summary(_: None = Depends(_require_owner)):
+    async def usage_summary(_: None = Depends(hub.require_owner)):
         nonlocal expires, last_good, cached
         if not url:
             return cached
