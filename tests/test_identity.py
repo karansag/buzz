@@ -7,15 +7,7 @@ caller, and that an unknown or foreign session id never falls back to the
 agent that happens to hold the named pane."""
 
 from tests.test_auth import enrol, owner, remote
-
-
-def register(client, pane, name, agent_id=None):
-    body = {"tmux_pane": pane, "requested_user": name}
-    if agent_id:
-        body["agent_id"] = agent_id
-    r = client.post("/register", json=body)
-    assert r.status_code == 200, r.text
-    return r.json()["user_id"]
+from tests.helpers import register
 
 
 def whoami(client, **params):
@@ -74,8 +66,7 @@ def test_a_pane_held_by_a_different_session_is_refused(client):
 def test_a_new_session_inside_the_registered_pane_takes_over_the_registration(client):
     # shoveler's case: /clear in its pane gave Claude Code a new session id.
     # Messages still arrived by pane, but every reply was refused.
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "shoveler",
-                                   "agent_id": "sess-old", "flavor": "claude"})
+    register(client, "0:0.0", "shoveler", agent_id="sess-old", flavor="claude")
     r = send(client, tmux_pane="0:0.0", agent_id="sess-new", pane_verified=True,
              pane_in_tree=True, harness="claude")
     assert r.status_code == 200, r.text
@@ -85,8 +76,7 @@ def test_a_new_session_inside_the_registered_pane_takes_over_the_registration(cl
 
 
 def test_a_new_session_takes_over_only_from_inside_the_pane_with_the_same_harness(client):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "shoveler",
-                                   "agent_id": "sess-old", "flavor": "claude"})
+    register(client, "0:0.0", "shoveler", agent_id="sess-old", flavor="claude")
     # An explicit --pane is "verified" but proves nothing about the process tree.
     assert send(client, tmux_pane="0:0.0", agent_id="sess-x", pane_verified=True,
                 harness="claude").status_code == 404

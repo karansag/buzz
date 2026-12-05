@@ -4,12 +4,7 @@ reads and the throttled nudge that tells it something changed."""
 import asyncio
 
 from agent_swarm import digest, hub, server
-
-
-def _register(client, pane, name):
-    r = client.post("/register", json={"tmux_pane": pane, "requested_user": name})
-    assert r.status_code == 200
-    return r.json()["user_id"]
+from tests.helpers import register
 
 
 def _pasted(client, pane):
@@ -20,8 +15,8 @@ def _pasted(client, pane):
 
 
 def test_appoint_delivers_prompt_and_shows_on_state(client):
-    sup = _register(client, "0:0.0", "heron")
-    _register(client, "0:1.0", "vole")
+    sup = register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
     assert client.get("/supervisor").json() == {"supervisor": None}
 
     r = client.put("/supervisor", json={"user_id": "heron", "objective": "watch the release"})
@@ -41,7 +36,7 @@ def test_appoint_delivers_prompt_and_shows_on_state(client):
 
 
 def test_appointing_an_offline_supervisor_succeeds_and_reports_the_failed_prompt(client):
-    _register(client, "0:2.0", "heron")  # a bare shell: registered, not running
+    register(client, "0:2.0", "heron")  # a bare shell: registered, not running
     r = client.put("/supervisor", json={"user_id": "heron"})
     # The role is saved, so the answer must not be an error status.
     assert r.status_code == 200
@@ -55,7 +50,7 @@ def test_appoint_requires_registered_agent_and_owner(client):
     r = client.put("/supervisor", json={"user_id": "nobody"})
     assert r.status_code == 404
     # A node token may not appoint.
-    _register(client, "0:0.0", "heron")
+    register(client, "0:0.0", "heron")
     token = client.post("/nodes/laptop/token").json()["token"]
     r = client.put("/supervisor", json={"user_id": "heron"}, headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 403
@@ -63,7 +58,7 @@ def test_appoint_requires_registered_agent_and_owner(client):
 
 def test_clear_tells_the_agent_and_handles_absence(client):
     assert client.delete("/supervisor").status_code == 404
-    _register(client, "0:0.0", "heron")
+    register(client, "0:0.0", "heron")
     client.put("/supervisor", json={"user_id": "heron"})
     r = client.delete("/supervisor")
     assert r.status_code == 200
@@ -73,15 +68,15 @@ def test_clear_tells_the_agent_and_handles_absence(client):
 
 
 def test_unregister_clears_the_role(client):
-    _register(client, "0:0.0", "heron")
+    register(client, "0:0.0", "heron")
     client.put("/supervisor", json={"user_id": "heron"})
     assert client.delete("/recipients/heron").status_code == 200
     assert client.get("/supervisor").json() == {"supervisor": None}
 
 
 def test_reappointing_replaces_the_holder(client):
-    _register(client, "0:0.0", "heron")
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     client.put("/supervisor", json={"user_id": "vole"})
     assert client.get("/supervisor").json()["supervisor"]["user_id"] == "vole"
@@ -96,8 +91,8 @@ def test_hub_is_a_reserved_handle(client):
 
 
 def test_digest_lists_new_traffic_and_task_changes_with_a_cursor(client):
-    _register(client, "0:0.0", "heron")
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
     client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "heron", "content": "first"})
     first_id = client.get("/messages").json()["messages"][0]["id"]
     client.post("/tasks", json={"title": "Fix the build", "assignee": "vole"})
@@ -131,8 +126,8 @@ def test_digest_lists_new_traffic_and_task_changes_with_a_cursor(client):
 
 
 def test_digest_keeps_the_supervisors_own_threads_out_of_the_listing(client):
-    _register(client, "0:0.0", "heron")
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "heron", "content": "psst"})
     client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "owner", "content": "report"})
@@ -144,8 +139,8 @@ def test_digest_keeps_the_supervisors_own_threads_out_of_the_listing(client):
 
 
 def test_digest_shows_attention_and_working_agents(client, monkeypatch):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "heron", "flavor": "claude"})
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron", flavor="claude")
+    register(client, "0:1.0", "vole")
     client.post("/status", json={"tmux_pane": "0:1.0", "text": "working on #3: the thing"})
     screens = {
         "0:0.0": "Do you want to run rm -rf build?\n❯ 1. Yes\n  2. No\nEsc to cancel",
@@ -167,8 +162,8 @@ def test_digest_shows_attention_and_working_agents(client, monkeypatch):
 
 
 def test_nudge_is_throttled_and_only_about_other_peoples_traffic(client, monkeypatch):
-    _register(client, "0:0.0", "heron")
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     monkeypatch.setenv("AGENT_SWARM_SUPERVISOR_INTERVAL", "300")
     tick = client.app.state.hub.monitor_tick
@@ -212,8 +207,8 @@ def test_nudge_is_throttled_and_only_about_other_peoples_traffic(client, monkeyp
 
 
 def test_no_nudge_when_disabled_or_supervisor_offline(client, monkeypatch):
-    _register(client, "0:0.0", "heron")
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     clock = {"t": client.get("/supervisor").json()["supervisor"]["since"]}
     monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
@@ -247,8 +242,8 @@ def test_interval_zero_disables_nudges(tmp_path, monkeypatch):
     monkeypatch.setattr(tmux, "tag_pane", lambda pane, handle: (True, None))
     monkeypatch.setattr(tmux, "rename_window", lambda pane, name: (True, None))
     c = TestClient(server.create_app(tmp_path / "db.sqlite", monitor=False), client=("127.0.0.1", 50000))
-    c.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "heron"})
-    c.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "vole"})
+    register(c, "0:0.0", "heron")
+    register(c, "0:1.0", "vole")
     c.put("/supervisor", json={"user_id": "heron"})
     clock = {"t": c.get("/supervisor").json()["supervisor"]["since"]}
     monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
@@ -278,8 +273,8 @@ def test_nudge_delivery_runs_off_the_event_loop(client, monkeypatch):
 
     node = LoopBoundNode("macbook")
     client.app.state.hub.fleet.add(node)
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "heron", "node": "macbook"})
-    _register(client, "0:1.0", "vole")
+    register(client, "0:0.0", "heron", node="macbook")
+    register(client, "0:1.0", "vole")
     client.put("/supervisor", json={"user_id": "heron"})
     clock = {"t": client.get("/supervisor").json()["supervisor"]["since"]}
     monkeypatch.setattr(hub.time, "time", lambda: clock["t"])

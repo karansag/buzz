@@ -5,6 +5,7 @@ import pytest
 
 from agent_swarm import model_switch as ms
 from agent_swarm import nodes, tmux
+from tests.helpers import register
 
 CLAUDE_ROWS = ["Default (recommended)", "Opus 5.5", "Fable 5.2", "Sonnet 5.5", "Haiku 5.5"]
 CODEX_ROWS = ["GPT-6.1-Sol", "GPT-6-Astra", "GPT-6.1 Terra", "GPT-6-Luna"]
@@ -494,8 +495,8 @@ def switched(monkeypatch):
 
 
 def _team_of_two(client):
-    queen = client.post("/register", json={"tmux_pane": "0:0.0", "flavor": "claude"}).json()["user_id"]
-    worker = client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "codex"}).json()["user_id"]
+    queen = register(client, "0:0.0", flavor="claude")
+    worker = register(client, "0:1.0", flavor="codex")
     team = client.post("/teams", json={"name": "hive"}).json()["team"]
     for user in (queen, worker):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -525,12 +526,12 @@ def test_a_queen_switches_her_team_but_nobody_else_can(client, switched):
 
 
 def test_switch_refuses_unsupported_harnesses_dead_panes_and_reports_failures(client, monkeypatch):
-    hermes = client.post("/register", json={"tmux_pane": "0:0.0", "flavor": "hermes"}).json()["user_id"]
+    hermes = register(client, "0:0.0", flavor="hermes")
     assert client.post(f"/agents/{hermes}/switch-model", json={"model": "x"}).status_code == 422
-    pi = client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "pi"}).json()["user_id"]
+    pi = register(client, "0:1.0", flavor="pi")
     assert client.post(f"/agents/{pi}/switch-model", json={"model": "sonnet"}).status_code == 422
     client.delete(f"/recipients/{pi}")
-    shell = client.post("/register", json={"tmux_pane": "0:2.0", "flavor": "claude"}).json()["user_id"]
+    shell = register(client, "0:2.0", flavor="claude")
     assert client.post(f"/agents/{shell}/switch-model", json={"model": "opus"}).status_code == 409
     assert client.post("/agents/ghost/switch-model", json={"model": "opus"}).status_code == 404
 
@@ -538,14 +539,14 @@ def test_switch_refuses_unsupported_harnesses_dead_panes_and_reports_failures(cl
         raise ms.SwitchFailed("timed out waiting for the /model picker", "line 1\nline 2")
 
     monkeypatch.setattr(ms, "switch", broken)
-    claude = client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "claude"}).json()["user_id"]
+    claude = register(client, "0:1.0", flavor="claude")
     r = client.post(f"/agents/{claude}/switch-model", json={"model": "opus"})
     assert r.status_code == 502
     assert r.json()["detail"] == {"error": "timed out waiting for the /model picker", "screen": "line 1\nline 2"}
 
 
 def test_monitor_keeps_the_label_in_step_with_the_screen(client, monkeypatch):
-    user = client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "claude", "model": "claude-opus-5-5"}).json()["user_id"]
+    user = register(client, "0:1.0", flavor="claude", model="claude-opus-5-5")
     monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: ("❯ \n  /x  [Haiku 5.5 | wk:1%]\n", None))
     import asyncio
     asyncio.run(client.app.state.hub.monitor_tick())

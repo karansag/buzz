@@ -4,7 +4,8 @@ import os
 import time
 
 from agent_swarm import node
-from tests.test_attachments import png, register, upload
+from tests.helpers import register
+from tests.test_attachments import png, upload
 
 
 def test_task_keeps_images_and_files_and_delivers_both(client):

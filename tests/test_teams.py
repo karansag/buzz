@@ -1,13 +1,7 @@
 """Teams: membership, queen promotion, team tasks, and dependency graph."""
 
 import pytest
-
-
-
-def _register(client, pane="0:0.0", model="m"):
-    r = client.post("/register", json={"tmux_pane": pane, "model": model})
-    assert r.status_code == 200
-    return r.json()["user_id"]
+from tests.helpers import register
 
 
 def _make_team(client, name="hivemind"):
@@ -17,7 +11,7 @@ def _make_team(client, name="hivemind"):
 
 
 def test_rename_team_preserves_identity_members_queen_and_tasks(client):
-    user = _register(client)
+    user = register(client)
     team = _make_team(client)
     client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": user})
@@ -39,7 +33,7 @@ def test_rename_team_preserves_identity_members_queen_and_tasks(client):
 def test_duplicate_team_name_returns_conflict_without_mutation(client):
     first = _make_team(client, "first")
     second = _make_team(client, "second")
-    user = _register(client)
+    user = register(client)
     client.post(f"/agents/{user}/team", json={"team_id": second["id"]})
     calls_before = len(client._calls)
     response = client.patch(f"/teams/{second['id']}", json={"name": " first ", "queen": user})
@@ -62,8 +56,8 @@ def test_empty_team_name_is_refused(client, name):
 
 
 def test_team_crud_and_membership(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     team = _make_team(client)
     assert team["queen"] is None and team["members"] == []
 
@@ -124,8 +118,8 @@ def test_teams_can_be_reordered_atomically(client):
 
 
 def test_unregister_queen_clears_role_without_removing_teammates(client):
-    queen = _register(client, "0:0.0")
-    teammate = _register(client, "0:1.0")
+    queen = register(client, "0:0.0")
+    teammate = register(client, "0:1.0")
     team = _make_team(client)
     for user in (queen, teammate):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -137,8 +131,8 @@ def test_unregister_queen_clears_role_without_removing_teammates(client):
 
 
 def test_queen_prompt_points_at_the_team_board(client):
-    queen = _register(client, "0:0.0")
-    teammate = _register(client, "0:1.0")
+    queen = register(client, "0:0.0")
+    teammate = register(client, "0:1.0")
     team = _make_team(client, "skunkworks")
     for user in (queen, teammate):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -156,8 +150,8 @@ def test_queen_prompt_points_at_the_team_board(client):
 
 
 def test_queen_promotion_delivers_scoped_prompt(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     team = _make_team(client, "skunkworks")
     for user in (a, b):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -193,7 +187,7 @@ def _queen_messages(client, user):
 
 
 def test_promoting_an_offline_queen_succeeds_and_reports_the_failed_prompt(client):
-    shell = _register(client, "0:2.0")  # a bare shell: registered, not running
+    shell = register(client, "0:2.0")  # a bare shell: registered, not running
     team = _make_team(client)
     client.post(f"/agents/{shell}/team", json={"team_id": team["id"]})
     response = client.patch(f"/teams/{team['id']}", json={"queen": shell})
@@ -207,9 +201,9 @@ def test_promoting_an_offline_queen_succeeds_and_reports_the_failed_prompt(clien
 
 @pytest.mark.parametrize("offline", ["old", "member"])
 def test_offline_handover_recipient_does_not_block_promotion(client, offline):
-    old = _register(client, "0:0.0")
-    new = _register(client, "0:1.0")
-    shell = _register(client, "0:2.0")
+    old = register(client, "0:0.0")
+    new = register(client, "0:1.0")
+    shell = register(client, "0:2.0")
     team = _make_team(client)
     for user in (old, new, shell):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -226,7 +220,7 @@ def test_offline_handover_recipient_does_not_block_promotion(client, offline):
 
 
 def test_rejected_or_unchanged_queen_membership_does_not_notify(client):
-    old = _register(client)
+    old = register(client)
     team = _make_team(client)
     client.post(f"/agents/{old}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": old})
@@ -245,7 +239,7 @@ def test_queen_replacement_notifies_old_new_and_other_members(client, monkeypatc
     table = tmux.pane_table()
     table["0:3.0"] = {"label": "0:3.0", "command": "claude", "title": ""}
     monkeypatch.setattr(tmux, "pane_table", lambda: table)
-    old, new, member = [_register(client, pane) for pane in ("0:0.0", "0:1.0", "0:3.0")]
+    old, new, member = [register(client, pane) for pane in ("0:0.0", "0:1.0", "0:3.0")]
     team = _make_team(client, "skunkworks")
     for user in (old, new, member):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -287,8 +281,8 @@ def test_queen_replacement_notifies_old_new_and_other_members(client, monkeypatc
 
 @pytest.mark.parametrize("change", ["clear", "leave", "move"])
 def test_queen_clearing_or_leaving_notifies_only_the_old_queen(client, change):
-    old = _register(client, "0:0.0")
-    member = _register(client, "0:1.0")
+    old = register(client, "0:0.0")
+    member = register(client, "0:1.0")
     team = _make_team(client, "skunkworks")
     for user in (old, member):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -311,8 +305,8 @@ def test_queen_clearing_or_leaving_notifies_only_the_old_queen(client, change):
 
 
 def test_team_task_reaches_queen_and_stays_on_the_team(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     team = _make_team(client, "buildcrew")
     for user in (a, b):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -367,8 +361,8 @@ def test_team_task_reaches_queen_and_stays_on_the_team(client):
 
 
 def test_team_task_without_queen_notifies_members(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     team = _make_team(client, "leaderless")
     for user in (a, b):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -417,9 +411,9 @@ def test_task_dependency_graph(client):
 
 
 def _crew_with_one_offline(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
-    c = _register(client, "0:2.0")  # a bare shell: registered but not running
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
+    c = register(client, "0:2.0")  # a bare shell: registered but not running
     team = _make_team(client, "crew")
     for user in (a, b, c):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -437,8 +431,8 @@ def _assignment_text(client, assignee):
 
 
 def test_assignment_names_the_team_and_queen_to_report_to(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     team = _make_team(client, "crew")
     for user in (a, b):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -450,8 +444,8 @@ def test_assignment_names_the_team_and_queen_to_report_to(client):
 
 
 def test_assignment_to_the_queen_herself_omits_the_team_line(client):
-    a = _register(client, "0:0.0")
-    b = _register(client, "0:1.0")
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     team = _make_team(client, "crew")
     for user in (a, b):
         client.post(f"/agents/{user}/team", json={"team_id": team["id"]})
@@ -472,14 +466,14 @@ def test_assignment_names_the_queen_even_when_she_is_offline(client):
 
 
 def test_assignment_names_a_team_with_no_queen(client):
-    a = _register(client, "0:0.0")
+    a = register(client, "0:0.0")
     team = _make_team(client, "leaderless")
     client.post(f"/agents/{a}/team", json={"team_id": team["id"]})
     assert "Team 'leaderless' (no queen)." in _assignment_text(client, a)
 
 
 def test_assignment_to_an_agent_outside_any_team_has_no_team_line(client):
-    a = _register(client, "0:0.0")
+    a = register(client, "0:0.0")
     assert "Team '" not in _assignment_text(client, a)
 
 
@@ -547,8 +541,8 @@ def test_task_title_and_description_can_be_edited(client):
 
 
 def _queen_team(client, name="hivemind"):
-    sender = _register(client, pane="0:0.0")
-    queen = _register(client, pane="0:1.0")
+    sender = register(client, pane="0:0.0")
+    queen = register(client, pane="0:1.0")
     team = _make_team(client, name)
     client.post(f"/agents/{queen}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": queen})
@@ -565,7 +559,7 @@ def test_send_to_queen_by_team_name_or_id_reaches_the_current_queen(client):
     stored = client.get("/messages", params={"user": queen}).json()["messages"]
     assert sorted(m["content"] for m in stored if m["sender"] == sender) == sorted(["hi hivemind", "hi HiveMind", f"hi {team['id']}"])
     # A queen change is followed at send time.
-    new = _register(client, pane="0:2.0")
+    new = register(client, pane="0:2.0")
     client.post(f"/agents/{new}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": new})
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "queen:hivemind", "content": "again"})
@@ -574,7 +568,7 @@ def test_send_to_queen_by_team_name_or_id_reaches_the_current_queen(client):
 
 
 def test_send_to_queen_reports_unknown_team_and_missing_queen_without_storing(client):
-    _register(client, pane="0:0.0")
+    register(client, pane="0:0.0")
     team = _make_team(client, "leaderless")
     before = client.get("/messages", params={"limit": 100}).json()["messages"]
     r = client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "queen:nope", "content": "x"})
@@ -585,8 +579,8 @@ def test_send_to_queen_reports_unknown_team_and_missing_queen_without_storing(cl
 
 
 def test_send_to_queen_who_cannot_receive_is_recorded_as_undelivered(client):
-    _register(client, pane="0:0.0")
-    shell = _register(client, pane="0:2.0")  # a bare shell: not a live agent
+    register(client, pane="0:0.0")
+    shell = register(client, pane="0:2.0")  # a bare shell: not a live agent
     team = _make_team(client)
     client.post(f"/agents/{shell}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": shell})
@@ -605,7 +599,7 @@ def test_send_to_queen_after_the_queen_leaves_says_the_team_has_none(client):
 
 def test_team_tasks_lists_members_and_team_work_by_name_or_id(client):
     outsider, queen, team = _queen_team(client)
-    member = _register(client, pane="0:2.0")
+    member = register(client, pane="0:2.0")
     client.post(f"/agents/{member}/team", json={"team_id": team["id"]})
     ids = {}
     for title, body in [("queen's", {"assignee": queen}), ("member's", {"assignee": member}),
@@ -622,8 +616,8 @@ def test_team_tasks_lists_members_and_team_work_by_name_or_id(client):
 
 
 def test_queen_manages_only_own_team_membership(client):
-    queen = _register(client)
-    member = _register(client, "0:1.0")
+    queen = register(client)
+    member = register(client, "0:1.0")
     own, other = (_make_team(client, name) for name in ("own", "other"))
 
     def move(user, team_id, pane=None):

@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import activity, db, handoff, hub, nodes, server, tmux
 from agent_swarm.routes import agents as agents_routes
+from tests.helpers import register
 
 
 WEB_ROOT = Path(__file__).parents[1] / "web"
@@ -28,8 +29,8 @@ def test_health(client):
 
 
 def test_unregister_preserves_history_and_tasks_and_frees_handle(client):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "marten"})
-    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "ibis"})
+    register(client, "0:0.0", "marten")
+    register(client, "0:1.0", "ibis")
     assert client.post("/tasks", json={"title": "Keep working", "assignee": "marten"}).status_code == 200
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "ibis", "content": "hello"})
     messages = client.get("/messages").json()
@@ -194,7 +195,7 @@ def test_register_includes_protocol_brief(client):
 
 
 def test_register_then_send_delivers_and_records(client):
-    sender = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    sender = register(client, "0:0.0")
     recipient = client.post(
         "/register",
         json={
@@ -236,7 +237,7 @@ def test_register_then_send_delivers_and_records(client):
 def test_send_passes_harness_flavor_delivery_preferences(
     client, flavor, expected_submit_key
 ):
-    sender = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    sender = register(client, "0:0.0")
     recipient = client.post(
         "/register",
         json={"tmux_pane": "0:1.0", "flavor": flavor},
@@ -262,7 +263,7 @@ def test_send_passes_harness_flavor_delivery_preferences(
 
 
 def test_send_rejects_unregistered_sender_pane(client):
-    recipient = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    recipient = register(client, "0:1.0")
     r = client.post(
         "/send",
         json={"tmux_pane": "0:9.0", "recipient": recipient, "content": "hello"},
@@ -272,7 +273,7 @@ def test_send_rejects_unregistered_sender_pane(client):
 
 
 def test_send_unknown_recipient_404_but_still_recorded(client):
-    sender = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    sender = register(client, "0:0.0")
     r = client.post(
         "/send",
         json={"tmux_pane": "0:0.0", "recipient": "ghost", "content": "??"},
@@ -289,8 +290,8 @@ def test_send_unknown_recipient_404_but_still_recorded(client):
 
 
 def test_messages_history(client):
-    recipient = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
-    sender = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    recipient = register(client, "0:1.0")
+    sender = register(client, "0:0.0")
     for i in range(3):
         client.post(
             "/send",
@@ -342,9 +343,9 @@ def test_portal_versions_assets_by_content_and_does_not_cache_html(client, tmp_p
 
 
 def test_state_reports_agents_liveness_and_ordered_messages(client, monkeypatch):
-    a = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    a = register(client, "0:0.0")
     monkeypatch.setattr(tmux, "resolve_pane", lambda target: (target, target))
-    b = client.post("/register", json={"tmux_pane": "0:9.0"}).json()["user_id"]
+    b = register(client, "0:9.0")
     for i in range(2):
         client.post(
             "/send",
@@ -419,14 +420,14 @@ def test_restart_wait_does_not_hold_a_worker_thread(client, tmp_path, monkeypatc
 
 
 def test_state_defaults_activity_to_unknown_without_monitor_data(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     state = client.get("/api/state").json()
     act = next(r["activity"] for r in state["recipients"] if r["user_id"] == user)
     assert act == {"status": "unknown", "detail": None, "error": None, "since": None, "context": None}
 
 
 def test_state_carries_seeded_activity(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     client.app.state.hub.registry[user] = {
         "hash": "abc", "changed_at": 1.0, "status": "needs_attention",
         "detail": "Do you want to proceed?", "error": "API Error: 402", "since": 2.0,
@@ -448,7 +449,7 @@ def test_peek_returns_pane_capture(client, monkeypatch):
     monkeypatch.setattr(
         tmux, "capture_pane", lambda pane, colors=False: asked.append(colors) or (f"screen of {pane}\n$ ", None)
     )
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     def unexpected_snapshot():
         pytest.fail("peek should use the registered label without listing panes")
 
@@ -464,7 +465,7 @@ def test_peek_returns_pane_capture(client, monkeypatch):
 
 
 def test_peek_does_not_wait_for_default_workers(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     entered = threading.Event()
     release = threading.Event()
 
@@ -513,7 +514,7 @@ def test_a_message_is_never_pasted_into_a_workspace_trust_prompt(client, monkeyp
     # Claude's trust prompt defaults to "No, exit": a pasted message's Enter would end the agent.
     screen = "Accessing workspace:\n/home/karan\n❯ No, exit\n  Yes, I trust this folder\n"
     monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (screen, None))
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     before = len(client._calls)
     r = client.post("/owner/send", json={"recipient": user, "content": "hello"})
     body = r.json()
@@ -538,7 +539,7 @@ def test_a_message_is_never_pasted_into_a_workspace_trust_prompt(client, monkeyp
 ])
 def test_a_message_is_never_pasted_into_a_codex_downgrade_prompt(client, monkeypatch, screen, expected_label):
     monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (screen, None))
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     before = len(client._calls)
     r = client.post("/owner/send", json={"recipient": user, "content": "hello"})
     body = r.json()
@@ -549,7 +550,7 @@ def test_a_message_is_never_pasted_into_a_codex_downgrade_prompt(client, monkeyp
 
 
 def test_owner_send_delivers_to_pane_and_records(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     r = client.post("/owner/send", json={"recipient": user, "content": "status update please"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
@@ -565,7 +566,7 @@ def test_owner_send_delivers_to_pane_and_records(client):
 
 
 def test_owner_pins_and_unpins_messages(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     first = client.post("/owner/send", json={"recipient": user, "content": "keep this"}).json()["message_id"]
     second = client.post("/owner/send", json={"recipient": user, "content": "and this"}).json()["message_id"]
     assert client.get("/api/state").json()["pins"] == []
@@ -592,7 +593,7 @@ def test_pruning_old_messages_keeps_pinned_ones(tmp_path):
 
 
 def test_owner_send_preserves_multiline_content_and_context(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     content = "First, inspect the failure.\nThen run the focused test."
     r = client.post(
         "/owner/send",
@@ -611,7 +612,7 @@ def test_owner_send_preserves_multiline_content_and_context(client):
 
 
 def test_owner_send_retry_with_same_client_id_delivers_once(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     body = {"recipient": user, "content": "deploy it", "client_id": "c-1"}
     first = client.post("/owner/send", json=body).json()
     # The answer was lost on the way back; the dashboard sends it again.
@@ -627,7 +628,7 @@ def test_owner_send_retry_with_same_client_id_delivers_once(client):
 
 
 def test_owner_send_retry_after_definite_failure_delivers(client, monkeypatch):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     body = {"recipient": user, "content": "deploy it", "client_id": "c-1"}
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
     assert client.post("/owner/send", json=body).json()["status"] == "failed"
@@ -637,7 +638,7 @@ def test_owner_send_retry_after_definite_failure_delivers(client, monkeypatch):
 
 def test_owner_send_retry_while_first_attempt_in_flight_does_not_paste(client, tmp_path):
     from agent_swarm import db
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     other = db.connect(tmp_path / "db.sqlite")
     mid = db.record_message(other, "owner", user, None, "deploy it", status="pending", client_id="c-1")
     r = client.post("/owner/send", json={"recipient": user, "content": "deploy it", "client_id": "c-1"}).json()
@@ -652,8 +653,8 @@ def test_owner_send_unknown_recipient_404(client):
 
 @pytest.mark.parametrize("path", ["/send", "/owner/send"])
 def test_a_reply_that_fails_to_an_offline_agent_keeps_its_reply_link(client, path):
-    sender = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
-    shell = client.post("/register", json={"tmux_pane": "0:2.0"}).json()["user_id"]  # not running
+    sender = register(client, "0:0.0")
+    shell = register(client, "0:2.0")  # not running
     original = client.post(
         "/send", json={"tmux_pane": "0:0.0", "recipient": "owner", "content": "a question"}
     ).json()["message_id"]
@@ -668,7 +669,7 @@ def test_a_reply_that_fails_to_an_offline_agent_keeps_its_reply_link(client, pat
 
 
 def test_agent_can_reply_to_owner_without_tmux_delivery(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     n_calls = len(client._calls)
     r = client.post(
         "/send",
@@ -703,7 +704,7 @@ def test_brief_leaves_out_teams_and_the_board_for_an_agent_on_no_team(client):
 
 
 def test_brief_tells_a_team_member_about_teams_and_the_board(client):
-    member = _register(client, "0:0.0")
+    member = register(client, "0:0.0")
     team = client.post("/teams", json={"name": "crew"}).json()["team"]
     client.post(f"/agents/{member}/team", json={"team_id": team["id"]})
     brief = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["protocol_brief"]
@@ -714,7 +715,7 @@ def test_brief_tells_a_team_member_about_teams_and_the_board(client):
 
 
 def test_leaving_a_team_takes_the_board_out_of_the_next_brief(client):
-    member = _register(client, "0:0.0")
+    member = register(client, "0:0.0")
     team = client.post("/teams", json={"name": "crew"}).json()["team"]
     client.post(f"/agents/{member}/team", json={"team_id": team["id"]})
     assert "buzz board" in client.post("/register", json={"tmux_pane": "0:0.0"}).json()["protocol_brief"]
@@ -724,7 +725,7 @@ def test_leaving_a_team_takes_the_board_out_of_the_next_brief(client):
 
 
 def test_create_task_notifies_assignee(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     r = client.post("/tasks", json={"title": "fix the build", "assignee": user})
     assert r.status_code == 200
     task = r.json()["task"]
@@ -869,7 +870,7 @@ def test_spawn_options_lists_harnesses_and_models(client):
 
 
 def test_stop_kills_live_agent_pane(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     r = client.post(f"/agents/{user}/stop")
     assert r.status_code == 200
     assert r.json()["already_stopped"] is False
@@ -877,7 +878,7 @@ def test_stop_kills_live_agent_pane(client):
 
 
 def test_stop_is_idempotent_for_stopped_agent(client):
-    user = client.post("/register", json={"tmux_pane": "0:2.0"}).json()["user_id"]
+    user = register(client, "0:2.0")
     r = client.post(f"/agents/{user}/stop")
     assert r.status_code == 200
     assert r.json()["already_stopped"] is True
@@ -893,13 +894,12 @@ def test_switch_rejects_unknown_agent_and_non_owner(client):
     r = client.post("/agents/ghost/switch", json={"to": "pi"}, headers={"X-Forwarded-For": "100.1.2.3"})
     assert r.status_code == 401
     # Only the harnesses this module can read are accepted.
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     assert client.post(f"/agents/{user}/switch", json={"to": "hermes"}).status_code == 422
 
 
 def test_switch_says_why_it_cannot_before_touching_the_pane(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "no-session",
-                                          "flavor": "claude"}).json()["user_id"]
+    user = register(client, "0:0.0", agent_id="no-session", flavor="claude")
     r = client.post(f"/agents/{user}/switch", json={"to": "pi", "dry_run": True})
     assert r.status_code == 409
     detail = r.json()["detail"]
@@ -913,8 +913,7 @@ def test_switch_says_why_it_cannot_before_touching_the_pane(client):
 def test_switch_dry_run_reports_the_plan_and_writes_nothing(client, monkeypatch, tmp_path):
     folder = tmp_path / "work"
     folder.mkdir()
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
-                                          "flavor": "claude"}).json()["user_id"]
+    user = register(client, "0:0.0", agent_id="switch-src", flavor="claude")
     conn = db.connect(tmp_path / "db.sqlite")
     db.set_cwd(conn, user, str(folder))
     home = tmp_path / "home"
@@ -941,8 +940,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     # in the plan, or the old harness's id, would resume the wrong conversation.
     folder = tmp_path / "work"
     folder.mkdir()
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
-                                          "flavor": "claude", "model": "old-claude"}).json()["user_id"]
+    user = register(client, "0:0.0", agent_id="switch-src", flavor="claude", model="old-claude")
     conn = db.connect(tmp_path / "db.sqlite")
     db.set_cwd(conn, user, str(folder))
     home = tmp_path / "home"
@@ -974,8 +972,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
 
 @pytest.mark.parametrize("command,reason", [("bash", "did not start"), ("agy", "expected codex"), ("codex", None)])
 def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, command, reason):
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
-                                          "flavor": "claude", "model": "old-claude"}).json()["user_id"]
+    user = register(client, "0:0.0", agent_id="switch-src", flavor="claude", model="old-claude")
     conn = db.connect(tmp_path / "db.sqlite")
     db.set_cwd(conn, user, str(tmp_path))
     source = tmp_path / "claude" / "projects" / "work" / "switch-src.jsonl"
@@ -1003,8 +1000,7 @@ def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, 
 
 
 def _switchable(client, monkeypatch, tmp_path):
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "switch-src",
-                                          "flavor": "claude"}).json()["user_id"]
+    user = register(client, "0:0.0", agent_id="switch-src", flavor="claude")
     conn = db.connect(tmp_path / "db.sqlite")
     db.set_cwd(conn, user, str(tmp_path))
     source = tmp_path / "claude" / "projects" / "work" / "switch-src.jsonl"
@@ -1049,7 +1045,7 @@ def test_switch_refuses_while_another_switch_of_the_agent_runs(client, monkeypat
 
 
 def test_stop_reports_tmux_failure(client, monkeypatch):
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     monkeypatch.setattr(tmux, "kill_pane", lambda pane: (False, "permission denied"))
     r = client.post(f"/agents/{user}/stop")
     assert r.status_code == 500
@@ -1074,17 +1070,17 @@ def test_terminal_text_is_typed_bare(client):
 def test_terminal_key_is_pressed(client, monkeypatch, key):
     pressed = []
     monkeypatch.setattr(tmux, "send_key", lambda pane, key: pressed.append((pane, key)) or (True, None))
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     assert client.post(f"/agents/{user}/terminal", json={"key": key}).status_code == 200
     assert pressed == [("0:0.0", key)]
     assert client._calls == []
 
 
 def test_terminal_rejects_bad_requests_and_dead_panes(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    user = register(client, "0:0.0")
     for body in ({}, {"text": "x", "key": "Up"}, {"text": "  "}, {"key": "C-z"}):
         assert client.post(f"/agents/{user}/terminal", json=body).status_code == 422
-    shell = client.post("/register", json={"tmux_pane": "0:2.0"}).json()["user_id"]
+    shell = register(client, "0:2.0")
     assert client.post(f"/agents/{shell}/terminal", json={"text": "/fast"}).status_code == 409
     assert client.post("/agents/ghost/terminal", json={"text": "/fast"}).status_code == 404
     assert client._calls == []
@@ -1093,7 +1089,7 @@ def test_terminal_rejects_bad_requests_and_dead_panes(client):
 @pytest.mark.parametrize("key", ["C-c", "C-b"])
 def test_control_key_routes_to_the_agents_node(client, monkeypatch, key):
     remote = _connect_node(client, "macbook")
-    user = client.post("/register", json={"tmux_pane": "0:1.0", "node": "macbook"}).json()["user_id"]
+    user = register(client, "0:1.0", node="macbook")
     pressed = []
     monkeypatch.setattr(remote, "send_key", lambda op, pane, server_id, key: pressed.append(
         (pane, server_id, key)) or nodes.Result("ok"))
@@ -1104,8 +1100,8 @@ def test_control_key_routes_to_the_agents_node(client, monkeypatch, key):
 
 
 def test_state_reports_compact_command_by_flavor(client):
-    client.post("/register", json={"tmux_pane": "0:0.0", "flavor": "hermes"})
-    client.post("/register", json={"tmux_pane": "0:1.0"})
+    register(client, "0:0.0", flavor="hermes")
+    register(client, "0:1.0")
     commands = sorted(
         str(r["compact_command"]) for r in client.get("/api/state").json()["recipients"]
     )
@@ -1113,8 +1109,8 @@ def test_state_reports_compact_command_by_flavor(client):
 
 
 def test_reassigning_task_notifies_new_assignee(client):
-    a = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
-    b = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    a = register(client, "0:0.0")
+    b = register(client, "0:1.0")
     tid = client.post("/tasks", json={"title": "review PR", "assignee": a}).json()["task"]["id"]
     n_calls = len(client._calls)
 
@@ -1171,9 +1167,7 @@ def test_register_rejects_reserved_requested_name(client):
 
 
 def test_register_conflicts_when_another_agent_holds_the_name(client):
-    client.post(
-        "/register", json={"tmux_pane": "0:0.0", "agent_id": "a1", "requested_user": "jax"}
-    )
+    register(client, "0:0.0", "jax", agent_id="a1")
     r = client.post(
         "/register",
         json={"tmux_pane": "0:1.0", "agent_id": "a2", "requested_user": "jax"},
@@ -1211,7 +1205,7 @@ def test_requesting_a_name_renames_an_existing_agent(client):
 
 def test_rename_carries_message_history(client):
     old = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "a1"}).json()
-    client.post("/register", json={"tmux_pane": "0:1.0", "agent_id": "a2"})
+    register(client, "0:1.0", agent_id="a2")
     peer = [
         r["user_id"]
         for r in client.get("/recipients").json()["recipients"]
@@ -1243,16 +1237,12 @@ def test_reregister_without_model_keeps_stored_flavor_in_pane_title(client):
     assert body["flavor"] == "claude"
 
 
-def _register(client, pane, **extra):
-    return client.post("/register", json={"tmux_pane": pane, **extra}).json()["user_id"]
-
-
 def test_recipients_report_liveness(client, monkeypatch):
     # Registration sees the pane; the subsequent snapshot no longer contains it.
     monkeypatch.setattr(tmux, "resolve_pane", lambda target: (target, target))
-    live = _register(client, "0:1.0")
-    shell = _register(client, "0:2.0")
-    gone = _register(client, "9:9.9")
+    live = register(client, "0:1.0")
+    shell = register(client, "0:2.0")
+    gone = register(client, "9:9.9")
     rows = {r["user_id"]: r for r in client.get("/recipients").json()["recipients"]}
     assert rows[live]["alive"] and rows[live]["offline_reason"] is None
     assert not rows[shell]["alive"] and "bare shell" in rows[shell]["offline_reason"]
@@ -1260,8 +1250,8 @@ def test_recipients_report_liveness(client, monkeypatch):
 
 
 def test_send_to_bare_shell_pane_is_refused_and_recorded(client):
-    _register(client, "0:0.0")
-    shell = _register(client, "0:2.0")
+    register(client, "0:0.0")
+    shell = register(client, "0:2.0")
     before = len(client._calls)
     r = client.post(
         "/send",
@@ -1278,14 +1268,14 @@ def test_send_to_bare_shell_pane_is_refused_and_recorded(client):
 def test_owner_send_to_gone_pane_is_refused(client, monkeypatch):
     # Registration sees the pane; the subsequent snapshot no longer contains it.
     monkeypatch.setattr(tmux, "resolve_pane", lambda target: (target, target))
-    gone = _register(client, "9:9.9")
+    gone = register(client, "9:9.9")
     r = client.post("/owner/send", json={"recipient": gone, "content": "hi"})
     assert r.status_code == 409
     assert "no longer exists" in r.json()["detail"]["error"]
 
 
 def test_register_brief_tags_offline_peers(client):
-    shell = _register(client, "0:2.0")
+    shell = register(client, "0:2.0")
     brief = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["protocol_brief"]
     assert f"- {shell} (" in brief and "OFFLINE" in brief
     assert "refused until they restart" in brief
@@ -1294,9 +1284,9 @@ def test_register_brief_tags_offline_peers(client):
 def test_prune_keeps_shell_panes_unless_asked(client, monkeypatch):
     # Registration sees the pane; the subsequent snapshot no longer contains it.
     monkeypatch.setattr(tmux, "resolve_pane", lambda target: (target, target))
-    live = _register(client, "0:1.0")
-    shell = _register(client, "0:2.0")
-    gone = _register(client, "9:9.9")
+    live = register(client, "0:1.0")
+    shell = register(client, "0:2.0")
+    gone = register(client, "9:9.9")
 
     r = client.post("/recipients/prune", json={}).json()
     assert r["removed"] == [gone] and r["kept_offline"] == [shell]
@@ -1310,7 +1300,7 @@ def test_prune_keeps_shell_panes_unless_asked(client, monkeypatch):
 
 
 def test_closing_a_task_requires_a_verification_note(client):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "marten"})
+    register(client, "0:0.0", "marten")
     tid = client.post("/tasks", json={"title": "Ship it", "assignee": "marten"}).json()["task"]["id"]
 
     r = client.patch(f"/tasks/{tid}", json={"status": "done"})
@@ -1353,7 +1343,7 @@ def test_reopening_and_other_updates_never_need_a_note(client):
 
 
 def test_assignment_message_and_brief_tell_agents_to_leave_a_note(client):
-    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "ibis"})
+    register(client, "0:1.0", "ibis")
     brief = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["protocol_brief"]
     assert "--note" in brief and "a close without a note is refused" in brief
     # The brief points at the refusal instead of repeating NOTE_GUIDANCE.
@@ -1371,7 +1361,7 @@ def test_assignment_message_and_brief_tell_agents_to_leave_a_note(client):
 
 
 def test_set_model_label_is_display_only(client):
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "model": "claude-sonnet-4-6"}).json()["user_id"]
+    user = register(client, "0:0.0", model="claude-sonnet-4-6")
 
     r = client.post(f"/agents/{user}/model", json={"model": "  claude-opus-4-7 "})
     assert r.status_code == 200
@@ -1409,7 +1399,7 @@ def test_status_from_unregistered_pane_is_refused(client):
 
 
 def test_monitor_records_harness_pane_titles_as_summaries(client, monkeypatch):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
+    register(client, "0:0.0", "jax")
     title = {"t": "⠂ Fix the flaky upload test"}
     monkeypatch.setattr(
         tmux, "pane_table",
@@ -1433,10 +1423,10 @@ def test_monitor_records_harness_pane_titles_as_summaries(client, monkeypatch):
 
 
 def test_unregister_forgets_summaries(client):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
+    register(client, "0:0.0", "jax")
     client.post("/status", json={"tmux_pane": "0:0.0", "text": "working"})
     assert client.delete("/recipients/jax").status_code == 200
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
+    register(client, "0:0.0", "jax")
     assert client.get("/api/state").json()["recipients"][0]["summaries"] == []
 
 
@@ -1472,9 +1462,7 @@ def test_register_records_the_node_it_came_from(client):
 def test_agent_reregistering_from_another_node_moves_with_its_handle(client):
     _connect_node(client, "macbook")
     # Its MacBook pane is back to a bare shell: the agent left it.
-    user = client.post(
-        "/register", json={"tmux_pane": "0:2.0", "agent_id": "a-move", "node": "macbook"}
-    ).json()["user_id"]
+    user = register(client, "0:2.0", agent_id="a-move", node="macbook")
     r = client.post("/register", json={"tmux_pane": "0:1.0", "agent_id": "a-move"})
     assert r.json()["user_id"] == user
     assert r.json()["node"] == tmux.local_node()
@@ -1485,7 +1473,7 @@ def test_register_and_send_refuse_an_unknown_node(client):
     assert r.status_code == 422
     assert r.json()["detail"]["error"] == "unknown node"
     assert tmux.local_node() in r.json()["detail"]["known"]
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
+    register(client, "0:0.0", "jax")
     r = client.post(
         "/send", json={"tmux_pane": "0:0.0", "node": "nowhere", "recipient": "jax", "content": "x"}
     )
@@ -1494,8 +1482,8 @@ def test_register_and_send_refuse_an_unknown_node(client):
 
 def test_same_pane_id_on_two_nodes_is_two_agents(client):
     _connect_node(client, "macbook")
-    a = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
-    b = client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook"}).json()["user_id"]
+    a = register(client, "0:0.0")
+    b = register(client, "0:0.0", node="macbook")
     assert a != b
     rows = {r["user_id"]: r for r in client.get("/recipients").json()["recipients"]}
     assert rows[a]["node"] == tmux.local_node() and rows[b]["node"] == "macbook"
@@ -1507,14 +1495,12 @@ def test_same_pane_id_on_two_nodes_is_two_agents(client):
 
 def test_agents_on_a_disconnected_node_read_offline_and_are_never_pruned(client):
     _connect_node(client, "macbook")
-    user = client.post(
-        "/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"}
-    ).json()["user_id"]
+    user = register(client, "0:0.0", "puffin", node="macbook")
     client.app.state.hub.fleet.remove("macbook")
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == user)
     assert row["alive"] is False
     assert row["offline_reason"] == "recipient offline: node macbook is not connected"
-    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"})
+    register(client, "0:1.0", "otter")
     r = client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"})
     assert r.status_code == 409
     assert "node macbook is not connected" in r.json()["detail"]["error"]
@@ -1559,8 +1545,8 @@ def test_legacy_suffixed_handles_reserve_their_bare_name_over_http(client, monke
     # Every pool name but two is taken; one of the two survives only as a
     # legacy suffixed handle, so the other must be the one handed out.
     monkeypatch.setattr(names, "POOL", ["otter", "ferret"])
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "otter-codex-gpt5-workstation"})
-    assert client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"] == "ferret"
+    register(client, "0:0.0", "otter-codex-gpt5-workstation")
+    assert register(client, "0:1.0") == "ferret"
     # Both bases are taken now, so exhaustion suffixes whichever base the
     # RNG picks; either is correct as long as neither bare name is reused.
     r = client.post("/agents/spawn", json={"flavor": "claude"})
@@ -1571,21 +1557,21 @@ def test_legacy_suffixed_handles_reserve_their_bare_name_over_http(client, monke
 def test_registering_again_without_agent_id_keeps_the_handle(client):
     # Identity falls back to the pane on its node; a second register from the
     # same pane must find the row rather than allocate and evict.
-    first = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
-    again = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
+    first = register(client, "0:0.0")
+    again = register(client, "0:0.0")
     assert again == first
     _connect_node(client, "macbook")
-    remote = client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook"}).json()["user_id"]
+    remote = register(client, "0:0.0", node="macbook")
     assert remote != first
-    assert client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook"}).json()["user_id"] == remote
+    assert register(client, "0:0.0", node="macbook") == remote
     handles = {r["user_id"] for r in client.get("/recipients").json()["recipients"]}
     assert handles == {first, remote}
 
 
 def test_whoami_resolves_the_pane_on_its_own_node(client):
     _connect_node(client, "macbook")
-    local = client.post("/register", json={"tmux_pane": "0:0.0"}).json()["user_id"]
-    remote = client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook"}).json()["user_id"]
+    local = register(client, "0:0.0")
+    remote = register(client, "0:0.0", node="macbook")
     assert client.get("/whoami", params={"tmux_pane": "0:0.0"}).json()["user_id"] == local
     r = client.get("/whoami", params={"tmux_pane": "0:0.0", "node": "macbook"}).json()
     assert r["user_id"] == remote and r["node"] == "macbook"
@@ -1594,7 +1580,7 @@ def test_whoami_resolves_the_pane_on_its_own_node(client):
 
 
 def test_whoami_ignores_a_pane_from_an_earlier_tmux(client, monkeypatch):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
+    register(client, "0:0.0", "jax")
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-2")
     assert client.get("/whoami", params={"tmux_pane": "0:0.0"}).json()["user_id"] is None
 
@@ -1619,8 +1605,8 @@ class _AnsweringNode(nodes.LocalNode):
 def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(client, tmp_path):
     node = _AnsweringNode("macbook", nodes.Result("unknown", "socket closed"), tmp_path / "db.sqlite")
     client.app.state.hub.fleet.add(node)
-    client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
-    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"})
+    register(client, "0:0.0", "puffin", node="macbook")
+    register(client, "0:1.0", "otter")
     r = client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"})
     assert r.status_code == 200
     body = r.json()
@@ -1640,7 +1626,7 @@ def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(clie
 def test_failed_and_delivered_results_settle_the_message(client, tmp_path):
     node = _AnsweringNode("macbook", nodes.Result("failed", "pane vanished"), tmp_path / "db.sqlite")
     client.app.state.hub.fleet.add(node)
-    client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
+    register(client, "0:0.0", "puffin", node="macbook")
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "x"})
     assert r.json()["status"] == "failed" and r.json()["ok"] is False
     node.result = nodes.Result("ok")
@@ -1651,8 +1637,8 @@ def test_failed_and_delivered_results_settle_the_message(client, tmp_path):
 
 
 def test_refused_and_owner_bound_messages_carry_a_status(client):
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
-    client.post("/register", json={"tmux_pane": "0:2.0", "requested_user": "shell"})
+    register(client, "0:0.0", "jax")
+    register(client, "0:2.0", "shell")
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "owner", "content": "to you"})
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "shell", "content": "to a shell"})
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "ghost", "content": "to no one"})
@@ -1662,7 +1648,7 @@ def test_refused_and_owner_bound_messages_carry_a_status(client):
 
 def test_worktree_is_recorded_with_the_node_it_is_on(client):
     _connect_node(client, "macbook")
-    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "jax"})
+    register(client, "0:0.0", "jax")
     task = client.post("/tasks", json={"title": "t", "assignee": "jax"}).json()["task"]
     r = client.patch(f"/tasks/{task['id']}", json={"worktree": "/Users/k/repo-7", "worktree_node": "macbook"})
     assert r.json()["task"]["worktree_node"] == "macbook"
@@ -1680,7 +1666,7 @@ def test_an_exception_during_delivery_leaves_the_message_unknown(client, tmp_pat
             raise TimeoutError("socket read timed out")
 
     client.app.state.hub.fleet.add(Exploding("macbook"))
-    client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
+    register(client, "0:0.0", "puffin", node="macbook")
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "x"})
     assert r.status_code == 200
     assert r.json()["status"] == "unknown"
@@ -1709,11 +1695,11 @@ def test_a_node_that_cannot_observe_its_tmux_is_unavailable_not_empty(client):
             raise nodes.Unavailable("tmux restarting")
 
     client.app.state.hub.fleet.add(Blind("macbook"))
-    client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
+    register(client, "0:0.0", "puffin", node="macbook")
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == "puffin")
     assert row["alive"] is False and row["observed"] is False
     assert "cannot observe its tmux" in row["offline_reason"]
-    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"})
+    register(client, "0:1.0", "otter")
     assert client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"}).status_code == 409
     assert client.post("/recipients/prune", json={"include_shells": True}).json()["removed"] == []
     assert client.post("/agents/puffin/stop").status_code == 409
@@ -1730,8 +1716,8 @@ def test_a_failing_capture_does_not_end_the_monitor_tick(client):
             raise RuntimeError("tmux hiccup")
 
     client.app.state.hub.fleet.add(Jumpy("macbook"))
-    client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook", "requested_user": "puffin"})
-    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"})
+    register(client, "0:0.0", "puffin", node="macbook")
+    register(client, "0:1.0", "otter")
     asyncio.run(client.app.state.hub.monitor_tick())
     by_user = {r["user_id"]: r["activity"]["status"] for r in client.get("/api/state").json()["recipients"]}
     assert by_user["puffin"] == "unknown"  # alive, but nothing could be read
@@ -1748,8 +1734,7 @@ def test_monitor_flags_an_agent_stopped_by_an_error(client):
             return (screen if colors else activity.strip_colors(screen)), None
 
     client.app.state.hub.fleet.add(Limited("macbook"))
-    client.post("/register", json={"tmux_pane": "0:0.0", "node": "macbook",
-                                   "requested_user": "skink", "flavor": "codex"})
+    register(client, "0:0.0", "skink", node="macbook", flavor="codex")
     # The screen has been still for a while.
     client.app.state.hub.registry["skink"] = {
         "hash": activity.snapshot_hash(activity.strip_colors(screen)), "changed_at": 0.0,
@@ -1875,7 +1860,7 @@ def test_unsuccessful_owner_delivery_does_not_suppress_reminder(client, monkeypa
 @pytest.mark.parametrize("existing", [False, True])
 def test_register_refuses_missing_pane_without_changing_identity(client, existing):
     if existing:
-        client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "session-1"})
+        register(client, "0:0.0", agent_id="session-1")
     before = client.get("/recipients").json()
     response = client.post("/register", json={
         "tmux_pane": "%115", "agent_id": "session-1", "requested_user": "quokka"
@@ -2053,7 +2038,7 @@ def test_task_patch_bad_dependency_cannot_change_other_fields(client):
 
 
 def test_monitor_records_the_folder_each_agent_runs_in(client, monkeypatch, tmp_path):
-    user = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "sess-a", "flavor": "claude"}).json()["user_id"]
+    user = register(client, "0:0.0", agent_id="sess-a", flavor="claude")
     monkeypatch.setattr(
         tmux, "pane_table",
         lambda: {"0:0.0": {"label": "0:0.0", "command": "claude", "title": "", "cwd": "/work/a"}},
@@ -2087,9 +2072,9 @@ def test_resume_starts_a_stopped_agents_session_in_its_folder(client, monkeypatc
 
 
 def test_resume_refuses_running_unknown_folder_and_sessionless_agents(client):
-    live = client.post("/register", json={"tmux_pane": "0:0.0", "agent_id": "sess-c", "flavor": "claude"}).json()["user_id"]
+    live = register(client, "0:0.0", agent_id="sess-c", flavor="claude")
     assert "already running" in client.post(f"/agents/{live}/resume").json()["detail"]["error"]
-    nofolder = client.post("/register", json={"tmux_pane": "0:2.0", "agent_id": "sess-d", "flavor": "claude"}).json()["user_id"]
+    nofolder = register(client, "0:2.0", agent_id="sess-d", flavor="claude")
     r = client.post(f"/agents/{nofolder}/resume")
     assert r.status_code == 409 and "which folder" in r.json()["detail"]["error"]
     assert client.post("/agents/ghost/resume").status_code == 404
@@ -2097,7 +2082,7 @@ def test_resume_refuses_running_unknown_folder_and_sessionless_agents(client):
 
 
 def test_chats_endpoint(client):
-    user = client.post("/register", json={"tmux_pane": "0:1.0"}).json()["user_id"]
+    user = register(client, "0:1.0")
     client.post("/owner/send", json={"recipient": user, "content": "hello zephyr"})
     body = client.get("/api/chats").json()["chats"]
     assert [c["agent"] for c in body] == [user]
@@ -2196,7 +2181,7 @@ def test_the_monitor_reads_all_panes_at_once(client, monkeypatch):
     import threading
 
     for pane in ("0:0.0", "0:1.0"):
-        client.post("/register", json={"tmux_pane": pane})
+        register(client, pane)
     together = threading.Barrier(2, timeout=5)
 
     def capture(pane, colors=False):

@@ -2,6 +2,7 @@
 
 from agent_swarm import client as cli
 from agent_swarm import team_view
+from tests.helpers import register
 
 HOUR = 3600.0
 NOW = 1_000_000.0
@@ -123,7 +124,7 @@ def test_parse_since_takes_durations_or_epoch_seconds():
 
 
 def _member(client, team_id, pane, name):
-    user = client.post("/register", json={"tmux_pane": pane, "requested_user": name}).json()["user_id"]
+    user = register(client, pane, name)
     client.post(f"/agents/{user}/team", json={"team_id": team_id})
     return user
 
@@ -165,7 +166,7 @@ def test_view_endpoint_by_name_or_id(client):
 def test_digest_team_keeps_only_that_teams_agents_tasks_and_messages(client):
     team = client.post("/teams", json={"name": "hive"}).json()["team"]
     member = _member(client, team["id"], "0:0.0", "gannet")
-    outsider = client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "otter"}).json()["user_id"]
+    outsider = register(client, "0:1.0", "otter")
     client.post("/tasks", json={"title": "ours", "assignee": member})
     client.post("/tasks", json={"title": "theirs", "assignee": outsider})
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "owner", "content": "from the team"})

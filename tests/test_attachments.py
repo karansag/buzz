@@ -9,6 +9,7 @@ import zlib
 from fastapi.testclient import TestClient
 
 from agent_swarm import attachments, server, tmux
+from tests.helpers import register
 
 
 def png(color: int = 0) -> bytes:
@@ -29,12 +30,6 @@ def png(color: int = 0) -> bytes:
 
 def upload(client, data: bytes, content_type: str = "image/png"):
     return client.post("/attachments", content=data, headers={"content-type": content_type})
-
-
-def register(client, pane="0:0.0"):
-    r = client.post("/register", json={"tmux_pane": pane})
-    assert r.status_code == 200
-    return r.json()["user_id"]
 
 
 def test_upload_stores_by_content_and_serves_the_image(client):

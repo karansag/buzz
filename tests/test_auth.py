@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent_swarm import config, nodes, server, tmux
+from tests.helpers import register
 
 
 def owner(app):
@@ -139,7 +140,7 @@ def test_a_node_cannot_take_over_or_remove_another_machines_agent(hub, monkeypat
     rows = {r["user_id"]: r["node"] for r in owner(hub).get("/recipients").json()["recipients"]}
     assert rows == {"otter": tmux.local_node()}
     # A node may still clear its own registrations, and the owner may move an agent.
-    mine = node.post("/register", json={"tmux_pane": "%1", "node": "macbook"}).json()["user_id"]
+    mine = register(node, "%1", node="macbook")
     assert mine != "otter"
     assert node.delete(f"/recipients/{mine}").status_code == 200
     r = owner(hub).post("/register", json={"tmux_pane": "%1", "node": "macbook", "agent_id": "known-session"})

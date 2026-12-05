@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import server, tmux
 from agent_swarm.routes import dashboard
+from tests.helpers import register
 
 
 @pytest.fixture()
@@ -90,7 +91,7 @@ def test_reads_reuse_a_recent_snapshot_and_writes_take_one(tmp_path, looks):
 
 def test_reads_look_again_without_the_monitor(tmp_path, looks):
     c = _client(tmp_path)
-    c.post("/register", json={"tmux_pane": "%1"})
+    register(c, "%1")
     c.get("/recipients")
     c.get("/recipients")
     assert looks["n"] == 3
