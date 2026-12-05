@@ -153,11 +153,11 @@ test('task details show the full text at a readable size and return focus on clo
   const { page, errors } = await openHistory(state, viewport);
   try {
     await search(page, '310', ['#310']);
-    const expand = page.getByRole('button', { name: 'Expand task #310' });
+    const opener = page.locator('.htile .task-open');
     const preview = page.locator('.htile .h-field').first();
     assert.ok(!(await preview.textContent()).includes('End of description.'));
-    await expand.focus();
-    await expand.press('Enter');
+    await opener.focus();
+    await opener.press('Enter');
     const dialog = page.getByRole('dialog', { name: task.title });
     await dialog.waitFor();
     const sections = dialog.locator('.task-details-text');
@@ -172,10 +172,10 @@ test('task details show the full text at a readable size and return focus on clo
     assert.ok(await scrollable.evaluate(el => el.scrollHeight > el.clientHeight));
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Expand task #310');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('task-open'));
     assert.equal(await page.locator('.h-search').inputValue(), '310');
 
-    await expand.click();
+    await opener.click();
     await dialog.getByRole('button', { name: 'close' }).click();
     await dialog.waitFor({ state: 'hidden' });
     assert.deepEqual(errors, []);

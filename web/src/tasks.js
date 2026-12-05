@@ -13,6 +13,7 @@ import { historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
 import { Crown, queenSuffix, queenTeam, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
+import { TaskOpener } from "./task-details.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const [dragging, setDragging] = useState(false);
@@ -25,7 +26,8 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const blocked = blockers.length > 0 && t.status !== "done";
   const deps = t.depends_on || [];
   const dragStart = (e) => {
-    if (!draggable) return;
+    // A drag that starts inside the open detail dialog is text selection.
+    if (!draggable || e.target.closest?.("dialog")) { e.preventDefault(); return; }
     e.dataTransfer.effectAllowed = "move";
     e.dataTransfer.setData(TASK_DRAG_TYPE, String(t.id));
     e.dataTransfer.setData("text/plain", String(t.id));
@@ -40,7 +42,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   return html`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
       title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
-    <div class="t">${t.title}</div>
+    <div class="t"><${TaskOpener} task=${t} teams=${teams}>${t.title}</${TaskOpener}></div>
     <div class="meta">#${t.id} · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map(d => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && html`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map(d => `#${d}`).join(" ")}</div>`}
     <${AttachmentList} files=${t.attachments} />
@@ -258,8 +260,7 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
     refresh();
   };
   return html`<div class=${`trow ${t.status}`}>
-    <span class="tid">#${t.id}</span>
-    <span class="t">${t.title}<${AttachmentList} files=${t.attachments} />
+    <span class="t"><${TaskOpener} task=${t} teams=${teams}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
       ${t.note && html`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
@@ -271,6 +272,8 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       </optgroup>`}
       ${taskIds.map(a => html`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
     </select>
+    ${t.assignee && html`<a class="agent-link" href=${focusHash(t.assignee)}
+      title=${`Open ${t.assignee}`}>${t.assignee}</a>`}
     <${TaskStatusActions} task=${t} refresh=${refresh} />
     ${error && html`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;

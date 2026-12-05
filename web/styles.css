@@ -225,6 +225,11 @@
   .tcard.blocked { border-style: dashed; }
   .agent-link { color: var(--honey); text-decoration: none; border-bottom: 1px dotted var(--honey-dim); }
   .agent-link:hover { color: var(--cream); border-bottom-color: var(--cream); }
+  .task-open {
+    background: none; border: 0; padding: 0; margin: 0; font: inherit; color: inherit;
+    text-align: left; cursor: pointer; overflow-wrap: anywhere;
+  }
+  .task-open:hover, .task-open:focus-visible { color: var(--honey); text-decoration: underline dotted; }
   .tnote { margin-top: 6px; }
   .tnote-toggle { background: none; border: 0; padding: 0; cursor: pointer; font-size: 10px; color: var(--cream-dim); }
   .tnote-toggle:hover { color: var(--cream); }
@@ -967,6 +972,7 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .tcard, .trow, .htile, .doing-box, .fhead, .h-agentchip { overflow-wrap: anywhere; }
   .tcard .meta, .tnote-body, .h-field { font-size: 12px; }
   .tcard .t { font-size: 14px; }
+  .task-open { min-height: 44px; min-width: 44px; }
   .tcard .foot select, .trow select { min-width: 0; width: 100%; }
   .hive-task-picker label { display: grid; gap: 6px; }
   .hive-task-picker select { width: 100%; min-width: 0; margin: 0; }

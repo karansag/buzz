@@ -447,3 +447,58 @@ test('a task card links to its assignee and shows the note on request', async ()
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('on a phone, every task list opens the task detail and links to the agent', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  const task = state.tasks.find(t => t.id === 73);
+  task.team_id = 1;
+  await page.route(/^https?:\/\/[^/]+\/tasks$/, route => route.fulfill({ json: { tasks: state.tasks } }));
+  await page.route('**/teams/1/tasks', route => route.fulfill({ json: { tasks: [task] } }));
+  // Open #73 from the list, check the dialog, and close it with Escape.
+  const openDetail = async (list) => {
+    const opener = list.getByRole('button', { name: new RegExp(task.title) }).first();
+    await opener.tap();
+    const dialog = page.getByRole('dialog', { name: task.title });
+    await dialog.waitFor();
+    assert.equal(await dialog.locator('header').getByText('Task #73').count(), 1);
+    assert.equal(await dialog.locator('.task-details-text').first().textContent(), task.description);
+    assert.match(await dialog.getByRole('link', { name: 'stoat' }).getAttribute('href'), /#\/agent\/stoat$/);
+    const box = await dialog.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 390);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await opener.evaluate(el => el === document.activeElement), true);
+  };
+  try {
+    // The overview board.
+    await page.goto(base + '#/');
+    const card = page.locator('.board .tcard', { hasText: task.title }).first();
+    await card.waitFor();
+    await openDetail(card);
+
+    // An agent's page: the row opens the detail, and a link next to the
+    // assignee select opens the agent; the select still assigns.
+    await page.goto(base + '#/agent/stoat');
+    const row = page.locator('.trow', { hasText: task.title });
+    await row.waitFor();
+    assert.equal(await row.getByRole('button', { name: /#73/ }).count(), 1);
+    await openDetail(row);
+    const agent = row.getByRole('link', { name: 'stoat', exact: true });
+    assert.match(await agent.getAttribute('href'), /#\/agent\/stoat$/);
+    assert.equal(await row.getByRole('combobox', { name: 'Assign task #73' }).inputValue(), 'stoat');
+    await fit(page);
+
+    // History.
+    await page.goto(base + '#/tasks');
+    const tile = page.locator('.htile', { hasText: task.title });
+    await tile.waitFor();
+    await openDetail(tile);
+
+    // The team board.
+    await page.goto(base + '#/board?team=1');
+    const teamCard = page.locator('.team-board .tcard', { hasText: task.title });
+    await teamCard.waitFor();
+    await openDetail(teamCard);
+    assert.equal(await teamCard.getByRole('link', { name: 'stoat', exact: true }).count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
