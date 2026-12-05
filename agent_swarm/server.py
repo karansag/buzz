@@ -23,6 +23,7 @@ import orjson
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -525,6 +526,9 @@ def create_app(
 
     app = FastAPI(title="agent-swarm", version="0.1.0", lifespan=lifespan)
     app.add_middleware(_SnapshotScopeMiddleware)
+    # The page bundle (~590 KB) and a changed /api/state (~600 KB) shrink to
+    # about 170 KB each. Level 6 is as small as 9 here, for about 2/3 the CPU.
+    app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
     logins = owner_logins()
 
