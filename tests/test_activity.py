@@ -160,10 +160,6 @@ def test_codex_approval_prompt_reports_its_question():
     assert detail("codex", "› 1." + options_only) == "› 1. Yes, proceed (y)"
 
 
-def test_codex_legacy_allow_command_prompt():
-    assert detail("codex", "▌Allow command?\n▌ Yes (y)  No (n)") == "▌Allow command?"
-
-
 def test_claude_dialog_reports_its_question():
     assert detail("claude", CLAUDE_DIALOG) == "Do you want to proceed?"
 
@@ -230,8 +226,6 @@ CODEX_TRUST = """\
 def test_trust_prompts_are_recognized_with_their_folder():
     assert activity.trust_prompt(CLAUDE_TRUST) == "Claude's workspace trust prompt for /home/karan"
     assert activity.trust_prompt(CODEX_TRUST) == "Codex's workspace trust prompt"
-    old_codex = "Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit\n"
-    assert activity.trust_prompt(old_codex) == "Codex's workspace trust prompt"
 
 
 def test_quoting_a_trust_prompt_is_not_one():

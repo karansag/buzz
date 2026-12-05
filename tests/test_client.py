@@ -384,7 +384,6 @@ def test_deliver_retries_only_after_the_whole_verify_window(monkeypatch):
         ("⠐ Naming variety", "Naming variety"),
         ("Summarize open pull requests | marin", "Summarize open pull requests"),
         ("✳ Claude Code", None),
-        ("agent-swarm: jax (claude)", None),
         ("", None),
     ],
 )

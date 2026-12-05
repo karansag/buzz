@@ -38,15 +38,9 @@ def test_install_links_the_skill_where_each_harness_looks(tmp_path):
         assert dest.is_symlink() and dest.resolve() == SKILL.resolve()
 
 
-def test_install_moves_old_copies_out_and_drops_old_links(tmp_path):
+def test_install_moves_old_copies_out(tmp_path):
     (tmp_path / ".claude/skills/agent-swarm-register").mkdir(parents=True)
-    for old in (".codex/skills", ".pi/agent/skills"):
-        (tmp_path / old).mkdir(parents=True)
-        (tmp_path / old / "agent-swarm-register").symlink_to(SKILLS / "codex/agent-swarm-register")
-    (tmp_path / ".codex/skills/someone-elses").symlink_to("/elsewhere")
     _install(tmp_path)
     # One copy per scanned directory, so no harness loads the skill twice.
     assert [p.name for p in (tmp_path / ".claude/skills").iterdir()] == ["agent-swarm-register"]
     assert list(tmp_path.glob(".claude/skills.bak-*/agent-swarm-register"))
-    assert [p.name for p in (tmp_path / ".codex/skills").iterdir()] == ["someone-elses"]
-    assert list((tmp_path / ".pi/agent/skills").iterdir()) == []

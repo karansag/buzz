@@ -7,7 +7,7 @@ talking about "ctx:90%" in the conversation cannot set its own number.
 
   Claude Code  a status line that prints "ctx:5%" (not in Claude's default
                status line; the owner's has it). Without one, no figure.
-  Codex        "Context 55% used" (older builds: "41% context left")
+  Codex        "Context 55% used", or "41% context left" in its other footer
   Pi           "13.1%/1.0M (auto)": percent, then the model's window
   agy          a status line command (statusLine in
                ~/.gemini/antigravity-cli/settings.json) that prints

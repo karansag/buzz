@@ -129,19 +129,8 @@ def submit_delay_for_flavor(flavor: str | None) -> float:
     return FLAVOR_SUBMIT_DELAYS.get(flavor.lower(), 0.0)
 
 
-def status_title(user_id: str, flavor: str | None = None) -> str:
-    """The pane title older builds set at registration.
-
-    Registration no longer sets it, so the harness's own title (its summary of
-    the current work) stays visible; the pane-id migration still looks for it.
-    """
-    if flavor:
-        return f"agent-swarm: {user_id} ({flavor})"
-    return f"agent-swarm: {user_id}"
-
-
 # Titles a pane shows when nobody has said what it is doing: the tmux default
-# (the host name), a harness's idle name, and our own old registration label.
+# (the host name) and a harness's idle name.
 _EMPTY_TITLES = {"claude code", "codex", "claude", ""}
 
 
@@ -155,7 +144,7 @@ def title_summary(title: str) -> str | None:
     topic, sep, _where = text.rpartition(" | ")
     if sep and topic:
         text = topic.strip()
-    if text.lower() in _EMPTY_TITLES or text.startswith("agent-swarm:"):
+    if text.lower() in _EMPTY_TITLES:
         return None
     if text in {socket.gethostname(), socket.gethostname().split(".")[0]}:
         return None

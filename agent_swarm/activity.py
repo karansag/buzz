@@ -52,7 +52,7 @@ def _compile(*patterns: str) -> list[re.Pattern]:
 # "Do you want to land it?") never trips them. `questions` only choose the line
 # shown as the reason, the prompt's question when it is on screen.
 #
-# Codex strings are from the 0.154 TUI; "Allow command?" is from older builds.
+# Codex strings are from its TUI (checked against 0.169.1).
 ATTENTION_PATTERNS: dict[str, dict[str, list[re.Pattern]]] = {
     "claude": {
         "markers": _compile(r"❯ 1\. Yes\b", r"\bEsc to cancel\b"),
@@ -62,7 +62,6 @@ ATTENTION_PATTERNS: dict[str, dict[str, list[re.Pattern]]] = {
         "markers": _compile(
             r"^\W*\d\. Yes, proceed\b",
             r"tell Codex what to do differently",
-            r"^\W*Allow command\?",
             # Its question form (request_user_input): "Question 1/2 (2
             # unanswered)" over options, footer "tab to add notes | ...".
             r"\btab to add notes\b",
@@ -72,7 +71,6 @@ ATTENTION_PATTERNS: dict[str, dict[str, list[re.Pattern]]] = {
         "questions": _compile(
             r"^\W*Would you like to .+\?\s*$",
             r"^\W*Do you want to proceed\?\s*$",
-            r"^\W*Allow command\?",
         ),
         # The question itself is the line after this header.
         "question_headers": _compile(r"^\W*Question \d+/\d+\b"),
@@ -94,8 +92,7 @@ ATTENTION_PATTERNS: dict[str, dict[str, list[re.Pattern]]] = {
 
 # A harness asking whether to trust its working folder, which it does
 # before the agent starts. Claude draws "Accessing workspace:" over the
-# folder, with "No, exit" selected; Codex asks "Trust this folder?" (older
-# builds: "Do you trust the contents of this directory?"); Antigravity asks
+# folder, with "No, exit" selected; Codex asks "Trust this folder?"; Antigravity asks
 # "Do you trust the contents of this project?". Each title counts
 # only with its answer on screen, so an agent quoting the words does not.
 TRUST_PROMPTS = [
@@ -105,7 +102,6 @@ TRUST_PROMPTS = [
      re.compile(r"Yes, I trust this folder")),
     ("Claude", re.compile(r"^\W*Accessing workspace:\s*$"), re.compile(r"Yes, I trust this folder")),
     ("Codex", re.compile(r"^\W*Trust this folder\?"), re.compile(r"Trust and continue")),
-    ("Codex", re.compile(r"^\W*Do you trust the contents of this directory\?"), re.compile(r"\bYes, continue\b")),
 ]
 
 

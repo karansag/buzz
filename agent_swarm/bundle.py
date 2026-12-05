@@ -379,8 +379,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
             reason = "pane already belongs to an agent on this hub"
         elif not tmux.harness_matches(agent["flavor"], row.get("command", "")):
             reason = "pane is not running the expected harness"
-        elif (row.get("agent_swarm") != agent["source_handle"]
-              and row.get("title") != tmux.status_title(agent["source_handle"], agent["flavor"])):
+        elif row.get("agent_swarm") != agent["source_handle"]:
             reason = "pane does not identify the imported agent"
         else:
             agent["binding"] = {"pane": pane, "server": server, "label": row["label"]}

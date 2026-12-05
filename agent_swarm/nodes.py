@@ -106,8 +106,7 @@ class PaneSnapshot:
         return row["title"] if row else None
 
     def cwd(self, pane: str) -> str | None:
-        """The folder the pane's foreground program runs in; None from a node
-        too old to report it."""
+        """The folder the pane's foreground program runs in, or None."""
         row = self.table.get(pane)
         return (row.get("cwd") or None) if row else None
 
@@ -618,10 +617,8 @@ class RemoteNode:
         return Result(r.get("status", "unknown"), r.get("error"))
 
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result:
-        # A node older than `literal` ignores it and sends the text as key
-        # names, which tmux types as-is for text that names no key.
         r = self._call("send_key", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server, key=key,
-                       **({"literal": True} if literal else {}))
+                       literal=literal)
         return Result(r.get("status", "unknown"), r.get("error"))
 
     def tag_pane(self, op_id: str, pane: str, tmux_server: str | None, handle: str) -> Result:
