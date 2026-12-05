@@ -1,0 +1,50 @@
+// Page helpers shared by the browser tests.
+import assert from 'node:assert/strict';
+import { openPage } from './browser.js';
+import { mock } from './mobile-state.js';
+
+// A page of the given size, with the hub's API answered from fixture state.
+export async function openMocked(browser, width, height, touch = true) {
+  const { page, errors } = await openPage(browser, { viewport: { width, height }, hasTouch: touch, isMobile: touch });
+  const state = await mock(page);
+  return { page, state, errors };
+}
+// Answers the page's own confirm or notice dialog and returns its message.
+export async function answer(page, button = 'OK') {
+  const dialog = page.locator('dialog.page-dialog[open]');
+  await dialog.waitFor();
+  const message = await dialog.locator('.page-dialog-message').textContent();
+  await dialog.getByRole('button', { name: button, exact: true }).click();
+  await dialog.waitFor({ state: 'detached' });
+  return message;
+}
+// Asserts that nothing overflows the window and every control is big enough to touch.
+export async function fit(page) {
+  await page.locator('img').evaluateAll(images => Promise.all(images.map(img => {
+    img.loading = 'eager';
+    return img.complete ? Promise.resolve() : new Promise(resolve => {
+      img.addEventListener('load', resolve, {once:true});
+      img.addEventListener('error', resolve, {once:true});
+    });
+  })));
+  const measured = await page.evaluate(() => {
+    const stage = document.querySelector('.stage');
+    const width = document.documentElement.clientWidth;
+    return {
+      width, page: document.documentElement.scrollWidth,
+      stage: stage.scrollWidth, stageWidth: stage.clientWidth,
+      overflow: [...document.querySelectorAll('.stage *')].filter(e => {
+        const r = e.getBoundingClientRect();
+        return r.width && r.right > width + 1 && !e.closest('.sr-only');
+      }).map(e => e.className),
+      small: [...document.querySelectorAll('button, select, nav.views a, .bee-tile')].filter(e => {
+        const r = e.getBoundingClientRect();
+        return r.width && r.height && (r.height < 43.5 || r.width < 43.5) && !e.closest('[hidden]');
+      }).map(e => e.className),
+    };
+  });
+  assert.equal(measured.page, measured.width);
+  assert.ok(measured.stage <= measured.stageWidth + 1);
+  assert.deepEqual(measured.overflow, []);
+  assert.deepEqual(measured.small, []);
+}
