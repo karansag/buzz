@@ -15438,7 +15438,8 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	const st = STATE[status] || STATE.unknown;
 	const detail = r?.activity?.detail;
 	const ctx = r?.pane_alive ? contextChip(r.activity?.context) : null;
-	const teamIds = new Set((state.teams || []).filter((t) => t.queen === user).map((t) => t.id));
+	const queened = (state.teams || []).filter((t) => t.queen === user);
+	const teamIds = new Set(queened.map((t) => t.id));
 	const myTasks = state.tasks.filter((t) => t.assignee === user || teamIds.has(t.team_id));
 	const agentIds = state.recipients.filter((x) => x.pane_alive).map((x) => x.user_id);
 	const taskIds = archived || agentIds.includes(user) ? agentIds : agentIds.concat(user);
