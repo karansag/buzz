@@ -44,7 +44,7 @@ export function BoardLink({ team, iconOnly = false }) {
 export function TeamTaskButton({ team, onCreateTask }) {
   return html`<button type="button" class="team-board-link team-task-button"
       aria-label=${`Create task for ${team.name}`} aria-haspopup="dialog"
-      onClick=${e => { e.preventDefault(); e.stopPropagation(); onCreateTask(team); }}>+ task</button>`;
+      onClick=${e => { e.preventDefault(); e.stopPropagation(); onCreateTask({ team }); }}>+ task</button>`;
 }
 
 const BOARD_ERRORS = {

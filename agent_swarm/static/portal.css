@@ -759,12 +759,17 @@ button:focus-visible { outline:2px solid var(--cream); outline-offset:3px; }
 .task-compose-fold[open] > summary { margin-bottom: 10px; }
 .task-compose-fold .task-composer { margin-bottom: 0; }
 .task-composer.dragging { border-color:var(--honey); box-shadow:inset 0 0 0 1px var(--honey); }
-.team-task-heading { display:flex; justify-content:space-between; align-items:start; gap:12px; margin-bottom:12px; }
-.team-task-heading h2 { margin:0; overflow-wrap:anywhere; }
-.team-task-dialog .task-composer { margin:0; padding:0; border:0; background:transparent; }
-.team-task-dialog .task-compose-actions label { display:grid; flex:1 1 100%; gap:6px; }
-.team-task-dialog .task-compose-actions select { width:100%; }
-.team-task-notice {
+.task-dialog-heading { display:flex; justify-content:space-between; align-items:start; gap:12px; margin-bottom:12px; }
+.task-dialog-heading h2 { margin:0; overflow-wrap:anywhere; }
+.task-dialog .task-composer { margin:0; padding:0; border:0; background:transparent; }
+.task-dialog .task-compose-actions label { display:grid; flex:1 1 100%; gap:6px; }
+.task-dialog .task-compose-actions select { width:100%; }
+h2 .task-popup-setting { order:3; display:inline-flex; align-items:center; gap:5px; font-family:var(--mono); font-size:10.5px; letter-spacing:0; text-transform:none; color:var(--cream-dim); cursor:pointer; }
+/* A long press on an agent opens its task popup: no text selection or link callout. */
+@media (pointer: coarse) {
+  .team-bees-chips .team-mate, .bee-tile { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
+}
+.task-notice {
   position:fixed; z-index:20; bottom:calc(16px + env(safe-area-inset-bottom)); left:50%;
   transform:translateX(-50%); width:max-content; max-width:calc(100vw - 32px);
   padding:10px 14px; border:1px solid var(--line); border-radius:8px;

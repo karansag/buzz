@@ -22,7 +22,7 @@ import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
 import { pendingSends } from "./composer.js";
-import { requestTaskFocus, TaskComposer, Kanban } from "./tasks.js";
+import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 
 // The same machine key drives the hive and roster, including disconnected
@@ -93,9 +93,14 @@ function Clock() {
 function App() {
   const compact = useMedia(COMPACT_LAYOUT);
   const [state, setState] = useState(null);
-  const [taskTeam, setTaskTeam] = useState(null);
+  // The task popup: {team} or {user}, or null while closed.
+  const [taskTarget, setTaskTarget] = useState(null);
   const [taskNotice, setTaskNotice] = useState("");
-  const openTeamTask = team => { setTaskNotice(""); setTaskTeam(team); };
+  const openTask = target => { setTaskNotice(""); setTaskTarget(target); };
+  const [taskPopup, setTaskPopupState] = useState(() => readStored(TASK_POPUP_KEY) === "true");
+  const setTaskPopup = on => { setTaskPopupState(on); writeStored(TASK_POPUP_KEY, on ? "true" : null); };
+  // The Alt+T listener is attached once; it reads these as they are now.
+  const taskKeys = useRef(null);
   useEffect(() => {
     if (!taskNotice) return;
     const timer = setTimeout(() => setTaskNotice(""), 8000);
@@ -327,11 +332,16 @@ function App() {
       }
       // Alt+T jumps to the create-task box, even while typing. Matched by
       // physical key (Option+T types a character on a Mac); preventDefault
-      // keeps Firefox from opening its Tools menu.
+      // keeps Firefox from opening its Tools menu. With the task popup
+      // setting on, an agent's page opens the popup for that agent instead.
       if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
           && !e.isComposing && !document.querySelector(".quick-switch[open]")) {
         e.preventDefault();
-        requestTaskFocus();
+        const user = parseAgentRoute(location.hash)?.user;
+        const { popup, recipients } = taskKeys.current;
+        if (popup && recipients.some(r => r.user_id === user) && !document.querySelector("dialog[open]"))
+          openTask({ user });
+        else requestTaskFocus();
       }
       // Cmd+Shift+[ / ] (Ctrl+Shift elsewhere) step through the header's
       // views. Browsers keep these keys for their own tabs; the Mac app and
@@ -352,6 +362,8 @@ function App() {
       removeEventListener("keydown", onKey);
     };
   }, []);
+
+  taskKeys.current = { popup: taskPopup, recipients: state?.recipients || [] };
 
   // messages involving the focused agent count as read
   if (focusUser && seen.current.byAgent[focusUser] !== undefined) {
@@ -412,28 +424,30 @@ function App() {
       ${focusUser
         ? html`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
             state=${view} refresh=${poll} freshIds=${freshIds} unreadFor=${unreadFor}
-            returnState=${currentAgent ? conversation.current : null} />`
+            returnState=${currentAgent ? conversation.current : null}
+            taskPopup=${taskPopup} setTaskPopup=${setTaskPopup} onCreateTask=${openTask} />`
         : onHistory
           ? html`<${HistoryView} state=${state} refresh=${poll} />`
           : onChats
             ? html`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />`
             : boardRoute
               ? html`<${BoardView} key=${boardKey} teamId=${boardRoute.team} postId=${boardRoute.post}
-                  teams=${state.teams || []} now=${state.now} onCreateTask=${openTeamTask} />`
+                  teams=${state.teams || []} now=${state.now} onCreateTask=${openTask} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
-                : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTeamTask} />`}
+                : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
     </div>
     </div>
     ${!compact && html`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>
       <aside class="roster">
         <${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTeamTask} />
+          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />
       </aside>
     </div>`}
-    ${taskTeam && html`<${TaskComposer} key=${taskTeam.id} state=${state} refresh=${poll} team=${taskTeam}
-      onClose=${() => setTaskTeam(null)} onCreated=${setTaskNotice} />`}
-    <div role="status" class=${taskNotice ? "team-task-notice" : null}>${taskNotice}</div>
+    ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
+      state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
+      onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
+    <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
   </main>`;
 }
 

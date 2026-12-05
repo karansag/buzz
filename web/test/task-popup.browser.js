@@ -1,0 +1,184 @@
+// Run with `npm run test:browser` (see fixtures/browser.js).
+// The task popup for one agent: the agent page's setting and + task button,
+// Alt+T, and right-click or a long press on an agent in the agents panel.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { launch, openPage } from './fixtures/browser.js';
+import { mock } from './fixtures/mobile-state.js';
+
+let browser, base;
+launch(started => ({ browser, base } = started));
+
+async function setup(width, touch = false) {
+  const { page, errors } = await openPage(browser, { viewport: { width, height: 900 }, hasTouch: touch, isMobile: touch });
+  const state = await mock(page);
+  const submitted = [];
+  await page.route('**/tasks', route => {
+    const body = route.request().postDataJSON();
+    submitted.push(body);
+    const task = { ...body, id: 100 + submitted.length, status: 'open',
+      created_at: state.now, updated_at: state.now, depends_on: [] };
+    state.tasks.push(task);
+    return route.fulfill({ status: 201, json: { task } });
+  });
+  return { page, state, errors, submitted };
+}
+
+const popup = (page, user) => page.getByRole('dialog', { name: `New task for ${user}` });
+
+// Fills and sends the popup, then checks it closed with a confirmation.
+async function create(page, user, title, id) {
+  const dialog = popup(page, user);
+  const titleBox = dialog.getByRole('textbox', { name: 'Task title' });
+  assert.equal(await titleBox.evaluate(el => el === document.activeElement), true);
+  assert.equal(await dialog.getByRole('combobox', { name: 'Task assignee' }).inputValue(), user);
+  await titleBox.fill(title);
+  await dialog.getByRole('button', { name: 'create task' }).click();
+  await dialog.waitFor({ state: 'detached' });
+  await page.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${user}.` }).waitFor();
+}
+
+test('the popup setting hides the inline form and Alt+T opens the popup for that agent', async () => {
+  const { page, errors, submitted } = await setup(1500);
+  try {
+    await page.goto(base + '#/agent/ferret');
+    const setting = page.getByRole('checkbox', { name: 'task form as a popup' });
+    await setting.waitFor();
+    assert.equal(await setting.isChecked(), false);
+    assert.equal(await page.locator('details.task-compose-fold').count(), 1);
+    await setting.check();
+    await page.locator('details.task-compose-fold').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => localStorage.getItem('agent-swarm:task-popup')), 'true');
+
+    // From the reply box: the popup opens, and closing it gives the cursor back.
+    const reply = page.locator('.composer textarea').first();
+    await reply.fill('half-written reply');
+    await reply.focus();
+    await page.keyboard.press('Alt+KeyT');
+    await popup(page, 'ferret').waitFor();
+    await page.keyboard.press('Escape');
+    await popup(page, 'ferret').waitFor({ state: 'detached' });
+    assert.equal(await reply.evaluate(el => el === document.activeElement), true);
+    assert.equal(await reply.inputValue(), 'half-written reply');
+
+    await page.keyboard.press('Alt+KeyT');
+    await popup(page, 'ferret').waitFor();
+    await create(page, 'ferret', 'Task from Alt+T', 101);
+    assert.deepEqual(submitted, [{ title: 'Task from Alt+T', description: null, attachments: [], assignee: 'ferret' }]);
+
+    // The setting is kept across a reload; turning it off brings the form back.
+    await page.reload();
+    await setting.waitFor();
+    assert.equal(await setting.isChecked(), true);
+    assert.equal(await page.locator('details.task-compose-fold').count(), 0);
+    await setting.uncheck();
+    await page.locator('details.task-compose-fold').waitFor();
+    await page.keyboard.press('Alt+KeyT');
+    await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
+    assert.equal(await page.locator('dialog.task-dialog').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('the + task button opens the popup, also in focused reading mode', async () => {
+  const { page, errors, submitted } = await setup(1500);
+  try {
+    // Setting off: the inline form stays and the button still works.
+    await page.goto(base + '#/agent/stoat');
+    await page.locator('details.task-compose-fold').waitFor();
+    const top = page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' });
+    await top.click();
+    // A queen's popup still starts on the queen herself.
+    await popup(page, 'stoat').waitFor();
+    await create(page, 'stoat', 'Task from the top button', 101);
+    assert.equal(await top.evaluate(el => el === document.activeElement), true);
+
+    await page.keyboard.press('Control+Shift+KeyL');
+    await page.locator('.thread.focused').waitFor();
+    const focusedButton = page.locator('.thread.focused').getByRole('button', { name: 'Create task for stoat' });
+    await focusedButton.click();
+    await popup(page, 'stoat').waitFor();
+    // Esc closes the popup, not focus mode.
+    await page.keyboard.press('Escape');
+    await popup(page, 'stoat').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.thread.focused').count(), 1);
+    await focusedButton.click();
+    await create(page, 'stoat', 'Task from focus mode', 102);
+    assert.equal(await page.locator('.thread.focused').count(), 1);
+    assert.deepEqual(submitted.map(t => [t.title, t.assignee, t.team_id]), [
+      ['Task from the top button', 'stoat', undefined],
+      ['Task from focus mode', 'stoat', undefined],
+    ]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('right-click on an agent in the sidebar opens its popup and creates a task', async () => {
+  const { page, errors, submitted } = await setup(1500);
+  try {
+    await page.goto(base + '#/');
+    const chip = page.locator('#agent-sidebar .team-mate', { hasText: 'ferret' });
+    await chip.click({ button: 'right' });
+    await popup(page, 'ferret').waitFor();
+    assert.equal(await page.evaluate(() => location.hash), '#/');
+    await create(page, 'ferret', 'Task from the sidebar', 101);
+    assert.deepEqual(submitted, [{ title: 'Task from the sidebar', description: null, attachments: [], assignee: 'ferret' }]);
+    // A plain click still opens the agent's page.
+    await chip.click();
+    await page.waitForFunction(() => location.hash === '#/agent/ferret');
+    assert.equal(await page.locator('dialog.task-dialog').count(), 0);
+    // So does right-click in the tile view.
+    await page.locator('#agent-sidebar .agents-view-switch button', { hasText: 'tiles' }).click();
+    await page.locator('#agent-sidebar .bee-tile', { hasText: 'hedgehog' }).click({ button: 'right' });
+    await popup(page, 'hedgehog').waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// A touch held at one point for `ms`, then lifted, sent straight to Chrome.
+async function hold(page, locator, ms, moveBy = 0) {
+  const box = await locator.boundingBox();
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  if (moveBy) {
+    await page.waitForTimeout(100);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + moveBy, y }] });
+  }
+  await page.waitForTimeout(ms);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}
+
+test('a long press on an agent at phone width opens its popup without opening its page', async () => {
+  const { page, errors, submitted } = await setup(390, true);
+  try {
+    await page.goto(base + '#/');
+    const chip = page.locator('.agents-panel .team-mate', { hasText: 'ferret' });
+    await chip.scrollIntoViewIfNeeded();
+    // Moved: no popup, and no tap.
+    await hold(page, chip, 700, 30);
+    await page.waitForTimeout(300);
+    assert.equal(await page.locator('dialog.task-dialog').count(), 0);
+    assert.equal(await page.evaluate(() => location.hash), '#/');
+    // Lifted early: an ordinary tap, which opens the agent's page.
+    await hold(page, chip, 200);
+    await page.waitForFunction(() => location.hash === '#/agent/ferret');
+    await page.waitForTimeout(400);
+    assert.equal(await page.locator('dialog.task-dialog').count(), 0);
+    await page.goto(base + '#/');
+    await chip.scrollIntoViewIfNeeded();
+
+    await hold(page, chip, 700);
+    await popup(page, 'ferret').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => location.hash), '#/');
+    assert.equal(await page.evaluate(() => getSelection().toString()), '');
+    await create(page, 'ferret', 'Task from a long press', 101);
+    assert.deepEqual(submitted, [{ title: 'Task from a long press', description: null, attachments: [], assignee: 'ferret' }]);
+    // A tap still opens the page.
+    await chip.tap();
+    await page.waitForFunction(() => location.hash === '#/agent/ferret');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

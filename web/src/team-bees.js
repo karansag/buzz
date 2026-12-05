@@ -13,6 +13,7 @@ import { BoardLink, TeamTaskButton } from "./board.js";
 import { Crown } from "./queen.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
+import { longPressProps } from "./long-press.js";
 
 // Stopping kills the agent's tmux pane. If its page is open, go to another
 // running agent's page, or the overview if none are left.
@@ -201,7 +202,8 @@ export function TeamMate({ r, team, unread, supervisor = false }) {
 // Every agent control lives here. Running agents sit in outlined,
 // collapsible team boxes, queen first; agents with no team come last. Each
 // agent is one small chip that opens its page (which has "stop agent", the
-// way to stop one on a touch screen). Chips drag between groups to change
+// way to stop one on a touch screen); right-click or a long press on a chip
+// opens a new task for that agent. Chips drag between groups to change
 // team, or onto the stop zone that shows during a drag. The header names the
 // team's queen, each team's edit button opens its settings. Offline agents can be retired.
 // New teams and spawning sit at the bottom.
@@ -365,6 +367,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
         return html`<a key=${r.user_id} class=${`team-mate ${focusUser === r.user_id ? "here" : ""}`}
           aria-current=${focusUser === r.user_id ? "page" : null} href=${agentHash(r.user_id)}
           style=${`--machine:${machineColor(r.node)}`} title=${[r.user_id, machineName(r.node), st.word, agentPreview(r)].filter(Boolean).join(" · ")}
+          ...${longPressProps(() => onCreateTask({ user: r.user_id }))}
           draggable="true" onDragStart=${e => {
             e.dataTransfer.effectAllowed = "move";
             e.dataTransfer.setData(AGENT_DRAG_TYPE, r.user_id);
@@ -407,7 +410,7 @@ export function AgentsPanel({ state, refresh, machine, harness, setHarness, unre
       ${!onClose && filter}
     </div>
     ${view === "tiles"
-      ? html`<${CompactBees} state=${state} machine=${machine} harness=${harness} />`
+      ? html`<${CompactBees} state=${state} machine=${machine} harness=${harness} onCreateTask=${onCreateTask} />`
       : html`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} onCreateTask=${onCreateTask} />`}
   </div>`;
 }

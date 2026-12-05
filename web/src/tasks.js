@@ -73,7 +73,7 @@ const DONE_ON_BOARD = 10;
 // takes the pending request on its first render.
 let taskFocusPending = false;
 function focusTaskBox() {
-  const input = document.querySelector("dialog.team-task-dialog[open] .task-title") || document.querySelector(".task-title");
+  const input = document.querySelector("dialog.task-dialog[open] .task-title") || document.querySelector(".task-title");
   if (!input) return false;
   const fold = input.closest("details.task-compose-fold");
   if (fold) fold.open = true;
@@ -87,16 +87,25 @@ export function requestTaskFocus() {
   location.hash = "#/";
 }
 
-// `folded` shows a one-line "+ create a task" that opens the form; it starts
-// open when an unsent draft is waiting.
-export function TaskComposer({ state, refresh, user = "", folded = false, team = null, onClose, onCreated }) {
+// The owner's choice to create an agent's tasks in a popup: the agent page
+// then has no inline form, and Alt+T there opens the popup.
+export const TASK_POPUP_KEY = "agent-swarm:task-popup";
+
+// One form, three ways to show it. With `onClose` it is a modal dialog for
+// `team` or for the agent `user`. Otherwise it sits in the page; `folded`
+// shows a one-line "+ create a task" that opens the form, open from the
+// start when an unsent draft is waiting.
+export function TaskComposer({ state, refresh, user = "", folded = false, team = null, onClose = null, onCreated }) {
   const dialog = useRef(null);
-  const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
+  const modal = !!onClose;
+  // The popup keeps its own draft, so it never shares one with the page's form.
+  const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : modal ? `popup:${user}` : user || "board"}`;
   const [draft] = useState(() => readJSON(draftKey) || {});
   const [title, setTitle] = useState(draft.title || "");
   const [description, setDescription] = useState(draft.description || "");
-  // On a queen's page a new task goes to the team, which the queen parcels out.
-  const ownTeam = team || queenTeam(state.teams || [], user);
+  // On a queen's page a new task goes to the team, which the queen parcels
+  // out. A popup opened for one agent starts on that agent.
+  const ownTeam = team || (modal ? null : queenTeam(state.teams || [], user));
   const forWhom = ownTeam ? `team ${ownTeam.name}` : user;
   const [assignee, setAssignee] = useState(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
   const [files, setFiles] = useState(Array.isArray(draft.files) ? draft.files.filter(f => typeof f === "string") : []);
@@ -139,9 +148,9 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     } finally { setBusy(false); }
   };
   const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} ...${busy ? {} : attachments.dropProps}>
-    ${!folded && !team && html`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
-    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${!!team} disabled=${busy} onInput=${e => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
-    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${team ? 3 : 2} value=${description} disabled=${busy} onInput=${e => setDescription(e.target.value)} onPaste=${attachments.onPaste}
+    ${!folded && !modal && html`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
+    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} onInput=${e => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
+    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} onInput=${e => setDescription(e.target.value)} onPaste=${attachments.onPaste}
       onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e); }} />
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${busy} />
     <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${busy} onChange=${e => setAssignee(e.target.value)}>
@@ -153,10 +162,10 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     ${!targetExists && html`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
     ${status && html`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
-  if (team) return html`<${Dialog} dialogRef=${dialog} className="team-task-dialog" labelledBy="team-task-title"
+  if (modal) return html`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"
       onClose=${onClose} locked=${busy || !!attachments.uploading}>
-    <header class="team-task-heading">
-      <h2 id="team-task-title">New task for ${team.name}</h2>
+    <header class="task-dialog-heading">
+      <h2 id="task-dialog-title">New task for ${team ? team.name : user}</h2>
       <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
         onClick=${() => dialog.current.close()}>close</button>
     </header>

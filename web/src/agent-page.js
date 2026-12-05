@@ -90,7 +90,7 @@ function TeamStrip({ crew, user, unreadFor }) {
   </nav>`;
 }
 
-export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState }) {
+export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, taskPopup, setTaskPopup, onCreateTask }) {
   const history = useAgentHistory(user, returnState);
   const conversationSearch = useConversationSearch(user, returnState);
   const [showAgentChats, setShowAgentChats] = useState(false);
@@ -159,6 +159,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const jumpIsPeer = !!jumpThread && pairKey(jumpThread[0].sender, jumpThread[0].recipient) !== ownerThread;
   useEffect(() => { if (jumpIsPeer) setShowAgentChats(true); }, [jumpIsPeer]);
   const peerChatsId = `agent-chats-${encodeURIComponent(user)}`;
+  const newTask = archived ? null : () => onCreateTask({ user });
   const renderThread = msgs => {
     const [a, b] = pairKey(msgs[0].sender, msgs[0].recipient).split(" ");
     return html`<${Thread} key=${pairKey(a, b)} a=${a} b=${b} msgs=${msgs} page=${user} agents=${registered}
@@ -168,11 +169,14 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       gaps=${history.gaps} loadGap=${history.loadGap}
       older=${{ more: history.more, busy: history.busy, load: history.loadOlder }}
       pins=${pinsOf(state.pins, a, b)} readOnly=${!!archived}
-      returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp} />`;
+      returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
+      newTask=${pairKey(a, b) === ownerThread ? newTask : null} />`;
   };
   return html`<div>
     <div class="focus-top">
       <button type="button" class="focus-back" onClick=${() => { location.hash = "#/"; }}>← back to overview</button>
+      ${newTask && html`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
+        aria-label=${`Create task for ${user}`} title=${taskPopup ? "New task (Alt+T)" : "New task"} onClick=${newTask}>+ task</button>`}
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
     </div>
     ${archived ? html`<h1>${retiredLabel(archived)}</h1>
@@ -224,8 +228,10 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && peerThreads.map(renderThread)}</div>`}
     <h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
       ${queened.length > 0 && html`<span class="count team-scope">· whole team</span>`}
-      ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}</h2>
-    ${!archived && html`<${TaskComposer} key=${user} user=${user} state=${state} refresh=${refresh} folded />`}
+      ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}
+      ${!archived && html`<label class="task-popup-setting" title="Hide this form; + task and Alt+T open a popup instead">
+        <input type="checkbox" checked=${taskPopup} onChange=${e => setTaskPopup(e.target.checked)} />task form as a popup</label>`}</h2>
+    ${!archived && !taskPopup && html`<${TaskComposer} key=${user} user=${user} state=${state} refresh=${refresh} folded />`}
     ${myTasks.length === 0
       ? html`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>`
       : myTasks.map(t => html`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}

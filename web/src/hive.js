@@ -1,3 +1,4 @@
+import { longPressProps } from "./long-press.js";
 import { agentPreview } from "./agent-preview.js";
 import { confirmDialog } from "./dialogs.js";
 import { TaskTrash, trashTask } from "./task-trash.js";
@@ -64,15 +65,16 @@ function placeTaskCell(ideal, boxes, occupied, width) {
 }
 
 // Native links keep every agent reachable by touch and keyboard without a map.
-export function CompactBees({ state, machine, harness = null }) {
+export function CompactBees({ state, machine, harness = null, onCreateTask = null }) {
   const agents = (state.recipients || []).filter(r => r.pane_alive && agentShown(r, machine, harness));
   return html`<nav class="compact-hive" aria-label="Live agents">
-    <div class="compact-hive-heading"><span>${agents.length} live agents</span><span>Tap a bee to open</span></div>
+    <div class="compact-hive-heading"><span>${agents.length} live agents</span><span>${onCreateTask ? "Tap a bee to open · hold for a task" : "Tap a bee to open"}</span></div>
     <div class="bee-grid">${agents.map(r => {
       const status = agentStatus(r);
       const st = STATE[status] || STATE.unknown;
       const harness = harnessStyle(r.flavor);
       return html`<a key=${r.user_id} class="bee-tile" href=${focusHash(r.user_id)}
+        ...${onCreateTask ? longPressProps(() => onCreateTask({ user: r.user_id })) : {}}
         title=${[r.user_id, machineName(r.node), st.word, agentPreview(r)].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
         <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
         <span class="bee-name">${r.user_id}<${Crown} teams=${state.teams} user=${r.user_id} /></span>
