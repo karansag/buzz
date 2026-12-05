@@ -74,7 +74,6 @@ def watch(panes: list[dict]) -> dict:
 
 
 def observe(
-    seq: int,
     tmux_server: str | None,
     table: dict[str, dict[str, str]] | None,
     screens: dict[str, str],
@@ -85,7 +84,6 @@ def observe(
     nothing known, not an empty machine."""
     return {
         "type": "observe",
-        "seq": seq,
         "tmux_server": tmux_server,
         "table": table,
         "screens": screens,

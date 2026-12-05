@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import attachments, db, notifications
+from .. import attachments, db
 from ..server import ActorFields, OWNER, _read_json
 
 
@@ -50,7 +50,7 @@ class OwnerSendReq(BaseModel):
 class NotifyReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
-    content: str = Field(min_length=1, max_length=notifications.MAX_TEXT_LENGTH)
+    content: str = Field(min_length=1, max_length=db.MAX_TEXT_LENGTH)
     context: str | None = None
 
 
@@ -89,7 +89,7 @@ def register_routes(
             raise HTTPException(status_code=422, detail="notification text must be nonempty and contain no NUL characters")
         try:
             mid = db.record_notification(conn, sender, req.content, req.context)
-        except notifications.NotificationLimit as exc:
+        except db.NotificationLimit as exc:
             raise HTTPException(status_code=429, detail=str(exc),
                                 headers={"Retry-After": str(exc.retry_after)}) from exc
         return {"ok": True, "status": "delivered", "message_id": mid}

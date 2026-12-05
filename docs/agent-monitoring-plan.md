@@ -32,7 +32,7 @@ panes every 5s is negligible locally.
   matched line so the dashboard can show WHY.
 - `idle` — prompt is empty and nothing is running.
 - `unknown` — none of the rules matched (surfaced honestly, not hidden).
-- `stopped` — pane gone (already computed today via list_panes).
+- `stopped` — pane gone (from the node's tmux snapshot).
 
 ## Classification (v1): change detection first, patterns second
 

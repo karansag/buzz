@@ -405,9 +405,7 @@ class Daemon:
         self.max_queued = max_queued
         self.maintenance = maintenance
         self.watched: dict[str, str | None] = {}  # pane -> tmux_server the hub expects
-        self.seq = 0
         self.generation = 0  # the hub's number for this connection, for the log
-        self.hub_id = "hub"
         self.current_session: _Session | None = None
         self._pane_locks: dict[str, asyncio.Lock] = {}
         self._commands = ThreadPoolExecutor(max_workers=COMMAND_WORKERS, thread_name_prefix="cmd")
@@ -430,11 +428,10 @@ class Daemon:
 
     def observation(self) -> dict:
         """What the hub sees of this machine this tick."""
-        self.seq += 1
         try:
             snap = self.executor.local.snapshot()
         except nodes.Unavailable as e:
-            return protocol.observe(self.seq, None, None, {}, str(e))
+            return protocol.observe(None, None, {}, str(e))
         screens = {}
         for pane, expected in self.watched.items():
             if pane not in snap.live or (expected and expected != snap.server):
@@ -442,7 +439,7 @@ class Daemon:
             text, err = self.executor.local.capture(pane, expected, colors=True)
             if err is None and text is not None:
                 screens[pane] = text
-        return protocol.observe(self.seq, snap.server, snap.table, screens)
+        return protocol.observe(snap.server, snap.table, screens)
 
     async def session(self, ws) -> None:
         await ws.send(json.dumps(self.hello()))
@@ -452,7 +449,6 @@ class Daemon:
         self.interval = float(welcome.get("interval") or self.interval)
         self.generation = int(welcome.get("generation") or 0)
         hub_id = str(welcome.get("hub_id") or self.settings.hub)
-        self.hub_id = hub_id
         self._set_watch(welcome.get("watch") or [])
         session = _Session()
         self.current_session = session

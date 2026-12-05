@@ -226,11 +226,6 @@ def register_routes(
             )
         return snapshot
 
-    @app.get("/nodes/snapshots")
-    def node_snapshots_list(_: None = Depends(_require_owner)):
-        """Which machines the hub holds a snapshot for, and when each was taken."""
-        return {"snapshots": db.node_snapshot_names(conn), "local": fleet.local.name}
-
     @app.get("/nodes")
     def nodes_list(_: None = Depends(_require_owner)):
         rows = db.list_nodes(conn)

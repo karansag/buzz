@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, config, panes, tmux
+from . import activity, config, tmux
 
 SNAPSHOT_DIR = Path("~/.agent-swarm/snapshots").expanduser()
 KEEP = 100
@@ -368,7 +368,7 @@ def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE, 
             return "failed", "its harness started and exited; see the pane"
         prompt = activity.trust_prompt(screen) or activity.downgrade_prompt(screen)
         if prompt or time.monotonic() - launched_at >= settle:
-            if expected_flavor and not panes.harness_matches(expected_flavor, command.strip()):
+            if expected_flavor and not tmux.harness_matches(expected_flavor, command.strip()):
                 return "failed", f"expected {expected_flavor}, but the pane runs {command.strip()}"
             if prompt:
                 return "blocked", (f"waiting at {prompt}. Answer it in that pane or the dashboard's "

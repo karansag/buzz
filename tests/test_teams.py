@@ -245,7 +245,6 @@ def test_queen_replacement_notifies_old_new_and_other_members(client, monkeypatc
     table = tmux.pane_table()
     table["0:3.0"] = {"label": "0:3.0", "command": "claude", "title": ""}
     monkeypatch.setattr(tmux, "pane_table", lambda: table)
-    monkeypatch.setattr(tmux, "list_panes", lambda: set(table))
     old, new, member = [_register(client, pane) for pane in ("0:0.0", "0:1.0", "0:3.0")]
     team = _make_team(client, "skunkworks")
     for user in (old, new, member):

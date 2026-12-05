@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import names, panes, tmux
+from . import names, tmux
 
 FORMAT = 1
 MAX_MESSAGES = 5000
@@ -377,7 +377,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
             reason = "multiple imported agents claim this pane"
         elif (node, server, pane) in occupied:
             reason = "pane already belongs to an agent on this hub"
-        elif not panes.harness_matches(agent["flavor"], row.get("command", "")):
+        elif not tmux.harness_matches(agent["flavor"], row.get("command", "")):
             reason = "pane is not running the expected harness"
         elif (row.get("agent_swarm") != agent["source_handle"]
               and row.get("title") != tmux.status_title(agent["source_handle"], agent["flavor"])):

@@ -13,7 +13,7 @@ import weakref
 import time
 from pathlib import Path
 
-from . import message_index, names, notifications, search
+from . import message_index, names, search_query
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS recipients (
@@ -1209,6 +1209,19 @@ def set_agent_team(
     return get_recipient(conn, user_id)
 
 
+# Limits for explicit agent notifications (UTC calendar days).
+COOLDOWN_SECONDS = 5 * 60
+DAILY_LIMIT = 6
+MAX_TEXT_LENGTH = 1000
+LIMIT_MESSAGE = "notification limit reached; send a normal message instead"
+
+
+class NotificationLimit(ValueError):
+    def __init__(self, retry_after: int):
+        super().__init__(LIMIT_MESSAGE)
+        self.retry_after = retry_after
+
+
 MESSAGE_STATUSES = ("pending", "delivered", "failed", "unknown")
 
 
@@ -1289,12 +1302,12 @@ def record_notification(conn: sqlite3.Connection, sender: str, content: str,
             (day, sender),
         ).fetchone()
         waits = []
-        if row["latest"] is not None and now - row["latest"] < notifications.COOLDOWN_SECONDS:
-            waits.append(row["latest"] + notifications.COOLDOWN_SECONDS - now)
-        if row["today"] >= notifications.DAILY_LIMIT:
+        if row["latest"] is not None and now - row["latest"] < COOLDOWN_SECONDS:
+            waits.append(row["latest"] + COOLDOWN_SECONDS - now)
+        if row["today"] >= DAILY_LIMIT:
             waits.append(day + 86400 - now)
         if waits:
-            raise notifications.NotificationLimit(max(1, math.ceil(max(waits))))
+            raise NotificationLimit(max(1, math.ceil(max(waits))))
         cur = conn.execute(
             "INSERT INTO messages(sender,recipient,context,content,ts,status,notify) "
             "VALUES(?,'owner',?,?,?,'delivered',1)", (sender, context, content, now),
@@ -1416,7 +1429,7 @@ def owner_chats(conn: sqlite3.Connection, query: str = "",
     """
     if agents is not None and not agents:
         return []
-    clause, params = search.matches(query) if query.strip() else ("", [])
+    clause, params = search_query.to_sql(search_query.parse(query)) if query.strip() else ("", [])
     narrow, narrow_args = message_index.prefilter(conn, query) if clause else ("", [])
 
     def latest(extra: str, extra_args: list, pre: str = "", pre_args: tuple = ()) -> dict[str, dict]:
@@ -1482,8 +1495,9 @@ def owner_chats(conn: sqlite3.Connection, query: str = "",
 def search_agent_messages(conn: sqlite3.Connection, user: str, query: str,
                           limit: int = 100, offset: int = 0) -> dict:
     """Search the whole owner conversation in reverse display order."""
-    clause, params = search.matches(query)
-    terms = search.terms(query)
+    parsed = search_query.parse(query)
+    clause, params = search_query.to_sql(parsed)
+    terms = parsed.highlight()
     narrow, narrow_args = message_index.prefilter(conn, query)
     # The unary plus keeps SQLite from walking the whole conversation by index
     # when the trigram index has already named the few messages to look at.
@@ -1727,12 +1741,6 @@ def node_snapshot(conn: sqlite3.Connection, node: str) -> dict | None:
         return json.loads(row["snapshot"])
     except ValueError:
         return None
-
-
-def node_snapshot_names(conn: sqlite3.Connection) -> list[dict]:
-    """Which nodes the hub holds a snapshot for: name and when it was taken."""
-    rows = conn.execute("SELECT node, taken_at FROM node_snapshots ORDER BY node").fetchall()
-    return [dict(r) for r in rows]
 
 
 def list_nodes(conn: sqlite3.Connection) -> list[dict]:

@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent_swarm import db, notifications
+from agent_swarm import db
 
 
 def test_notification_route_identity_history_and_cooldown(client):
@@ -20,7 +20,7 @@ def test_notification_route_identity_history_and_cooldown(client):
     response = client.post('/notify', json=payload)
     assert response.status_code == 429
     assert response.headers['retry-after'] == '300'
-    assert response.json()['detail'] == notifications.LIMIT_MESSAGE
+    assert response.json()['detail'] == db.LIMIT_MESSAGE
     assert len(client.get('/messages').json()['messages']) == 1
     assert client.post('/send', json={**payload, 'recipient': 'owner'}).status_code == 200
     other = client.post('/register', json={'tmux_pane': '0:1.0'}).json()['user_id']
@@ -31,7 +31,7 @@ def test_notification_route_identity_history_and_cooldown(client):
 def test_notification_rejects_unknown_sender_and_invalid_text(client):
     assert client.post('/notify', json={'tmux_pane': '0:2.0', 'content': 'hi'}).status_code == 404
     client.post('/register', json={'tmux_pane': '0:0.0'})
-    for text in ['', '   ', 'bad\0text', 'a' * (notifications.MAX_TEXT_LENGTH + 1)]:
+    for text in ['', '   ', 'bad\0text', 'a' * (db.MAX_TEXT_LENGTH + 1)]:
         assert client.post('/notify', json={'tmux_pane': '0:0.0', 'content': text}).status_code == 422
     assert client.get('/messages').json()['messages'] == []
 
@@ -42,18 +42,18 @@ def test_notification_limits_persist_and_reset_on_utc_day(tmp_path, monkeypatch)
     now = [86400 * 100 + 10.0]
     monkeypatch.setattr(db.time, 'time', lambda: now[0])
     first = db.record_notification(conn, 'fake-agent', 'done')
-    now[0] += notifications.COOLDOWN_SECONDS - .1
-    with pytest.raises(notifications.NotificationLimit):
+    now[0] += db.COOLDOWN_SECONDS - .1
+    with pytest.raises(db.NotificationLimit):
         db.record_notification(conn, 'fake-agent', 'too soon')
     now[0] += .1
     db.record_notification(conn, 'fake-agent', 'second')
-    for _ in range(notifications.DAILY_LIMIT - 2):
-        now[0] += notifications.COOLDOWN_SECONDS
+    for _ in range(db.DAILY_LIMIT - 2):
+        now[0] += db.COOLDOWN_SECONDS
         db.record_notification(conn, 'fake-agent', 'done')
     conn.close()
     conn = db.connect(path)
-    now[0] += notifications.COOLDOWN_SECONDS
-    with pytest.raises(notifications.NotificationLimit):
+    now[0] += db.COOLDOWN_SECONDS
+    with pytest.raises(db.NotificationLimit):
         db.record_notification(conn, 'fake-agent', 'seventh')
     assert conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0] == 6
     now[0] = 86400 * 101
@@ -80,13 +80,13 @@ def test_daily_api_limit_and_owner_messages_are_unaffected(client, monkeypatch):
     now = [86400 * 100 + 1.0]
     monkeypatch.setattr(db.time, 'time', lambda: now[0])
     payload = {'tmux_pane': '0:0.0', 'content': 'Fake result'}
-    for _ in range(notifications.DAILY_LIMIT):
+    for _ in range(db.DAILY_LIMIT):
         assert client.post('/notify', json=payload).status_code == 200
-        now[0] += notifications.COOLDOWN_SECONDS
+        now[0] += db.COOLDOWN_SECONDS
     result = client.post('/notify', json=payload)
     assert result.status_code == 429
-    assert result.json()['detail'] == notifications.LIMIT_MESSAGE
-    assert len(client.get('/messages').json()['messages']) == notifications.DAILY_LIMIT
+    assert result.json()['detail'] == db.LIMIT_MESSAGE
+    assert len(client.get('/messages').json()['messages']) == db.DAILY_LIMIT
     assert client.post('/owner/send', json={'recipient': user, 'content': 'owner note'}).status_code == 200
 
 
@@ -99,7 +99,7 @@ def test_notification_concurrent_connections_cannot_bypass_limit(tmp_path):
         try:
             db.record_notification(conn, 'fake-agent', 'Fake result')
             return 'stored'
-        except notifications.NotificationLimit:
+        except db.NotificationLimit:
             return 'limited'
 
     try:
@@ -117,7 +117,7 @@ def test_new_utc_day_still_honors_five_minute_cooldown(tmp_path, monkeypatch):
     monkeypatch.setattr(db.time, 'time', lambda: now[0])
     db.record_notification(conn, 'fake-agent', 'Fake result')
     now[0] += 2
-    with pytest.raises(notifications.NotificationLimit) as exc:
+    with pytest.raises(db.NotificationLimit) as exc:
         db.record_notification(conn, 'fake-agent', 'Too soon after midnight')
     assert exc.value.retry_after == 298
     conn.close()

@@ -54,7 +54,6 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setattr(tmux, "server_id", lambda: t.server)
     monkeypatch.setattr(tmux, "resolve_pane", t.resolve)
     monkeypatch.setattr(tmux, "pane_table", lambda: {k: dict(v) for k, v in t.panes.items()})
-    monkeypatch.setattr(tmux, "list_panes", lambda: set(t.panes))
 
     def deliver(pane, text, **_):
         t.delivered.append((pane, text))

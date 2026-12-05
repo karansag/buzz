@@ -237,8 +237,7 @@ def test_interval_zero_disables_nudges(tmp_path, monkeypatch):
 
     calls = []
     monkeypatch.setattr(tmux, "deliver", lambda pane, text, **kw: (calls.append((pane, text)), (True, None))[1])
-    monkeypatch.setattr(tmux, "list_panes", lambda: {"0:0.0", "0:1.0"})
-    monkeypatch.setattr(tmux, "resolve_pane", lambda t: (t, t) if t in tmux.list_panes() else None)
+    monkeypatch.setattr(tmux, "resolve_pane", lambda t: (t, t) if t in tmux.pane_table() else None)
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
     monkeypatch.setattr(tmux, "pane_table", lambda: {
         "0:0.0": {"label": "0:0.0", "command": "claude", "title": ""},

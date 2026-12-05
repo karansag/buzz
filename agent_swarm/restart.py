@@ -39,46 +39,30 @@ class Restart:
         return f"cd {shlex.quote(self.cwd)} && {self.command}"
 
 
-def plan(
-    recipients: list[dict], live: list[dict], node: str, server: str,
-    handles: list[str] | None = None, flavor: str | None = None, force: bool = False,
-) -> list[Restart]:
-    """Which agents to restart and how; skipped ones say why.
+def plan(r: dict, pane: dict | None, node: str, server: str, force: bool = False) -> Restart:
+    """How to restart one agent, or why it is skipped.
 
-    `recipients` are the hub's rows (with `activity`), `live` this machine's
-    panes (restore.read_layout). With `handles`, exactly those agents are
-    considered; otherwise every agent on this node, or every one of `flavor`.
+    `r` is the hub's row (with `activity`); `pane` is what this machine's
+    tmux shows at the row's pane id, or None when it shows nothing there.
     """
-    panes = {r["pane_id"]: r for r in live}
-    rows = {r["user_id"]: r for r in recipients}
-    if handles:
-        chosen = [rows.get(h) or {"user_id": h} for h in handles]
+    item = Restart(r["user_id"], r.get("tmux_pane") or "")
+    if r.get("node") != node or r.get("tmux_server") != server:
+        pane = None
+    status = (r.get("activity") or {}).get("status")
+    if pane is None:
+        item.skip = f"its pane is not in this machine's tmux (node {r.get('node')})"
+    elif pane["command"] in tmux.SHELL_COMMANDS:
+        item.skip = f"no harness is running in its pane; `buzz restore {item.handle}` resumes it there"
+    elif not r.get("agent_id"):
+        item.skip = "no session id, so it could not be resumed"
+    elif (command := restore.resume_command(r)) is None:
+        item.skip = f"no resume command for {r.get('flavor')}"
+    elif status not in RESTARTABLE_ACTIVITY and not force:
+        item.forceable_activity = status or "unknown"
+        activity = status.replace("_", " ") if status else "unknown (no activity report)"
+        item.skip = f"activity is {activity}; only observed-idle agents restart by default (--force overrides)"
+    elif not (cwd := pane.get("cwd") or r.get("cwd")):
+        item.skip = "the hub does not know which folder the harness runs in"
     else:
-        chosen = [r for r in recipients if r.get("node") == node
-                  and r.get("tmux_server") == server and r.get("tmux_pane") in panes
-                  and (flavor is None or r.get("flavor") == flavor)]
-    out = []
-    for r in chosen:
-        item = Restart(r["user_id"], r.get("tmux_pane") or "")
-        pane = panes.get(item.pane) if r.get("node") == node and r.get("tmux_server") == server else None
-        status = (r.get("activity") or {}).get("status")
-        if "flavor" not in r:
-            item.skip = "not registered"
-        elif pane is None:
-            item.skip = f"its pane is not in this machine's tmux (node {r.get('node')})"
-        elif pane["command"] in tmux.SHELL_COMMANDS:
-            item.skip = f"no harness is running in its pane; `buzz restore {item.handle}` resumes it there"
-        elif not r.get("agent_id"):
-            item.skip = "no session id, so it could not be resumed"
-        elif (command := restore.resume_command(r)) is None:
-            item.skip = f"no resume command for {r.get('flavor')}"
-        elif status not in RESTARTABLE_ACTIVITY and not force:
-            item.forceable_activity = status or "unknown"
-            activity = status.replace("_", " ") if status else "unknown (no activity report)"
-            item.skip = f"activity is {activity}; only observed-idle agents restart by default (--force overrides)"
-        elif not (cwd := pane.get("cwd") or r.get("cwd")):
-            item.skip = "the hub does not know which folder the harness runs in"
-        else:
-            item.cwd, item.command = cwd, command
-        out.append(item)
-    return out
+        item.cwd, item.command = cwd, command
+    return item

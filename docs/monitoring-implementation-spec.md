@@ -62,7 +62,7 @@ need the loop or tmux.
   `asyncio.create_task(_monitor_loop(...))`; shutdown cancels it.
   Interval from `AGENT_SWARM_MONITOR_INTERVAL` (default 5.0 seconds),
   grace from `AGENT_SWARM_ATTENTION_GRACE` (default 60.0).
-- `_monitor_loop`: each tick, gather recipients and `tmux.list_panes()`
+- `_monitor_loop`: each tick, gather recipients and one tmux snapshot per node
   once, then capture each live pane via
   `asyncio.to_thread(tmux.capture_pane, pane)` (subprocess calls must
   not block the event loop). Build observations, call `activity.step`,

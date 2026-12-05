@@ -29,11 +29,7 @@ def conn():
 
 def ids(conn, text):
     where, params = sq.to_sql(sq.parse(text))
-    got = [r["id"] for r in conn.execute(f"SELECT id FROM messages WHERE {where} ORDER BY id", params)]
-    # The in-memory matcher must agree with SQL.
-    q = sq.parse(text)
-    assert got == [m["id"] for m in MESSAGES if sq.matches(q, m)], text
-    return got
+    return [r["id"] for r in conn.execute(f"SELECT id FROM messages WHERE {where} ORDER BY id", params)]
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -90,4 +86,3 @@ def test_context_tag_is_searched(conn):
     conn.execute("INSERT INTO messages VALUES(7,'owner','plain body','task #430',?)", (T0,))
     where, params = sq.to_sql(sq.parse('"task #430"'))
     assert [r["id"] for r in conn.execute(f"SELECT id FROM messages WHERE {where}", params)] == [7]
-    assert sq.matches(sq.parse('"task #430"'), {"content": "plain body", "context": "task #430", "ts": T0})

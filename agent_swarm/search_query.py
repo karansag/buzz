@@ -131,21 +131,3 @@ def to_sql(q: Query, text: str = TEXT, sender: str = "sender",
         params.append(q.before)
     return " AND ".join(parts), params
 
-
-def matches(q: Query, message: dict) -> bool:
-    """The same rules in Python, for messages already in memory."""
-    if q.empty():
-        return False
-    text = f"{message.get('content') or ''} {message.get('context') or ''}".casefold()
-    if any(not any(t.text in text for t in clause) for clause in q.clauses):
-        return False
-    if any(t.text in text for t in q.excluded):
-        return False
-    if q.senders and message.get("sender") not in q.senders:
-        return False
-    ts = message.get("ts") or 0
-    if q.after is not None and ts < q.after:
-        return False
-    if q.before is not None and ts >= q.before:
-        return False
-    return True

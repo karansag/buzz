@@ -2207,7 +2207,8 @@ def test_resume_starts_a_stopped_agents_session_in_its_folder(client, monkeypatc
     row = db.get_recipient(conn, user)
     assert (row["tmux_pane"], row["agent_id"]) == ("agents:1.0", "sess-b")
     # The harness registering from the new pane keeps the same handle.
-    monkeypatch.setattr(tmux, "list_panes", lambda: {"0:0.0", "0:1.0", "0:2.0", "agents:1.0"})
+    table = {**tmux.pane_table(), "agents:1.0": {"label": "agents:1.0", "command": "claude", "title": ""}}
+    monkeypatch.setattr(tmux, "pane_table", lambda: table)
     again = client.post("/register", json={"tmux_pane": "agents:1.0", "agent_id": "sess-b", "flavor": "claude"})
     assert again.json().get("user_id") == user, again.text
 

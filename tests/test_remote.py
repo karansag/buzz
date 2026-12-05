@@ -89,7 +89,7 @@ def test_a_connected_node_is_welcomed_observed_and_listed(hub):
         assert [n["name"] for n in owner.get("/api/state").json()["nodes"]] == [tmux.local_node(), "macbook"]
         with pytest.raises(nodes.Unavailable, match="not reported"):
             node.snapshot()
-        ws.send_json(protocol.observe(1, "mac-srv", TABLE, {"%1": "the screen"}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "the screen"}))
         for _ in range(50):
             time.sleep(0.01)
             if node._last:
@@ -110,7 +110,7 @@ def test_registering_and_messaging_an_agent_on_a_node_goes_over_the_socket(hub):
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     with connect(owner, token) as ws:
         ws.receive_json()  # welcome
-        ws.send_json(protocol.observe(1, "mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
         # Registering resolves the pane on the node, then tags it there.
         t, out = in_thread(lambda: remote.post(
             "/register", json={"tmux_pane": "a:0.0", "node": "macbook", "requested_user": "puffin"}
@@ -158,7 +158,7 @@ def test_a_dropped_connection_leaves_in_flight_deliveries_unknown_and_agents_off
     app, owner, token = hub
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe(1, "mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
         t, out = in_thread(lambda: owner.post("/register", json={"tmux_pane": "%1", "node": "macbook", "requested_user": "puffin"}).json())
         answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
         answer(ws, "tag_pane", status="ok")
@@ -182,7 +182,7 @@ def test_a_silent_node_reads_as_unobservable(hub):
     app, owner, token = hub
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe(1, "mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
         t, out = in_thread(lambda: owner.post("/register", json={"tmux_pane": "%1", "node": "macbook", "requested_user": "puffin"}).json())
         answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
         answer(ws, "tag_pane", status="ok")
@@ -191,7 +191,7 @@ def test_a_silent_node_reads_as_unobservable(hub):
         time.sleep(0.2 * protocol.STALE_AFTER + 0.3)
         row = next(r for r in owner.get("/recipients").json()["recipients"] if r["user_id"] == "puffin")
         assert row["alive"] is False and "cannot observe" in row["offline_reason"]
-        ws.send_json(protocol.observe(2, "mac-srv", None, {}, unavailable="tmux restarting"))
+        ws.send_json(protocol.observe("mac-srv", None, {}, unavailable="tmux restarting"))
         time.sleep(0.05)
         assert not next(r for r in owner.get("/recipients").json()["recipients"] if r["user_id"] == "puffin")["alive"]
 
@@ -318,7 +318,7 @@ def test_a_pane_is_paired_with_the_server_that_resolved_it_not_a_cached_one(hub)
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe(1, "mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
         t, out = in_thread(lambda: remote.post("/register", json={"tmux_pane": "%1", "node": "macbook", "requested_user": "puffin"}).json())
         answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
         answer(ws, "tag_pane", status="ok")
@@ -398,7 +398,7 @@ def test_restart_remote_agent_from_its_node_and_wait_for_registration(hub, tmp_p
 
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe(1, "mac-srv",
+        ws.send_json(protocol.observe("mac-srv",
                                        {"%1": {**TABLE["%1"], "cwd": "/remote folder"}}, {}))
         node = app.state.nodes.get("macbook")
         for _ in range(100):

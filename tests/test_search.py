@@ -1,6 +1,6 @@
 """Conversation search covers full history and keeps owner authorization."""
 
-from agent_swarm import db, search
+from agent_swarm import db, search_query
 from tests.test_auth import owner, remote, enrol
 
 
@@ -12,7 +12,7 @@ def test_plain_query_is_literal_unicode_casefolded_all_words(tmp_path):
     assert db.search_agent_messages(conn, 'fake', "' OR 1=1 --")['total'] == 0
     assert db.search_agent_messages(conn, 'fake', '50X_')['total'] == 0
     assert db.search_agent_messages(conn, 'fake', '   ') == {'matches': [], 'total': 0, 'terms': []}
-    clause, params = search.matches('one TWO one')
+    clause, params = search_query.to_sql(search_query.parse('one TWO one'))
     assert clause.count('?') == 2 and params == ['one', 'two']
     conn.close()
 

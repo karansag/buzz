@@ -1,7 +1,7 @@
 """One row per owner conversation, with search, built by the database."""
 import random
 
-from agent_swarm import db, search
+from agent_swarm import db, search_query
 
 
 def _fill(conn):
@@ -51,7 +51,7 @@ def _reference(conn, query="", agents=None):
     if agents is not None:
         scope += f" AND {agent} IN ({','.join('?' for _ in agents)})"
         args = list(agents)
-    clause, params = search.matches(query) if query.strip() else ("", [])
+    clause, params = search_query.to_sql(search_query.parse(query)) if query.strip() else ("", [])
 
     def latest(extra, extra_args):
         rows = conn.execute(

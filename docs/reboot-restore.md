@@ -111,8 +111,7 @@ buzz restore --from-hub --apply   # do it
 It fetches the hub's newest snapshot for this machine, keeps it in the local
 snapshot directory, and then plans and applies exactly as `--from` does. The
 hub answers a node with its own snapshot only; the owner can ask for any
-machine's with `buzz` on the hub (`GET /nodes/snapshot?node=<name>`), and
-`GET /nodes/snapshots` lists which machines have one and when each was taken.
+machine's with `buzz` on the hub (`GET /nodes/snapshot?node=<name>`).
 
 ### One stopped agent
 

@@ -355,7 +355,7 @@ def test_daemon_session_says_hello_observes_and_answers_commands(tmp_path, monke
     result = next(f for f in ws.sent if f["type"] == "result")
     assert result["op_id"] == "m1" and result["status"] == "ok"
     assert daemon.watched == {}  # the watch frame was applied
-    assert daemon.hub_id == "hub-x" and daemon.generation == 7
+    assert daemon.generation == 7
     assert daemon.current_session.ended  # for good
     assert ex.store.get("hub-x:m1") == result
 

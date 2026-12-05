@@ -63,10 +63,6 @@ def test_the_hub_keeps_the_newest_snapshot_a_machine_posts(hub):
     newer = {**SNAPSHOT, "taken_at": "2026-11-22T19:00:07-05:00"}
     assert mac.post("/nodes/snapshot", json={"snapshot": newer}).status_code == 200
     assert owner.get("/nodes/snapshot?node=macbook").json()["taken_at"] == newer["taken_at"]
-    # One row per machine: which machines the hub has, and how fresh each is.
-    assert owner.get("/nodes/snapshots").json()["snapshots"] == [
-        {"node": "macbook", "taken_at": newer["taken_at"]},
-    ]
 
 
 def test_a_node_can_only_post_and_read_its_own_snapshot(hub):

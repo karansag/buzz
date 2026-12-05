@@ -180,7 +180,7 @@ direction B this is one field on every command.
 Node-side resolution: `register` may send a positional target
 (`agents:1.0`) as it does today. Resolution to a pane id happens on
 the node named in the request, never against the hub's tmux. The
-pane migration in `agent_swarm/panes.py` runs per node against that
+pane migration runs per node against that
 node's own snapshot. In practice every legacy row belongs to the hub
 node, because no remote row can exist before this lands; remote
 legacy migration is therefore not needed, and the

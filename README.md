@@ -506,7 +506,7 @@ pages keep the browser's usual Find command.
 The owner-only endpoint is `GET /api/agents/<id>/messages/search?q=...&limit=100&offset=0`.
 It returns `matches` (id, timestamp, sender, snippet) and `total`. Queries are capped
 at 1,000 characters and pages at 500 results. Query matching is compiled solely by
-`agent_swarm/search.py`; conversation scope and authorization stay outside it.
+`agent_swarm/search_query.py`; conversation scope and authorization stay outside it.
 
 ## Tasks
 
@@ -1054,7 +1054,7 @@ agent_swarm/
   model_switch.py  `buzz model`: switch an agent's model
   restore.py, restart.py  snapshots, restore after a reboot, restart in place
   bundle.py    export and import between hubs
-  attachments.py, search.py, message_index.py  files and message search
+  attachments.py, search_query.py, message_index.py  files and message search
   node.py      the node daemon
   nodes.py     local and remote machines behind one interface
   protocol.py  frames between hub and node

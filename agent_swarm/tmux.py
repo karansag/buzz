@@ -792,11 +792,6 @@ def pane_table() -> dict[str, dict[str, str]]:
     return table
 
 
-def list_panes() -> set[str]:
-    """Return all live pane ids (%N); empty set if tmux is unavailable."""
-    return set(pane_table())
-
-
 # A pane whose foreground process is one of these has no agent in it: the
 # harness exited (typically a reboot) and tmux restored, or fell back to, a
 # plain shell. Delivering there would type the message into the shell.
@@ -919,3 +914,20 @@ def format_message(
             'so it appears on the dashboard.\n\n'
         )
     return head + content
+
+
+def harness_matches(flavor: str | None, command: str) -> bool:
+    """Does a pane's foreground command look like this agent's harness?"""
+    if not command or command in SHELL_COMMANDS:
+        return False
+    flavor = (flavor or "generic").lower()
+    if flavor == "claude":
+        # Claude Code's process shows up as its version number, e.g. 2.1.280.
+        return command in {"claude", "node"} or re.fullmatch(r"\d+(\.\d+)+", command) is not None
+    if flavor == "codex":
+        return command in {"codex", "node"} or command.startswith("codex")
+    if flavor == "pi":
+        return command in {"pi", "node", "bun"}
+    if flavor == "agy":
+        return command == "agy"
+    return True

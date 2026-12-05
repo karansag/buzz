@@ -33,38 +33,39 @@ AGENTS = [
 ]
 
 
-def by_handle(items):
-    return {i.handle: (i.skip or i.launch) for i in items}
+PANES = {p["pane_id"]: p for p in LIVE}
 
 
-def test_all_restarts_idle_resumable_agents_on_this_machine_and_says_why_not():
-    got = by_handle(restart.plan(AGENTS, LIVE, "n1", SERVER))
-    assert got == {
+def plan(handle, force=False):
+    """What restart decides for one of AGENTS, as the hub sees its pane."""
+    row = next(a for a in AGENTS if a["user_id"] == handle)
+    item = restart.plan(row, PANES.get(row["tmux_pane"]), "n1", SERVER, force=force)
+    return item.skip or item.launch
+
+
+def test_restarts_an_idle_resumable_agent_and_says_why_not_otherwise():
+    assert {a["user_id"]: plan(a["user_id"]) for a in AGENTS} == {
         "otter": "cd /repo && claude --resume s-otter --permission-mode auto",
         "tapir": "cd /w && codex resume t-tapir -c check_for_update_on_startup=false -c notice.hide_rate_limit_model_nudge=true --yolo --no-daemon",
         "busy": "activity is working; only observed-idle agents restart by default (--force overrides)",
         "gone": "no harness is running in its pane; `buzz restore gone` resumes it there",
         "anon": "no session id, so it could not be resumed",
+        "far": "its pane is not in this machine's tmux (node n2)",
     }
 
 
-def test_flavor_force_and_named_handles():
-    assert list(by_handle(restart.plan(AGENTS, LIVE, "n1", SERVER, flavor="codex"))) == ["tapir"]
-    forced = by_handle(restart.plan(AGENTS, LIVE, "n1", SERVER, handles=["busy"], force=True))
-    assert forced == {"busy": "cd /w && claude --resume sid --permission-mode auto"}
-    named = by_handle(restart.plan(AGENTS, LIVE, "n1", SERVER, handles=["far", "nobody"]))
-    assert named == {"far": "its pane is not in this machine's tmux (node n2)", "nobody": "not registered"}
+def test_force_restarts_a_busy_agent():
+    assert plan("busy", force=True) == "cd /w && claude --resume sid --permission-mode auto"
 
 
 @pytest.mark.parametrize("status", ["working", "needs_attention", "unknown", "stopped", "future_state", None, ""])
 def test_default_restart_rejects_every_unobserved_or_nonidle_activity(status):
     row = agent("probe", "%1", status=status)
-    planned = restart.plan([row], [pane("%1")], "n1", SERVER)[0]
+    planned = restart.plan(row, pane("%1"), "n1", SERVER)
     assert planned.skip is not None
     assert "only observed-idle" in planned.skip
     assert "--force" in planned.skip
-    forced = restart.plan([row], [pane("%1")], "n1", SERVER, force=True)[0]
-    assert forced.skip is None
+    assert restart.plan(row, pane("%1"), "n1", SERVER, force=True).skip is None
 
 
 @pytest.mark.parametrize("activity", [None, {}])
@@ -74,16 +75,14 @@ def test_missing_activity_is_skipped_and_force_can_override(activity):
         row.pop("activity")
     else:
         row["activity"] = activity
-    assert "unknown (no activity report)" in restart.plan([row], [pane("%1")], "n1", SERVER)[0].skip
-    assert restart.plan([row], [pane("%1")], "n1", SERVER, force=True)[0].skip is None
+    assert "unknown (no activity report)" in restart.plan(row, pane("%1"), "n1", SERVER).skip
+    assert restart.plan(row, pane("%1"), "n1", SERVER, force=True).skip is None
 
 
 def test_force_keeps_pane_and_session_safety_checks():
-    planned = {p.handle:p for p in restart.plan(AGENTS, LIVE, "n1", SERVER,
-                                               handles=["gone", "anon", "far"], force=True)}
-    assert "no harness" in planned["gone"].skip
-    assert "no session id" in planned["anon"].skip
-    assert "not in this machine" in planned["far"].skip
+    assert "no harness" in plan("gone", force=True)
+    assert "no session id" in plan("anon", force=True)
+    assert "not in this machine" in plan("far", force=True)
 
 
 def test_restart_cli_all_uses_the_hub_and_limits_a_node_to_its_own_agents(monkeypatch, capsys):

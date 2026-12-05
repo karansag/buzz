@@ -543,11 +543,11 @@ def register_routes(
             return skipped("its pane is not verified on the current tmux server")
         pane = row["tmux_pane"]
         observed = snap.table.get(pane)
-        layout = [{**observed, "pane_id": pane}] if observed and observed.get("command") else []
         item = restart.plan(
-            [{**row, "activity": registry.get(user_id)}], layout, node.name, snap.server,
-            handles=[user_id], force=req.force,
-        )[0]
+            {**row, "activity": registry.get(user_id)},
+            observed if observed and observed.get("command") else None,
+            node.name, snap.server, force=req.force,
+        )
         if item.skip:
             return skipped(item.skip, item.forceable_activity)
         if req.dry_run:

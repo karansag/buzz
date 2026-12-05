@@ -177,7 +177,7 @@ Small local edit forms and disclosures can stay simple. This inventory does not 
 | `agent_swarm/server.py`, `db.py` | S01–S05, S08, S12–S23, O02. Request principal and ownership checks are guards; SQL CRUD is included where it changes a lifecycle. |
 | `activity.py`, `digest.py` | S12–S14 and S21. Digest formatting/traffic counting is derived data; its schedule/cursor belongs to the supervisor. |
 | `nodes.py`, `node.py`, `protocol.py` | S03, S07–S11, S18–S20, S22, O02. Frame constructors and protocol constants define transitions/guards but are not independently retained machines. |
-| `tmux.py`, `panes.py` | S01–S04, S06, S18–S20, S24–S26. Shell/process probes, capability caching and harness specs provide evidence/configuration to those workflows. |
+| `tmux.py` | S01–S04, S06, S18–S20, S24–S26. Shell/process probes, capability caching and harness specs provide evidence/configuration to those workflows. |
 | `restore.py`, `restart.py` | S24–S26. Includes full-layout and one-agent restore, readiness/trust settling, failure isolation and self-restart delegation. |
 | `client.py`, `config.py`, `names.py` | S01/S02, S24–S27, S08, O01/O02. CLI command argument parsing, normalizers and environment precedence alone are not separate persistent machines. Remembered node identity and join/config writes are included. |
 | `bundle.py`, `attachments.py` | S04, S22/S23. Export/validation/planning, import transaction/receipt, attachment naming/storage/sweep. Attachment sniffing/path validation is stateless. |
