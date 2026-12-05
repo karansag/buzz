@@ -1,0 +1,483 @@
+"""Messages: recording, status, pages, search and the Chats list."""
+
+from __future__ import annotations
+
+import json
+import math
+import sqlite3
+import time
+
+from .. import message_index, search_query
+from .connection import _writes
+
+
+def last_sent(conn: sqlite3.Connection, senders: list[str], recipient: str | None = None) -> dict[str, float]:
+    """Each sender's newest message time; only messages to `recipient` when given.
+
+    Each is one index lookup. Without a recipient it walks idx_messages_sender_id
+    backwards. With one it takes the largest ts from
+    idx_messages_sender_recipient_ts; ordering by id there walked every message
+    to the recipient until one from this sender turned up.
+    """
+    out: dict[str, float] = {}
+    for sender in senders:
+        if recipient is None:
+            row = conn.execute(
+                "SELECT ts FROM messages WHERE sender=? ORDER BY id DESC LIMIT 1", (sender,)
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT MAX(ts) AS ts FROM messages INDEXED BY idx_messages_sender_recipient_ts"
+                " WHERE sender=? AND recipient=?",
+                (sender, recipient),
+            ).fetchone()
+        if row and row["ts"] is not None:
+            out[sender] = row["ts"]
+    return out
+
+
+# Limits for explicit agent notifications (UTC calendar days).
+COOLDOWN_SECONDS = 5 * 60
+
+
+DAILY_LIMIT = 6
+
+
+MAX_TEXT_LENGTH = 1000
+
+
+LIMIT_MESSAGE = "notification limit reached; send a normal message instead"
+
+
+class NotificationLimit(ValueError):
+    def __init__(self, retry_after: int):
+        super().__init__(LIMIT_MESSAGE)
+        self.retry_after = retry_after
+
+
+MESSAGE_STATUSES = ("pending", "delivered", "failed", "unknown")
+
+
+class DuplicateMessage(Exception):
+    """A message with this sender and client id is already recorded."""
+
+    def __init__(self, existing: dict):
+        super().__init__(f"message {existing['id']} already has this client id")
+        self.existing = existing
+
+
+@_writes
+def record_message(
+    conn: sqlite3.Connection,
+    sender: str,
+    recipient: str,
+    context: str | None,
+    content: str,
+    status: str,
+    delivery_error: str | None = None,
+    attachments: list[str] | None = None,
+    client_id: str | None = None,
+    reply_to: int | None = None,
+) -> int:
+    """Store a message. `status` is one of MESSAGE_STATUSES.
+
+    A message bound for a pane is recorded as pending before dispatch and
+    settled with set_message_status afterwards, so the row exists even when
+    the outcome is lost.
+
+    `client_id` is the sender's own id for the message, so a retry after a
+    lost answer is recognised: if a row with it exists, DuplicateMessage is
+    raised instead of recording a second message. A failed message does not
+    keep its client id, so a definite failure can be retried.
+    """
+    if status not in MESSAGE_STATUSES:
+        raise ValueError(f"invalid message status: {status}")
+    if status == "failed":
+        client_id = None
+    if client_id:
+        row = conn.execute(
+            "SELECT * FROM messages WHERE sender=? AND client_id=?", (sender, client_id)
+        ).fetchone()
+        if row:
+            raise DuplicateMessage(_message(row))
+    cur = conn.execute(
+        "INSERT INTO messages(sender, recipient, context, content, ts, delivery_error, "
+        "attachments, status, client_id, reply_to) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (
+            sender,
+            recipient,
+            context,
+            content,
+            time.time(),
+            delivery_error,
+            json.dumps(attachments) if attachments else None,
+            status,
+            client_id,
+            reply_to,
+        ),
+    )
+    message_index.add(conn, cur.lastrowid, content, context)
+    return int(cur.lastrowid)
+
+
+@_writes
+def record_notification(conn: sqlite3.Connection, sender: str, content: str,
+                        context: str | None = None) -> int:
+    """Check limits and store together, including across hub connections."""
+    now = time.time()
+    day = now // 86400 * 86400
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        "SELECT MAX(ts) AS latest, COUNT(CASE WHEN ts >= ? THEN 1 END) AS today "
+        "FROM messages WHERE sender=? AND recipient='owner' AND notify=1",
+        (day, sender),
+    ).fetchone()
+    waits = []
+    if row["latest"] is not None and now - row["latest"] < COOLDOWN_SECONDS:
+        waits.append(row["latest"] + COOLDOWN_SECONDS - now)
+    if row["today"] >= DAILY_LIMIT:
+        waits.append(day + 86400 - now)
+    if waits:
+        raise NotificationLimit(max(1, math.ceil(max(waits))))
+    cur = conn.execute(
+        "INSERT INTO messages(sender,recipient,context,content,ts,status,notify) "
+        "VALUES(?,'owner',?,?,?,'delivered',1)", (sender, context, content, now),
+    )
+    message_index.add(conn, cur.lastrowid, content, context)
+    return int(cur.lastrowid)
+
+
+def get_message(conn: sqlite3.Connection, message_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+    return _messages(conn, [row])[0] if row else None
+
+
+@_writes
+def set_pinned(conn: sqlite3.Connection, message_id: int, pinned: bool) -> bool:
+    """Pin or unpin a message. False if there is no such message."""
+    if conn.execute("SELECT 1 FROM messages WHERE id=?", (message_id,)).fetchone() is None:
+        return False
+    if pinned:
+        conn.execute("INSERT OR IGNORE INTO pins(message_id, pinned_at) VALUES(?, ?)",
+                     (message_id, time.time()))
+    else:
+        conn.execute("DELETE FROM pins WHERE message_id=?", (message_id,))
+    return True
+
+
+def list_pins(conn: sqlite3.Connection) -> list[dict]:
+    """Pinned messages, newest pin first, each with its `pinned_at`."""
+    rows = conn.execute(
+        "SELECT m.*, p.pinned_at FROM pins p CROSS JOIN messages m ON m.id = p.message_id "
+        "ORDER BY p.pinned_at DESC"
+    ).fetchall()
+    return _messages(conn, rows)
+
+
+def message_by_client_id(conn: sqlite3.Connection, sender: str, client_id: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM messages WHERE sender=? AND client_id=?", (sender, client_id)
+    ).fetchone()
+    return _messages(conn, [row])[0] if row else None
+
+
+def owner_reply_reminder_due(
+    conn: sqlite3.Connection, recipient: str, *, since: float, now: float,
+    idle_seconds: float,
+) -> bool:
+    """Remind once per active owner conversation, after a quiet interval.
+
+    Failed, pending, and unknown deliveries do not prove the agent saw the
+    reminder. Replies to the owner keep an established conversation active.
+    Registration starts a fresh interval; history keeps this restart-safe.
+    """
+    row = conn.execute(
+        "SELECT MAX(CASE WHEN sender='owner' THEN ts END), MAX(ts) FROM messages "
+        "WHERE status='delivered' AND ts>=? AND "
+        "((sender='owner' AND recipient=?) OR (sender=? AND recipient='owner'))",
+        (since, recipient, recipient),
+    ).fetchone()
+    return row[0] is None or now - row[1] >= idle_seconds
+
+
+@_writes
+def abandon_pending_messages(conn: sqlite3.Connection, reason: str) -> int:
+    """Mark every pending message unknown.
+
+    Called once at startup, when no delivery can be in flight: a row still
+    pending was dispatched by a server that stopped before recording the
+    result. The paste may or may not have happened, so it is unknown and is
+    never replayed. Returns the number of rows changed.
+    """
+    cur = conn.execute(
+        "UPDATE messages SET status='unknown', delivery_error=? WHERE status='pending'",
+        (reason,),
+    )
+    return cur.rowcount
+
+
+@_writes
+def set_message_status(
+    conn: sqlite3.Connection, message_id: int, status: str, delivery_error: str | None = None
+) -> None:
+    if status not in MESSAGE_STATUSES:
+        raise ValueError(f"invalid message status: {status}")
+    # A failed message gives up its client id: sending it again is a retry.
+    conn.execute(
+        "UPDATE messages SET status=?, delivery_error=?, "
+        "client_id=CASE WHEN ?='failed' THEN NULL ELSE client_id END WHERE id=?",
+        (status, delivery_error, status, message_id),
+    )
+
+
+def fetch_messages(
+    conn: sqlite3.Connection,
+    user_id: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    if user_id:
+        # Newest first by id, as conversation pages are; one OR over both
+        # columns sorted the user's whole history by ts.
+        rows = _conversation_page(conn, user_id, "<", _NO_ID_LIMIT, limit)
+    else:
+        rows = conn.execute(
+            "SELECT * FROM messages ORDER BY ts DESC LIMIT ?", (limit,)
+        ).fetchall()
+    return _messages(conn, rows)
+
+
+def owner_chats(conn: sqlite3.Connection, query: str = "",
+                agents: list[str] | None = None) -> list[dict]:
+    """The owner's conversations, one row per agent, newest first.
+
+    Each row has the agent, its message `count`, its newest message as `last`,
+    and, for a non-empty query, `matches` and the newest matching message as
+    `match`. With a query only conversations with a match are returned and
+    they sort by that match. `agents` limits the rows to those handles.
+    """
+    if agents is not None and not agents:
+        return []
+    clause, params = search_query.to_sql(search_query.parse(query)) if query.strip() else ("", [])
+    narrow, narrow_args = message_index.prefilter(conn, query) if clause else ("", [])
+
+    def latest(extra: str, extra_args: list, pre: str = "", pre_args: tuple = ()) -> dict[str, dict]:
+        """agent -> the id of its newest message (by ts, then id) and the count.
+
+        Each side of the conversation is grouped on its own covering index,
+        then the two sides are merged here; a window over both sides at once
+        sorted every owner message and cost ~50 ms at 10k of them.
+        """
+        best: dict[str, dict] = {}
+        sides = (("recipient", "sender", "idx_messages_sender_recipient_ts"),
+                 ("sender", "recipient", "idx_messages_recipient_sender_ts"))
+        for agent_col, owner_col, index in sides:
+            # Without ANALYZE statistics the planner takes the (sender, id)
+            # index and reads every row; name the covering one. A trigram
+            # prefilter has already picked the few rows, so it goes by id.
+            using = "" if pre else f" INDEXED BY {index}"
+            only, only_args = "", []
+            if agents is not None:
+                only = f" AND {agent_col} IN ({','.join('?' for _ in agents)})"
+                only_args = list(agents)
+            where = f"{owner_col}='owner' AND {agent_col}<>'owner'{only}{extra}"
+            # The newest row of each group, by id among equal ts. The lookup
+            # repeats the exact clause but not the prefilter, which would
+            # rerun the trigram search once per conversation.
+            rows = conn.execute(
+                f"SELECT a, n, ts, (SELECT id FROM messages WHERE {where} AND {agent_col}=g.a "
+                f"AND ts=g.ts ORDER BY id DESC LIMIT 1) AS id FROM ("
+                f"SELECT {agent_col} AS a, COUNT(*) AS n, MAX(ts) AS ts FROM messages{using} "
+                f"WHERE {pre}{where} GROUP BY {agent_col}) AS g",
+                (*only_args, *extra_args, *pre_args, *only_args, *extra_args)).fetchall()
+            for r in rows:
+                seen = best.get(r["a"])
+                if seen is None:
+                    best[r["a"]] = {"id": r["id"], "n": r["n"], "key": (r["ts"], r["id"])}
+                else:
+                    seen["n"] += r["n"]
+                    if (r["ts"], r["id"]) > seen["key"]:
+                        seen["id"], seen["key"] = r["id"], (r["ts"], r["id"])
+        return best
+
+    last = latest("", [])
+    match = latest(f" AND ({clause})", list(params), narrow, tuple(narrow_args)) if clause else {}
+    wanted = {a for a in last if not clause or a in match}
+    ids = [last[a]["id"] for a in wanted] + [match[a]["id"] for a in wanted if a in match]
+    if not ids:
+        return []
+    marks = ",".join("?" for _ in ids)
+    by_id = {m["id"]: m for m in _messages(conn, conn.execute(
+        f"SELECT * FROM messages WHERE id IN ({marks})", ids).fetchall())}
+    chats = []
+    for a in wanted:
+        chat = {"agent": a, "count": last[a]["n"], "last": by_id[last[a]["id"]],
+                "match": None, "matches": 0}
+        if a in match:
+            chat["match"] = by_id[match[a]["id"]]
+            chat["matches"] = match[a]["n"]
+        chats.append(chat)
+    shown = "match" if clause else "last"
+    return sorted(chats, key=lambda c: (c[shown]["ts"], c[shown]["id"]), reverse=True)
+
+
+def search_agent_messages(conn: sqlite3.Connection, user: str, query: str,
+                          limit: int = 100, offset: int = 0) -> dict:
+    """Search the whole owner conversation in reverse display order."""
+    parsed = search_query.parse(query)
+    clause, params = search_query.to_sql(parsed)
+    terms = parsed.highlight()
+    narrow, narrow_args = message_index.prefilter(conn, query)
+    # The unary plus keeps SQLite from walking the whole conversation by index
+    # when the trigram index has already named the few messages to look at.
+    p = "+" if narrow else ""
+    scope = f"(({p}sender='owner' AND {p}recipient=?) OR ({p}sender=? AND {p}recipient='owner'))"
+    where = f"{narrow}{scope} AND ({clause})"
+    args = [*narrow_args, user, user, *params]
+    total = conn.execute(f"SELECT COUNT(*) FROM messages WHERE {where}", args).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT id, ts, sender, content FROM messages WHERE {where} "
+        "ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?", (*args, limit, offset),
+    ).fetchall()
+    def snippet(content):
+        text = " ".join(content.split())
+        # Center the short preview near the first literal search word when possible.
+        positions = [text.casefold().find(word) for word in terms]
+        start = max(0, min((p for p in positions if p >= 0), default=0) - 40)
+        return ("…" if start else "") + text[start:start + 160] + ("…" if len(text) > start + 160 else "")
+    return {"matches": [{"id": row["id"], "ts": row["ts"], "sender": row["sender"],
+                         "snippet": snippet(row["content"])} for row in rows], "total": total,
+            "terms": terms}
+
+
+def agent_messages_page(conn: sqlite3.Connection, user: str, limit: int = 300,
+                        before: int | None = None, after: int | None = None,
+                        around: int | None = None) -> dict:
+    """Page by immutable IDs so imports/timestamp ties cannot skip messages.
+
+    `around` returns the window centred on one message id, for jumping to a
+    match deep in a conversation: half the page at or before the id, half
+    after it, oldest first. `has_more` keeps its meaning of "history exists
+    below the returned window".
+    """
+    if around is not None:
+        half = max(1, limit // 2)
+        older = _conversation_page(conn, user, "<=", around, half + 1)
+        newer = _conversation_page(conn, user, ">", around, half)
+        rows = [*reversed(older[:half]), *newer]
+        return {"messages": _messages(conn, rows), "has_more": len(older) > half}
+    if after is not None:
+        rows = _conversation_page(conn, user, ">", after, limit + 1)
+    else:
+        rows = _conversation_page(conn, user, "<", before if before is not None else _NO_ID_LIMIT, limit + 1)
+    return {"messages": _messages(conn, rows[:limit]), "has_more": len(rows) > limit}
+
+
+_NO_ID_LIMIT = 2**63 - 1
+
+
+# One conversation is the messages a user sent plus those it received. Each
+# side walks its own (column, id) index and stops after `limit` rows, so a
+# page costs the page, not the conversation; `sender=? OR recipient=?` read
+# or sorted the whole conversation. UNION drops the copy of a message a user
+# sent itself.
+_CONVERSATION_PAGE = """
+SELECT * FROM (
+  SELECT * FROM (SELECT * FROM messages WHERE sender=:u AND id {op} :bound ORDER BY id {order} LIMIT :n)
+  UNION
+  SELECT * FROM (SELECT * FROM messages WHERE recipient=:u AND id {op} :bound ORDER BY id {order} LIMIT :n)
+) ORDER BY id {order} LIMIT :n
+"""
+
+
+def _conversation_page(conn: sqlite3.Connection, user: str, op: str, bound: int, limit: int) -> list:
+    """Up to `limit` of `user`'s messages with `id <op> bound`, nearest the bound first."""
+    order = "DESC" if op.startswith("<") else "ASC"
+    sql = _CONVERSATION_PAGE.format(op=op, order=order)
+    return conn.execute(sql, {"u": user, "bound": bound, "n": limit}).fetchall()
+
+
+def count_agent_messages_between(conn: sqlite3.Connection, user: str, after: int, before: int) -> int:
+    """How many messages in one conversation sit strictly between two ids.
+
+    Message ids are global, so a conversation's own ids are sparse: two loaded
+    pages with a distance between them may have nothing in the middle. This
+    count is what decides whether a jump to a far back message left a real hole.
+    """
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM ("
+        "SELECT id FROM messages WHERE sender=? AND id > ? AND id < ? "
+        "UNION SELECT id FROM messages WHERE recipient=? AND id > ? AND id < ?)",
+        (user, after, before, user, after, before),
+    ).fetchone()
+    return int(row["n"])
+
+
+def fetch_messages_after(
+    conn: sqlite3.Connection, after_id: int = 0, since_ts: float = 0.0, limit: int = 500
+) -> list[dict]:
+    """Messages newer than a cursor, oldest first. Ids only go up, so a message
+    id is an exact cursor; `since_ts` is the coarse alternative for a first look."""
+    rows = conn.execute(
+        "SELECT * FROM messages WHERE id > ? AND ts >= ? ORDER BY id ASC LIMIT ?",
+        (after_id, since_ts, limit),
+    ).fetchall()
+    return _messages(conn, rows)
+
+
+def message_ts(conn: sqlite3.Connection, message_id: int) -> float | None:
+    row = conn.execute("SELECT ts FROM messages WHERE id=?", (message_id,)).fetchone()
+    return float(row["ts"]) if row else None
+
+
+def newest_message_id(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT MAX(id) AS m FROM messages").fetchone()
+    return int(row["m"] or 0)
+
+
+@_writes
+def delete_messages_before(conn: sqlite3.Connection, cutoff: float) -> int:
+    """Delete unpinned messages sent before `cutoff`; return how many were removed."""
+    message_index.remove_before(conn, cutoff)
+    cur = conn.execute(
+        "DELETE FROM messages WHERE ts < ? AND id NOT IN (SELECT message_id FROM pins)", (cutoff,)
+    )
+    return cur.rowcount
+
+
+def attachment_last_used(conn: sqlite3.Connection) -> dict[str, float]:
+    """Message last use, plus current use for attachments retained by tasks."""
+    rows = conn.execute(
+        "SELECT j.value AS name, MAX(m.ts) AS ts "
+        "FROM messages m, json_each(m.attachments) j "
+        "WHERE m.attachments IS NOT NULL GROUP BY j.value"
+    ).fetchall()
+    used = {r["name"]: r["ts"] for r in rows}
+    # Task references remain available for the lifetime of the task, including
+    # unassigned work that has never generated a message.
+    for row in conn.execute("SELECT DISTINCT j.value FROM tasks t, json_each(t.attachments) j"):
+        used[row[0]] = time.time()
+    return used
+
+
+def _messages(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+    """Attach reply previews in one query per page, including off-page parents."""
+    messages = [_message(row) for row in rows]
+    ids = {m["reply_to"] for m in messages if m.get("reply_to") is not None}
+    originals = {}
+    if ids:
+        marks = ",".join("?" for _ in ids)
+        originals = {r["id"]: r for r in conn.execute(
+            f"SELECT id, sender, content FROM messages WHERE id IN ({marks})", tuple(ids)
+        )}
+    for message in messages:
+        parent = originals.get(message.get("reply_to"))
+        message["reply_preview"] = ({"id": parent["id"], "sender": parent["sender"],
+                                     "content": " ".join(parent["content"].split())[:100]}
+                                    if parent else None)
+    return messages
+
+
+def _message(row: sqlite3.Row) -> dict:
+    msg = dict(row)
+    msg["attachments"] = json.loads(msg["attachments"]) if msg.get("attachments") else []
+    return msg

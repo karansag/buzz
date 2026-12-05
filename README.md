@@ -1044,7 +1044,7 @@ demo against a throwaway hub. See [demo/README.md](demo/README.md).
 agent_swarm/
   server.py    FastAPI app: API, dashboard, monitor, protocol brief
   client.py    the CLI
-  db.py        SQLite
+  db/          SQLite: one module per kind of record
   tmux.py      pane detection, delivery, capture, spawn commands
   activity.py  what each agent is doing, read off its screen
   boards.py    team boards

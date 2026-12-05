@@ -1,0 +1,212 @@
+"""Tasks and their dependencies."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+
+from .connection import _UNSET, _writes
+
+
+TASK_STATUSES = ("open", "picked_up", "done")
+
+
+@_writes
+def create_task(
+    conn: sqlite3.Connection,
+    title: str,
+    description: str | None = None,
+    assignee: str | None = None,
+    team_id: int | None = None,
+    attachments: list[str] | None = None,
+    depends_on: list[int] | None = None,
+) -> dict:
+    now = time.time()
+    if team_id is not None:
+        assignee = None
+    deps = sorted(set(depends_on or []))
+    for dep in deps:
+        if conn.execute("SELECT 1 FROM tasks WHERE id=?", (dep,)).fetchone() is None:
+            raise ValueError(f"unknown dependency: #{dep}")
+    cur = conn.execute(
+        "INSERT INTO tasks(title, description, assignee, team_id, status, created_at, updated_at, attachments) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (title, description, assignee, team_id, "open", now, now, json.dumps(attachments or [])),
+    )
+    task_id = int(cur.lastrowid)
+    conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)", [(task_id, d) for d in deps])
+    return get_task(conn, int(cur.lastrowid))
+
+
+@_writes
+def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
+    """Remove a task without silently satisfying another task's dependency."""
+    dependents = [r[0] for r in conn.execute(
+        "SELECT task_id FROM task_deps WHERE depends_on=?", (task_id,)
+    )]
+    if dependents:
+        raise ValueError("remove this dependency from tasks " +
+                         ", ".join(f"#{i}" for i in dependents) + " first")
+    conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
+    return conn.execute("DELETE FROM tasks WHERE id=?", (task_id,)).rowcount > 0
+
+
+def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+    if row is None:
+        return None
+    task = dict(row)
+    task["attachments"] = json.loads(task.get("attachments") or "[]")
+    task["depends_on"] = [
+        r["depends_on"]
+        for r in conn.execute(
+            "SELECT depends_on FROM task_deps WHERE task_id=? ORDER BY depends_on",
+            (task_id,),
+        )
+    ]
+    return task
+
+
+def list_tasks(conn: sqlite3.Connection) -> list[dict]:
+    return _tasks_where(conn, "1", ())
+
+
+def current_tasks(conn: sqlite3.Connection, done_since: float, min_done: int) -> list[dict]:
+    """Every unfinished task, plus the done ones a live view still needs.
+
+    Done tasks are kept when they closed after `done_since`, when they are
+    among the newest `min_done` closed, or when an unfinished task depends on
+    them (the board shows a dependency as blocking unless it is done). Older
+    done tasks are history: GET /tasks has them all.
+    """
+    return _tasks_where(
+        conn,
+        "status != 'done' OR updated_at >= ?"
+        " OR id IN (SELECT id FROM tasks WHERE status = 'done' ORDER BY updated_at DESC LIMIT ?)"
+        " OR id IN (SELECT d.depends_on FROM task_deps d JOIN tasks t ON t.id = d.task_id"
+        " WHERE t.status != 'done')",
+        (done_since, min_done),
+    )
+
+
+def task_counts(conn: sqlite3.Connection) -> dict[str, int]:
+    """Tasks per status, over every task."""
+    return {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status")}
+
+
+def _tasks_where(conn: sqlite3.Connection, where: str, args: tuple) -> list[dict]:
+    deps: dict[int, list[int]] = {}
+    for r in conn.execute("SELECT task_id, depends_on FROM task_deps ORDER BY depends_on"):
+        deps.setdefault(r["task_id"], []).append(r["depends_on"])
+    rows = conn.execute(f"SELECT * FROM tasks WHERE {where} ORDER BY id DESC", args).fetchall()
+    tasks = []
+    for row in rows:
+        task = dict(row)
+        task["attachments"] = json.loads(task.get("attachments") or "[]")
+        task["depends_on"] = deps.get(task["id"], [])
+        tasks.append(task)
+    return tasks
+
+
+def _validate_task_deps(
+    conn: sqlite3.Connection, task_id: int, depends_on: list[int]
+) -> list[int]:
+    """Validate the next dependency graph without writing it."""
+    unique = sorted(set(depends_on))
+    for dep in unique:
+        if dep == task_id:
+            raise ValueError("a task cannot depend on itself")
+        if conn.execute("SELECT 1 FROM tasks WHERE id=?", (dep,)).fetchone() is None:
+            raise ValueError(f"unknown dependency: #{dep}")
+    edges: dict[int, list[int]] = {}
+    for r in conn.execute("SELECT task_id, depends_on FROM task_deps"):
+        edges.setdefault(r["task_id"], []).append(r["depends_on"])
+    edges[task_id] = unique
+    seen, stack = set(), [task_id]
+    while stack:
+        node = stack.pop()
+        for dep in edges.get(node, []):
+            if dep == task_id:
+                raise ValueError("dependency cycle")
+            if dep not in seen:
+                seen.add(dep)
+                stack.append(dep)
+    return unique
+
+
+class TaskNoteRequired(ValueError):
+    """The next task state would be done without its verification note."""
+
+
+@_writes
+def update_task(
+    conn: sqlite3.Connection,
+    task_id: int,
+    status: str | None = None,
+    title: str | None = None,
+    description: str | None | object = _UNSET,
+    assignee: str | None | object = _UNSET,
+    worktree: str | None | object = _UNSET,
+    team_id: int | None | object = _UNSET,
+    note: str | None | object = _UNSET,
+    worktree_node: str | None | object = _UNSET,
+    depends_on: list[int] | object = _UNSET,
+) -> dict | None:
+    """Validate and commit the full task aggregate against one database snapshot."""
+    conn.execute("BEGIN IMMEDIATE")
+    task = get_task(conn, task_id)
+    if task is None:
+        return None
+    if status is not None:
+        if status not in TASK_STATUSES:
+            raise ValueError(f"invalid status: {status}")
+        task["status"] = status
+    if title is not None:
+        task["title"] = title
+    if description is not _UNSET:
+        task["description"] = description
+    # A task is owned by an individual or a team, never both; setting one
+    # side clears the other.
+    if assignee is not _UNSET:
+        task["assignee"] = assignee
+        if assignee is not None:
+            task["team_id"] = None
+    if team_id is not _UNSET:
+        task["team_id"] = team_id
+        if team_id is not None:
+            task["assignee"] = None
+    if worktree is not _UNSET:
+        task["worktree"] = worktree
+    # A path only means something on the machine it is on; the two are set
+    # and cleared together.
+    if worktree_node is not _UNSET:
+        task["worktree_node"] = worktree_node
+    if task["worktree"] is None:
+        task["worktree_node"] = None
+    if note is not _UNSET:
+        task["note"] = note
+    if task["status"] == "done" and not (task["note"] or "").strip():
+        raise TaskNoteRequired("a task needs a note before it can be closed")
+    deps = _validate_task_deps(conn, task_id, depends_on) if depends_on is not _UNSET else None
+    conn.execute(
+        "UPDATE tasks SET status=?, title=?, description=?, assignee=?, team_id=?, worktree=?, "
+        "worktree_node=?, note=?, updated_at=? WHERE id=?",
+        (
+            task["status"],
+            task["title"],
+            task["description"],
+            task["assignee"],
+            task["team_id"],
+            task["worktree"],
+            task["worktree_node"],
+            task["note"],
+            time.time(),
+            task_id,
+        ),
+    )
+    if deps is not None:
+        conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
+        conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)",
+                         [(task_id, dep) for dep in deps])
+    return get_task(conn, task_id)
