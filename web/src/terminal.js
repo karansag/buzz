@@ -2,7 +2,8 @@
 // control keys.
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { PEEK_MS, jsonInit, controlRequest, IS_MAC, platformModifier, failure } from "./shared.js";
+import { PEEK_MS, IS_MAC, platformModifier } from "./shared.js";
+import { api, controlRequest } from "./api.js";
 import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
 
 // The pane's text with its terminal colors, as text nodes: nothing from the
@@ -46,11 +47,8 @@ export function Scope({ user }) {
     if (!open) return;
     pinned.current = true;
     const load = async () => {
-      try {
-        const r = await fetch(`/api/peek/${encodeURIComponent(user)}`);
-        const d = await r.json();
-        if (live) setData(d);
-      } catch { /* next tick */ }
+      const { body } = await api(`/api/peek/${encodeURIComponent(user)}`);
+      if (live && body) setData(body);
     };
     load();
     const t = setInterval(load, PEEK_MS);
@@ -84,8 +82,7 @@ export function Scope({ user }) {
 const TERMINAL_KEYS = [["Escape", "esc"], ["Up", "↑"], ["Down", "↓"], ["Enter", "⏎"], ["Tab", "tab"]];
 
 const terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-// Resolves to null when the hub cannot be reached, so callers never stay busy.
-export const typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body)).catch(() => null);
+export const typeInto = (user, body) => api(terminalUrl(user), { json: body });
 
 // Send control keys without a submit/Enter. Two quick Ctrl+C presses can
 // exit Claude Code, so hold that button for two seconds after each send.
@@ -102,7 +99,7 @@ export function InterruptAgent({ r }) {
     setBusy(true);
     setMessage("");
     if (key === "C-c") setCooling(true);
-    const result = await controlRequest(terminalUrl(r.user_id), jsonInit("POST", { key }));
+    const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
     setMessage(result.ok ? `${label} sent.`
       : result.error === null ? `${label} not confirmed. Check the terminal before trying again.`
         : `Could not send ${label}: ${result.error}`);
@@ -138,8 +135,8 @@ function TerminalInput({ user }) {
     setStatus("");
     const res = await typeInto(user, body);
     setBusy(false);
-    if (!res) { setStatus("The hub did not answer. Please try again."); return false; }
-    if (!res.ok) { setStatus(await failure(res)); return false; }
+    if (!res.status) { setStatus("The hub did not answer. Please try again."); return false; }
+    if (!res.ok) { setStatus(res.error); return false; }
     return true;
   };
   const submit = async (e) => {

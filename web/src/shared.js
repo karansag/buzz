@@ -5,42 +5,6 @@ import { agentHash } from "./agent-route.js";
 export const POLL_MS = 2000;
 export const PEEK_MS = 2000;
 export const TASK_DRAG_TYPE = "application/x-agent-swarm-task";
-const JSONH = { "content-type": "application/json" };
-// The fetch options for a request with a JSON body.
-export const jsonInit = (method, body) => ({ method, headers: JSONH, body: JSON.stringify(body) });
-// "error — detail" from a hub error answer, or "" when it has neither.
-export const errorText = (body) => [body?.detail?.error, body?.detail?.detail].filter(Boolean).join(" — ");
-
-// Send a control action to an agent. `error` is null when the hub gave no
-// clear answer, so the action may or may not have happened.
-export async function controlRequest(url, init = { method: "POST" }) {
-  try {
-    const response = await fetch(url, init);
-    const body = await response.json().catch(() => null);
-    if (response.ok && body?.ok === true) return { ok: true, body };
-    const unclear = body?.detail?.status === "unknown" || !body?.detail?.error;
-    return { ok: false, error: unclear ? null : errorText(body) };
-  } catch {
-    return { ok: false, error: null };
-  }
-}
-
-// Stop an agent's pane. On failure `error` is the sentence to show.
-export async function stopRequest(user) {
-  const result = await controlRequest(`/agents/${encodeURIComponent(user)}/stop`);
-  if (result.ok) return result;
-  return { ok: false, error: result.error === null
-    ? "Stop not confirmed. Check the agent's status before retrying."
-    : `Could not stop agent: ${result.error}` };
-}
-
-// Move an agent to a team, or out of every team with null. Resolves to
-// whether the hub accepted it.
-export async function setAgentTeam(user, teamId) {
-  const response = await fetch(`/agents/${encodeURIComponent(user)}/team`, jsonInit("POST", { team_id: teamId })).catch(() => null);
-  return !!response?.ok;
-}
-
 // Shortcuts use Cmd on Apple devices and Ctrl elsewhere.
 export const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
 export const platformModifier = (e) => (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
@@ -150,23 +114,6 @@ export function pairKey(a, b) { return [a, b].sort().join(" "); }
 export const disp = (u) => u === "owner" ? html`<span class="owner-name">owner</span>` : u;
 export const focusHash = (u) => agentHash(u);
 
-export async function patchTask(id, patch) {
-  try {
-    const r = await fetch(`/tasks/${id}`, jsonInit("PATCH", patch));
-    if (r.ok) return { ok: true };
-    const body = await r.json().catch(() => null);
-    return { ok: false, error: body?.detail?.error || `request failed (${r.status})` };
-  } catch {
-    return { ok: false, error: "Update not confirmed. Refresh the board before retrying." };
-  }
-}
-
-export function assignTask(id, target) {
-  return patchTask(id, target.startsWith("t:")
-    ? { team_id: Number(target.slice(2)) }
-    : { assignee: target || null, team_id: null });
-}
-
 export function Avatar({ name, size }) {
   const base = name.replace(/-\d+$/, "");
   const emoji = ANIMAL_EMOJI[base];
@@ -221,9 +168,4 @@ export function retiredLabel(agent) {
 // over plain http on a LAN or tailnet address, where getRandomValues works.
 export function newClientId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
-}
-
-export async function failure(res) {
-  const body = await res.json().catch(() => ({}));
-  return body.detail?.error || `error ${res.status}`;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { POLL_MS } from "./shared.js";
+import { api } from "./api.js";
 import { addSpan, gapsOf, spanOf } from "./history-spans.js";
 
 const PAGE = 300;
@@ -31,10 +32,9 @@ export function useAgentHistory(user, returnState = null) {
     const abort = new AbortController();
 
     const read = async query => {
-      const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
-      if (!response.ok) throw Error("History unavailable");
-      const page = await response.json();
-      if (!Array.isArray(page.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
+      const { ok, body: page } = await api(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
+      if (!ok) throw Error("History unavailable");
+      if (!Array.isArray(page?.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
       return page;
     };
     const oldest = () => (spans.length ? spans[0].lo : null);
@@ -77,9 +77,9 @@ export function useAgentHistory(user, returnState = null) {
       }
       counts.set(key, 0);
       try {
-        const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
-        if (!response.ok) throw Error("count unavailable");
-        const { count } = await response.json();
+        const { ok, body } = await api(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
+        if (!ok || !body) throw Error("count unavailable");
+        const { count } = body;
         if (!active) return;
         counts.set(key, count);
         if (count) showGap(gap, count);

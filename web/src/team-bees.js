@@ -5,7 +5,8 @@ import { confirmDialog, showNotice } from "./dialogs.js";
 import { SpawnControl } from "./spawn-control.js";
 import { html } from "htm/preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
-import { stopAgentPrompt, jsonInit, errorText, stopRequest, setAgentTeam, STATE, agentStatus, Bee, ErrorMark, focusHash, agentShown, harnessStyle, HarnessFilter, failure } from "./shared.js";
+import { stopAgentPrompt, STATE, agentStatus, Bee, ErrorMark, focusHash, agentShown, harnessStyle, HarnessFilter } from "./shared.js";
+import { api, setAgentTeam, stopRequest } from "./api.js";
 import { machineColor, machineName } from "./machines.js";
 import { CompactBees } from "./hive.js";
 import { BoardLink, TeamTaskButton } from "./board.js";
@@ -29,16 +30,17 @@ async function stopAgent(r, state, focusUser, refresh) {
 async function retireAgents(ids, refresh) {
   const names = ids.length > 6 ? `${ids.slice(0, 6).join(", ")} and ${ids.length - 6} more` : ids.join(", ");
   if (!ids.length || !await confirmDialog(`Retire ${names}? ${ids.length > 1 ? "They leave" : "It leaves"} the dashboard and ${ids.length > 1 ? "their teams" : "its team"}. History is archived, unfinished tasks are reopened, and the names can be used again.`)) return null;
+  const { ok, status, body, error } = await api("/recipients/retire", { json: { user_ids: ids } });
   try {
-    const response = await fetch("/recipients/retire", jsonInit("POST", { user_ids: ids }));
-    const body = await response.json().catch(() => null);
-    if (!response.ok || !body?.ok) { await showNotice("Could not retire. Try again."); return null; }
+    if (!ok || !body) {
+      await showNotice(status ? `Could not retire: ${error}` : "Could not retire. Try again.");
+      return null;
+    }
     if (body.kept_live.length) await showNotice(`Still running, so not retired: ${body.kept_live.join(", ")}`);
     if (Object.keys(body.failures || {}).length) await showNotice(Object.entries(body.failures)
       .map(([user, error]) => `Could not retire ${user}: ${error}`).join("\n"));
     return body;
-  } catch { await showNotice("Could not retire. Try again."); return null; }
-  finally { refresh(); }
+  } finally { refresh(); }
 }
 
 function RetireButton({ ids, refresh, label, onDone = () => {} }) {
@@ -55,13 +57,10 @@ function RetireButton({ ids, refresh, label, onDone = () => {} }) {
 const AGENT_DRAG_TYPE = "application/x-agent-swarm-agent";
 
 async function persistTeamOrder(teamIds, refresh) {
-  try {
-    const response = await fetch("/teams/reorder", jsonInit("POST", { order: teamIds }));
-    if (!response.ok) await showNotice(`Could not save team order: ${await failure(response)}`);
-    else await refresh();
-  } catch {
-    await showNotice("Could not save team order. Check the hub before moving more teams.");
-  }
+  const res = await api("/teams/reorder", { json: { order: teamIds } });
+  if (res.ok) await refresh();
+  else await showNotice(res.status ? `Could not save team order: ${res.error}`
+    : "Could not save team order. Check the hub before moving more teams.");
 }
 
 function agentDropProps(setOver, onDropUser) {
@@ -91,13 +90,12 @@ function NewTeam({ refresh }) {
     if (!name.trim() || busy) return;
     setBusy(true);
     setError("");
-    const res = await fetch("/teams", jsonInit("POST", { name: name.trim() })).catch(() => null);
-    if (res?.ok) {
+    const res = await api("/teams", { json: { name: name.trim() } });
+    if (res.ok) {
       setName("");
       refresh();
     } else {
-      const body = res ? await res.json().catch(() => null) : null;
-      setError(errorText(body) || (res ? `Could not create team (HTTP ${res.status}).` : "Team creation not confirmed. Check the team list before retrying."));
+      setError(res.status ? res.error : "Team creation not confirmed. Check the team list before retrying.");
     }
     setBusy(false);
   };
@@ -131,9 +129,9 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
   const remove = async () => {
     if (busy || !await confirmDialog(`Remove team ${team.name}? Its agents keep running.`, { confirmLabel: "remove team" })) return;
     setBusy(true);
-    const res = await fetch(`/teams/${team.id}`, { method: "DELETE" }).catch(() => null);
-    if (!res?.ok) {
-      setError(`Could not remove ${team.name}.`);
+    const res = await api(`/teams/${team.id}`, { method: "DELETE" });
+    if (!res.ok) {
+      setError(res.status ? `Could not remove ${team.name}: ${res.error}` : `Could not remove ${team.name}: the hub did not answer.`);
       setBusy(false);
       return;
     }
@@ -154,9 +152,9 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
     if (!Object.keys(body).length) { close(); return; }
     setError("");
     setBusy(true);
-    const res = await fetch(`/teams/${team.id}`, jsonInit("PATCH", body)).catch(() => null);
-    if (!res?.ok) {
-      setError(res ? await failure(res) : "Could not save team: the hub did not answer.");
+    const res = await api(`/teams/${team.id}`, { method: "PATCH", json: body });
+    if (!res.ok) {
+      setError(res.status ? res.error : "Could not save team: the hub did not answer.");
       setBusy(false);
       return;
     }

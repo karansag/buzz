@@ -1,6 +1,7 @@
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
 import { replySnippet } from "./replies.js";
+import { api } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
 import { AttachmentList } from "./attachments.js";
 import { shellNewlines } from "./newlines.js";
@@ -30,15 +31,11 @@ export function ReplyPreview({ message, messages }) {
     const loaded = messages.find(m => m.id === id);
     if (loaded) { setOriginal(loaded); setShow(true); return; }
     setBusy(true); setError("");
-    try {
-      const response = await fetch(`/messages?id=${id}`);
-      if (!response.ok) throw Error("Original message is no longer available.");
-      const body = await response.json();
-      const found = body.messages?.find(m => m.id === id);
-      if (!found) throw Error("Original message is no longer available.");
-      setOriginal(found); setShow(true);
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+    const { ok, status, body } = await api(`/messages?id=${id}`);
+    const found = ok ? body?.messages?.find(m => m.id === id) : null;
+    if (found) { setOriginal(found); setShow(true); }
+    else setError(status ? "Original message is no longer available." : "Could not load the original message: the hub did not answer.");
+    setBusy(false);
   };
   return html`<div class="reply-reference">
     <button type="button" class="reply-quote" onClick=${open} disabled=${busy}

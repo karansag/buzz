@@ -4,7 +4,8 @@ import { TaskTrash } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { TASK_DRAG_TYPE, jsonInit, stamp, focusHash, assignTask } from "./shared.js";
+import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
+import { api, assignTask } from "./api.js";
 import { machineName } from "./machines.js";
 import { historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
@@ -120,9 +121,8 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     if (assignee.startsWith("t:")) body.team_id = Number(assignee.slice(2));
     else if (assignee) body.assignee = assignee;
     try {
-      const response = await fetch("/tasks", jsonInit("POST", body));
-      const result = await response.json().catch(() => null);
-      if (!response.ok || !result?.task?.id) {
+      const { ok, body: result } = await api("/tasks", { json: body });
+      if (!ok || !result?.task?.id) {
         setStatus(result?.detail?.error ? `Task not created: ${result.detail.error}. Draft kept.` : "Creation not confirmed. Check the board before retrying; draft kept.");
         return;
       }
@@ -136,8 +136,6 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
         setStatus(confirmation);
       }
       await refresh();
-    } catch {
-      setStatus("Creation not confirmed. Check the board before retrying; draft kept.");
     } finally { setBusy(false); }
   };
   const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} ...${busy ? {} : attachments.dropProps}>

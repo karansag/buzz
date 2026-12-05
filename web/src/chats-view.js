@@ -9,7 +9,8 @@ import { shellNewlines } from "./newlines.js";
 import { PinnedList } from "./pins.js";
 import { Crown } from "./queen.js";
 import { ReplyPreview } from "./reply-preview.js";
-import { Bee, ErrorMark, STATE, agentStatus, errorText, plural, rel, retiredLabel } from "./shared.js";
+import { Bee, ErrorMark, STATE, agentStatus, plural, rel, retiredLabel } from "./shared.js";
+import { api } from "./api.js";
 
 // "with you": every conversation the owner has had, one row per
 // agent, newest first, to find whom you asked about something that never
@@ -65,9 +66,9 @@ function useChatRows(path, field, version = "", delay = 0) {
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const response = await fetch(path, { signal: controller.signal });
-        const body = await response.json().catch(() => null);
-        if (!response.ok) throw new Error(errorText(body) || `HTTP ${response.status}`);
+        const { ok, status, body, error } = await api(path, { signal: controller.signal });
+        if (!status) throw new Error("The hub did not answer.");
+        if (!ok) throw new Error(error);
         if (!Array.isArray(body?.[field])) throw new Error("Unexpected response");
         if (!controller.signal.aborted) {
           setRows(body[field]);

@@ -3,18 +3,18 @@ import { replySnippet } from "./replies.js";
 import { confirmDialog } from "./dialogs.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { jsonInit, newClientId, plural } from "./shared.js";
+import { newClientId, plural } from "./shared.js";
+import { api } from "./api.js";
 import { deliveryOutcome, draftClientId, unansweredOutcome } from "./outcome.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, writeJSON, writeStored } from "./storage.js";
 
-// Send one owner message and say what the hub's answer proves. Throws when
+// Send one owner message and say what the hub's answer proves. Null when
 // the hub does not answer at all.
 async function ownerSend(message) {
-  const r = await fetch("/owner/send", jsonInit("POST", message));
-  const body = await r.json().catch(() => null);
-  return deliveryOutcome(r.ok, body);
+  const res = await api("/owner/send", { json: message });
+  return res.status ? deliveryOutcome(res.status >= 200 && res.status < 300, res.body) : null;
 }
 
 // Retrying a failed owner send makes a new message. Unknown outcomes require
@@ -33,16 +33,12 @@ export function Resend({ m, refresh }) {
     if (!clientId.current) clientId.current = newClientId();
     setBusy(true);
     setNote("");
-    try {
-      const outcome = await ownerSend({ recipient: m.recipient, content: m.content, context: m.context, attachments: m.attachments || [], reply_to: m.reply_to ?? null, client_id: clientId.current });
-      if (outcome.status === "delivered") setSent(true);
-      else setNote(`${outcome.status}: ${outcome.reason}`);
-    } catch (err) {
-      setNote(`not confirmed: ${unansweredOutcome(err).reason}`);
-    } finally {
-      setBusy(false);
-      refresh();
-    }
+    const outcome = await ownerSend({ recipient: m.recipient, content: m.content, context: m.context, attachments: m.attachments || [], reply_to: m.reply_to ?? null, client_id: clientId.current });
+    if (!outcome) setNote(`not confirmed: ${unansweredOutcome().reason}`);
+    else if (outcome.status === "delivered") setSent(true);
+    else setNote(`${outcome.status}: ${outcome.reason}`);
+    setBusy(false);
+    refresh();
   };
   return html`<button type="button" class="resend" disabled=${busy || sent} onClick=${resend}
     aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
@@ -165,8 +161,8 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     const report = (tone, message, restoredDraft) => pendingSends.dispatchEvent(
       new CustomEvent("outcome", { detail: { draftKey, status: { tone, message }, draft: restoredDraft } }));
     const keepDraft = () => writeJSON(draftKey, draft);
-    const attempt = () => ownerSend({ recipient, content, context: pending.context, attachments: images, client_id: clientId, reply_to: replyId })
-      .catch(unansweredOutcome);
+    const attempt = async () => await ownerSend({ recipient, content, context: pending.context, attachments: images, client_id: clientId, reply_to: replyId })
+      ?? unansweredOutcome();
     // On a flaky connection the answer, not the message, is often what got
     // lost. Asking again with the same client id finds out which.
     let outcome = await attempt();

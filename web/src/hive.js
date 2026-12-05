@@ -6,7 +6,8 @@ import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
-import { Bee, ERROR_RED, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, assignTask, setAgentTeam, stopAgentPrompt, stopRequest } from "./shared.js";
+import { Bee, ERROR_RED, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, stopAgentPrompt } from "./shared.js";
+import { assignTask, setAgentTeam, stopRequest } from "./api.js";
 
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 

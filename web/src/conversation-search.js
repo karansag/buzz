@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 
 import { showAgentMessage } from './agent-route.js';
 import { escapeRe } from './highlight.js';
+import { api } from './api.js';
 
 const PAGE_SIZE = 100;
 export function useConversationSearch(user, returnState = null) {
@@ -39,11 +40,10 @@ export function useConversationSearch(user, returnState = null) {
   const read = async (s, index) => {
     const offset = Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
     if (!s.pages.has(offset)) {
-      const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/search?${new URLSearchParams({q: s.query, limit: PAGE_SIZE, offset})}`,
+      const { ok, body: page } = await api(`/api/agents/${encodeURIComponent(user)}/messages/search?${new URLSearchParams({q: s.query, limit: PAGE_SIZE, offset})}`,
         {signal: s.abort.signal});
-      if (!response.ok) throw Error('Could not search this conversation. Try again.');
-      const page = await response.json();
-      if (!Array.isArray(page.matches) || !Number.isInteger(page.total)) throw Error('Invalid search response.');
+      if (!ok) throw Error('Could not search this conversation. Try again.');
+      if (!Array.isArray(page?.matches) || !Number.isInteger(page.total)) throw Error('Invalid search response.');
       s.total = page.total;
       if (Array.isArray(page.terms) && session.current === s) setTerms(page.terms);
       s.pages.set(offset, page.matches);

@@ -1,6 +1,6 @@
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
-import { jsonInit } from "./shared.js";
+import { api } from "./api.js";
 
 export function OwnerNote({ agent, refresh }) {
   const [editing, setEditing] = useState(false);
@@ -9,15 +9,10 @@ export function OwnerNote({ agent, refresh }) {
   const [error, setError] = useState("");
   const save = async value => {
     setBusy(true); setError("");
-    try {
-      const response = await fetch(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, jsonInit("PUT", { text: value }));
-      if (!response.ok) {
-        const body = await response.json();
-        throw new Error(body.detail?.error || "Could not save note.");
-      }
-      setEditing(false); refresh?.();
-    } catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+    const res = await api(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, { method: "PUT", json: { text: value } });
+    if (res.ok) { setEditing(false); refresh?.(); }
+    else setError(res.status ? `Could not save note: ${res.error}` : "Could not save note: the hub did not answer.");
+    setBusy(false);
   };
   return html`<div class="owner-note" aria-label=${`Owner note for ${agent.user_id}`}>
     ${editing ? html`<form onSubmit=${e => { e.preventDefault(); save(text); }}>

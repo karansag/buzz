@@ -584,43 +584,6 @@ function parseAgentRoute(hash = "") {
 var POLL_MS$1 = 2e3;
 var PEEK_MS = 2e3;
 var TASK_DRAG_TYPE = "application/x-agent-swarm-task";
-var JSONH = { "content-type": "application/json" };
-var jsonInit = (method, body) => ({
-	method,
-	headers: JSONH,
-	body: JSON.stringify(body)
-});
-var errorText = (body) => [body?.detail?.error, body?.detail?.detail].filter(Boolean).join(" — ");
-async function controlRequest(url, init = { method: "POST" }) {
-	try {
-		const response = await fetch(url, init);
-		const body = await response.json().catch(() => null);
-		if (response.ok && body?.ok === true) return {
-			ok: true,
-			body
-		};
-		return {
-			ok: false,
-			error: body?.detail?.status === "unknown" || !body?.detail?.error ? null : errorText(body)
-		};
-	} catch {
-		return {
-			ok: false,
-			error: null
-		};
-	}
-}
-async function stopRequest(user) {
-	const result = await controlRequest(`/agents/${encodeURIComponent(user)}/stop`);
-	if (result.ok) return result;
-	return {
-		ok: false,
-		error: result.error === null ? "Stop not confirmed. Check the agent's status before retrying." : `Could not stop agent: ${result.error}`
-	};
-}
-async function setAgentTeam(user, teamId) {
-	return !!(await fetch(`/agents/${encodeURIComponent(user)}/team`, jsonInit("POST", { team_id: teamId })).catch(() => null))?.ok;
-}
 var IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
 var platformModifier = (e) => IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 function stopAgentPrompt(agent) {
@@ -809,27 +772,6 @@ function pairKey(a, b) {
 }
 var disp = (u) => u === "owner" ? m$1`<span class="owner-name">owner</span>` : u;
 var focusHash = (u) => agentHash(u);
-async function patchTask(id, patch) {
-	try {
-		const r = await fetch(`/tasks/${id}`, jsonInit("PATCH", patch));
-		if (r.ok) return { ok: true };
-		return {
-			ok: false,
-			error: (await r.json().catch(() => null))?.detail?.error || `request failed (${r.status})`
-		};
-	} catch {
-		return {
-			ok: false,
-			error: "Update not confirmed. Refresh the board before retrying."
-		};
-	}
-}
-function assignTask(id, target) {
-	return patchTask(id, target.startsWith("t:") ? { team_id: Number(target.slice(2)) } : {
-		assignee: target || null,
-		team_id: null
-	});
-}
 function Avatar({ name, size }) {
 	const base = name.replace(/-\d+$/, "");
 	const emoji = ANIMAL_EMOJI[base];
@@ -873,9 +815,6 @@ function retiredLabel(agent) {
 }
 function newClientId() {
 	return Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-async function failure(res) {
-	return (await res.json().catch(() => ({}))).detail?.error || `error ${res.status}`;
 }
 //#endregion
 //#region web/src/queen.js
@@ -9583,6 +9522,80 @@ function shellNewlines(text) {
 	return text.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : part.replace(/(?<!\\)\\n/g, "\n")).join("");
 }
 //#endregion
+//#region web/src/api.js
+async function api(url, { json, ...init } = {}) {
+	if (json !== void 0) init = {
+		method: "POST",
+		...init,
+		headers: {
+			"content-type": "application/json",
+			...init.headers
+		},
+		body: JSON.stringify(json)
+	};
+	let response;
+	try {
+		response = await fetch(url, init);
+	} catch {
+		return {
+			ok: false,
+			status: 0,
+			body: null,
+			error: "",
+			headers: null
+		};
+	}
+	const body = response.status === 304 ? null : await response.json().catch(() => null);
+	const ok = response.ok && body?.ok !== false;
+	return {
+		ok,
+		status: response.status,
+		body,
+		headers: response.headers,
+		error: ok ? "" : errorText(body) || `HTTP ${response.status}`
+	};
+}
+var errorText = (body) => [body?.detail?.error, body?.detail?.detail].filter(Boolean).join(" — ");
+async function controlRequest(url, init = { method: "POST" }) {
+	const res = await api(url, init);
+	if (res.ok && res.body?.ok === true) return {
+		ok: true,
+		body: res.body
+	};
+	return {
+		ok: false,
+		error: res.body?.detail?.status === "unknown" || !res.body?.detail?.error ? null : errorText(res.body)
+	};
+}
+async function stopRequest(user) {
+	const result = await controlRequest(`/agents/${encodeURIComponent(user)}/stop`);
+	if (result.ok) return result;
+	return {
+		ok: false,
+		error: result.error === null ? "Stop not confirmed. Check the agent's status before retrying." : `Could not stop agent: ${result.error}`
+	};
+}
+async function setAgentTeam(user, teamId) {
+	return (await api(`/agents/${encodeURIComponent(user)}/team`, { json: { team_id: teamId } })).ok;
+}
+async function patchTask(id, patch) {
+	const res = await api(`/tasks/${id}`, {
+		method: "PATCH",
+		json: patch
+	});
+	if (res.ok) return { ok: true };
+	return {
+		ok: false,
+		error: res.status ? res.error : "Update not confirmed. Refresh the board before retrying."
+	};
+}
+function assignTask(id, target) {
+	return patchTask(id, target.startsWith("t:") ? { team_id: Number(target.slice(2)) } : {
+		assignee: target || null,
+		team_id: null
+	});
+}
+//#endregion
 //#region web/src/board-mentions.js
 var MENTION = /(?<![A-Za-z0-9_@.-])(@[A-Za-z0-9][A-Za-z0-9-]{0,47})(?![A-Za-z0-9_-])/g;
 function mentionParts(text, members) {
@@ -9650,7 +9663,7 @@ function useAttachments(files, setFiles, setStatus, scope) {
 			if (!current.active) break;
 			try {
 				if (file.size > MAX_BYTES) throw Error("larger than 10 MB");
-				const response = await fetch("/attachments", {
+				const { ok, status, body, error } = await api("/attachments", {
 					method: "POST",
 					headers: {
 						"content-type": file.type || "application/octet-stream",
@@ -9658,8 +9671,8 @@ function useAttachments(files, setFiles, setStatus, scope) {
 					},
 					body: file
 				});
-				const body = await response.json();
-				if (!response.ok || !body.name) throw Error(body.detail?.error || `upload failed (${response.status})`);
+				if (!status) throw Error("upload not confirmed: the hub did not answer");
+				if (!ok || !body?.name) throw Error(ok ? "the hub sent no file name" : error);
 				if (current.active) {
 					const next = [.../* @__PURE__ */ new Set([...filesRef.current, body.name])];
 					filesRef.current = next;
@@ -9780,14 +9793,13 @@ function useConversationSearch(user, returnState = null) {
 	const read = async (s, index) => {
 		const offset = Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
 		if (!s.pages.has(offset)) {
-			const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/search?${new URLSearchParams({
+			const { ok, body: page } = await api(`/api/agents/${encodeURIComponent(user)}/messages/search?${new URLSearchParams({
 				q: s.query,
 				limit: PAGE_SIZE,
 				offset
 			})}`, { signal: s.abort.signal });
-			if (!response.ok) throw Error("Could not search this conversation. Try again.");
-			const page = await response.json();
-			if (!Array.isArray(page.matches) || !Number.isInteger(page.total)) throw Error("Invalid search response.");
+			if (!ok) throw Error("Could not search this conversation. Try again.");
+			if (!Array.isArray(page?.matches) || !Number.isInteger(page.total)) throw Error("Invalid search response.");
 			s.total = page.total;
 			if (Array.isArray(page.terms) && session.current === s) setTerms(page.terms);
 			s.pages.set(offset, page.matches);
@@ -9996,18 +10008,13 @@ function ReplyPreview({ message, messages }) {
 		}
 		setBusy(true);
 		setError("");
-		try {
-			const response = await fetch(`/messages?id=${id}`);
-			if (!response.ok) throw Error("Original message is no longer available.");
-			const found = (await response.json()).messages?.find((m) => m.id === id);
-			if (!found) throw Error("Original message is no longer available.");
+		const { ok, status, body } = await api(`/messages?id=${id}`);
+		const found = ok ? body?.messages?.find((m) => m.id === id) : null;
+		if (found) {
 			setOriginal(found);
 			setShow(true);
-		} catch (err) {
-			setError(err.message);
-		} finally {
-			setBusy(false);
-		}
+		} else setError(status ? "Original message is no longer available." : "Could not load the original message: the hub did not answer.");
+		setBusy(false);
 	};
 	return m$1`<div class="reply-reference">
     <button type="button" class="reply-quote" onClick=${open} disabled=${busy}
@@ -10122,10 +10129,7 @@ function showNotice(message) {
 //#endregion
 //#region web/src/pins.js
 async function setPinned(id, pinned, refresh) {
-	try {
-		const r = await fetch(`/api/messages/${id}/pin`, jsonInit("POST", { pinned }));
-		if (!r.ok) throw new Error(String(r.status));
-	} catch {
+	if (!(await api(`/api/messages/${id}/pin`, { json: { pinned } })).ok) {
 		showNotice(pinned ? "Could not pin the message. Try again." : "Could not unpin the message. Try again.");
 		return;
 	}
@@ -10244,9 +10248,9 @@ function useChatRows(path, field, version = "", delay = 0) {
 		const controller = new AbortController();
 		const timer = setTimeout(async () => {
 			try {
-				const response = await fetch(path, { signal: controller.signal });
-				const body = await response.json().catch(() => null);
-				if (!response.ok) throw new Error(errorText(body) || `HTTP ${response.status}`);
+				const { ok, status, body, error } = await api(path, { signal: controller.signal });
+				if (!status) throw new Error("The hub did not answer.");
+				if (!ok) throw new Error(error);
 				if (!Array.isArray(body?.[field])) throw new Error("Unexpected response");
 				if (!controller.signal.aborted) {
 					setRows(body[field]);
@@ -10412,9 +10416,8 @@ function useMedia(query) {
 //#region web/src/task-trash.js
 async function trashTask(task) {
 	if (!await confirmDialog(`Permanently trash task #${task.id}: ${task.title}? This cannot be undone. Agent conversations and working files are kept.`)) return false;
-	const response = await fetch(`/tasks/${task.id}`, { method: "DELETE" });
-	const body = await response.json();
-	if (!response.ok) throw new Error(body.detail?.error || "Could not trash task.");
+	const res = await api(`/tasks/${task.id}`, { method: "DELETE" });
+	if (!res.ok) throw new Error(res.status ? `Could not trash task: ${res.error}.` : "Trash not confirmed.");
 	return true;
 }
 function TaskTrash({ task, refresh, onDeleted }) {
@@ -11908,23 +11911,17 @@ function UsageSummary({ tabs }) {
 		const refresh = async () => {
 			if (document.hidden || loading || signal.aborted) return;
 			loading = true;
-			try {
-				const response = await fetch("/api/usage-summary", {
-					signal,
-					cache: "no-store"
-				});
-				if (!response.ok) throw Error("Usage summary unavailable");
-				const next = await response.json();
-				if (!Array.isArray(next?.providers)) throw Error("Invalid usage summary");
-				if (!signal.aborted) setSummary(next);
-			} catch {
-				if (!signal.aborted) setSummary((current) => current && {
-					...current,
-					stale: true
-				});
-			} finally {
-				loading = false;
-			}
+			const { ok, body: next } = await api("/api/usage-summary", {
+				signal,
+				cache: "no-store"
+			});
+			loading = false;
+			if (signal.aborted) return;
+			if (ok && Array.isArray(next?.providers)) setSummary(next);
+			else setSummary((current) => current && {
+				...current,
+				stale: true
+			});
 		};
 		refresh();
 		const timer = setInterval(refresh, REFRESH_MS);
@@ -11995,12 +11992,8 @@ var BOARD_ERRORS = {
 	client_id_conflict: "The server has a different post under this submission ID."
 };
 async function boardRequest(url, options, failure) {
-	const response = await fetch(url, options).catch((error) => {
-		if (error.name === "AbortError") throw error;
-		throw Error(failure);
-	});
-	const result = await response.json().catch(() => null);
-	if (!response.ok || !result) {
+	const { ok, body: result } = await api(url, options);
+	if (!ok || !result) {
 		const error = result?.detail?.error;
 		throw Error(Object.hasOwn(BOARD_ERRORS, error) ? BOARD_ERRORS[error] : typeof error === "string" ? error : failure);
 	}
@@ -12115,12 +12108,12 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
 		setError("");
 		const uncertain = "Could not confirm the post. Retry to check without posting a duplicate.";
 		try {
-			const result = await boardRequest(`/teams/${teamId}/board`, jsonInit("POST", {
+			const result = await boardRequest(`/teams/${teamId}/board`, { json: {
 				body,
 				subject: title,
 				reply_to: replyTo,
 				client_id: clientId
-			}), uncertain);
+			} }, uncertain);
 			if (!Number.isSafeInteger(result.id)) throw Error(uncertain);
 			attempt.current = null;
 			setSubject("");
@@ -12507,9 +12500,9 @@ function HistoryView({ state, refresh }) {
 	const [allTasks, setAllTasks] = d([]);
 	h(() => {
 		let live = true;
-		fetch("/tasks").then((r) => r.ok ? r.json() : null).then((body) => {
-			if (live && body) setAllTasks(body.tasks);
-		}).catch(() => {});
+		api("/tasks").then(({ ok, body }) => {
+			if (live && ok && body) setAllTasks(body.tasks);
+		});
 		return () => {
 			live = false;
 		};
@@ -12701,19 +12694,15 @@ function OwnerNote({ agent, refresh }) {
 	const save = async (value) => {
 		setBusy(true);
 		setError("");
-		try {
-			const response = await fetch(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, jsonInit("PUT", { text: value }));
-			if (!response.ok) {
-				const body = await response.json();
-				throw new Error(body.detail?.error || "Could not save note.");
-			}
+		const res = await api(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, {
+			method: "PUT",
+			json: { text: value }
+		});
+		if (res.ok) {
 			setEditing(false);
 			refresh?.();
-		} catch (err) {
-			setError(err.message);
-		} finally {
-			setBusy(false);
-		}
+		} else setError(res.status ? `Could not save note: ${res.error}` : "Could not save note: the hub did not answer.");
+		setBusy(false);
 	};
 	return m$1`<div class="owner-note" aria-label=${`Owner note for ${agent.user_id}`}>
     ${editing ? m$1`<form onSubmit=${(e) => {
@@ -12793,10 +12782,9 @@ function useAgentHistory(user, returnState = null) {
 		let newest = returnState?.newest ?? null;
 		const abort = new AbortController();
 		const read = async (query) => {
-			const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
-			if (!response.ok) throw Error("History unavailable");
-			const page = await response.json();
-			if (!Array.isArray(page.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
+			const { ok, body: page } = await api(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
+			if (!ok) throw Error("History unavailable");
+			if (!Array.isArray(page?.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
 			return page;
 		};
 		const oldest = () => spans.length ? spans[0].lo : null;
@@ -12844,9 +12832,9 @@ function useAgentHistory(user, returnState = null) {
 			}
 			counts.set(key, 0);
 			try {
-				const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
-				if (!response.ok) throw Error("count unavailable");
-				const { count } = await response.json();
+				const { ok, body } = await api(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
+				if (!ok || !body) throw Error("count unavailable");
+				const { count } = body;
 				if (!active) return;
 				counts.set(key, count);
 				if (count) showGap(gap, count);
@@ -13008,7 +12996,9 @@ function ModelLabel({ r, refresh }) {
 		setValue(r.model || "");
 		setOther(false);
 		setEditing(true);
-		fetch("/api/spawn-options").then((res) => res.json()).then((d) => setKnown(((d.harnesses || []).find((h) => h.flavor === flavor) || {}).models || [])).catch(() => {});
+		api("/api/spawn-options").then(({ body }) => {
+			if (body) setKnown(((body.harnesses || []).find((h) => h.flavor === flavor) || {}).models || []);
+		});
 	};
 	const switchable = SWITCHABLE.includes(flavor);
 	const save = async () => {
@@ -13020,12 +13010,11 @@ function ModelLabel({ r, refresh }) {
 		if (switchable && !value.trim()) return;
 		setBusy(true);
 		const path = switchable ? "switch-model" : "model";
-		const res = await fetch(`/agents/${encodeURIComponent(r.user_id)}/${path}`, jsonInit("POST", { model: value.trim() })).catch(() => null);
+		const res = await api(`/agents/${encodeURIComponent(r.user_id)}/${path}`, { json: { model: value.trim() } });
 		setBusy(false);
-		if (!res || !res.ok) {
-			const body = res ? await res.json().catch(() => ({})) : {};
-			const why = body.detail?.error || (res ? `error ${res.status}` : "no answer from the hub");
-			const screen = body.detail?.screen ? `\n\nLast screen:\n${body.detail.screen}` : "";
+		if (!res.ok) {
+			const why = res.status ? res.error : "no answer from the hub";
+			const screen = res.body?.detail?.screen ? `\n\nLast screen:\n${res.body.detail.screen}` : "";
 			await showNotice(switchable ? `Could not switch ${r.user_id} to ${value.trim()}: ${why}${screen}` : `Could not update the model label for ${r.user_id}: ${why}`);
 			return;
 		}
@@ -13062,13 +13051,13 @@ function ModelLabel({ r, refresh }) {
 //#endregion
 //#region web/src/restart-agent.js
 async function restartRequest(user, force, dryRun) {
-	const response = await fetch(`/agents/${encodeURIComponent(user)}/restart`, jsonInit("POST", {
+	const res = await api(`/agents/${encodeURIComponent(user)}/restart`, { json: {
 		force,
 		dry_run: dryRun
-	}));
-	const body = await response.json().catch(() => null);
-	if (response.ok && body) return body;
-	return { reason: errorText(body) };
+	} });
+	if (!res.status) throw new Error("the hub did not answer");
+	if (res.status >= 200 && res.status < 300 && res.body) return res.body;
+	return { reason: errorText(res.body) };
 }
 var hasPlan = (result) => result.ok === true && result.status === "planned" && typeof result.launch === "string" && result.launch.length > 0;
 var canForce = (result) => result.ok === true && result.status === "skipped" && result.forceable === true;
@@ -13181,19 +13170,17 @@ var TARGETS = [
 	"agy"
 ];
 async function switchRequest(user, { to, model }, dryRun, signal) {
-	const response = await fetch(`/agents/${encodeURIComponent(user)}/switch`, {
-		...jsonInit("POST", {
+	const res = await api(`/agents/${encodeURIComponent(user)}/switch`, {
+		json: {
 			to,
 			...model && { model },
 			dry_run: dryRun
-		}),
+		},
 		signal
-	}).catch(() => {
-		throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
 	});
-	const body = await response.json().catch(() => null);
-	if (!response.ok) throw new Error(errorText(body) || body?.error || `The hub returned HTTP ${response.status}.`);
-	return body;
+	if (!res.status) throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
+	if (res.status < 200 || res.status >= 300) throw new Error(errorText(res.body) || res.body?.error || `The hub returned HTTP ${res.status}.`);
+	return res.body;
 }
 function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 	const dialog = A(null);
@@ -13216,13 +13203,10 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 	h(() => {
 		dialog.current.showModal();
 		const controller = new AbortController();
-		fetch("/api/spawn-options", { signal: controller.signal }).then(async (response) => {
-			if (!response.ok) throw new Error("Could not load model options.");
-			const { harnesses } = await response.json();
-			if (!Array.isArray(harnesses)) throw new Error("Model options are missing.");
-			if (!controller.signal.aborted) setHarnesses(harnesses);
-		}).catch(() => {
-			if (!controller.signal.aborted) setOptionsError(true);
+		api("/api/spawn-options", { signal: controller.signal }).then(({ ok, body }) => {
+			if (controller.signal.aborted) return;
+			if (ok && Array.isArray(body?.harnesses)) setHarnesses(body.harnesses);
+			else setOptionsError(true);
 		});
 		return () => controller.abort();
 	}, []);
@@ -13500,10 +13484,8 @@ function Scope({ user }) {
 		if (!open) return;
 		pinned.current = true;
 		const load = async () => {
-			try {
-				const d = await (await fetch(`/api/peek/${encodeURIComponent(user)}`)).json();
-				if (live) setData(d);
-			} catch {}
+			const { body } = await api(`/api/peek/${encodeURIComponent(user)}`);
+			if (live && body) setData(body);
 		};
 		load();
 		const t = setInterval(load, PEEK_MS);
@@ -13538,7 +13520,7 @@ var TERMINAL_KEYS = [
 	["Tab", "tab"]
 ];
 var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-var typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body)).catch(() => null);
+var typeInto = (user, body) => api(terminalUrl(user), { json: body });
 function InterruptAgent({ r }) {
 	const [busy, setBusy] = d(false);
 	const [cooling, setCooling] = d(false);
@@ -13555,7 +13537,7 @@ function InterruptAgent({ r }) {
 		setBusy(true);
 		setMessage("");
 		if (key === "C-c") setCooling(true);
-		const result = await controlRequest(terminalUrl(r.user_id), jsonInit("POST", { key }));
+		const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
 		setMessage(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`);
 		if (key === "C-c") {
 			cooldown.current.until = Date.now() + 2e3;
@@ -13585,12 +13567,12 @@ function TerminalInput({ user }) {
 		setStatus("");
 		const res = await typeInto(user, body);
 		setBusy(false);
-		if (!res) {
+		if (!res.status) {
 			setStatus("The hub did not answer. Please try again.");
 			return false;
 		}
 		if (!res.ok) {
-			setStatus(await failure(res));
+			setStatus(res.error);
 			return false;
 		}
 		return true;
@@ -13670,8 +13652,8 @@ function CompactButton({ r }) {
 		setBusy(true);
 		const res = await typeInto(r.user_id, { text: r.compact_command });
 		setBusy(false);
-		if (!res) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
-		else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${await failure(res)}`);
+		if (!res.status) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
+		else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${res.error}`);
 	};
 	return m$1`<button type="button" class="mini" disabled=${busy}
     title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
@@ -13679,19 +13661,18 @@ function CompactButton({ r }) {
 }
 async function retireOne(user, refresh) {
 	if (!await confirmDialog(`Retire ${user}? This stops its pane if running, archives its history, reopens unfinished tasks, and frees the name for a new agent.`)) return;
-	try {
-		const response = await fetch(`/agents/${encodeURIComponent(user)}/retire`, { method: "POST" });
-		const result = await response.json();
-		if (!response.ok || !result.ok) {
-			await showNotice(`Could not retire ${user}: ${result.detail?.error || "request failed"}`);
-			return;
-		}
-		location.hash = agentHash(result.archive_id);
-		refresh();
-		if (result.reopened_tasks.length) await showNotice("Reopened and unassigned: " + result.reopened_tasks.map((t) => `#${t.id} ${t.title}`).join(", "));
-	} catch {
+	const res = await api(`/agents/${encodeURIComponent(user)}/retire`, { method: "POST" });
+	if (!res.body) {
 		await showNotice("Retirement not confirmed. Check the agent's status before retrying.");
+		return;
 	}
+	if (!res.ok) {
+		await showNotice(`Could not retire ${user}: ${res.error}`);
+		return;
+	}
+	location.hash = agentHash(res.body.archive_id);
+	refresh();
+	if (res.body.reopened_tasks.length) await showNotice("Reopened and unassigned: " + res.body.reopened_tasks.map((t) => `#${t.id} ${t.title}`).join(", "));
 }
 function StopAgentButton({ r, refresh }) {
 	const [busy, setBusy] = d(false);
@@ -13726,17 +13707,12 @@ function ResumeAgentButton({ r, refresh }) {
 		if (busy) return;
 		setBusy(true);
 		setMessage("");
-		try {
-			const response = await fetch(`/agents/${encodeURIComponent(r.user_id)}/resume`, { method: "POST" });
-			const body = await response.json().catch(() => null);
-			if (response.ok && body?.ok === true) setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
-			else setMessage(`Could not resume: ${errorText(body) || "the hub did not answer"}`);
-		} catch {
-			setMessage("Resume not confirmed. Check the agent's status before retrying.");
-		} finally {
-			setBusy(false);
-			refresh();
-		}
+		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, { method: "POST" });
+		if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
+		else if (ok && body) setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
+		else setMessage(`Could not resume: ${error}`);
+		setBusy(false);
+		refresh();
 	};
 	return m$1`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
     ${busy ? "resuming…" : "resume agent"}</button>${message && m$1`<span role="status"> ${message}</span>`} `;
@@ -13855,9 +13831,8 @@ function spawnOutcome(httpOk, body) {
 //#endregion
 //#region web/src/composer.js
 async function ownerSend(message) {
-	const r = await fetch("/owner/send", jsonInit("POST", message));
-	const body = await r.json().catch(() => null);
-	return deliveryOutcome(r.ok, body);
+	const res = await api("/owner/send", { json: message });
+	return res.status ? deliveryOutcome(res.status >= 200 && res.status < 300, res.body) : null;
 }
 function Resend({ m, refresh }) {
 	const [busy, setBusy] = d(false);
@@ -13870,23 +13845,19 @@ function Resend({ m, refresh }) {
 		if (!clientId.current) clientId.current = newClientId();
 		setBusy(true);
 		setNote("");
-		try {
-			const outcome = await ownerSend({
-				recipient: m.recipient,
-				content: m.content,
-				context: m.context,
-				attachments: m.attachments || [],
-				reply_to: m.reply_to ?? null,
-				client_id: clientId.current
-			});
-			if (outcome.status === "delivered") setSent(true);
-			else setNote(`${outcome.status}: ${outcome.reason}`);
-		} catch (err) {
-			setNote(`not confirmed: ${unansweredOutcome(err).reason}`);
-		} finally {
-			setBusy(false);
-			refresh();
-		}
+		const outcome = await ownerSend({
+			recipient: m.recipient,
+			content: m.content,
+			context: m.context,
+			attachments: m.attachments || [],
+			reply_to: m.reply_to ?? null,
+			client_id: clientId.current
+		});
+		if (!outcome) setNote(`not confirmed: ${unansweredOutcome().reason}`);
+		else if (outcome.status === "delivered") setSent(true);
+		else setNote(`${outcome.status}: ${outcome.reason}`);
+		setBusy(false);
+		refresh();
 	};
 	return m$1`<button type="button" class="resend" disabled=${busy || sent} onClick=${resend}
     aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
@@ -14044,14 +14015,14 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			draft: restoredDraft
 		} }));
 		const keepDraft = () => writeJSON(draftKey, draft);
-		const attempt = () => ownerSend({
+		const attempt = async () => await ownerSend({
 			recipient,
 			content,
 			context: pending.context,
 			attachments: images,
 			client_id: clientId,
 			reply_to: replyId
-		}).catch(unansweredOutcome);
+		}) ?? unansweredOutcome();
 		let outcome = await attempt();
 		for (const delay of RESEND_DELAYS_MS) {
 			if (outcome.status !== "uncertain") break;
@@ -14242,9 +14213,8 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
 		if (assignee.startsWith("t:")) body.team_id = Number(assignee.slice(2));
 		else if (assignee) body.assignee = assignee;
 		try {
-			const response = await fetch("/tasks", jsonInit("POST", body));
-			const result = await response.json().catch(() => null);
-			if (!response.ok || !result?.task?.id) {
+			const { ok, body: result } = await api("/tasks", { json: body });
+			if (!ok || !result?.task?.id) {
 				setStatus(result?.detail?.error ? `Task not created: ${result.detail.error}. Draft kept.` : "Creation not confirmed. Check the board before retrying; draft kept.");
 				return;
 			}
@@ -14258,8 +14228,6 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
 				dialog.current.close();
 			} else setStatus(confirmation);
 			await refresh();
-		} catch {
-			setStatus("Creation not confirmed. Check the board before retrying; draft kept.");
 		} finally {
 			setBusy(false);
 		}
@@ -14380,9 +14348,9 @@ function SpawnControl({ refresh, nodes }) {
 	const [err, setErr] = d("");
 	h(() => {
 		let live = true;
-		const load = () => fetch("/api/spawn-options").then((r) => r.json()).then((d) => {
-			if (live && d.harnesses) setHarnesses(d.harnesses);
-		}).catch(() => {});
+		const load = () => api("/api/spawn-options").then(({ body }) => {
+			if (live && body?.harnesses) setHarnesses(body.harnesses);
+		});
 		const onVisible = () => {
 			if (document.visibilityState === "visible") load();
 		};
@@ -14427,19 +14395,14 @@ function SpawnControl({ refresh, nodes }) {
 		};
 		if (target.remote) body.node = target.node;
 		if (cwd) body.cwd = cwd;
-		try {
-			const r = await fetch("/agents/spawn", jsonInit("POST", body));
-			const payload = await r.json().catch(() => null);
-			const outcome = spawnOutcome(r.ok, payload);
-			if (outcome.status === "failed") setErr(`spawn failed: ${outcome.reason}`);
-			else if (outcome.status === "unknown") setErr(`spawn outcome unknown: ${outcome.reason}${outcome.user ? ` (registered as ${outcome.user})` : ""}`);
-			else if (outcome.status === "uncertain") setErr(`spawn not confirmed: ${outcome.reason}; check the agents list`);
-		} catch (err) {
-			setErr(`not confirmed: ${unansweredOutcome(err).reason}`);
-		} finally {
-			setBusy(false);
-			refresh();
-		}
+		const res = await api("/agents/spawn", { json: body });
+		const outcome = res.status ? spawnOutcome(res.status >= 200 && res.status < 300, res.body) : null;
+		if (!outcome) setErr(`not confirmed: ${unansweredOutcome().reason}`);
+		else if (outcome.status === "failed") setErr(`spawn failed: ${outcome.reason}`);
+		else if (outcome.status === "unknown") setErr(`spawn outcome unknown: ${outcome.reason}${outcome.user ? ` (registered as ${outcome.user})` : ""}`);
+		else if (outcome.status === "uncertain") setErr(`spawn not confirmed: ${outcome.reason}; check the agents list`);
+		setBusy(false);
+		refresh();
 	};
 	const flavors = offered.length ? offered.map((h) => h.flavor) : [];
 	return m$1`<form class="spawn" onSubmit=${spawn}>
@@ -14478,19 +14441,15 @@ async function stopAgent(r, state, focusUser, refresh) {
 async function retireAgents(ids, refresh) {
 	const names = ids.length > 6 ? `${ids.slice(0, 6).join(", ")} and ${ids.length - 6} more` : ids.join(", ");
 	if (!ids.length || !await confirmDialog(`Retire ${names}? ${ids.length > 1 ? "They leave" : "It leaves"} the dashboard and ${ids.length > 1 ? "their teams" : "its team"}. History is archived, unfinished tasks are reopened, and the names can be used again.`)) return null;
+	const { ok, status, body, error } = await api("/recipients/retire", { json: { user_ids: ids } });
 	try {
-		const response = await fetch("/recipients/retire", jsonInit("POST", { user_ids: ids }));
-		const body = await response.json().catch(() => null);
-		if (!response.ok || !body?.ok) {
-			await showNotice("Could not retire. Try again.");
+		if (!ok || !body) {
+			await showNotice(status ? `Could not retire: ${error}` : "Could not retire. Try again.");
 			return null;
 		}
 		if (body.kept_live.length) await showNotice(`Still running, so not retired: ${body.kept_live.join(", ")}`);
 		if (Object.keys(body.failures || {}).length) await showNotice(Object.entries(body.failures).map(([user, error]) => `Could not retire ${user}: ${error}`).join("\n"));
 		return body;
-	} catch {
-		await showNotice("Could not retire. Try again.");
-		return null;
 	} finally {
 		refresh();
 	}
@@ -14508,13 +14467,9 @@ function RetireButton({ ids, refresh, label, onDone = () => {} }) {
 }
 var AGENT_DRAG_TYPE = "application/x-agent-swarm-agent";
 async function persistTeamOrder(teamIds, refresh) {
-	try {
-		const response = await fetch("/teams/reorder", jsonInit("POST", { order: teamIds }));
-		if (!response.ok) await showNotice(`Could not save team order: ${await failure(response)}`);
-		else await refresh();
-	} catch {
-		await showNotice("Could not save team order. Check the hub before moving more teams.");
-	}
+	const res = await api("/teams/reorder", { json: { order: teamIds } });
+	if (res.ok) await refresh();
+	else await showNotice(res.status ? `Could not save team order: ${res.error}` : "Could not save team order. Check the hub before moving more teams.");
 }
 function agentDropProps(setOver, onDropUser) {
 	return {
@@ -14544,14 +14499,11 @@ function NewTeam({ refresh }) {
 		if (!name.trim() || busy) return;
 		setBusy(true);
 		setError("");
-		const res = await fetch("/teams", jsonInit("POST", { name: name.trim() })).catch(() => null);
-		if (res?.ok) {
+		const res = await api("/teams", { json: { name: name.trim() } });
+		if (res.ok) {
 			setName("");
 			refresh();
-		} else {
-			const body = res ? await res.json().catch(() => null) : null;
-			setError(errorText(body) || (res ? `Could not create team (HTTP ${res.status}).` : "Team creation not confirmed. Check the team list before retrying."));
-		}
+		} else setError(res.status ? res.error : "Team creation not confirmed. Check the team list before retrying.");
 		setBusy(false);
 	};
 	return m$1`<form class="newteam" onSubmit=${create}>
@@ -14581,8 +14533,9 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
 	const remove = async () => {
 		if (busy || !await confirmDialog(`Remove team ${team.name}? Its agents keep running.`, { confirmLabel: "remove team" })) return;
 		setBusy(true);
-		if (!(await fetch(`/teams/${team.id}`, { method: "DELETE" }).catch(() => null))?.ok) {
-			setError(`Could not remove ${team.name}.`);
+		const res = await api(`/teams/${team.id}`, { method: "DELETE" });
+		if (!res.ok) {
+			setError(res.status ? `Could not remove ${team.name}: ${res.error}` : `Could not remove ${team.name}: the hub did not answer.`);
 			setBusy(false);
 			return;
 		}
@@ -14609,9 +14562,12 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
 		}
 		setError("");
 		setBusy(true);
-		const res = await fetch(`/teams/${team.id}`, jsonInit("PATCH", body)).catch(() => null);
-		if (!res?.ok) {
-			setError(res ? await failure(res) : "Could not save team: the hub did not answer.");
+		const res = await api(`/teams/${team.id}`, {
+			method: "PATCH",
+			json: body
+		});
+		if (!res.ok) {
+			setError(res.status ? res.error : "Could not save team: the hub did not answer.");
 			setBusy(false);
 			return;
 		}
@@ -15759,7 +15715,7 @@ function App() {
 				job.queued = false;
 				const generation = job.generation;
 				try {
-					const r = await fetch("/api/state", {
+					const r = await api("/api/state", {
 						cache: "no-store",
 						headers: job.shown?.etag ? { "If-None-Match": job.shown.etag } : {}
 					});
@@ -15776,8 +15732,8 @@ function App() {
 						}
 						continue;
 					}
-					if (!r.ok) throw new Error("Snapshot unavailable");
-					const s = await r.json();
+					if (!r.ok || !r.body) throw new Error("Snapshot unavailable");
+					const s = r.body;
 					if (!job.active || generation !== job.generation) continue;
 					const last = job.shown?.state;
 					for (const [key, stamp] of Object.entries(s.stamps || {})) if (last?.stamps?.[key] === stamp) s[key] = last[key];

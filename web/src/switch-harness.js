@@ -1,21 +1,18 @@
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { errorText, jsonInit } from "./shared.js";
+import { api, errorText } from "./api.js";
 
 const TARGETS = ["claude", "codex", "pi", "agy"];
 
 async function switchRequest(user, { to, model }, dryRun, signal) {
-  const response = await fetch(`/agents/${encodeURIComponent(user)}/switch`, {
-    ...jsonInit("POST", { to, ...(model && { model }), dry_run: dryRun }),
-    signal,
-  }).catch(() => {
-    throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
+  const res = await api(`/agents/${encodeURIComponent(user)}/switch`, {
+    json: { to, ...(model && { model }), dry_run: dryRun }, signal,
   });
-  const body = await response.json().catch(() => null);
-  if (!response.ok) {
-    throw new Error(errorText(body) || body?.error || `The hub returned HTTP ${response.status}.`);
+  if (!res.status) throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
+  if (res.status < 200 || res.status >= 300) {
+    throw new Error(errorText(res.body) || res.body?.error || `The hub returned HTTP ${res.status}.`);
   }
-  return body;
+  return res.body;
 }
 
 function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
@@ -37,14 +34,11 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   useEffect(() => {
     dialog.current.showModal();
     const controller = new AbortController();
-    fetch("/api/spawn-options", { signal: controller.signal })
-      .then(async response => {
-        if (!response.ok) throw new Error("Could not load model options.");
-        const { harnesses } = await response.json();
-        if (!Array.isArray(harnesses)) throw new Error("Model options are missing.");
-        if (!controller.signal.aborted) setHarnesses(harnesses);
-      })
-      .catch(() => { if (!controller.signal.aborted) setOptionsError(true); });
+    api("/api/spawn-options", { signal: controller.signal }).then(({ ok, body }) => {
+      if (controller.signal.aborted) return;
+      if (ok && Array.isArray(body?.harnesses)) setHarnesses(body.harnesses);
+      else setOptionsError(true);
+    });
     return () => controller.abort();
   }, []);
 

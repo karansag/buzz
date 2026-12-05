@@ -1,6 +1,6 @@
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
-import { patchTask } from "./shared.js";
+import { patchTask } from "./api.js";
 
 // One completion action across the board, agent page, and honeycomb detail.
 // The server requires a verification note; ask for it only when the task lacks one.

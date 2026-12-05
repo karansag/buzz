@@ -2,7 +2,7 @@ import { html } from "htm/preact";
 import { useEffect, useState } from "preact/hooks";
 
 import { spawnOutcome, spawnTarget, unansweredOutcome } from "./outcome.js";
-import { jsonInit } from "./shared.js";
+import { api } from "./api.js";
 
 const DEFAULT_MODEL = "default";
 
@@ -24,10 +24,8 @@ export function SpawnControl({ refresh, nodes }) {
   // whenever the tab comes back into view, so an open tab is not stale.
   useEffect(() => {
     let live = true;
-    const load = () => fetch("/api/spawn-options")
-      .then(r => r.json())
-      .then(d => { if (live && d.harnesses) setHarnesses(d.harnesses); })
-      .catch(() => {});
+    const load = () => api("/api/spawn-options")
+      .then(({ body }) => { if (live && body?.harnesses) setHarnesses(body.harnesses); });
     const onVisible = () => { if (document.visibilityState === "visible") load(); };
     load();
     document.addEventListener("visibilitychange", onVisible);
@@ -61,19 +59,14 @@ export function SpawnControl({ refresh, nodes }) {
     const body = { flavor, model: model === DEFAULT_MODEL ? null : model };
     if (target.remote) body.node = target.node;
     if (cwd) body.cwd = cwd;
-    try {
-      const r = await fetch("/agents/spawn", jsonInit("POST", body));
-      const payload = await r.json().catch(() => null);
-      const outcome = spawnOutcome(r.ok, payload);
-      if (outcome.status === "failed") setErr(`spawn failed: ${outcome.reason}`);
-      else if (outcome.status === "unknown") setErr(`spawn outcome unknown: ${outcome.reason}${outcome.user ? ` (registered as ${outcome.user})` : ""}`);
-      else if (outcome.status === "uncertain") setErr(`spawn not confirmed: ${outcome.reason}; check the agents list`);
-    } catch (err) {
-      setErr(`not confirmed: ${unansweredOutcome(err).reason}`);
-    } finally {
-      setBusy(false);
-      refresh();
-    }
+    const res = await api("/agents/spawn", { json: body });
+    const outcome = res.status ? spawnOutcome(res.status >= 200 && res.status < 300, res.body) : null;
+    if (!outcome) setErr(`not confirmed: ${unansweredOutcome().reason}`);
+    else if (outcome.status === "failed") setErr(`spawn failed: ${outcome.reason}`);
+    else if (outcome.status === "unknown") setErr(`spawn outcome unknown: ${outcome.reason}${outcome.user ? ` (registered as ${outcome.user})` : ""}`);
+    else if (outcome.status === "uncertain") setErr(`spawn not confirmed: ${outcome.reason}; check the agents list`);
+    setBusy(false);
+    refresh();
   };
 
   const flavors = offered.length ? offered.map(h => h.flavor) : [];

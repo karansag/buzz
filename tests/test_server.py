@@ -1918,10 +1918,12 @@ def test_spawn_and_stop_report_unknown_outcomes_distinctly(client, monkeypatch):
 
 def test_portal_shows_machines_and_unknown_deliveries():
     portal = portal_source()
-    # Messages are judged by their status, never by the delivered flag, and
-    # the composer reads the answer's status rather than trusting HTTP 200.
+    # Messages are judged by their status, never by the delivered flag. The
+    # composer reads the answer's status rather than trusting HTTP 200: that
+    # is checked by behaviour in web/test/outcome.test.js and the browser
+    # tests for lost and unreadable send answers.
     assert 'm.status === "unknown"' in portal and "m.delivered ?" not in portal
-    assert "deliveryOutcome(r.ok, body)" in portal and 'throw new Error("delivery failed")' not in portal
+    assert 'throw new Error("delivery failed")' not in portal
     # An unknown outcome is resent only on purpose, as a new message.
     assert "may already have it" in portal and "send again" in portal
     # Machines: a strip of nodes and a spawn target.

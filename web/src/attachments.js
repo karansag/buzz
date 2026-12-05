@@ -1,5 +1,6 @@
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { api } from "./api.js";
 
 export const attachmentLabel = name => name.includes(".file.") ? name.slice(name.indexOf(".file.") + 6) : "Image";
 export const isImage = name => /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name);
@@ -32,12 +33,12 @@ export function useAttachments(files, setFiles, setStatus, scope) {
       if (!current.active) break;
       try {
         if (file.size > MAX_BYTES) throw Error("larger than 10 MB");
-        const response = await fetch("/attachments", {
+        const { ok, status, body, error } = await api("/attachments", {
           method: "POST", headers: { "content-type": file.type || "application/octet-stream",
             "x-attachment-filename": encodeURIComponent(file.name || "attachment") }, body: file,
         });
-        const body = await response.json();
-        if (!response.ok || !body.name) throw Error(body.detail?.error || `upload failed (${response.status})`);
+        if (!status) throw Error("upload not confirmed: the hub did not answer");
+        if (!ok || !body?.name) throw Error(ok ? "the hub sent no file name" : error);
         if (current.active) {
           const next = [...new Set([...filesRef.current, body.name])];
           filesRef.current = next; setFiles(next);

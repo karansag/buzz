@@ -1,12 +1,12 @@
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
 import { confirmDialog } from "./dialogs.js";
+import { api } from "./api.js";
 
 export async function trashTask(task) {
   if (!await confirmDialog(`Permanently trash task #${task.id}: ${task.title}? This cannot be undone. Agent conversations and working files are kept.`)) return false;
-  const response = await fetch(`/tasks/${task.id}`, { method: "DELETE" });
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.detail?.error || "Could not trash task.");
+  const res = await api(`/tasks/${task.id}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(res.status ? `Could not trash task: ${res.error}.` : "Trash not confirmed.");
   return true;
 }
 

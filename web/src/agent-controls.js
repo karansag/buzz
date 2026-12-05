@@ -4,7 +4,8 @@ import { RestartAgentButton } from "./restart-agent.js";
 import { SwitchHarnessButton } from "./switch-harness.js";
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
-import { stopAgentPrompt, errorText, stopRequest, failure } from "./shared.js";
+import { stopAgentPrompt } from "./shared.js";
+import { api, stopRequest } from "./api.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { typeInto, InterruptAgent } from "./terminal.js";
@@ -71,8 +72,8 @@ function CompactButton({ r }) {
     setBusy(true);
     const res = await typeInto(r.user_id, { text: r.compact_command });
     setBusy(false);
-    if (!res) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
-    else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${await failure(res)}`);
+    if (!res.status) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
+    else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${res.error}`);
   };
   return html`<button type="button" class="mini" disabled=${busy}
     title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
@@ -84,20 +85,19 @@ function CompactButton({ r }) {
 // any that are running. Returns the hub's answer, or null if not confirmed.
 async function retireOne(user, refresh) {
   if (!await confirmDialog(`Retire ${user}? This stops its pane if running, archives its history, reopens unfinished tasks, and frees the name for a new agent.`)) return;
-  try {
-    const response = await fetch(`/agents/${encodeURIComponent(user)}/retire`, { method: "POST" });
-    const result = await response.json();
-    if (!response.ok || !result.ok) {
-      await showNotice(`Could not retire ${user}: ${result.detail?.error || "request failed"}`);
-      return;
-    }
-    location.hash = agentHash(result.archive_id);
-    refresh();
-    if (result.reopened_tasks.length) {
-      await showNotice("Reopened and unassigned: " + result.reopened_tasks.map(t => `#${t.id} ${t.title}`).join(", "));
-    }
-  } catch {
+  const res = await api(`/agents/${encodeURIComponent(user)}/retire`, { method: "POST" });
+  if (!res.body) {
     await showNotice("Retirement not confirmed. Check the agent's status before retrying.");
+    return;
+  }
+  if (!res.ok) {
+    await showNotice(`Could not retire ${user}: ${res.error}`);
+    return;
+  }
+  location.hash = agentHash(res.body.archive_id);
+  refresh();
+  if (res.body.reopened_tasks.length) {
+    await showNotice("Reopened and unassigned: " + res.body.reopened_tasks.map(t => `#${t.id} ${t.title}`).join(", "));
   }
 }
 
@@ -136,20 +136,13 @@ function ResumeAgentButton({ r, refresh }) {
     if (busy) return;
     setBusy(true);
     setMessage("");
-    try {
-      const response = await fetch(`/agents/${encodeURIComponent(r.user_id)}/resume`, { method: "POST" });
-      const body = await response.json().catch(() => null);
-      if (response.ok && body?.ok === true) {
-        setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
-      } else {
-        setMessage(`Could not resume: ${errorText(body) || "the hub did not answer"}`);
-      }
-    } catch {
-      setMessage("Resume not confirmed. Check the agent's status before retrying.");
-    } finally {
-      setBusy(false);
-      refresh();
-    }
+    const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, { method: "POST" });
+    if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
+    else if (ok && body) {
+      setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
+    } else setMessage(`Could not resume: ${error}`);
+    setBusy(false);
+    refresh();
   };
   return html`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
     ${busy ? "resuming…" : "resume agent"}</button>${message && html`<span role="status"> ${message}</span>`} `;

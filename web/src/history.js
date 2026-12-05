@@ -2,7 +2,8 @@ import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
-import { Avatar, SUMMARY_SOURCE, focusHash, hue, patchTask, rel, retiredLabel } from "./shared.js";
+import { Avatar, SUMMARY_SOURCE, focusHash, hue, rel, retiredLabel } from "./shared.js";
+import { api, patchTask } from "./api.js";
 import { agentChips } from "./agent-chips.js";
 import { TaskStatusActions } from "./task-status.js";
 import { TaskTrash } from "./task-trash.js";
@@ -320,9 +321,7 @@ export function HistoryView({ state, refresh }) {
   const [allTasks, setAllTasks] = useState([]);
   useEffect(() => {
     let live = true;
-    fetch("/tasks").then(r => r.ok ? r.json() : null)
-      .then(body => { if (live && body) setAllTasks(body.tasks); })
-      .catch(() => {});
+    api("/tasks").then(({ ok, body }) => { if (live && ok && body) setAllTasks(body.tasks); });
     return () => { live = false; };
   }, [state.task_counts]);
   const tasks = useMemo(() => {

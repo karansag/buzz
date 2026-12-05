@@ -1,6 +1,7 @@
 import { html } from "htm/preact";
 import { useEffect, useState } from "preact/hooks";
 import { tabHash } from "./views.js";
+import { api } from "./api.js";
 
 const REFRESH_MS = 120_000;
 const resetFormat = new Intl.DateTimeFormat(undefined, {
@@ -35,17 +36,11 @@ export function UsageSummary({ tabs }) {
     const refresh = async () => {
       if (document.hidden || loading || signal.aborted) return;
       loading = true;
-      try {
-        const response = await fetch("/api/usage-summary", { signal, cache: "no-store" });
-        if (!response.ok) throw Error("Usage summary unavailable");
-        const next = await response.json();
-        if (!Array.isArray(next?.providers)) throw Error("Invalid usage summary");
-        if (!signal.aborted) setSummary(next);
-      } catch {
-        if (!signal.aborted) setSummary(current => current && { ...current, stale: true });
-      } finally {
-        loading = false;
-      }
+      const { ok, body: next } = await api("/api/usage-summary", { signal, cache: "no-store" });
+      loading = false;
+      if (signal.aborted) return;
+      if (ok && Array.isArray(next?.providers)) setSummary(next);
+      else setSummary(current => current && { ...current, stale: true });
     };
     refresh();
     const timer = setInterval(refresh, REFRESH_MS);

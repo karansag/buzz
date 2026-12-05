@@ -1,12 +1,13 @@
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { errorText, jsonInit } from "./shared.js";
+import { api, errorText } from "./api.js";
 
 async function restartRequest(user, force, dryRun) {
-  const response = await fetch(`/agents/${encodeURIComponent(user)}/restart`, jsonInit("POST", { force, dry_run: dryRun }));
-  const body = await response.json().catch(() => null);
-  if (response.ok && body) return body;
-  return { reason: errorText(body) };
+  const res = await api(`/agents/${encodeURIComponent(user)}/restart`, { json: { force, dry_run: dryRun } });
+  // No answer at all: the callers say the outcome is not confirmed.
+  if (!res.status) throw new Error("the hub did not answer");
+  if (res.status >= 200 && res.status < 300 && res.body) return res.body;
+  return { reason: errorText(res.body) };
 }
 
 const hasPlan = result => result.ok === true && result.status === "planned"

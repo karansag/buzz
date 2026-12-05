@@ -2,7 +2,7 @@ import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { showNotice } from "./dialogs.js";
-import { jsonInit } from "./shared.js";
+import { api } from "./api.js";
 
 // For Claude Code, Codex and Pi the model label is a switcher: saving drives
 // the harness's own /model command in the agent's pane, for its current
@@ -26,10 +26,9 @@ export function ModelLabel({ r, refresh }) {
     setValue(r.model || "");
     setOther(false);
     setEditing(true);
-    fetch("/api/spawn-options")
-      .then(res => res.json())
-      .then(d => setKnown(((d.harnesses || []).find(h => h.flavor === flavor) || {}).models || []))
-      .catch(() => {});
+    api("/api/spawn-options").then(({ body }) => {
+      if (body) setKnown(((body.harnesses || []).find(h => h.flavor === flavor) || {}).models || []);
+    });
   };
   const switchable = SWITCHABLE.includes(flavor);
   const save = async () => {
@@ -38,13 +37,11 @@ export function ModelLabel({ r, refresh }) {
     if (switchable && !value.trim()) return;
     setBusy(true);
     const path = switchable ? "switch-model" : "model";
-    const res = await fetch(`/agents/${encodeURIComponent(r.user_id)}/${path}`, jsonInit("POST", { model: value.trim() }))
-      .catch(() => null);
+    const res = await api(`/agents/${encodeURIComponent(r.user_id)}/${path}`, { json: { model: value.trim() } });
     setBusy(false);
-    if (!res || !res.ok) {
-      const body = res ? await res.json().catch(() => ({})) : {};
-      const why = body.detail?.error || (res ? `error ${res.status}` : "no answer from the hub");
-      const screen = body.detail?.screen ? `\n\nLast screen:\n${body.detail.screen}` : "";
+    if (!res.ok) {
+      const why = res.status ? res.error : "no answer from the hub";
+      const screen = res.body?.detail?.screen ? `\n\nLast screen:\n${res.body.detail.screen}` : "";
       await showNotice(switchable
         ? `Could not switch ${r.user_id} to ${value.trim()}: ${why}${screen}`
         : `Could not update the model label for ${r.user_id}: ${why}`);

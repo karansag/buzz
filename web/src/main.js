@@ -3,6 +3,7 @@ import { QuickSwitcher, noteOpened } from "./quick-switch.js";
 import { CHATS_ROUTE, ChatsView } from "./chats-view.js";
 import { html, render } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { api } from "./api.js";
 import { POLL_MS, IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
@@ -245,7 +246,7 @@ function App() {
         const generation = job.generation;
         try {
           // The hub answers 304 when nothing changed since the state shown.
-          const r = await fetch("/api/state", {
+          const r = await api("/api/state", {
             cache: "no-store", headers: job.shown?.etag ? { "If-None-Match": job.shown.etag } : {},
           });
           if (r.status === 304) {
@@ -259,8 +260,8 @@ function App() {
             }
             continue;
           }
-          if (!r.ok) throw new Error("Snapshot unavailable");
-          const s = await r.json();
+          if (!r.ok || !r.body) throw new Error("Snapshot unavailable");
+          const s = r.body;
           if (!job.active || generation !== job.generation) continue;
           // A section whose stamp did not change keeps its old object, so
           // views memoized on it do not recompute.

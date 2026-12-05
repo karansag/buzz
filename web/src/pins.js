@@ -4,16 +4,14 @@
 // there goes to the message in its chat.
 import { html } from "htm/preact";
 import { useEffect, useRef } from "preact/hooks";
-import { disp, jsonInit, pairKey, rel } from "./shared.js";
+import { disp, pairKey, rel } from "./shared.js";
+import { api } from "./api.js";
 import { agentHash } from "./agent-route.js";
 import { ChatMessage } from "./chat-message.js";
 import { showNotice } from "./dialogs.js";
 
 export async function setPinned(id, pinned, refresh) {
-  try {
-    const r = await fetch(`/api/messages/${id}/pin`, jsonInit("POST", { pinned }));
-    if (!r.ok) throw new Error(String(r.status));
-  } catch {
+  if (!(await api(`/api/messages/${id}/pin`, { json: { pinned } })).ok) {
     showNotice(pinned ? "Could not pin the message. Try again." : "Could not unpin the message. Try again.");
     return;
   }

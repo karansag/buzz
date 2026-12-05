@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { mentionParts } from "./board-mentions.js";
 import { ChatMessage } from "./chat-message.js";
-import { disp, jsonInit, newClientId, plural, rel } from "./shared.js";
+import { disp, newClientId, plural, rel } from "./shared.js";
+import { api } from "./api.js";
 
 export const BOARD_ROUTE = "#/board";
 const POLL_MS = 5000;
@@ -53,12 +54,8 @@ const BOARD_ERRORS = {
 };
 
 async function boardRequest(url, options, failure) {
-  const response = await fetch(url, options).catch(error => {
-    if (error.name === "AbortError") throw error;
-    throw Error(failure);
-  });
-  const result = await response.json().catch(() => null);
-  if (!response.ok || !result) {
+  const { ok, body: result } = await api(url, options);
+  if (!ok || !result) {
     const error = result?.detail?.error;
     throw Error(Object.hasOwn(BOARD_ERRORS, error) ? BOARD_ERRORS[error] : typeof error === "string" ? error : failure);
   }
@@ -173,7 +170,7 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
     const uncertain = "Could not confirm the post. Retry to check without posting a duplicate.";
     try {
       const result = await boardRequest(`/teams/${teamId}/board`,
-        jsonInit("POST", { body, subject: title, reply_to: replyTo, client_id: clientId }), uncertain);
+        { json: { body, subject: title, reply_to: replyTo, client_id: clientId } }, uncertain);
       if (!Number.isSafeInteger(result.id)) throw Error(uncertain);
       attempt.current = null;
       setSubject("");
