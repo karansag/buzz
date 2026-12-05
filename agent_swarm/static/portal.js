@@ -10126,6 +10126,38 @@ function showNotice(message) {
 		cancelLabel: null
 	})).then(() => {});
 }
+/**
+* A modal page dialog for components. It opens as it mounts; `onClose` runs
+* when it closes, by Esc, a button, or `dialogRef.current.close()`. While
+* `locked` (a request is running), Esc does not close it. Esc, and Enter
+* with `ownEnter`, stay inside, so page shortcuts (Esc leaves focus mode or
+* closes the agents panel) do not also act on them. `closeOnBackdrop` closes
+* it on a click outside its box. Focus goes back to the element that had it
+* when the dialog goes away.
+*/
+function Dialog({ dialogRef, className = "", label = null, labelledBy = null, onClose, locked = false, ownEnter = false, closeOnBackdrop = false, children }) {
+	const own = A(null);
+	const ref = dialogRef || own;
+	_(() => {
+		const previous = document.activeElement;
+		ref.current.showModal();
+		return () => {
+			if (previous?.isConnected) previous.focus();
+		};
+	}, []);
+	return m$1`<dialog ref=${ref} class=${`page-dialog ${className}`} aria-label=${label} aria-labelledby=${labelledBy}
+      onClose=${onClose} onCancel=${(e) => {
+		if (locked) e.preventDefault();
+	}}
+      onKeyDown=${(e) => {
+		if (e.key === "Escape" || ownEnter && e.key === "Enter") e.stopPropagation();
+	}}
+      onClick=${closeOnBackdrop ? (e) => {
+		if (e.target === ref.current) ref.current.close();
+	} : void 0}>
+    ${children}
+  </dialog>`;
+}
 //#endregion
 //#region web/src/pins.js
 async function setPinned(id, pinned, refresh) {
@@ -10153,21 +10185,7 @@ function PinStrip({ pins, open }) {
 }
 function PinDialog({ m, now, close, refresh, messages, right, inChat = null }) {
 	const ref = A(null);
-	h(() => {
-		const dialog = ref.current;
-		const previous = document.activeElement;
-		dialog.showModal();
-		return () => {
-			if (previous?.isConnected) previous.focus();
-		};
-	}, []);
-	const onKey = (e) => {
-		if (e.key === "Escape") e.stopPropagation();
-	};
-	return m$1`<dialog ref=${ref} class="page-dialog pin-dialog" aria-label="Pinned message"
-      onClose=${close} onKeyDown=${onKey} onClick=${(e) => {
-		if (e.target === ref.current) ref.current.close();
-	}}>
+	return m$1`<${Dialog} dialogRef=${ref} className="pin-dialog" label="Pinned message" onClose=${close} closeOnBackdrop>
     <div class="pin-dialog-body" tabindex="0">
       <${ChatMessage} m=${m} now=${now} messages=${messages} right=${right} pinned=${true} />
     </div>
@@ -10182,7 +10200,7 @@ function PinDialog({ m, now, close, refresh, messages, right, inChat = null }) {
 	}}>show in chat</button>`}
       <button type="button" class="act" autofocus onClick=${() => ref.current.close()}>close</button>
     </div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 function PinnedList({ pins, now, refresh }) {
 	if (!pins?.length) return null;
@@ -12386,13 +12404,7 @@ function TaskMeta({ task: t, fields: f, re, now }) {
 }
 function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
 	const ref = A(null);
-	h(() => {
-		ref.current.showModal();
-	}, []);
-	return m$1`<dialog class="page-dialog task-details" ref=${ref} aria-labelledby=${`task-details-title-${t.id}`}
-      onClose=${close} onKeyDown=${(e) => {
-		if (e.key === "Escape") e.stopPropagation();
-	}}>
+	return m$1`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
     <header class="task-details-header">
       <span>Task #${t.id}</span>
       <button type="button" class="mini" autofocus onClick=${() => ref.current.close()}>close</button>
@@ -12411,7 +12423,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
       </section>`}
       <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
     </div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 function TaskTile({ rec, re, now, teams, filterAgent, refresh, agentLabel }) {
 	const t = rec.src;
@@ -13084,9 +13096,6 @@ function RestartDialog({ user, initial, onClose }) {
 	const [error, setError] = d("");
 	const forceable = canForce(initial);
 	const activity = initial.activity ?? "unknown";
-	h(() => {
-		dialog.current.showModal();
-	}, []);
 	const changeForce = async (event) => {
 		const checked = event.currentTarget.checked;
 		setForce(checked);
@@ -13103,11 +13112,8 @@ function RestartDialog({ user, initial, onClose }) {
 			setChecking(false);
 		}
 	};
-	return m$1`<dialog ref=${dialog} class="page-dialog restart-dialog" aria-label=${`Restart ${user}`}
-      onClose=${() => onClose(dialog.current.returnValue === "restart", force)}
-      onKeyDown=${(event) => {
-		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
-	}}>
+	return m$1`<${Dialog} dialogRef=${dialog} className="restart-dialog" label=${`Restart ${user}`} ownEnter
+      onClose=${() => onClose(dialog.current.returnValue === "restart", force)}>
     <form method="dialog">
       <h2>Restart ${user}?</h2>
       <p>Restarts the harness in the same pane and resumes its saved session. Work running in the pane will stop.</p>
@@ -13127,7 +13133,7 @@ function RestartDialog({ user, initial, onClose }) {
         <button type="submit" value="restart" class="act" disabled=${checking || !hasPlan(plan) || forceable && !force}>restart</button>
       </div>
     </form>
-  </dialog>`;
+  </${Dialog}>`;
 }
 function RestartAgentButton({ r, refresh }) {
 	const inFlight = A(false);
@@ -13216,7 +13222,6 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 	const currentPreview = available && preview?.choice === choice && preview.flavor === r.flavor ? preview : null;
 	const plan = currentPreview?.plan;
 	h(() => {
-		dialog.current.showModal();
 		const controller = new AbortController();
 		api("/api/spawn-options", { signal: controller.signal }).then(({ ok, body }) => {
 			if (controller.signal.aborted) return;
@@ -13268,13 +13273,8 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 			setBusy(false);
 		}
 	};
-	return m$1`<dialog ref=${dialog} class="page-dialog switch-harness-dialog" aria-label=${`Switch harness for ${user}`}
-      onClose=${onClose} onCancel=${(event) => {
-		if (applying.current) event.preventDefault();
-	}}
-      onKeyDown=${(event) => {
-		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
-	}}>
+	return m$1`<${Dialog} dialogRef=${dialog} className="switch-harness-dialog" label=${`Switch harness for ${user}`}
+      onClose=${onClose} locked=${busy} ownEnter>
     <h2>Switch harness for ${user}</h2>
     <label>Target harness
       <select autofocus disabled=${busy} value=${targets.includes(choice.to) ? choice.to : ""}
@@ -13314,7 +13314,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       <button type="button" class="mini" disabled=${busy} onClick=${() => dialog.current.close()}>cancel</button>
       <button type="button" class="act" disabled=${busy || !plan || !!error} onClick=${apply}>switch</button>
     </div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 function SwitchHarnessButton({ r, hub, refresh }) {
 	const [open, setOpen] = d(false);
@@ -14201,9 +14201,6 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
 	h(() => {
 		if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
 	}, []);
-	_(() => {
-		dialog.current?.showModal();
-	}, []);
 	const agents = state.recipients.filter((r) => r.pane_alive || r.user_id === user || r.user_id === assignee);
 	const teams = state.teams || [];
 	const targetExists = !assignee || (assignee.startsWith("t:") ? teams.some((t) => `t:${t.id}` === assignee) : agents.some((r) => r.user_id === assignee));
@@ -14256,20 +14253,15 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
     ${!targetExists && m$1`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
     ${status && m$1`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
-	if (team) return m$1`<dialog class="page-dialog team-task-dialog" ref=${dialog} aria-labelledby="team-task-title"
-      onClose=${onClose} onCancel=${(e) => {
-		if (busy || attachments.uploading) e.preventDefault();
-	}}
-      onKeyDown=${(e) => {
-		if (e.key === "Escape") e.stopPropagation();
-	}}>
+	if (team) return m$1`<${Dialog} dialogRef=${dialog} className="team-task-dialog" labelledBy="team-task-title"
+      onClose=${onClose} locked=${busy || !!attachments.uploading}>
     <header class="team-task-heading">
       <h2 id="team-task-title">New task for ${team.name}</h2>
       <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
         onClick=${() => dialog.current.close()}>close</button>
     </header>
     ${form}
-  </dialog>`;
+  </${Dialog}>`;
 	if (!folded) return form;
 	return m$1`<details class="task-compose-fold" open=${!!(draft.title || draft.description || draft.files?.length)}>
     <summary>+ create a task${user ? ` for ${forWhom}` : ""}</summary>
@@ -14533,9 +14525,6 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
 	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
 	const dialog = A(null);
-	_(() => {
-		dialog.current.showModal();
-	}, []);
 	const close = () => dialog.current?.close();
 	const remove = async () => {
 		if (busy || !await confirmDialog(`Remove team ${team.name}? Its agents keep running.`, { confirmLabel: "remove team" })) return;
@@ -14583,12 +14572,8 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
 		refresh();
 	};
 	const offlineQueen = team.queen && !members.some((r) => r.user_id === team.queen);
-	return m$1`<dialog ref=${dialog} class="page-dialog team-edit-dialog" aria-label=${`Edit team ${team.name}`}
-      onClose=${onDone} onCancel=${(e) => {
-		if (busy) e.preventDefault();
-	}} onKeyDown=${(e) => {
-		if (e.key === "Escape") e.stopPropagation();
-	}}>
+	return m$1`<${Dialog} dialogRef=${dialog} className="team-edit-dialog" label=${`Edit team ${team.name}`}
+      onClose=${onDone} locked=${busy}>
     <h2>Edit team ${team.name}</h2>
     <form class="team-manage" onSubmit=${save}>
     <label>Team name <input autofocus=${!focusQueen} type="text" aria-label="Team name" value=${name} disabled=${busy}
@@ -14611,7 +14596,7 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
     </form>
     <div class="team-edit-remove"><button type="button" class="mini danger" disabled=${busy}
       aria-label=${`Remove team ${team.name}`} onClick=${remove}>remove team</button></div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 function TeamMate({ r, team, unread, supervisor = false }) {
 	const st = STATE[agentStatus(r)] || STATE.unknown;

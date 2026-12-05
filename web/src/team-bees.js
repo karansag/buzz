@@ -1,10 +1,10 @@
 // The agents panel: team boxes with drag to change team, team settings,
 // new teams, retiring offline agents, and the tile view switch.
 import { agentPreview } from "./agent-preview.js";
-import { confirmDialog, showNotice } from "./dialogs.js";
+import { confirmDialog, Dialog, showNotice } from "./dialogs.js";
 import { SpawnControl } from "./spawn-control.js";
 import { html } from "htm/preact";
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { stopAgentPrompt, STATE, agentStatus, Bee, ErrorMark, focusHash, agentShown, harnessStyle, HarnessFilter } from "./shared.js";
 import { api, setAgentTeam, stopRequest } from "./api.js";
 import { machineColor, machineName } from "./machines.js";
@@ -124,7 +124,6 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef(null);
-  useLayoutEffect(() => { dialog.current.showModal(); }, []);
   const close = () => dialog.current?.close();
   const remove = async () => {
     if (busy || !await confirmDialog(`Remove team ${team.name}? Its agents keep running.`, { confirmLabel: "remove team" })) return;
@@ -163,8 +162,8 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
     refresh();
   };
   const offlineQueen = team.queen && !members.some(r => r.user_id === team.queen);
-  return html`<dialog ref=${dialog} class="page-dialog team-edit-dialog" aria-label=${`Edit team ${team.name}`}
-      onClose=${onDone} onCancel=${e => { if (busy) e.preventDefault(); }} onKeyDown=${e => { if (e.key === "Escape") e.stopPropagation(); }}>
+  return html`<${Dialog} dialogRef=${dialog} className="team-edit-dialog" label=${`Edit team ${team.name}`}
+      onClose=${onDone} locked=${busy}>
     <h2>Edit team ${team.name}</h2>
     <form class="team-manage" onSubmit=${save}>
     <label>Team name <input autofocus=${!focusQueen} type="text" aria-label="Team name" value=${name} disabled=${busy}
@@ -184,7 +183,7 @@ function TeamManage({ team, members, focusQueen, refresh, onDone }) {
     </form>
     <div class="team-edit-remove"><button type="button" class="mini danger" disabled=${busy}
       aria-label=${`Remove team ${team.name}`} onClick=${remove}>remove team</button></div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 
 // What a teammate chip shows, in the team boxes and the agent page's strip.

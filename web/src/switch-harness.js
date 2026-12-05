@@ -1,6 +1,7 @@
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, errorText } from "./api.js";
+import { Dialog } from "./dialogs.js";
 
 const TARGETS = ["claude", "codex", "pi", "agy"];
 
@@ -32,7 +33,6 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   const plan = currentPreview?.plan;
 
   useEffect(() => {
-    dialog.current.showModal();
     const controller = new AbortController();
     api("/api/spawn-options", { signal: controller.signal }).then(({ ok, body }) => {
       if (controller.signal.aborted) return;
@@ -84,9 +84,8 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     }
   };
 
-  return html`<dialog ref=${dialog} class="page-dialog switch-harness-dialog" aria-label=${`Switch harness for ${user}`}
-      onClose=${onClose} onCancel=${event => { if (applying.current) event.preventDefault(); }}
-      onKeyDown=${event => { if (event.key === "Escape" || event.key === "Enter") event.stopPropagation(); }}>
+  return html`<${Dialog} dialogRef=${dialog} className="switch-harness-dialog" label=${`Switch harness for ${user}`}
+      onClose=${onClose} locked=${busy} ownEnter>
     <h2>Switch harness for ${user}</h2>
     <label>Target harness
       <select autofocus disabled=${busy} value=${targets.includes(choice.to) ? choice.to : ""}
@@ -120,7 +119,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       <button type="button" class="mini" disabled=${busy} onClick=${() => dialog.current.close()}>cancel</button>
       <button type="button" class="act" disabled=${busy || !plan || !!error} onClick=${apply}>switch</button>
     </div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 
 export function SwitchHarnessButton({ r, hub, refresh }) {

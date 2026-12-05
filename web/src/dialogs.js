@@ -3,7 +3,10 @@
 // returns false without showing anything and alert() does nothing. These
 // render a modal <dialog> in the page instead, so the browser and the app
 // behave the same. Esc cancels, Enter confirms, and focus returns to the
-// element that had it before the dialog opened.
+// element that had it before the dialog opened. Dialog, at the end, is the
+// same modal for components.
+import { html } from "htm/preact";
+import { useLayoutEffect, useRef } from "preact/hooks";
 
 let queue = Promise.resolve();
 
@@ -69,4 +72,30 @@ export function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "can
 /** Show a message in the page. Resolves when it is dismissed. */
 export function showNotice(message) {
   return enqueue(() => openDialog(message, { confirmLabel: "OK", cancelLabel: null })).then(() => {});
+}
+
+/**
+ * A modal page dialog for components. It opens as it mounts; `onClose` runs
+ * when it closes, by Esc, a button, or `dialogRef.current.close()`. While
+ * `locked` (a request is running), Esc does not close it. Esc, and Enter
+ * with `ownEnter`, stay inside, so page shortcuts (Esc leaves focus mode or
+ * closes the agents panel) do not also act on them. `closeOnBackdrop` closes
+ * it on a click outside its box. Focus goes back to the element that had it
+ * when the dialog goes away.
+ */
+export function Dialog({ dialogRef, className = "", label = null, labelledBy = null, onClose,
+  locked = false, ownEnter = false, closeOnBackdrop = false, children }) {
+  const own = useRef(null);
+  const ref = dialogRef || own;
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    ref.current.showModal();
+    return () => { if (previous?.isConnected) previous.focus(); };
+  }, []);
+  return html`<dialog ref=${ref} class=${`page-dialog ${className}`} aria-label=${label} aria-labelledby=${labelledBy}
+      onClose=${onClose} onCancel=${e => { if (locked) e.preventDefault(); }}
+      onKeyDown=${e => { if (e.key === "Escape" || (ownEnter && e.key === "Enter")) e.stopPropagation(); }}
+      onClick=${closeOnBackdrop ? e => { if (e.target === ref.current) ref.current.close(); } : undefined}>
+    ${children}
+  </dialog>`;
 }

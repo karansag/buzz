@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { Avatar, SUMMARY_SOURCE, focusHash, hue, rel, retiredLabel } from "./shared.js";
 import { api, patchTask } from "./api.js";
+import { Dialog } from "./dialogs.js";
 import { agentChips } from "./agent-chips.js";
 import { TaskStatusActions } from "./task-status.js";
 import { TaskTrash } from "./task-trash.js";
@@ -193,10 +194,8 @@ function TaskMeta({ task: t, fields: f, re, now }) {
 
 function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
   const ref = useRef(null);
-  useEffect(() => { ref.current.showModal(); }, []);
 
-  return html`<dialog class="page-dialog task-details" ref=${ref} aria-labelledby=${`task-details-title-${t.id}`}
-      onClose=${close} onKeyDown=${e => { if (e.key === "Escape") e.stopPropagation(); }}>
+  return html`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
     <header class="task-details-header">
       <span>Task #${t.id}</span>
       <button type="button" class="mini" autofocus onClick=${() => ref.current.close()}>close</button>
@@ -215,7 +214,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
       </section>`}
       <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
     </div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 
 function TaskTile({ rec, re, now, teams, filterAgent, refresh, agentLabel }) {

@@ -3,7 +3,8 @@
 import { TaskTrash } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
 import { html } from "htm/preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Dialog } from "./dialogs.js";
 import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
 import { api, assignTask } from "./api.js";
 import { machineName } from "./machines.js";
@@ -108,7 +109,6 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
   useEffect(() => {
     if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
   }, []);
-  useLayoutEffect(() => { dialog.current?.showModal(); }, []);
   const agents = state.recipients.filter(r => r.pane_alive || r.user_id === user || r.user_id === assignee);
   const teams = state.teams || [];
   const targetExists = !assignee || (assignee.startsWith("t:")
@@ -153,16 +153,15 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     ${!targetExists && html`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
     ${status && html`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
-  if (team) return html`<dialog class="page-dialog team-task-dialog" ref=${dialog} aria-labelledby="team-task-title"
-      onClose=${onClose} onCancel=${e => { if (busy || attachments.uploading) e.preventDefault(); }}
-      onKeyDown=${e => { if (e.key === "Escape") e.stopPropagation(); }}>
+  if (team) return html`<${Dialog} dialogRef=${dialog} className="team-task-dialog" labelledBy="team-task-title"
+      onClose=${onClose} locked=${busy || !!attachments.uploading}>
     <header class="team-task-heading">
       <h2 id="team-task-title">New task for ${team.name}</h2>
       <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
         onClick=${() => dialog.current.close()}>close</button>
     </header>
     ${form}
-  </dialog>`;
+  </${Dialog}>`;
   if (!folded) return form;
   return html`<details class="task-compose-fold" open=${!!(draft.title || draft.description || draft.files?.length)}>
     <summary>+ create a task${user ? ` for ${forWhom}` : ""}</summary>

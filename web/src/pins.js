@@ -3,12 +3,12 @@
 // so the chat keeps its place. The chats page lists every pin, and a pin
 // there goes to the message in its chat.
 import { html } from "htm/preact";
-import { useEffect, useRef } from "preact/hooks";
+import { useRef } from "preact/hooks";
 import { disp, pairKey, rel } from "./shared.js";
 import { api } from "./api.js";
 import { agentHash } from "./agent-route.js";
 import { ChatMessage } from "./chat-message.js";
-import { showNotice } from "./dialogs.js";
+import { Dialog, showNotice } from "./dialogs.js";
 
 export async function setPinned(id, pinned, refresh) {
   if (!(await api(`/api/messages/${id}/pin`, { json: { pinned } })).ok) {
@@ -43,16 +43,7 @@ export function PinStrip({ pins, open }) {
 
 export function PinDialog({ m, now, close, refresh, messages, right, inChat = null }) {
   const ref = useRef(null);
-  useEffect(() => {
-    const dialog = ref.current;
-    const previous = document.activeElement;
-    dialog.showModal();
-    return () => { if (previous?.isConnected) previous.focus(); };
-  }, []);
-  // Esc is the dialog's: it must not also leave focus mode or close a panel.
-  const onKey = (e) => { if (e.key === "Escape") e.stopPropagation(); };
-  return html`<dialog ref=${ref} class="page-dialog pin-dialog" aria-label="Pinned message"
-      onClose=${close} onKeyDown=${onKey} onClick=${e => { if (e.target === ref.current) ref.current.close(); }}>
+  return html`<${Dialog} dialogRef=${ref} className="pin-dialog" label="Pinned message" onClose=${close} closeOnBackdrop>
     <div class="pin-dialog-body" tabindex="0">
       <${ChatMessage} m=${m} now=${now} messages=${messages} right=${right} pinned=${true} />
     </div>
@@ -61,7 +52,7 @@ export function PinDialog({ m, now, close, refresh, messages, right, inChat = nu
       ${inChat && html`<button type="button" class="mini" onClick=${() => { ref.current.close(); inChat(m); }}>show in chat</button>`}
       <button type="button" class="act" autofocus onClick=${() => ref.current.close()}>close</button>
     </div>
-  </dialog>`;
+  </${Dialog}>`;
 }
 
 export function PinnedList({ pins, now, refresh }) {

@@ -1,6 +1,7 @@
 import { html } from "htm/preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { api, errorText } from "./api.js";
+import { Dialog } from "./dialogs.js";
 
 async function restartRequest(user, force, dryRun) {
   const res = await api(`/agents/${encodeURIComponent(user)}/restart`, { json: { force, dry_run: dryRun } });
@@ -27,7 +28,6 @@ function RestartDialog({ user, initial, onClose }) {
   const forceable = canForce(initial);
   const activity = initial.activity ?? "unknown";
 
-  useEffect(() => { dialog.current.showModal(); }, []);
 
   const changeForce = async event => {
     const checked = event.currentTarget.checked;
@@ -46,9 +46,8 @@ function RestartDialog({ user, initial, onClose }) {
     }
   };
 
-  return html`<dialog ref=${dialog} class="page-dialog restart-dialog" aria-label=${`Restart ${user}`}
-      onClose=${() => onClose(dialog.current.returnValue === "restart", force)}
-      onKeyDown=${event => { if (event.key === "Escape" || event.key === "Enter") event.stopPropagation(); }}>
+  return html`<${Dialog} dialogRef=${dialog} className="restart-dialog" label=${`Restart ${user}`} ownEnter
+      onClose=${() => onClose(dialog.current.returnValue === "restart", force)}>
     <form method="dialog">
       <h2>Restart ${user}?</h2>
       <p>Restarts the harness in the same pane and resumes its saved session. Work running in the pane will stop.</p>
@@ -68,7 +67,7 @@ function RestartDialog({ user, initial, onClose }) {
         <button type="submit" value="restart" class="act" disabled=${checking || !hasPlan(plan) || (forceable && !force)}>restart</button>
       </div>
     </form>
-  </dialog>`;
+  </${Dialog}>`;
 }
 
 export function RestartAgentButton({ r, refresh }) {
