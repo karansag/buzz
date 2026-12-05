@@ -44,59 +44,59 @@ def upstream():
 
 
 @pytest.fixture()
-def hub(tmp_path):
+def tabs_client(tmp_path):
     return TestClient(server.create_app(tmp_path / "db.sqlite", monitor=False), client=("127.0.0.1", 40000))
 
 
-def test_state_lists_tab_names_and_skips_bad_entries(hub, monkeypatch):
-    assert hub.get("/api/state").json()["tabs"] == []
+def test_state_lists_tab_names_and_skips_bad_entries(tabs_client, monkeypatch):
+    assert tabs_client.get("/api/state").json()["tabs"] == []
     monkeypatch.setenv(
         "AGENT_SWARM_TABS",
         " Usage = https://box.example:8447/ , bad name=https://x, ftp=ftp://x,"
         " usage=https://dup, grafana=http://127.0.0.1:3000/d/abc,,",
     )
     # Names only: the page urls stay on the hub.
-    assert hub.get("/api/state").json()["tabs"] == ["usage", "grafana"]
+    assert tabs_client.get("/api/state").json()["tabs"] == ["usage", "grafana"]
 
 
-def test_a_tab_serves_its_page_paths_and_queries(hub, upstream, monkeypatch):
+def test_a_tab_serves_its_page_paths_and_queries(tabs_client, upstream, monkeypatch):
     url, seen = upstream
     monkeypatch.setenv("AGENT_SWARM_TABS", f"usage={url}/")
-    r = hub.get("/tabs/usage/", headers={"Tailscale-User-Login": "me@example.com", "Accept": "text/html"})
+    r = tabs_client.get("/tabs/usage/", headers={"Tailscale-User-Login": "me@example.com", "Accept": "text/html"})
     assert r.status_code == 200 and r.json() == {"path": "/"}
     assert r.headers["content-type"] == "application/json"
     assert "x-secret" not in r.headers
     # The caller's identity never reaches the page.
     assert "tailscale-user-login" not in seen[-1]["headers"] and seen[-1]["headers"]["accept"] == "text/html"
-    assert hub.get("/tabs/usage/api/usage?fresh=1").json() == {"path": "/api/usage?fresh=1"}
-    r = hub.get("/tabs/usage/moved", follow_redirects=False)
+    assert tabs_client.get("/tabs/usage/api/usage?fresh=1").json() == {"path": "/api/usage?fresh=1"}
+    r = tabs_client.get("/tabs/usage/moved", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/tabs/usage/there"
 
 
-def test_a_tab_without_the_slash_redirects_so_relative_links_work(hub, upstream, monkeypatch):
+def test_a_tab_without_the_slash_redirects_so_relative_links_work(tabs_client, upstream, monkeypatch):
     monkeypatch.setenv("AGENT_SWARM_TABS", f"usage={upstream[0]}")
-    r = hub.get("/tabs/usage", follow_redirects=False)
+    r = tabs_client.get("/tabs/usage", follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == "/tabs/usage/"
 
 
-def test_unknown_and_unreachable_tabs(hub, monkeypatch):
-    assert hub.get("/tabs/usage/").status_code == 404
+def test_unknown_and_unreachable_tabs(tabs_client, monkeypatch):
+    assert tabs_client.get("/tabs/usage/").status_code == 404
     monkeypatch.setenv("AGENT_SWARM_TABS", "usage=http://127.0.0.1:9")
-    r = hub.get("/tabs/usage/")
+    r = tabs_client.get("/tabs/usage/")
     assert r.status_code == 502 and "usage is unreachable" in r.text
 
 
-def test_multiple_tabs_keep_their_configured_base_paths(hub, upstream, monkeypatch):
+def test_multiple_tabs_keep_their_configured_base_paths(tabs_client, upstream, monkeypatch):
     url, seen = upstream
     monkeypatch.setenv("AGENT_SWARM_TABS", f"usage={url}/metrics,prs={url}/dashboard")
-    assert hub.get("/api/state").json()["tabs"] == ["usage", "prs"]
-    assert hub.get("/tabs/usage/api/usage").json()["path"] == "/metrics/api/usage"
-    assert hub.get("/tabs/prs/api/prs?repo=a%2Fb").json()["path"] == "/dashboard/api/prs?repo=a%2Fb"
+    assert tabs_client.get("/api/state").json()["tabs"] == ["usage", "prs"]
+    assert tabs_client.get("/tabs/usage/api/usage").json()["path"] == "/metrics/api/usage"
+    assert tabs_client.get("/tabs/prs/api/prs?repo=a%2Fb").json()["path"] == "/dashboard/api/prs?repo=a%2Fb"
     assert [r["path"] for r in seen] == ["/metrics/api/usage", "/dashboard/api/prs?repo=a%2Fb"]
 
 
-def test_tab_pages_require_owner_access(hub, upstream, monkeypatch):
+def test_tab_pages_require_owner_access(tabs_client, upstream, monkeypatch):
     monkeypatch.setenv("AGENT_SWARM_TABS", f"prs={upstream[0]}")
-    with TestClient(hub.app, client=("100.64.0.9", 40001)) as remote:
+    with TestClient(tabs_client.app, client=("100.64.0.9", 40001)) as remote:
         assert remote.get("/tabs/prs/").status_code == 401
     assert upstream[1] == []

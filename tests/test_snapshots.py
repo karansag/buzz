@@ -29,7 +29,7 @@ SNAPSHOT = {
 
 
 @pytest.fixture()
-def hub(tmp_path, monkeypatch):
+def hub_and_node(tmp_path, monkeypatch):
     """A hub, its owner client, and a token for a machine called macbook."""
     monkeypatch.setattr(tmux, "server_id", lambda: "hub-srv")
     monkeypatch.setattr(tmux, "pane_table", lambda: {})
@@ -48,8 +48,8 @@ def _as_node(owner: TestClient, token: str) -> TestClient:
 # --- the hub's copy -------------------------------------------------------
 
 
-def test_the_hub_keeps_the_newest_snapshot_a_machine_posts(hub):
-    owner, token = hub
+def test_the_hub_keeps_the_newest_snapshot_a_machine_posts(hub_and_node):
+    owner, token = hub_and_node
     assert owner.get("/nodes/snapshot?node=macbook").status_code == 404
 
     mac = _as_node(owner, token)
@@ -65,8 +65,8 @@ def test_the_hub_keeps_the_newest_snapshot_a_machine_posts(hub):
     assert owner.get("/nodes/snapshot?node=macbook").json()["taken_at"] == newer["taken_at"]
 
 
-def test_a_node_can_only_post_and_read_its_own_snapshot(hub):
-    owner, token = hub
+def test_a_node_can_only_post_and_read_its_own_snapshot(hub_and_node):
+    owner, token = hub_and_node
     mac = _as_node(owner, token)
     elsewhere = {**SNAPSHOT, "node": "linuxbox"}
     r = mac.post("/nodes/snapshot", json={"snapshot": elsewhere})
@@ -75,8 +75,8 @@ def test_a_node_can_only_post_and_read_its_own_snapshot(hub):
     assert mac.get("/nodes/snapshot").status_code == 404
 
 
-def test_snapshot_bodies_are_checked(hub):
-    owner, token = hub
+def test_snapshot_bodies_are_checked(hub_and_node):
+    owner, token = hub_and_node
     mac = _as_node(owner, token)
     assert mac.post("/nodes/snapshot", json={"snapshot": {"sessions": []}}).status_code == 422
     assert mac.post("/nodes/snapshot", json={"snapshot": {**SNAPSHOT, "sessions": "x"}}).status_code == 422
@@ -86,8 +86,8 @@ def test_snapshot_bodies_are_checked(hub):
     assert r.status_code == 404 and "unknown node" in r.json()["detail"]["error"]
 
 
-def test_the_owner_posts_and_reads_the_hubs_own_snapshot(hub):
-    owner, _ = hub
+def test_the_owner_posts_and_reads_the_hubs_own_snapshot(hub_and_node):
+    owner, _ = hub_and_node
     local = {**SNAPSHOT, "node": "karans-linux"}
     assert owner.post("/nodes/snapshot", json={"snapshot": local}).status_code == 200
     # Without a node, the owner gets the hub machine's copy.

@@ -10,7 +10,7 @@ from agent_swarm import client
 
 
 @pytest.fixture()
-def hub(monkeypatch, fake_hub):
+def switch_hub(monkeypatch, fake_hub):
     """Recipients on the hub, and a record of what the switch posted."""
     recipients = [
         {"user_id": "otter", "team_id": 7, "flavor": "claude"},
@@ -45,64 +45,64 @@ def run(*handles, to="codex", apply=False, team=False) -> int:
                        + (["--apply"] if apply else []) + (["--team"] if team else []))
 
 
-def test_several_handles_switch_one_after_another(hub, capsys):
+def test_several_handles_switch_one_after_another(switch_hub, capsys):
     assert run("stoat", "marten", to="codex", apply=True) == 0
-    assert [h for h, _ in hub.posts] == ["stoat", "marten"]
-    assert all(p["to"] == "codex" and p["dry_run"] is False for _, p in hub.posts)
+    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
+    assert all(p["to"] == "codex" and p["dry_run"] is False for _, p in switch_hub.posts)
     out = capsys.readouterr()
     assert "stoat: now codex (session session-stoat)" in out.out
     assert "marten: now codex (session session-marten)" in out.out
 
 
-def test_one_line_per_agent_names_the_session(hub, capsys):
+def test_one_line_per_agent_names_the_session(switch_hub, capsys):
     assert run("stoat", apply=True) == 0
     assert capsys.readouterr().out.strip() == "stoat: now codex (session session-stoat)"
 
 
-def test_a_dry_run_keeps_printing_the_plan(hub, capsys):
+def test_a_dry_run_keeps_printing_the_plan(switch_hub, capsys):
     assert run("stoat", "marten") == 0
-    assert [h for h, _ in hub.posts] == ["stoat", "marten"]
-    assert all(p["dry_run"] is True for _, p in hub.posts)
+    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
+    assert all(p["dry_run"] is True for _, p in switch_hub.posts)
     out = capsys.readouterr().out
     assert out.count('"plan"') == 2 and '"applied": false' in out
 
 
-def test_an_unknown_handle_switches_nothing(hub, capsys):
+def test_an_unknown_handle_switches_nothing(switch_hub, capsys):
     assert run("stoat", "nobody", apply=True) == 2
-    assert hub.posts == []
+    assert switch_hub.posts == []
     assert "unknown agent(s): nobody" in capsys.readouterr().err
 
 
-def test_a_failure_does_not_stop_the_rest_and_exits_one(hub, capsys):
-    hub.failing.add("stoat")
+def test_a_failure_does_not_stop_the_rest_and_exits_one(switch_hub, capsys):
+    switch_hub.failing.add("stoat")
     assert run("stoat", "marten", apply=True) == 1
-    assert [h for h, _ in hub.posts] == ["stoat", "marten"]
+    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
     err = capsys.readouterr().err
     # switch reads its own failures: one line per agent, and no "buzz:" abort.
     assert "stoat: failed: otter is not running" in err and "buzz:" not in err
 
 
-def test_team_switches_the_members_but_not_the_caller(hub, capsys):
+def test_team_switches_the_members_but_not_the_caller(switch_hub, capsys):
     assert run(team=True, apply=False) == 0
     # otter is the caller, so it is not part of --team; loner is on no team.
-    assert [h for h, _ in hub.posts] == ["stoat", "marten"]
+    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
 
 
-def test_team_and_handles_add_up(hub):
+def test_team_and_handles_add_up(switch_hub):
     assert run("loner", team=True, apply=False) == 0
-    assert [h for h, _ in hub.posts] == ["loner", "stoat", "marten"]
+    assert [h for h, _ in switch_hub.posts] == ["loner", "stoat", "marten"]
 
 
-def test_the_caller_is_switched_last(hub, capsys):
+def test_the_caller_is_switched_last(switch_hub, capsys):
     assert run("marten", "otter", "stoat", apply=True) == 0
-    assert [h for h, _ in hub.posts] == ["marten", "stoat", "otter"]
+    assert [h for h, _ in switch_hub.posts] == ["marten", "stoat", "otter"]
     err = capsys.readouterr().err
     assert "otter: switching last" in err
 
 
-def test_the_model_and_budget_reach_every_agent(hub):
+def test_the_model_and_budget_reach_every_agent(switch_hub):
     assert client.main(["switch", "stoat", "marten", "--to", "codex",
                         "--model", "gpt-6.1-sol", "--max-chars", "5000", "--force"]) == 0
-    assert {(p["model"], p["max_chars"], p["force"]) for _, p in hub.posts} == {
+    assert {(p["model"], p["max_chars"], p["force"]) for _, p in switch_hub.posts} == {
         ("gpt-6.1-sol", 5000, True),
     }

@@ -13,7 +13,7 @@ from agent_swarm import db, nodes, protocol, server, tmux
 
 
 @pytest.fixture()
-def hub(tmp_path, monkeypatch):
+def remote_hub(tmp_path, monkeypatch):
     monkeypatch.setenv("AGENT_SWARM_MONITOR_INTERVAL", "0.2")
     monkeypatch.setattr(tmux, "server_id", lambda: "hub-srv")
     monkeypatch.setattr(tmux, "resolve_pane", lambda t: (t, t))
@@ -62,8 +62,8 @@ def answer(ws, kind, **result):
     raise AssertionError(f"no {kind} command arrived")
 
 
-def test_the_handshake_needs_the_nodes_token_and_a_matching_hello(hub):
-    app, owner, token = hub
+def test_the_handshake_needs_the_nodes_token_and_a_matching_hello(remote_hub):
+    app, owner, token = remote_hub
     with pytest.raises(WebSocketDisconnect):
         with owner.websocket_connect("/nodes/ws"):
             pass
@@ -76,8 +76,8 @@ def test_the_handshake_needs_the_nodes_token_and_a_matching_hello(hub):
     assert app.state.hub.fleet.get("macbook") is None
 
 
-def test_a_connected_node_is_welcomed_observed_and_listed(hub):
-    app, owner, token = hub
+def test_a_connected_node_is_welcomed_observed_and_listed(remote_hub):
+    app, owner, token = remote_hub
     with connect(owner, token) as ws:
         welcome = ws.receive_json()
         assert welcome["type"] == "welcome" and welcome["watch"] == []
@@ -105,8 +105,8 @@ def test_a_connected_node_is_welcomed_observed_and_listed(hub):
     assert owner.get("/nodes").json()["nodes"][0]["connected"] is False
 
 
-def test_registering_and_messaging_an_agent_on_a_node_goes_over_the_socket(hub):
-    app, owner, token = hub
+def test_registering_and_messaging_an_agent_on_a_node_goes_over_the_socket(remote_hub):
+    app, owner, token = remote_hub
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     with connect(owner, token) as ws:
         ws.receive_json()  # welcome
@@ -154,8 +154,8 @@ def test_registering_and_messaging_an_agent_on_a_node_goes_over_the_socket(hub):
         assert [m["status"] for m in msgs[:3]] == ["unknown", "unknown", "delivered"]
 
 
-def test_a_dropped_connection_leaves_in_flight_deliveries_unknown_and_agents_offline(hub):
-    app, owner, token = hub
+def test_a_dropped_connection_leaves_in_flight_deliveries_unknown_and_agents_offline(remote_hub):
+    app, owner, token = remote_hub
     with connect(owner, token) as ws:
         ws.receive_json()
         ws.send_json(protocol.observe("mac-srv", TABLE, {}))
@@ -178,8 +178,8 @@ def test_a_dropped_connection_leaves_in_flight_deliveries_unknown_and_agents_off
     assert owner.post("/owner/send", json={"recipient": "puffin", "content": "y"}).status_code == 409
 
 
-def test_a_silent_node_reads_as_unobservable(hub):
-    app, owner, token = hub
+def test_a_silent_node_reads_as_unobservable(remote_hub):
+    app, owner, token = remote_hub
     with connect(owner, token) as ws:
         ws.receive_json()
         ws.send_json(protocol.observe("mac-srv", TABLE, {}))
@@ -196,8 +196,8 @@ def test_a_silent_node_reads_as_unobservable(hub):
         assert not next(r for r in owner.get("/recipients").json()["recipients"] if r["user_id"] == "puffin")["alive"]
 
 
-def test_a_newer_connection_replaces_and_fences_the_older(hub):
-    app, owner, token = hub
+def test_a_newer_connection_replaces_and_fences_the_older(remote_hub):
+    app, owner, token = remote_hub
     with connect(owner, token) as first:
         first.receive_json()
         older = app.state.hub.fleet.get("macbook")
@@ -212,8 +212,8 @@ def test_a_newer_connection_replaces_and_fences_the_older(hub):
                 first.receive_json()
 
 
-def test_rotating_or_revoking_a_token_closes_its_connection(hub):
-    app, owner, token = hub
+def test_rotating_or_revoking_a_token_closes_its_connection(remote_hub):
+    app, owner, token = remote_hub
     with connect(owner, token) as ws:
         ws.receive_json()
         node = app.state.hub.fleet.get("macbook")
@@ -295,8 +295,8 @@ def test_a_call_that_gave_up_waiting_is_not_sent_late():
     asyncio.run(run())
 
 
-def test_a_token_revoked_or_rotated_during_the_hello_window_is_refused(hub):
-    app, owner, token = hub
+def test_a_token_revoked_or_rotated_during_the_hello_window_is_refused(remote_hub):
+    app, owner, token = remote_hub
     with owner.websocket_connect("/nodes/ws", headers={"Authorization": f"Bearer {token}"}) as ws:
         # Accepted on the old token; the hello has not been sent yet.
         assert owner.delete("/nodes/macbook").status_code == 200
@@ -313,8 +313,8 @@ def test_a_token_revoked_or_rotated_during_the_hello_window_is_refused(hub):
     assert app.state.hub.fleet.get("macbook") is None
 
 
-def test_a_pane_is_paired_with_the_server_that_resolved_it_not_a_cached_one(hub):
-    app, owner, token = hub
+def test_a_pane_is_paired_with_the_server_that_resolved_it_not_a_cached_one(remote_hub):
+    app, owner, token = remote_hub
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     with connect(owner, token) as ws:
         ws.receive_json()
@@ -368,8 +368,8 @@ def test_timed_out_calls_do_not_leak_and_late_results_are_dropped():
     asyncio.run(run())
 
 
-def test_a_node_reports_its_start_folders_and_a_spawn_names_one(hub):
-    app, owner, token = hub
+def test_a_node_reports_its_start_folders_and_a_spawn_names_one(remote_hub):
+    app, owner, token = remote_hub
     hello = protocol.hello("macbook", "0.1.0", "mac-srv", ["claude"], ["~/agents", "~/marin"])
     with connect(owner, token, hello=hello) as ws:
         ws.receive_json()
@@ -387,8 +387,8 @@ def test_a_node_reports_its_start_folders_and_a_spawn_names_one(hub):
 
 
 
-def test_restart_remote_agent_from_its_node_and_wait_for_registration(hub, tmp_path):
-    app, owner, token = hub
+def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub, tmp_path):
+    app, owner, token = remote_hub
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     conn = db.connect(tmp_path / "db.sqlite")
     db.register(conn, "puffin", "%1", "fake-pi-session", flavor="pi",

@@ -38,14 +38,14 @@ def make(**over) -> dict:
 HUB = {"handles": set(), "agents_by_id": {}, "team_names": {}, "nodes": {"hub", "laptop"}}
 
 
-def hub(**over) -> dict:
+def hub_view(**over) -> dict:
     out = {k: (set(v) if isinstance(v, set) else dict(v)) for k, v in HUB.items()}
     out.update(over)
     return out
 
 
 def test_free_handles_are_kept_and_clashes_renamed():
-    plan = bundle.plan(make(), "laptop", hub(handles={"otter"}), rng=random.Random(0))
+    plan = bundle.plan(make(), "laptop", hub_view(handles={"otter"}), rng=random.Random(0))
     assert plan["renamed"].keys() == {"otter"}
     new = plan["renamed"]["otter"]
     assert new != "otter"
@@ -58,7 +58,7 @@ def test_free_handles_are_kept_and_clashes_renamed():
 
 
 def test_an_agent_already_here_keeps_its_row_and_its_machine():
-    state = hub(handles={"ferret"}, agents_by_id={"conv-otter": {"user_id": "ferret", "node": "hub"}})
+    state = hub_view(handles={"ferret"}, agents_by_id={"conv-otter": {"user_id": "ferret", "node": "hub"}})
     plan = bundle.plan(make(), "laptop", state)
     # Nothing is created for it, and references point at the row it has.
     assert [a["user_id"] for a in plan["agents"]] == ["tapir"]
@@ -76,7 +76,7 @@ def test_agents_that_never_reported_an_id_are_not_the_same_agent():
         {"user_id": "otter", "agent_id": None, "flavor": "claude", "team": None},
         {"user_id": "tapir", "agent_id": "", "flavor": "codex", "team": None},
     ], teams=[], tasks=[])
-    state = hub(agents_by_id={"": {"user_id": "gecko", "node": "hub"}})
+    state = hub_view(agents_by_id={"": {"user_id": "gecko", "node": "hub"}})
     plan = bundle.plan(data, "laptop", state)
     assert {a["user_id"] for a in plan["agents"]} == {"otter", "tapir"}
     assert plan["merged"] == []
@@ -85,13 +85,13 @@ def test_agents_that_never_reported_an_id_are_not_the_same_agent():
 def test_a_name_that_merely_matches_an_agent_here_is_not_borrowed():
     # "puffin" is a stranger on this hub; the bundle's task must not land on it.
     data = make(tasks=[{"id": 1, "title": "stray", "status": "open", "assignee": "puffin", "depends_on": []}])
-    plan = bundle.plan(data, "laptop", hub(handles={"puffin"}))
+    plan = bundle.plan(data, "laptop", hub_view(handles={"puffin"}))
     assert plan["tasks"][0]["assignee"] is None
     assert any("unrelated 'puffin'" in w for w in plan["warnings"])
 
 
 def test_a_clashing_team_is_imported_under_its_own_name():
-    plan = bundle.plan(make(), "laptop", hub(team_names={"shipping": 3}))
+    plan = bundle.plan(make(), "laptop", hub_view(team_names={"shipping": 3}))
     team = plan["teams"][0]
     assert team["name"] == "shipping (laptop)" and team["existing_id"] is None
     assert plan["agents"][0]["team"] == "shipping (laptop)"
@@ -99,37 +99,37 @@ def test_a_clashing_team_is_imported_under_its_own_name():
 
 
 def test_teams_are_merged_only_when_asked():
-    plan = bundle.plan(make(), "laptop", hub(team_names={"shipping": 3}, merge_teams=True))
+    plan = bundle.plan(make(), "laptop", hub_view(team_names={"shipping": 3}, merge_teams=True))
     assert plan["teams"][0]["name"] == "shipping" and plan["teams"][0]["existing_id"] == 3
 
 
 def test_a_queen_who_is_not_a_member_is_dropped():
     data = make(teams=[{"name": "shipping", "queen": "tapir", "members": ["otter"]}])
-    plan = bundle.plan(data, "laptop", hub())
+    plan = bundle.plan(data, "laptop", hub_view())
     assert plan["teams"][0]["queen"] is None
     assert any("not one of its members" in w for w in plan["warnings"])
 
 
 def test_dependencies_that_did_not_come_across_are_reported_not_dropped_quietly():
     data = make(tasks=[{"id": 2, "title": "second", "status": "open", "depends_on": [1, 9]}])
-    plan = bundle.plan(data, "laptop", hub())
+    plan = bundle.plan(data, "laptop", hub_view())
     assert plan["tasks"][0]["depends_on"] == []
     assert any("#1, #9" in w for w in plan["warnings"])
 
 
 def test_a_bundle_that_is_malformed_or_circular_is_refused():
     with pytest.raises(bundle.Invalid, match="format"):
-        bundle.plan({"agent_swarm_bundle": 99}, "laptop", hub())
+        bundle.plan({"agent_swarm_bundle": 99}, "laptop", hub_view())
     with pytest.raises(bundle.Invalid, match="where it came from"):
-        bundle.plan(make(source={}), "laptop", hub())
+        bundle.plan(make(source={}), "laptop", hub_view())
     with pytest.raises(bundle.Invalid, match="twice"):
-        bundle.plan(make(agents=[{"user_id": "otter"}, {"user_id": "otter"}]), "laptop", hub())
+        bundle.plan(make(agents=[{"user_id": "otter"}, {"user_id": "otter"}]), "laptop", hub_view())
     with pytest.raises(bundle.Invalid, match="twice"):
-        bundle.plan(make(tasks=[{"id": 1, "title": "a"}, {"id": 1, "title": "b"}]), "laptop", hub())
+        bundle.plan(make(tasks=[{"id": 1, "title": "a"}, {"id": 1, "title": "b"}]), "laptop", hub_view())
     cyclic = make(tasks=[{"id": 1, "title": "a", "depends_on": [2]},
                          {"id": 2, "title": "b", "depends_on": [1]}])
     with pytest.raises(bundle.Invalid, match="cycle"):
-        bundle.plan(cyclic, "laptop", hub())
+        bundle.plan(cyclic, "laptop", hub_view())
 
 
 def test_a_worktree_keeps_the_machine_it_is_on():
@@ -139,7 +139,7 @@ def test_a_worktree_keeps_the_machine_it_is_on():
         {"id": 3, "title": "gone", "worktree": "/x", "worktree_node": "retired-box", "depends_on": []},
         {"id": 4, "title": "none", "depends_on": []},
     ])
-    plan = bundle.plan(data, "laptop", hub())
+    plan = bundle.plan(data, "laptop", hub_view())
     assert [t["worktree_node"] for t in plan["tasks"]] == ["laptop", "hub", "retired-box", None]
     assert any("retired-box" in w for w in plan["warnings"])
 
@@ -151,7 +151,7 @@ def test_messages_arrive_as_marked_history():
         {"sender": "otter", "recipient": "owner", "content": "done", "ts": 2.0, "status": "pending"},
         {"sender": "stranger", "recipient": "otter", "content": "?", "ts": 3.0, "status": "delivered"},
     ])
-    plan = bundle.plan(data, "laptop", hub())
+    plan = bundle.plan(data, "laptop", hub_view())
     assert len(plan["messages"]) == 2  # the one from a stranger did not come across
     first, second = plan["messages"]
     assert first["context"] == "task #7 · imported"
@@ -196,7 +196,7 @@ def test_export_reads_an_older_database_without_writing_to_it(tmp_path):
     assert [m["content"] for m in data["messages"]] == ["hello"]
     # No hub id to borrow, so the export identifies itself.
     assert data["source"]["id"]
-    assert bundle.plan(data, "mac", hub())["agents"][0]["user_id"] == "otter"
+    assert bundle.plan(data, "mac", hub_view())["agents"][0]["user_id"] == "otter"
 
 
 @pytest.fixture()
@@ -328,18 +328,18 @@ def test_a_handle_is_judged_by_its_canonical_form():
     # "OTTER" and "otter" are one handle here, whether the clash is with this
     # hub or with another agent in the same bundle.
     data = make(agents=[{"user_id": "OTTER", "flavor": "claude", "team": None}], teams=[], tasks=[])
-    plan = bundle.plan(data, "laptop", hub(handles={"otter"}))
+    plan = bundle.plan(data, "laptop", hub_view(handles={"otter"}))
     assert plan["agents"][0]["user_id"] not in ("otter", "OTTER")
     assert plan["renamed"]["OTTER"] == plan["agents"][0]["user_id"]
     data = make(agents=[{"user_id": "otter", "team": None}, {"user_id": "OTTER", "team": None}],
                 teams=[], tasks=[])
-    plan = bundle.plan(data, "laptop", hub())
+    plan = bundle.plan(data, "laptop", hub_view())
     handles = [a["user_id"] for a in plan["agents"]]
     assert handles[0] == "otter" and handles[1] != "otter" and len(set(handles)) == 2
 
 
 def test_the_same_bundle_plans_the_same_names_every_time():
-    state = hub(handles={"otter"})
+    state = hub_view(handles={"otter"})
     first = bundle.plan(make(), "laptop", state)
     second = bundle.plan(make(), "laptop", state)
     assert first["renamed"] == second["renamed"]
@@ -347,7 +347,7 @@ def test_the_same_bundle_plans_the_same_names_every_time():
 
 
 def test_the_line_to_run_carries_the_id_the_handle_is_held_for():
-    lines = bundle.register_commands(bundle.plan(make(), "laptop", hub()))
+    lines = bundle.register_commands(bundle.plan(make(), "laptop", hub_view()))
     assert lines == [
         "buzz register --name otter --flavor claude --agent-id conv-otter",
         "buzz register --name tapir --flavor codex",
@@ -367,17 +367,17 @@ def test_a_bundle_whose_fields_are_the_wrong_shape_is_refused():
         (make(messages=[{"sender": "owner", "recipient": "otter", "ts": "soon"}]), "must be a number"),
     ]:
         with pytest.raises(bundle.Invalid, match=expected):
-            bundle.plan(data, "laptop", hub())
+            bundle.plan(data, "laptop", hub_view())
 
 
 def test_a_long_chain_of_tasks_is_walked_without_recursion():
     chain = [{"id": i, "title": f"step {i}", "depends_on": ([i + 1] if i < 1100 else [])}
              for i in range(1, 1101)]
-    plan = bundle.plan(make(tasks=chain, teams=[], agents=[]), "laptop", hub())
+    plan = bundle.plan(make(tasks=chain, teams=[], agents=[]), "laptop", hub_view())
     assert len(plan["tasks"]) == 1100
     chain[-1]["depends_on"] = [1]  # close the loop
     with pytest.raises(bundle.Invalid, match="cycle"):
-        bundle.plan(make(tasks=chain, teams=[], agents=[]), "laptop", hub())
+        bundle.plan(make(tasks=chain, teams=[], agents=[]), "laptop", hub_view())
 
 
 def test_a_reserved_handle_is_not_claimable_without_the_id_it_is_held_for(live):
@@ -452,7 +452,7 @@ def test_reconnection_never_steals_or_guesses_a_pane(case, reason):
     data = make(teams=[], tasks=[])
     data['agents'] = [{'user_id': 'otter', 'flavor': 'claude', 'tmux_pane': '%1', 'tmux_server': 'srv-1'}]
     table = {'%1': {'label': 'a:0.0', 'command': 'claude', 'title': '', 'agent_swarm': 'otter'}}
-    state = hub()
+    state = hub_view()
     if case == 'gone': table = {}
     if case == 'shell': table['%1']['command'] = 'zsh'
     if case == 'claimed': state['panes'] = [{'node': 'laptop', 'tmux_server': 'srv-1', 'tmux_pane': '%1'}]
