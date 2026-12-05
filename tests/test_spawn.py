@@ -1,5 +1,7 @@
 """Pure tests for the harness spawn command builder."""
 
+import pytest
+
 from agent_swarm import tmux
 
 
@@ -278,3 +280,36 @@ def test_pi_offers_the_owners_shortlist():
     for text in ("not json", "[]", '{"enabledModels": 3}', '{"enabledModels": []}'):
         (home / "settings.json").write_text(text)
         assert tmux.HARNESS_SPAWN["pi"].models == tmux.PI_ALIASES
+
+
+@pytest.fixture()
+def scratch_tmux(monkeypatch, tmp_path):
+    """A real tmux server of its own, so targets and buffers behave as tmux does."""
+    import shutil
+    import subprocess
+
+    if not shutil.which("tmux"):
+        pytest.skip("tmux is not installed")
+    sockets = tmp_path / "tmux"
+    sockets.mkdir()
+    monkeypatch.setenv("TMUX_TMPDIR", str(sockets))
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+
+    def run(*args):
+        return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5)
+
+    assert run("new-session", "-d", "-s", "agents-old", "-c", str(tmp_path)).returncode == 0
+    yield run
+    run("kill-server")
+
+
+def test_spawn_window_does_not_use_a_session_whose_name_only_starts_the_same(scratch_tmux, tmp_path):
+    """tmux matches a bare `-t agents` to a session named agents-old."""
+    spawned, err = tmux.spawn_window(session="agents", cwd=str(tmp_path))
+    assert err is None and spawned.label.startswith("agents:")
+    assert scratch_tmux("list-windows", "-t", "=agents-old:", "-F", "x").stdout.count("x") == 1
+    again, err = tmux.spawn_window(session="agents", cwd=str(tmp_path))
+    assert err is None and again.label.startswith("agents:")
+    assert scratch_tmux("list-windows", "-t", "=agents:", "-F", "x").stdout.count("x") == 2
+

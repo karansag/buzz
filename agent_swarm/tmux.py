@@ -607,7 +607,8 @@ def spawn_window(
         return None, f"start folder {cwd} does not exist"
     try:
         has = subprocess.run(
-            ["tmux", "has-session", "-t", session],
+            # "=" matches the name exactly; a bare name also matches "agents-old".
+            ["tmux", "has-session", "-t", f"={session}"],
             capture_output=True,
             text=True,
             timeout=2,
@@ -626,7 +627,7 @@ def spawn_window(
             )
         else:
             out = subprocess.run(
-                ["tmux", "new-window", "-d", "-t", session, "-c", home, "-P", "-F", fmt],
+                ["tmux", "new-window", "-d", "-t", f"={session}:", "-c", home, "-P", "-F", fmt],
                 capture_output=True,
                 text=True,
                 check=True,
