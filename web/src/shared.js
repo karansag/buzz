@@ -222,3 +222,8 @@ export function retiredLabel(agent) {
 export function newClientId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 }
+
+export async function failure(res) {
+  const body = await res.json().catch(() => ({}));
+  return body.detail?.error || `error ${res.status}`;
+}

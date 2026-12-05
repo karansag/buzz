@@ -1,0 +1,429 @@
+// One conversation thread between two parties, with focus mode, replies,
+// pins, and history loading.
+import { selectedReplyQuote } from "./replies.js";
+import { ConversationSearchBar } from "./conversation-search.js";
+import { ChatMessage } from "./chat-message.js";
+import { html } from "htm/preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { IS_MAC, platformModifier, plural, stamp, pairKey, disp } from "./shared.js";
+import { createBottomFollower } from "./scroll-follow.js";
+import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
+import { agentHash } from "./agent-route.js";
+import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
+import { Resend, MessageComposer } from "./composer.js";
+
+// What a teammate switch carries to the next agent's page: whether the reply
+// box had the cursor and whether the conversation was in focus mode.
+export let switchCarry = null;
+export const setSwitchCarry = (carry) => { switchCarry = carry; };
+
+// Text size in focus mode, in px; A− / A+ step it and the choice is kept.
+const FOCUS_FONT = { min: 12, max: 26, start: 16, step: 2 };
+const FOCUS_FONT_KEY = "agent-swarm:focus-font";
+// Focus mode per agent page, {agent: true|false}: the owner's chat with an
+// agent opens the way it was left.
+const THREAD_FOCUS_KEY = "agent-swarm:thread-focus";
+const savedFocus = (agent) => readJSON(THREAD_FOCUS_KEY, {})[agent];
+const saveFocus = (agent, on) => writeJSON(THREAD_FOCUS_KEY, { ...readJSON(THREAD_FOCUS_KEY, {}), [agent]: on });
+// How long a scroll anchor is held across the reflows that follow a layout
+// change in focus mode (a phone's viewport sizing, a font swapping in).
+const FOCUS_HOLD_MS = 500;
+
+// Chat convention: the sender whose side you are on sits on the right. In a
+// thread with the owner that is the owner. Between two agents it is the
+// agent whose page this is; off any agent's page, the second of the pair.
+function sentByViewer(sender, a, b, page) {
+  if (a === "owner" || b === "owner") return sender === "owner";
+  if (page === a || page === b) return sender === page;
+  return sender !== a;
+}
+
+// How far above the newest message the reader must be before the jump
+// button shows: a little drift is not "scrolled up".
+const JUMP_SHOW_PX = 160;
+// Scrolled this close to the top of a chat, older history loads by itself.
+const OLDER_PX = 300;
+
+// How a hole in the loaded history is described, both inside a thread and
+// above the conversations.
+export const gapLabel = ({ count, after, before }) =>
+  `${plural(count, "message")} between #${after} and #${before} ${count === 1 ? "is" : "are"} not loaded`;
+
+export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true }) {
+  useLayoutEffect(() => { if (search?.open) setExpanded(true); }, [search?.open]);
+  const boxRef = useRef(null);
+  const follower = useRef(null);
+  if (!follower.current) follower.current = createBottomFollower();
+  const resizeRef = useRef(null);
+  const previousHistory = useRef(null);
+  const [historyHeight, setHistoryHeight] = useState(null);
+  const recipient = readOnly ? null : a === "owner" ? b : b === "owner" ? a : null;
+  // Scrolled up from the newest message: the id that was newest then, so the
+  // jump button can count what arrived since. Null while at the bottom.
+  const [awayFrom, setAwayFrom] = useState(null);
+  // Replying to one message, the agent's or the owner's own: a ↩ button on
+  // each message, or right-click
+  // (Shift + right-click keeps the browser's own menu).
+  const [replyTo, setReplyTo] = useState(null);
+  const [menu, setMenu] = useState(null);
+  const [openPin, setOpenPin] = useState(null);
+  const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
+  const openMenu = (e, m) => {
+    if (e.shiftKey || !canReply(m)) return;
+    e.preventDefault();
+    const quote = selectedReplyQuote(e.currentTarget.querySelector(".bubble > .md"), window.getSelection());
+    setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 124) });
+  };
+  // A layout effect, so the listeners go as soon as the menu closes: a late
+  // cleanup would swallow the Escape that cancels the reply.
+  useLayoutEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
+    addEventListener("click", close);
+    addEventListener("scroll", close, true);
+    addEventListener("keydown", onKey, true);
+    return () => {
+      removeEventListener("click", close);
+      removeEventListener("scroll", close, true);
+      removeEventListener("keydown", onKey, true);
+    };
+  }, [menu]);
+  // In a thread between two agents, the one whose page this is not: a link
+  // in the header goes to that agent's page to message them.
+  const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
+  const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
+  const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
+  // Only a registered agent has a page; the hub (supervisor nudges) has none.
+  const peer = other && agents?.has(other) ? other : null;
+  const [expanded, setExpanded] = useState(() => returnState?.expanded ?? !!recipient);
+  // Focus mode: the thread fills the window for reading. The owner's thread
+  // also answers to Cmd/Ctrl+Shift+L, including from the reply box; Esc leaves.
+  // It opens the way the owner last left this agent's chat; an agent with
+  // nothing saved follows the page switched from, so a teammate switch made
+  // in focus mode lands in focus mode.
+  const [focused, setFocused] = useState(() => !!recipient && (savedFocus(recipient) ?? !!switchCarry?.focus));
+  const threadRef = useRef(null);
+  const focusShortcut = IS_MAC ? "⌘⇧L" : "Ctrl+Shift+L";
+  const [focusFont, setFocusFont] = useState(() => Number(readStored(FOCUS_FONT_KEY)) || FOCUS_FONT.start);
+  // Focus mode reflows every bubble: it sets its own type size and padding,
+  // and A-/A+ change that size. The scroll is therefore anchored on how much
+  // conversation is left below the reader rather than on an absolute scrollTop,
+  // which would land somewhere else once the text gets taller. Measured before
+  // the layout changes and restored in the effect below.
+  const scrollAnchor = useRef(null);
+  // Some reflows land after the toggle: a phone's viewport sizing, a font
+  // swapping in. Hold the anchor through them for a moment, then let normal
+  // following take over again, so a later resize or a new message does not
+  // pull a reader who has since moved.
+  const holdUntil = useRef(0);
+  const rememberScroll = () => {
+    const el = boxRef.current;
+    if (!el || !expanded) return;
+    scrollAnchor.current = {
+      distance: Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight),
+      pinned: follower.current.pinned(),
+    };
+    holdUntil.current = performance.now() + FOCUS_HOLD_MS;
+  };
+  const releaseScroll = () => { holdUntil.current = 0; };
+  const stepFont = (by) => {
+    rememberScroll();
+    setFocusFont(size => {
+      const next = Math.max(FOCUS_FONT.min, Math.min(FOCUS_FONT.max, size + by));
+      writeStored(FOCUS_FONT_KEY, String(next));
+      return next;
+    });
+  };
+  const savedScroll = useRef(0);
+  const returning = useRef(returnState?.scroll);
+  const checkNewOnReturn = useRef(returnState?.scroll ?? null);
+  const bodyId = `thread-${encodeURIComponent(pairKey(a, b))}`;
+  useLayoutEffect(() => {
+    if (expanded && boxRef.current) boxRef.current.scrollTop = savedScroll.current;
+  }, [expanded]);
+  // Follow synchronously after rendering, before a queued browser scroll
+  // event can mistake the new bottom distance for the reader scrolling up.
+  // Stay pinned to the newest message whenever the history box or any bubble
+  // changes size (drag-resize, window resize, late font/layout), not only
+  // when a message arrives.
+  const lastId = msgs.length ? msgs[msgs.length - 1].id : null;
+  // A hole in the loaded history, marked where both of its edges are in this
+  // thread: otherwise the list would jump a few hundred messages in silence.
+  // When an edge belongs to another thread the page-level notice covers it.
+  const gapAt = new Map();
+  if (expanded) {
+    for (const gap of gaps) {
+      if (msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)) gapAt.set(gap.before, gap);
+    }
+  }
+  const pinned = new Set(expanded ? pins.map(m => m.id) : []);
+  // Put the reader back at the anchored place: the newest message when they
+  // were following it, otherwise the same distance from the bottom.
+  const applyAnchor = () => {
+    const el = boxRef.current;
+    const anchor = scrollAnchor.current;
+    if (!el || !anchor) return;
+    if (anchor.pinned) {
+      follower.current.pin();
+      el.scrollTop = el.scrollHeight;
+    } else {
+      const max = Math.max(0, el.scrollHeight - el.clientHeight);
+      el.scrollTop = Math.max(0, Math.min(max, max - anchor.distance));
+    }
+    previousHistory.current = { first: msgs[0]?.id, height: el.scrollHeight, top: el.scrollTop };
+    noteAway(el);
+  };
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el || !expanded) return;
+    const saved = returning.current;
+    returning.current = null;
+    if (saved && !jumpTo && saved.lastId === lastId && !saved.pinned) {
+      follower.current.unpin();
+      el.scrollTop = el.scrollHeight - el.clientHeight - saved.distance;
+    }
+    if (caughtUp && checkNewOnReturn.current) {
+      if (!jumpTo && lastId !== checkNewOnReturn.current.lastId) follower.current.pin();
+      checkNewOnReturn.current = null;
+    }
+    const previous = previousHistory.current;
+    if (previous && previous.first !== msgs[0]?.id && msgs.some(m => m.id === previous.first)) {
+      el.scrollTop = previous.top + el.scrollHeight - previous.height;
+    }
+    const stick = () => {
+      if (performance.now() < holdUntil.current) applyAnchor();
+      follower.current.follow(el);
+      previousHistory.current = { first: msgs[0]?.id, height: el.scrollHeight, top: el.scrollTop };
+      noteAway(el);
+      saveReturnScroll(el);
+    };
+    const ro = new ResizeObserver(stick);
+    ro.observe(el);
+    for (const child of el.children) ro.observe(child);
+    stick();
+    for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) el.addEventListener(type, releaseScroll, { passive: true });
+    return () => {
+      ro.disconnect();
+      for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) el.removeEventListener(type, releaseScroll);
+    };
+  }, [msgs.length, lastId, historyHeight, expanded, caughtUp]);
+  // Open at one message: a link like #/agent/<handle>?m=<id>, from the chats
+  // search or another search UI. Scroll it to the middle and flash it with the
+  // same highlight a reply quote uses, once per request, after the follow
+  // effect above has had its turn so it cannot drag the view back to the end.
+  // The message takes the focus so a keyboard reader lands on it, unless the
+  // reader is typing: an in-page search stepping through matches keeps its
+  // cursor in the search box.
+  const jumpedTo = useRef(null);
+  useLayoutEffect(() => {
+    if (!jumpTo || jumpedTo.current === jumpTo) return;
+    if (!expanded) { setExpanded(true); return; }
+    const el = boxRef.current;
+    const target = el?.querySelector(`[data-message-id="${jumpTo}"]`);
+    if (!target) return;
+    const typing = document.activeElement?.isContentEditable
+      || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
+    follower.current.unpin();
+    previousHistory.current = null;
+    target.scrollIntoView({ block: "center", behavior: "instant" });
+    if (!typing) target.focus({ preventScroll: true });
+    target.classList.remove("reply-highlight");
+    void target.offsetWidth;
+    target.classList.add("reply-highlight");
+    jumpedTo.current = jumpTo;
+  }, [jumpTo, expanded, msgs.length]);
+  // Focus mode in or out, keeping the reader's place. Esc calls this too.
+  const setFocus = (next) => {
+    rememberScroll();
+    setExpanded(true);
+    setFocused(next);
+    if (recipient) saveFocus(recipient, next);
+  };
+  const toggleFocus = () => setFocus(!focused);
+  useEffect(() => {
+    document.documentElement.classList.toggle("thread-focus-open", focused);
+    return () => document.documentElement.classList.remove("thread-focus-open");
+  }, [focused]);
+  // Mobile keyboards shrink/pan the visual viewport without necessarily
+  // resizing the layout viewport. Keep the bottom composer above the keyboard.
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    if (!focused || !viewport) return;
+    const el = threadRef.current;
+    const fitViewport = () => {
+      el.style.setProperty("--chat-top", `${viewport.offsetTop}px`);
+      el.style.setProperty("--chat-height", `${viewport.height}px`);
+    };
+    fitViewport();
+    viewport.addEventListener("resize", fitViewport);
+    viewport.addEventListener("scroll", fitViewport);
+    return () => {
+      viewport.removeEventListener("resize", fitViewport);
+      viewport.removeEventListener("scroll", fitViewport);
+    };
+  }, [focused]);
+  // Put the reader back where they were, after every layout effect that moves
+  // the box (the phone's visual-viewport sizing above included) has run.
+  useLayoutEffect(() => {
+    if (!scrollAnchor.current || !expanded) return;
+    applyAnchor();
+  }, [focused, focusFont]);
+  useLayoutEffect(() => {
+    const onKey = (e) => {
+      if (e.isComposing || document.querySelector(".quick-switch[open], dialog.page-dialog[open]")) return;
+      if (e.key === "Escape" && search?.open) return;
+      if (e.key === "Escape" && focused) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setFocus(false);
+        return;
+      }
+      if (page && (recipient || focused) && (!document.querySelector(".thread.focused") || focused)
+          && e.code === "KeyL" && e.shiftKey && platformModifier(e) && !e.altKey) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!e.repeat) toggleFocus();
+      }
+    };
+    // Consume Escape before page-level shortcuts, regardless of listener order.
+    addEventListener("keydown", onKey, true);
+    return () => removeEventListener("keydown", onKey, true);
+  }, [focused, recipient, search?.open]);
+  const noteAway = (el) => {
+    const away = el.scrollHeight - el.scrollTop - el.clientHeight > JUMP_SHOW_PX;
+    const newest = msgs.findLast(m => typeof m.id === "number")?.id ?? 0;
+    setAwayFrom(prev => (away ? prev ?? newest : null));
+  };
+  const jumpToBottom = () => {
+    const el = boxRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  };
+  const newSinceAway = awayFrom === null ? 0
+    : msgs.filter(m => typeof m.id === "number" && m.id > awayFrom && m.sender !== "owner").length;
+  // Scrolling up to near the top loads older history, page after page while
+  // the reader stays there: a page may hold no messages of this thread.
+  const nearTop = useRef(false);
+  const wantOlder = (el) => {
+    nearTop.current = el.scrollTop < OLDER_PX;
+    if (nearTop.current && older?.more && !older.busy) older.load();
+  };
+  useEffect(() => {
+    if (nearTop.current && boxRef.current && expanded) wantOlder(boxRef.current);
+  }, [older?.busy, older?.more]);
+  const saveReturnScroll = el => {
+    if (returnState) returnState.scroll = {
+      lastId, pinned: follower.current.pinned(),
+      distance: el.scrollHeight - el.clientHeight - el.scrollTop,
+    };
+  };
+  useLayoutEffect(() => {
+    if (returnState) returnState.expanded = expanded;
+  }, [expanded, returnState]);
+  const onScroll = (e) => {
+    if (!expanded) return;
+    wantOlder(e.currentTarget);
+    noteAway(e.currentTarget);
+    savedScroll.current = e.currentTarget.scrollTop;
+    if (previousHistory.current) previousHistory.current.top = e.currentTarget.scrollTop;
+    follower.current.onScroll(e.currentTarget);
+    saveReturnScroll(e.currentTarget);
+  };
+  const resizeBounds = () => ({ min: 120, max: Math.max(120, Math.floor(innerHeight * .85)) });
+  const resizeTo = (height) => {
+    const { min, max } = resizeBounds();
+    setHistoryHeight(Math.max(min, Math.min(max, Math.round(height))));
+  };
+  const resizeStart = (e) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    resizeRef.current = { y: e.clientY, height: boxRef.current.getBoundingClientRect().height };
+  };
+  const resizeMove = (e) => {
+    if (!resizeRef.current) return;
+    resizeTo(resizeRef.current.height + e.clientY - resizeRef.current.y);
+  };
+  const resizeEnd = (e) => {
+    if (!resizeRef.current) return;
+    resizeRef.current = null;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+  };
+  const resizeKey = (e) => {
+    const current = historyHeight ?? boxRef.current.getBoundingClientRect().height;
+    const { min, max } = resizeBounds();
+    const next = e.key === "ArrowUp" ? current - 40
+      : e.key === "ArrowDown" ? current + 40
+        : e.key === "Home" ? min
+          : e.key === "End" ? max : null;
+    if (next === null) return;
+    e.preventDefault();
+    resizeTo(next);
+  };
+  return html`<div ref=${threadRef} class=${`thread ${focused ? "focused" : ""}`} role=${focused ? "dialog" : null}
+      style=${focused ? { "--focus-font": `${focusFont}px` } : null}
+      aria-label=${focused ? `Conversation ${a} and ${b}` : null}>
+    <div class="thread-head">
+      <button type="button" class="bar thread-toggle" aria-expanded=${expanded} aria-controls=${bodyId}
+          disabled=${focused} onClick=${() => setExpanded(v => !v)}>
+        <span class="thread-chevron" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
+        <span class="thread-participants">${disp(a)} <span class="swap">⇄</span> ${disp(b)}</span>
+        <span class="n">${plural(msgs.length, "msg")}${lastActive && html`${" · "}<time datetime=${new Date(lastPeerMessage.ts * 1000).toISOString()}
+            title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
+      </button>
+      ${search && html`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
+      ${focused && html`
+        <button type="button" class="thread-focus" title="Smaller text" aria-label="Smaller text"
+          disabled=${focusFont <= FOCUS_FONT.min} onClick=${() => stepFont(-FOCUS_FONT.step)}>A−</button>
+        <button type="button" class="thread-focus" title="Larger text" aria-label="Larger text"
+          disabled=${focusFont >= FOCUS_FONT.max} onClick=${() => stepFont(FOCUS_FONT.step)}>A+</button>`}
+      ${peer && !focused && html`<a class="thread-focus thread-goto" href=${agentHash(peer)}
+        title=${`Open ${peer}'s page`}>open ${peer} →</a>`}
+      <button type="button" class="thread-focus thread-focus-toggle" aria-pressed=${focused} onClick=${toggleFocus}
+        aria-label=${focused ? "Close focused conversation" : "Focus conversation"}
+        title=${focused ? `Back to the page (Esc or ${focusShortcut})` : `Fill the window${recipient ? ` (${focusShortcut})` : ""}`}>
+        <span aria-hidden="true">${focused ? "✕" : "⤢"}</span><span class="focus-label">${focused ? " close" : " focus"}</span>${recipient && html` <span class="focus-key-hint">${focusShortcut}</span>`}</button>
+    </div>
+    <div id=${bodyId} class="thread-body" hidden=${!expanded}>
+    ${search && html`<${ConversationSearchBar} search=${search} />`}
+    <${PinStrip} pins=${pins} open=${setOpenPin} />
+    ${expanded && html`<div class="msgs" ref=${boxRef} onScroll=${onScroll}
+      style=${historyHeight === null ? null : { height: `${historyHeight}px` }}>
+      ${older?.more && html`<button type="button" key="older" class="mini older-history" disabled=${older.busy} onClick=${older.load}>
+        ${older.busy ? "loading older messages…" : "scroll up or click for older messages"}</button>`}
+      ${msgs.map(m => html`${gapAt.has(m.id) && html`<div key=${`gap-${m.id}`} class="msg-gap" role="note">
+        <span>${gapLabel(gapAt.get(m.id))}</span>
+        ${loadGap && html`<button type="button" class="mini" onClick=${() => loadGap(gapAt.get(m.id))}>load them</button>`}</div>`}
+        <${ChatMessage} key=${m.id} historyId=${m.id} m=${m} now=${now} messages=${msgs}
+            right=${sentByViewer(m.sender, a, b, page)} pinned=${pinned.has(m.id)} fresh=${freshIds.has(m.id)}
+            words=${search?.words} onContextMenu=${e => openMenu(e, m)}>
+          ${m.sender === "owner" && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
+          ${canReply(m) && html` <button type="button" class="msg-reply"
+            title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
+        </${ChatMessage}>`)}
+      ${recipient && html`<div class="jump-dock">${awayFrom !== null && html`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
+        title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? html` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
+    </div>`}
+    ${menu && html`<div class="msg-menu" role="menu" style=${{ left: `${menu.x}px`, top: `${menu.y}px` }}
+        onClick=${e => e.stopPropagation()}>
+      <button type="button" role="menuitem" autofocus onClick=${() => { setReplyTo({ ...menu.m, quote: menu.quote }); setMenu(null); }}>↩ reply</button>
+      <button type="button" role="menuitem" onClick=${() => { navigator.clipboard?.writeText(menu.m.content || ""); setMenu(null); }}>copy text</button>
+      <button type="button" role="menuitem" onClick=${() => { setPinned(menu.m.id, !pinned.has(menu.m.id), refresh); setMenu(null); }}>
+        ${pinned.has(menu.m.id) ? "unpin" : "📌 pin"}</button>
+    </div>`}
+    ${openPin && html`<${PinDialog} m=${pins.find(p => p.id === openPin.id) || openPin} now=${now} refresh=${refresh}
+      messages=${msgs} right=${sentByViewer(openPin.sender, a, b, page)}
+      close=${() => setOpenPin(null)} inChat=${m => { location.hash = pinHref(m); }} />`}
+    <button type="button" class="history-resizer" role="separator" aria-orientation="horizontal"
+      aria-label="Resize conversation history"
+      aria-valuemin="120" aria-valuemax=${resizeBounds().max}
+      aria-valuenow=${historyHeight ?? Math.round(boxRef.current?.getBoundingClientRect().height || 0)} title="Drag to resize conversation history"
+      onPointerDown=${resizeStart} onPointerMove=${resizeMove}
+      onPointerUp=${resizeEnd} onPointerCancel=${resizeEnd} onKeyDown=${resizeKey}>
+      <span>drag to resize history</span>
+    </button>
+    ${recipient && html`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page} focused=${focused}
+      replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
+    </div>
+  </div>`;
+}

@@ -1,0 +1,234 @@
+// An agent's page: its status, controls, conversations, and tasks.
+import { contextChip } from "./context.js";
+import { OwnerNote } from "./owner-note.js";
+import { useAgentHistory } from "./agent-history.js";
+import { useConversationSearch, ConversationSearchBar } from "./conversation-search.js";
+import { ModelLabel } from "./model-label.js";
+import { html } from "htm/preact";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { STATE, agentStatus, Bee, MachineBadge, rel, SUMMARY_SOURCE, pairKey, disp, harnessStyle, retiredLabel } from "./shared.js";
+import { BoardLink } from "./board.js";
+import { historyHash } from "./history.js";
+import { stepTeammate, teammates } from "./teammates.js";
+import { Crown } from "./queen.js";
+import { pinsOf } from "./pins.js";
+import { agentHash, parseAgentRoute } from "./agent-route.js";
+import { AgentControls } from "./agent-controls.js";
+import { MessageComposer } from "./composer.js";
+import { TaskComposer, AgentTaskRow } from "./tasks.js";
+import { TeamMate } from "./team-bees.js";
+import { Scope } from "./terminal.js";
+import { gapLabel, setSwitchCarry, switchCarry, Thread } from "./thread.js";
+
+// What the agent is doing now, then what it did before, newest first.
+function Doing({ summaries, now }) {
+  if (summaries.length === 0) {
+    return html`<div class="doing-box empty-doing">No status yet. Agents post one with
+      <code>buzz status "working on …"</code>; Claude Code and Codex pane titles
+      show up here too.</div>`;
+  }
+  const cur = summaries.find(s => s.source !== "owner");
+  const past = summaries.filter(s => s !== cur).slice(0, 19);
+  const line = (s) => html`<span class="src" title=${SUMMARY_SOURCE[s.source] || s.source}>${s.source === "owner" ? "📌" : s.source === "agent" ? "✎" : "▭"}</span>`;
+  return html`<div class="doing-box">
+    ${cur && html`<div class="now">${line(cur)} ${cur.text} <span class="age">· ${rel(cur.ts, now)}</span></div>`}
+    ${past.length > 0 && html`<details class="status-history"><summary>${past.length} earlier ${past.length === 1 ? "update" : "updates"}</summary><ol class="past">
+      ${past.map(s => html`<li>${line(s)} ${s.source === "owner" ? (s.text ? `you noted: ${s.text}` : "you cleared your note") : s.text} <span class="age">· ${rel(s.ts, now)}</span></li>`)}
+    </ol></details>`}
+  </div>`;
+}
+
+// Alt+[ / Alt+] step through the agent's team, from anywhere on the page,
+// including the reply box. Matched by physical key: on a Mac, Option+[ is a
+// typed character. Vimium only binds keys outside text fields, and Chrome
+// leaves Alt+brackets free (Alt+digits switch tabs on Linux).
+export function useTeammateKeys(members) {
+  // One listener for the app's lifetime, so it never detaches: the agent page
+  // remounts on every switch, and a listener owned by it was gone for a few
+  // frames while the next page mounted, long enough for a second quick Alt+]
+  // to vanish (task #542, about one run in seven under load).
+  // The agent to step from is read from the URL, not the rendered page: a
+  // second Alt+] pressed before the last switch has rendered must step from
+  // where the URL already is, or it lands on the wrong teammate.
+  const current = useRef(null);
+  current.current = members;
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || document.querySelector(".quick-switch[open]")) return;
+      const members = current.current;
+      const here = parseAgentRoute(location.hash)?.user ?? null;
+      const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
+      const known = members && members.some(m => m.user_id === here);
+      const next = by && known && stepTeammate(members, here, by);
+      if (!next) return;
+      e.preventDefault();
+      setSwitchCarry({
+        composer: !!document.activeElement?.closest?.(".thread .composer"),
+        focus: !!document.querySelector(".thread.focused"),
+      });
+      location.hash = agentHash(next);
+    };
+    addEventListener("keydown", onKey);
+    return () => removeEventListener("keydown", onKey);
+  }, []);
+}
+
+function TeamStrip({ crew, user, unreadFor }) {
+  return html`<nav class="team-strip" aria-label=${`Team ${crew.team.name}`}>
+    <span class="team-strip-name">${crew.team.name}</span>
+    <${BoardLink} team=${crew.team} />
+    ${crew.members.map(m => {
+      const st = STATE[agentStatus(m)] || STATE.unknown;
+      const here = m.user_id === user;
+      return html`<a key=${m.user_id} href=${agentHash(m.user_id)}
+        class=${`team-mate ${here ? "here" : ""}`} aria-current=${here ? "page" : null}
+        title=${`${m.user_id} · ${st.word}`}>
+        <${TeamMate} r=${m} team=${crew.team} unread=${unreadFor(m.user_id)} />
+      </a>`;
+    })}
+    ${crew.members.length > 1 && html`<span class="team-strip-hint">Alt+[ / Alt+]</span>`}
+  </nav>`;
+}
+
+export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState }) {
+  const history = useAgentHistory(user, returnState);
+  const conversationSearch = useConversationSearch(user, returnState);
+  const [showAgentChats, setShowAgentChats] = useState(false);
+  const messages = [...new Map([...history.messages, ...state.messages]
+    .filter(m => m.sender === user || m.recipient === user).map(m => [m.id, m])).values()]
+    .sort((a, b) => a.ts - b.ts || a.id - b.id);
+  // A link can ask for one message (#/agent/<handle>?m=<id>): the chats search
+  // and other search UIs use it. If it is not in the loaded history yet, load
+  // the page around it; `history.lookup` says whether it was found, absent
+  // from this conversation, or failed, so this never retries in a loop.
+  const jumpId = messageId && messages.some(m => m.id === messageId) ? messageId : null;
+  const look = history.lookup;
+  useEffect(() => {
+    if (!messageId || jumpId || !history.loaded) return;
+    if (look.id === messageId && look.status !== "failed") return;
+    history.loadAround(messageId);
+    // history.loadAround is a fresh closure each render; the lookup guard above
+    // is what stops a second request, so it is not a dependency.
+  }, [messageId, jumpId, history.loaded, look.id, look.status]);
+  const crew = useMemo(() => teammates(state.recipients, state.teams, user), [state.recipients, state.teams, user]);
+  // Arriving by a teammate switch: put the cursor back in the reply box.
+  useEffect(() => {
+    const carry = switchCarry;
+    setSwitchCarry(null);
+    if (carry?.composer) requestAnimationFrame(() => document.querySelector(".thread .composer textarea")?.focus());
+  }, [user]);
+  const registered = new Set(state.recipients.map(x => x.user_id));
+  const r = state.recipients.find(x => x.user_id === user);
+  const archived = state.retired_agents?.find(x => x.archive_id === user);
+  if (!r && !archived) return html`<div class="empty">No agent named "${user}".
+    <br /><br /><button class="mini" onClick=${() => { location.hash = "#/"; }}>back to overview</button></div>`;
+  const flavor = (r?.flavor || "generic").toLowerCase();
+  const status = r ? agentStatus(r) : "unknown";
+  const st = STATE[status] || STATE.unknown;
+  const detail = r?.activity?.detail;
+  const ctx = r?.pane_alive ? contextChip(r.activity?.context) : null;
+  // A queen's page lists the whole team's work: tasks held by any member,
+  // and tasks assigned to the team itself.
+  const queened = (state.teams || []).filter(t => t.queen === user);
+  const crewIds = new Set([user, ...queened.flatMap(t => t.members || [])]);
+  const teamIds = new Set(queened.map(t => t.id));
+  const myTasks = state.tasks.filter(t => crewIds.has(t.assignee) || teamIds.has(t.team_id));
+  const agentIds = state.recipients.filter(x => x.pane_alive).map(x => x.user_id);
+  const taskIds = archived || agentIds.includes(user) ? agentIds : agentIds.concat(user);
+  const groups = new Map();
+  for (const m of messages) {
+    if (m.sender !== user && m.recipient !== user) continue;
+    const k = pairKey(m.sender, m.recipient);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(m);
+  }
+  const ownerThread = pairKey("owner", user);
+  const hasOwnerThread = groups.has(ownerThread);
+  const peerThreads = [...groups.entries()]
+    .filter(([key]) => key !== ownerThread)
+    .map(([, msgs]) => msgs)
+    .sort((a, b) => b.at(-1).ts - a.at(-1).ts || b.at(-1).id - a.at(-1).id);
+  const threads = hasOwnerThread ? [groups.get(ownerThread), ...peerThreads] : peerThreads;
+  // The thread that holds the message the link asked for, if it is loaded: only
+  // that thread scrolls there, and a peer thread is revealed to show it.
+  const jumpThread = jumpId && threads.find(msgs => msgs.some(m => m.id === jumpId));
+  // A hole whose two edges are in one thread is marked inside that thread; the
+  // notice above the conversations covers the holes that are not.
+  const looseGaps = history.gaps.filter(gap => !threads.some(msgs =>
+    msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)));
+  const jumpIsPeer = !!jumpThread && pairKey(jumpThread[0].sender, jumpThread[0].recipient) !== ownerThread;
+  useEffect(() => { if (jumpIsPeer) setShowAgentChats(true); }, [jumpIsPeer]);
+  const peerChatsId = `agent-chats-${encodeURIComponent(user)}`;
+  const renderThread = msgs => {
+    const [a, b] = pairKey(msgs[0].sender, msgs[0].recipient).split(" ");
+    return html`<${Thread} key=${pairKey(a, b)} a=${a} b=${b} msgs=${msgs} page=${user} agents=${registered}
+      freshIds=${freshIds} now=${state.now} refresh=${refresh}
+      search=${a === "owner" || b === "owner" ? conversationSearch : null}
+      jumpTo=${msgs === jumpThread ? jumpId : null}
+      gaps=${history.gaps} loadGap=${history.loadGap}
+      older=${{ more: history.more, busy: history.busy, load: history.loadOlder }}
+      pins=${pinsOf(state.pins, a, b)} readOnly=${!!archived}
+      returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp} />`;
+  };
+  return html`<div>
+    <div class="focus-top">
+      <button type="button" class="focus-back" onClick=${() => { location.hash = "#/"; }}>← back to overview</button>
+      ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
+    </div>
+    ${archived ? html`<h1>${retiredLabel(archived)}</h1>
+      <${Doing} summaries=${archived.summaries || []} now=${state.now} />` : html`<div class="fhead">
+      <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
+      <div class="who">
+        <div class="nm">${user}<${Crown} teams=${state.teams} user=${user} word=${true} teamName=${true} /><span class=${`status ${st.cls}`} title=${st.word}></span></div>
+        <div class="meta">
+          <span class="chip">${harnessStyle(flavor).mark} ${flavor}</span>
+          <${ModelLabel} r=${r} refresh=${refresh} /> · <${MachineBadge} node=${r.node} /> · pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}
+          · joined ${rel(r.registered_at, state.now)}
+          ${ctx && html`· <span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span>`}
+          · <span style=${`color:${st.color}`}>${st.word}</span>${status === "needs_attention" && detail ? html` <span class="attn">${detail}</span>` : ""}${r.activity?.error ? html` <span class="agent-error">! ${r.activity.error}</span>` : ""}
+        </div>
+        <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find(node => node.local)?.name} refresh=${refresh} />
+        ${r.instructions && html`<div class="inst">"${r.instructions}"</div>`}
+      </div>
+    </div>
+    <h2>status updates</h2>
+    <${Doing} summaries=${r.summaries || []} now=${state.now} />
+    <${OwnerNote} key=${user} agent=${r} refresh=${refresh} />
+    <${Scope} key=${user} user=${user} />`}
+    <h2>conversations ${hasOwnerThread && html`<span class="count">· 1</span>`}</h2>
+    ${history.error && html`<p role="status">${history.error}</p>`}
+    ${!history.loaded && !history.error && html`<p role="status">Loading conversation history…</p>`}
+    ${messageId && look.id === messageId && look.status === "loading" && html`<p role="status">Loading the linked message…</p>`}
+    ${messageId && look.id === messageId && look.status === "missing" && html`<p class="jump-missing" role="status">
+      Message #${messageId} is not part of this conversation.</p>`}
+    ${messageId && look.id === messageId && look.status === "failed" && html`<p role="status">
+      Could not load message #${messageId}.
+      <button type="button" class="mini" onClick=${() => history.loadAround(messageId)}>try again</button></p>`}
+    ${looseGaps.map(gap => html`<p class="history-gap" role="status">
+      ${`${gapLabel(gap)}.`}
+      <button type="button" class="mini" disabled=${history.busy} onClick=${() => history.loadGap(gap)}>
+        ${history.busy ? "loading…" : "load the missing messages"}</button></p>`)}
+    ${!hasOwnerThread && history.more && html`<button type="button" class="mini" disabled=${history.busy} onClick=${history.loadOlder}>
+      ${history.busy ? "loading older messages…" : "load older messages"}</button>`}
+    ${hasOwnerThread ? renderThread(groups.get(ownerThread)) : html`<div class="thread">
+      <${ConversationSearchBar} search=${conversationSearch} />
+      ${threads.length > 0
+        ? html`<div class="bar">${disp("owner")} <span class="swap">⇄</span> ${user}</div>`
+        : history.loaded && html`<div class="empty">No conversation history.</div>`}
+      ${!archived && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus />`}</div>`}
+    ${peerThreads.length > 0 && html`<button type="button" class="mini agent-chats-toggle"
+      aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
+      aria-expanded=${showAgentChats} aria-controls=${peerChatsId}
+      onClick=${() => setShowAgentChats(v => !v)}>${showAgentChats ? "hide agent chats" : "show agent chats"}
+      <span class="count"> · ${peerThreads.length}</span></button>
+      <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && peerThreads.map(renderThread)}</div>`}
+    <h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
+      ${queened.length > 0 && html`<span class="count team-scope">· whole team</span>`}
+      ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}</h2>
+    ${!archived && html`<${TaskComposer} key=${user} user=${user} state=${state} refresh=${refresh} folded />`}
+    ${myTasks.length === 0
+      ? html`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>`
+      : myTasks.map(t => html`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
+          agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}
+  </div>`;
+}

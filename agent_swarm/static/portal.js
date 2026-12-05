@@ -68,36 +68,6 @@ function agentPreview(agent) {
 	return (agent.summaries || []).find((s) => s.source !== "owner")?.text || "";
 }
 //#endregion
-//#region web/src/replies.js
-function replySnippet(message, limit = 100) {
-	const text = (message.content || "").replace(/\s+/g, " ").trim() || "(files)";
-	return text.length > limit ? `${text.slice(0, limit)}…` : text;
-}
-function selectedReplyQuote(messageBody, selection) {
-	if (!messageBody || selection?.rangeCount !== 1 || selection.isCollapsed) return "";
-	if (!messageBody.contains(selection.getRangeAt(0).commonAncestorContainer)) return "";
-	const chars = Array.from(selection.toString().trim().replace(/\s+/gu, " "));
-	return chars.length <= 300 ? chars.join("") : chars.slice(0, 299).join("").trimEnd() + "…";
-}
-//#endregion
-//#region web/src/context.js
-function contextChip(context) {
-	if (!context) return null;
-	const { percent, window } = context;
-	const span = window ? ` of a ${window}-token window` : "";
-	if (typeof percent !== "number") return {
-		text: "context ?",
-		level: "normal",
-		title: `The harness shows no context figure right now${window ? ` (window ${window})` : ""}`
-	};
-	const shown = Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
-	return {
-		text: `context ${context.estimated ? "≈" : ""}${shown}%`,
-		level: percent >= 90 ? "critical" : percent >= 70 ? "warn" : "normal",
-		title: context.estimated ? `Estimated from the last Gemini model call, assuming a ${window}-token window` : `Context window ${shown}% full${span}, as the harness's own footer shows it`
-	};
-}
-//#endregion
 //#region ../agent-swarm/node_modules/preact/dist/preact.module.js
 var n$1;
 var l$1;
@@ -904,52 +874,8 @@ function retiredLabel(agent) {
 function newClientId() {
 	return Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
-//#endregion
-//#region web/src/owner-note.js
-function OwnerNote({ agent, refresh }) {
-	const [editing, setEditing] = d(false);
-	const [text, setText] = d("");
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const save = async (value) => {
-		setBusy(true);
-		setError("");
-		try {
-			const response = await fetch(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, jsonInit("PUT", { text: value }));
-			if (!response.ok) {
-				const body = await response.json();
-				throw new Error(body.detail?.error || "Could not save note.");
-			}
-			setEditing(false);
-			refresh?.();
-		} catch (err) {
-			setError(err.message);
-		} finally {
-			setBusy(false);
-		}
-	};
-	return m$1`<div class="owner-note" aria-label=${`Owner note for ${agent.user_id}`}>
-    ${editing ? m$1`<form onSubmit=${(e) => {
-		e.preventDefault();
-		save(text);
-	}}>
-      <label>Your note<textarea aria-label=${`Your note for ${agent.user_id}`} maxLength="1000" rows="2"
-        value=${text} disabled=${busy} onInput=${(e) => setText(e.target.value)} /></label>
-      <div class="owner-note-actions"><button type="submit" disabled=${busy}>save note</button>
-        <button type="button" disabled=${busy} onClick=${() => {
-		setEditing(false);
-		setError("");
-	}}>cancel</button>
-        ${agent.owner_note && m$1`<button type="button" disabled=${busy} onClick=${() => save("")}>clear note</button>`}</div>
-    </form>` : m$1`<button type="button" class="owner-note-edit" aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
-      onClick=${() => {
-		setText(agent.owner_note || "");
-		setError("");
-		setEditing(true);
-	}}>
-      ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "+ your note"}</button>`}
-    ${error && m$1`<span role="alert">${error}</span>`}
-  </div>`;
+async function failure(res) {
+	return (await res.json().catch(() => ({}))).detail?.error || `error ${res.status}`;
 }
 //#endregion
 //#region web/src/queen.js
@@ -1157,616 +1083,82 @@ function QuickSwitcher({ state, navigate }) {
   </div>`;
 }
 //#endregion
-//#region web/src/history-spans.js
-function addSpan(spans, lo, hi) {
-	const merged = [];
-	for (const span of [...spans, {
-		lo,
-		hi
-	}].sort((a, b) => a.lo - b.lo)) {
-		const last = merged[merged.length - 1];
-		if (last && span.lo <= last.hi + 1) last.hi = Math.max(last.hi, span.hi);
-		else merged.push({ ...span });
+//#region web/src/chats.js
+function agentThreads(messages, { query = "", members = null, gap = 900, fanout = 120 } = {}) {
+	const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+	const seen = /* @__PURE__ */ new Set();
+	const own = [];
+	let selfNotes = 0;
+	for (const m of messages) {
+		if (seen.has(m.id)) continue;
+		seen.add(m.id);
+		if (m.sender === "owner" || m.recipient === "owner") continue;
+		if (m.sender === m.recipient) {
+			selfNotes += 1;
+			continue;
+		}
+		own.push(m);
 	}
-	return merged;
-}
-function spanOf(ids) {
-	return ids.length ? {
-		lo: Math.min(...ids),
-		hi: Math.max(...ids)
-	} : null;
-}
-function gapsOf(spans) {
-	return spans.slice(1).map((span, i) => ({
-		after: spans[i].hi,
-		before: span.lo
-	}));
-}
-//#endregion
-//#region web/src/agent-history.js
-var PAGE = 300;
-var FILL_PAGES = 10;
-function useAgentHistory(user, returnState = null) {
-	const [history, setHistory] = d(() => returnState?.history ?? {
-		messages: [],
-		loaded: false,
-		more: false,
-		busy: false,
-		error: "",
-		gaps: []
-	});
-	const [caughtUp, setCaughtUp] = d(false);
-	const [lookup, setLookup] = d({
-		id: null,
-		status: "idle"
-	});
-	const commands = A({
-		older: () => {},
-		around: () => {},
-		gap: () => {}
-	});
-	h(() => {
-		let active = true, polling = false, busy = false;
-		let spans = returnState?.spans ?? [];
-		let newest = returnState?.newest ?? null;
-		const abort = new AbortController();
-		const read = async (query) => {
-			const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
-			if (!response.ok) throw Error("History unavailable");
-			const page = await response.json();
-			if (!Array.isArray(page.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
-			return page;
-		};
-		const oldest = () => spans.length ? spans[0].lo : null;
-		const merge = (page, more) => {
-			if (!active) return;
-			const ids = page.messages.map((m) => m.id);
-			const span = spanOf(ids);
-			if (span) {
-				spans = addSpan(spans, span.lo, span.hi);
-				newest = Math.max(newest ?? 0, ...ids);
-			} else if (newest === null) newest = 0;
-			setHistory((prev) => ({
-				...prev,
-				loaded: true,
-				error: "",
-				more: more === void 0 ? prev.more : more,
-				messages: [...new Map([...prev.messages, ...page.messages].map((m) => [m.id, m])).values()]
-			}));
-			checkGaps();
-		};
-		const fail = (message) => {
-			if (active) setHistory((prev) => ({
-				...prev,
-				error: message
-			}));
-		};
-		const counts = /* @__PURE__ */ new Map();
-		const showGap = (gap, count) => setHistory((prev) => prev.gaps.some((g) => g.after === gap.after && g.before === gap.before) ? prev : {
-			...prev,
-			gaps: [...prev.gaps, {
-				...gap,
-				count
-			}].sort((a, b) => a.after - b.after)
-		});
-		const pruneGaps = (candidates) => setHistory((prev) => ({
-			...prev,
-			gaps: prev.gaps.filter((gap) => candidates.some((c) => c.after === gap.after && c.before === gap.before))
-		}));
-		const verify = async (gap) => {
-			const key = `${gap.after}:${gap.before}`;
-			if (counts.has(key)) {
-				const known = counts.get(key);
-				if (known) showGap(gap, known);
-				return;
-			}
-			counts.set(key, 0);
-			try {
-				const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
-				if (!response.ok) throw Error("count unavailable");
-				const { count } = await response.json();
-				if (!active) return;
-				counts.set(key, count);
-				if (count) showGap(gap, count);
-			} catch {
-				counts.delete(key);
-			}
-		};
-		const checkGaps = () => {
-			const candidates = gapsOf(spans);
-			pruneGaps(candidates);
-			for (const gap of candidates) verify(gap);
-		};
-		const poll = async () => {
-			if (polling) return;
-			polling = true;
-			try {
-				const initial = newest === null;
-				let page = await read(initial ? `limit=${PAGE}` : `after=${newest}&limit=${PAGE}`);
-				merge(page, initial ? page.has_more : void 0);
-				while (active && !initial && page.has_more) {
-					page = await read(`after=${newest}&limit=${PAGE}`);
-					merge(page);
-				}
-				if (active) setCaughtUp(true);
-			} catch {
-				fail("Could not load conversation history. Retrying…");
-			} finally {
-				polling = false;
-			}
-		};
-		commands.current.older = async () => {
-			const before = oldest();
-			if (busy || before === null) return;
-			busy = true;
-			setHistory((prev) => ({
-				...prev,
-				busy: true
-			}));
-			try {
-				const page = await read(`before=${before}&limit=${PAGE}`);
-				merge(page, page.has_more);
-			} catch {
-				fail("Could not load older messages. Try again.");
-			} finally {
-				busy = false;
-				if (active) setHistory((prev) => ({
-					...prev,
-					busy: false
-				}));
-			}
-		};
-		commands.current.around = async (mid) => {
-			if (busy) return;
-			busy = true;
-			setLookup({
-				id: mid,
-				status: "loading"
-			});
-			setHistory((prev) => ({
-				...prev,
-				busy: true
-			}));
-			try {
-				const page = await read(`around=${mid}&limit=${PAGE}`);
-				const found = page.messages.some((m) => m.id === mid);
-				const below = oldest();
-				const extendsBottom = page.messages.length > 0 && (below === null || Math.min(...page.messages.map((m) => m.id)) < below);
-				merge(page, extendsBottom ? page.has_more : void 0);
-				setLookup({
-					id: mid,
-					status: found ? "found" : "missing"
-				});
-			} catch {
-				setLookup({
-					id: mid,
-					status: "failed"
-				});
-			} finally {
-				busy = false;
-				if (active) setHistory((prev) => ({
-					...prev,
-					busy: false
-				}));
-			}
-		};
-		commands.current.gap = async (gap) => {
-			if (busy) return;
-			busy = true;
-			setHistory((prev) => ({
-				...prev,
-				busy: true
-			}));
-			try {
-				let from = gap.after;
-				for (let page = 0; page < FILL_PAGES && active && from < gap.before; page += 1) {
-					const body = await read(`after=${from}&limit=${PAGE}`);
-					const ids = body.messages.map((m) => m.id);
-					merge(body);
-					if (!ids.length) break;
-					from = Math.max(...ids);
-					if (!body.has_more) break;
-				}
-			} catch {
-				fail("Could not load the missing messages. Try again.");
-			} finally {
-				busy = false;
-				if (active) setHistory((prev) => ({
-					...prev,
-					busy: false
-				}));
-			}
-		};
-		poll();
-		const timer = setInterval(poll, POLL_MS$1);
-		return () => {
-			active = false;
-			abort.abort();
-			clearInterval(timer);
-			if (returnState) Object.assign(returnState, {
-				spans,
-				newest
-			});
-		};
-	}, [user]);
-	if (returnState) returnState.history = {
-		...history,
-		busy: false
-	};
-	return {
-		...history,
-		caughtUp,
-		lookup,
-		loadOlder: () => commands.current.older(),
-		loadAround: (mid) => commands.current.around(mid),
-		loadGap: (gap) => commands.current.gap(gap)
-	};
-}
-//#endregion
-//#region web/src/conversation-search.js
-var PAGE_SIZE = 100;
-function useConversationSearch(user, returnState = null) {
-	const [open, setOpen] = d(() => returnState?.searchOpen ?? false);
-	const [query, setQuery] = d(() => returnState?.searchQuery ?? "");
-	const restoredQuery = A(returnState?.searchOpen ? returnState.searchQuery?.trim() : null);
-	if (returnState) Object.assign(returnState, {
-		searchOpen: open,
-		searchQuery: query
-	});
-	const [result, setResult] = d({
-		total: 0,
-		index: 0,
-		busy: false,
-		error: "",
-		current: null
-	});
-	const [terms, setTerms] = d(null);
-	const input = A(null), previousFocus = A(null), session = A(null);
-	const show = () => {
-		if (!open) previousFocus.current = document.activeElement;
-		setOpen(true);
-		requestAnimationFrame(() => {
-			input.current?.focus();
-			input.current?.select();
-		});
-	};
-	const close = () => {
-		session.current?.abort.abort();
-		setOpen(false);
-		if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
-	};
-	_(() => {
-		const key = (event) => {
-			if (event.isComposing || document.querySelector(".quick-switch[open], dialog.page-dialog[open]")) return;
-			if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "f") {
-				event.preventDefault();
-				event.stopImmediatePropagation();
-				show();
-			} else if (open && event.key === "Escape") {
-				event.preventDefault();
-				event.stopImmediatePropagation();
-				close();
-			}
-		};
-		addEventListener("keydown", key, true);
-		return () => removeEventListener("keydown", key, true);
-	}, [open, user]);
-	const read = async (s, index) => {
-		const offset = Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
-		if (!s.pages.has(offset)) {
-			const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/search?${new URLSearchParams({
-				q: s.query,
-				limit: PAGE_SIZE,
-				offset
-			})}`, { signal: s.abort.signal });
-			if (!response.ok) throw Error("Could not search this conversation. Try again.");
-			const page = await response.json();
-			if (!Array.isArray(page.matches) || !Number.isInteger(page.total)) throw Error("Invalid search response.");
-			s.total = page.total;
-			if (Array.isArray(page.terms) && session.current === s) setTerms(page.terms);
-			s.pages.set(offset, page.matches);
+	own.sort((a, b) => a.ts - b.ts || a.id - b.id);
+	const items = [];
+	const lastCopy = /* @__PURE__ */ new Map();
+	for (const m of own) {
+		const key = `${m.sender}\u0000${m.content}`;
+		const prev = lastCopy.get(key);
+		if (prev && m.ts - prev.m.ts <= fanout && !prev.to.includes(m.recipient)) {
+			prev.to.push(m.recipient);
+			prev.ids.push(m.id);
+			continue;
 		}
-		return s.pages.get(offset)[index - offset] || null;
-	};
-	h(() => {
-		const s = {
-			query: query.trim(),
-			pages: /* @__PURE__ */ new Map(),
-			abort: new AbortController(),
-			index: 0,
-			total: 0,
-			sequence: 0
+		const item = {
+			m,
+			to: [m.recipient],
+			ids: [m.id]
 		};
-		session.current = s;
-		if (!open || restoredQuery.current !== s.query) restoredQuery.current = null;
-		setTerms(null);
-		setResult({
-			total: 0,
-			index: 0,
-			busy: open && !!s.query,
-			error: "",
-			current: null
-		});
-		if (!open || !s.query) return () => {
-			s.abort.abort();
-		};
-		const timer = setTimeout(async () => {
-			try {
-				const current = await read(s, 0);
-				if (session.current !== s || s.abort.signal.aborted) return;
-				setResult({
-					total: s.total,
-					index: 0,
-					busy: false,
-					error: "",
-					current
-				});
-				if (current && restoredQuery.current !== s.query) showAgentMessage(user, current.id);
-				restoredQuery.current = null;
-			} catch (error) {
-				if (!s.abort.signal.aborted) setResult({
-					total: 0,
-					index: 0,
-					busy: false,
-					error: error.message,
-					current: null
-				});
-			}
-		}, 200);
-		return () => {
-			clearTimeout(timer);
-			s.abort.abort();
-		};
-	}, [
-		user,
-		query,
-		open
-	]);
-	const move = async (delta) => {
-		const s = session.current;
-		if (!s?.total || s.abort.signal.aborted) return;
-		const index = (s.index + delta + s.total) % s.total;
-		s.index = index;
-		const sequence = ++s.sequence;
-		setResult((prev) => ({
-			...prev,
-			index,
-			busy: true,
-			error: ""
-		}));
-		try {
-			const current = await read(s, index);
-			if (session.current !== s || sequence !== s.sequence || s.abort.signal.aborted) return;
-			setResult({
-				total: s.total,
-				index,
-				busy: false,
-				error: "",
-				current
-			});
-			if (current) showAgentMessage(user, current.id);
-		} catch (error) {
-			if (!s.abort.signal.aborted && sequence === s.sequence) setResult((prev) => ({
-				...prev,
-				busy: false,
-				error: error.message
-			}));
-		}
-	};
-	return {
-		open,
-		query,
-		setQuery,
-		input,
-		show,
-		close,
-		...result,
-		move,
-		words: open ? terms ?? query.trim().split(/\s+/).filter(Boolean) : []
-	};
-}
-function ConversationSearchBar({ search }) {
-	if (!search.open) return null;
-	const matchNumber = search.total - search.index;
-	return m$1`<div class="conversation-search" role="search" aria-label="Search this conversation">
-    <div class="conversation-search-controls">
-      <input ref=${search.input} type="search" value=${search.query} aria-label="Search conversation history"
-        placeholder='Search… "phrase" -word a OR b from:me'
-        title='Words: all must match. "exact phrase". -word or -"phrase" leaves out. a OR b: either. from:me / from:agent. after:2026-11-01, before:2026-11-10.' onInput=${(e) => search.setQuery(e.target.value)}
-        onKeyDown=${(e) => {
-		if (e.key === "Enter" && !e.isComposing) {
-			e.preventDefault();
-			e.stopPropagation();
-			search.move(e.shiftKey ? -1 : 1);
-		}
-	}} />
-      <span class="conversation-search-count" role="status">${search.busy ? "Searching…" : search.error ? "Search unavailable" : search.total ? `${matchNumber} of ${search.total}` : search.query.trim() ? "No matches" : "Full history"}</span>
-      <button type="button" aria-label="Older match" title="Older match (Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
-      <button type="button" aria-label="Newer match" title="Newer match (Shift+Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
-      <button type="button" aria-label="Close conversation search" title="Close search (Esc)" onClick=${search.close}>✕</button>
-    </div>
-    ${search.error && m$1`<div role="alert">${search.error}</div>`}
-  </div>`;
-}
-var highlights = /* @__PURE__ */ new Map();
-function highlightSearch(html, words) {
-	if (!words.length) return html;
-	const key = JSON.stringify([html, words]);
-	if (highlights.has(key)) return highlights.get(key);
-	const expression = new RegExp(words.slice().sort((a, b) => b.length - a.length).map(escapeRe).join("|"), "giu");
-	const root = document.createElement("div");
-	root.innerHTML = html;
-	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-	const nodes = [];
-	while (walker.nextNode()) nodes.push(walker.currentNode);
-	for (const node of nodes) {
-		const text = node.textContent;
-		expression.lastIndex = 0;
-		const matches = [...text.matchAll(expression)];
-		if (!matches.length) continue;
-		const fragment = document.createDocumentFragment();
-		let offset = 0;
-		for (const match of matches) {
-			fragment.append(document.createTextNode(text.slice(offset, match.index)));
-			const mark = document.createElement("mark");
-			mark.className = "conversation-match";
-			mark.textContent = match[0];
-			fragment.append(mark);
-			offset = match.index + match[0].length;
-		}
-		fragment.append(document.createTextNode(text.slice(offset)));
-		node.replaceWith(fragment);
+		lastCopy.set(key, item);
+		items.push(item);
 	}
-	const out = root.innerHTML;
-	if (highlights.size >= 500) highlights.delete(highlights.keys().next().value);
-	highlights.set(key, out);
-	return out;
-}
-//#endregion
-//#region web/src/board-mentions.js
-var MENTION = /(?<![A-Za-z0-9_@.-])(@[A-Za-z0-9][A-Za-z0-9-]{0,47})(?![A-Za-z0-9_-])/g;
-function mentionParts(text, members) {
-	return text.split(MENTION).map((part, i) => ({
-		text: part,
-		mention: i % 2 === 1 && members.has(part.slice(1).toLowerCase())
-	}));
-}
-function highlightBoardMentions(markup, members) {
-	if (!members?.size || !markup.includes("@")) return markup;
-	const root = document.createElement("template");
-	root.innerHTML = markup;
-	const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_TEXT);
-	const matches = [];
-	while (walker.nextNode()) {
-		const node = walker.currentNode;
-		if (!node.data.includes("@")) continue;
-		const parts = mentionParts(node.data, members);
-		if (parts.some((part) => part.mention)) matches.push([node, parts]);
+	const open = /* @__PURE__ */ new Map();
+	const threads = [];
+	for (const item of items) {
+		const { m } = item;
+		const broadcast = item.to.length > 1;
+		const key = broadcast ? `${m.sender}\u0000*` : [m.sender, m.recipient].sort().join("\0");
+		let t = open.get(key);
+		if (!t || m.ts - t.end > gap) {
+			t = {
+				key: `${key}\u0000${m.id}`,
+				broadcast,
+				people: broadcast ? [m.sender] : [m.sender, m.recipient].sort(),
+				to: /* @__PURE__ */ new Set(),
+				start: m.ts,
+				end: m.ts,
+				items: [],
+				count: 0
+			};
+			open.set(key, t);
+			threads.push(t);
+		}
+		item.to.forEach((r) => t.to.add(r));
+		t.items.push(item);
+		t.end = m.ts;
+		t.count += item.ids.length;
 	}
-	for (const [node, parts] of matches) node.replaceWith(...parts.map(({ text, mention }) => {
-		if (!mention) return document.createTextNode(text);
-		const mark = document.createElement("mark");
-		mark.className = "board-mention";
-		mark.textContent = text;
-		return mark;
-	}));
-	return root.innerHTML;
-}
-//#endregion
-//#region web/src/attachments.js
-var attachmentLabel = (name) => name.includes(".file.") ? name.slice(name.indexOf(".file.") + 6) : "Image";
-var isImage = (name) => /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name);
-var MAX_FILES = 10;
-var MAX_BYTES = 10 * 1024 * 1024;
-var hasFiles = (e) => [...e.dataTransfer?.types || []].includes("Files");
-function useAttachments(files, setFiles, setStatus, scope) {
-	const [uploading, setUploading] = d(0);
-	const [dragging, setDragging] = d(false);
-	const session = A(null);
-	const filesRef = A(files);
-	filesRef.current = files;
-	h(() => {
-		const current = {
-			active: true,
-			pending: 0
-		};
-		session.current = current;
-		setUploading(0);
-		return () => {
-			current.active = false;
-		};
-	}, [scope]);
-	const addFiles = async (incoming) => {
-		const current = session.current;
-		if (!current?.active) return;
-		const batch = [...incoming || []];
-		if (filesRef.current.length + current.pending + batch.length > MAX_FILES) {
-			setStatus(`Up to ${MAX_FILES} attachments per task or message.`);
-			return;
-		}
-		current.pending += batch.length;
-		setUploading(current.pending);
-		for (const file of batch) {
-			if (!current.active) break;
-			try {
-				if (file.size > MAX_BYTES) throw Error("larger than 10 MB");
-				const response = await fetch("/attachments", {
-					method: "POST",
-					headers: {
-						"content-type": file.type || "application/octet-stream",
-						"x-attachment-filename": encodeURIComponent(file.name || "attachment")
-					},
-					body: file
-				});
-				const body = await response.json();
-				if (!response.ok || !body.name) throw Error(body.detail?.error || `upload failed (${response.status})`);
-				if (current.active) {
-					const next = [.../* @__PURE__ */ new Set([...filesRef.current, body.name])];
-					filesRef.current = next;
-					setFiles(next);
-				}
-			} catch (error) {
-				if (current.active) setStatus(`${file.name || "File"} not added: ${error.message}`);
-			} finally {
-				current.pending--;
-				if (current.active) setUploading(current.pending);
-			}
-		}
-	};
+	const kept = threads.filter((t) => {
+		const names = [...t.people, ...t.to];
+		if (members && !names.some((n) => members.has(n))) return false;
+		if (!words.length) return true;
+		const text = `${names.join(" ")} ${t.items.map((i) => `${i.m.context || ""} ${i.m.content || ""}`).join(" ")}`.toLowerCase();
+		return words.every((w) => text.includes(w));
+	});
+	kept.sort((a, b) => b.end - a.end);
+	kept.forEach((t) => {
+		t.to = [...t.to].sort();
+	});
 	return {
-		uploading,
-		dragging,
-		addFiles,
-		remove: (name) => setFiles((prev) => prev.filter((x) => x !== name)),
-		onPaste: (e) => {
-			const pasted = [...e.clipboardData?.files || []];
-			if (pasted.length) {
-				e.preventDefault();
-				addFiles(pasted);
-			}
-		},
-		dropProps: {
-			onDragOver: (e) => {
-				if (hasFiles(e)) {
-					e.preventDefault();
-					setDragging(true);
-				}
-			},
-			onDragLeave: (e) => {
-				if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false);
-			},
-			onDrop: (e) => {
-				if (hasFiles(e)) {
-					e.preventDefault();
-					setDragging(false);
-					addFiles(e.dataTransfer.files);
-				}
-			}
-		}
+		threads: kept,
+		selfNotes
 	};
-}
-function AttachmentLink({ name }) {
-	const [missing, setMissing] = d(false);
-	if (missing) return m$1`<span class="image-expired">Attachment unavailable</span>`;
-	return m$1`<a class=${isImage(name) ? "image-link" : "file-link"} href=${`/attachments/${name}`} target="_blank" rel="noopener" title=${isImage(name) ? "Open image" : `Download ${attachmentLabel(name)}`}>
-    ${isImage(name) ? m$1`<img src=${`/attachments/${name}`} alt="Attached image" loading="lazy" onError=${() => setMissing(true)} />` : m$1`<span aria-hidden="true">▤</span> ${attachmentLabel(name)} <span aria-hidden="true">↓</span>`}
-  </a>`;
-}
-function AttachmentList({ files = [] }) {
-	return files.length > 0 && m$1`<div class="attachment-list">${files.map((name) => m$1`<${AttachmentLink} key=${name} name=${name} />`)}</div>`;
-}
-function AttachmentPicker({ files, controls, disabled = false }) {
-	const input = A(null);
-	return m$1`<div class="attachment-picker">
-    <div class="attachment-tools"><button type="button" class="mini" disabled=${disabled} onClick=${() => input.current?.click()}>+ attach files</button><span>Paste or drop files · 10 MB each · up to 10</span></div>
-    <input ref=${input} type="file" multiple hidden disabled=${disabled} onChange=${(e) => {
-		controls.addFiles(e.target.files);
-		e.target.value = "";
-	}} />
-    ${(files.length > 0 || controls.uploading > 0) && m$1`<div class="compose-images">${files.map((name) => m$1`<figure key=${name} class="compose-image">
-      <${AttachmentLink} name=${name} /><button type="button" class="remove" disabled=${disabled} onClick=${() => controls.remove(name)} aria-label=${`Remove ${attachmentLabel(name)}`}>×</button>
-    </figure>`)}${controls.uploading > 0 && m$1`<span role="status">Uploading ${controls.uploading}…</span>`}</div>`}
-  </div>`;
 }
 //#endregion
 //#region ../agent-swarm/node_modules/mdurl/lib/decode.mjs
@@ -10191,6 +9583,384 @@ function shellNewlines(text) {
 	return text.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : part.replace(/(?<!\\)\\n/g, "\n")).join("");
 }
 //#endregion
+//#region web/src/board-mentions.js
+var MENTION = /(?<![A-Za-z0-9_@.-])(@[A-Za-z0-9][A-Za-z0-9-]{0,47})(?![A-Za-z0-9_-])/g;
+function mentionParts(text, members) {
+	return text.split(MENTION).map((part, i) => ({
+		text: part,
+		mention: i % 2 === 1 && members.has(part.slice(1).toLowerCase())
+	}));
+}
+function highlightBoardMentions(markup, members) {
+	if (!members?.size || !markup.includes("@")) return markup;
+	const root = document.createElement("template");
+	root.innerHTML = markup;
+	const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_TEXT);
+	const matches = [];
+	while (walker.nextNode()) {
+		const node = walker.currentNode;
+		if (!node.data.includes("@")) continue;
+		const parts = mentionParts(node.data, members);
+		if (parts.some((part) => part.mention)) matches.push([node, parts]);
+	}
+	for (const [node, parts] of matches) node.replaceWith(...parts.map(({ text, mention }) => {
+		if (!mention) return document.createTextNode(text);
+		const mark = document.createElement("mark");
+		mark.className = "board-mention";
+		mark.textContent = text;
+		return mark;
+	}));
+	return root.innerHTML;
+}
+//#endregion
+//#region web/src/attachments.js
+var attachmentLabel = (name) => name.includes(".file.") ? name.slice(name.indexOf(".file.") + 6) : "Image";
+var isImage = (name) => /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name);
+var MAX_FILES = 10;
+var MAX_BYTES = 10 * 1024 * 1024;
+var hasFiles = (e) => [...e.dataTransfer?.types || []].includes("Files");
+function useAttachments(files, setFiles, setStatus, scope) {
+	const [uploading, setUploading] = d(0);
+	const [dragging, setDragging] = d(false);
+	const session = A(null);
+	const filesRef = A(files);
+	filesRef.current = files;
+	h(() => {
+		const current = {
+			active: true,
+			pending: 0
+		};
+		session.current = current;
+		setUploading(0);
+		return () => {
+			current.active = false;
+		};
+	}, [scope]);
+	const addFiles = async (incoming) => {
+		const current = session.current;
+		if (!current?.active) return;
+		const batch = [...incoming || []];
+		if (filesRef.current.length + current.pending + batch.length > MAX_FILES) {
+			setStatus(`Up to ${MAX_FILES} attachments per task or message.`);
+			return;
+		}
+		current.pending += batch.length;
+		setUploading(current.pending);
+		for (const file of batch) {
+			if (!current.active) break;
+			try {
+				if (file.size > MAX_BYTES) throw Error("larger than 10 MB");
+				const response = await fetch("/attachments", {
+					method: "POST",
+					headers: {
+						"content-type": file.type || "application/octet-stream",
+						"x-attachment-filename": encodeURIComponent(file.name || "attachment")
+					},
+					body: file
+				});
+				const body = await response.json();
+				if (!response.ok || !body.name) throw Error(body.detail?.error || `upload failed (${response.status})`);
+				if (current.active) {
+					const next = [.../* @__PURE__ */ new Set([...filesRef.current, body.name])];
+					filesRef.current = next;
+					setFiles(next);
+				}
+			} catch (error) {
+				if (current.active) setStatus(`${file.name || "File"} not added: ${error.message}`);
+			} finally {
+				current.pending--;
+				if (current.active) setUploading(current.pending);
+			}
+		}
+	};
+	return {
+		uploading,
+		dragging,
+		addFiles,
+		remove: (name) => setFiles((prev) => prev.filter((x) => x !== name)),
+		onPaste: (e) => {
+			const pasted = [...e.clipboardData?.files || []];
+			if (pasted.length) {
+				e.preventDefault();
+				addFiles(pasted);
+			}
+		},
+		dropProps: {
+			onDragOver: (e) => {
+				if (hasFiles(e)) {
+					e.preventDefault();
+					setDragging(true);
+				}
+			},
+			onDragLeave: (e) => {
+				if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false);
+			},
+			onDrop: (e) => {
+				if (hasFiles(e)) {
+					e.preventDefault();
+					setDragging(false);
+					addFiles(e.dataTransfer.files);
+				}
+			}
+		}
+	};
+}
+function AttachmentLink({ name }) {
+	const [missing, setMissing] = d(false);
+	if (missing) return m$1`<span class="image-expired">Attachment unavailable</span>`;
+	return m$1`<a class=${isImage(name) ? "image-link" : "file-link"} href=${`/attachments/${name}`} target="_blank" rel="noopener" title=${isImage(name) ? "Open image" : `Download ${attachmentLabel(name)}`}>
+    ${isImage(name) ? m$1`<img src=${`/attachments/${name}`} alt="Attached image" loading="lazy" onError=${() => setMissing(true)} />` : m$1`<span aria-hidden="true">▤</span> ${attachmentLabel(name)} <span aria-hidden="true">↓</span>`}
+  </a>`;
+}
+function AttachmentList({ files = [] }) {
+	return files.length > 0 && m$1`<div class="attachment-list">${files.map((name) => m$1`<${AttachmentLink} key=${name} name=${name} />`)}</div>`;
+}
+function AttachmentPicker({ files, controls, disabled = false }) {
+	const input = A(null);
+	return m$1`<div class="attachment-picker">
+    <div class="attachment-tools"><button type="button" class="mini" disabled=${disabled} onClick=${() => input.current?.click()}>+ attach files</button><span>Paste or drop files · 10 MB each · up to 10</span></div>
+    <input ref=${input} type="file" multiple hidden disabled=${disabled} onChange=${(e) => {
+		controls.addFiles(e.target.files);
+		e.target.value = "";
+	}} />
+    ${(files.length > 0 || controls.uploading > 0) && m$1`<div class="compose-images">${files.map((name) => m$1`<figure key=${name} class="compose-image">
+      <${AttachmentLink} name=${name} /><button type="button" class="remove" disabled=${disabled} onClick=${() => controls.remove(name)} aria-label=${`Remove ${attachmentLabel(name)}`}>×</button>
+    </figure>`)}${controls.uploading > 0 && m$1`<span role="status">Uploading ${controls.uploading}…</span>`}</div>`}
+  </div>`;
+}
+//#endregion
+//#region web/src/conversation-search.js
+var PAGE_SIZE = 100;
+function useConversationSearch(user, returnState = null) {
+	const [open, setOpen] = d(() => returnState?.searchOpen ?? false);
+	const [query, setQuery] = d(() => returnState?.searchQuery ?? "");
+	const restoredQuery = A(returnState?.searchOpen ? returnState.searchQuery?.trim() : null);
+	if (returnState) Object.assign(returnState, {
+		searchOpen: open,
+		searchQuery: query
+	});
+	const [result, setResult] = d({
+		total: 0,
+		index: 0,
+		busy: false,
+		error: "",
+		current: null
+	});
+	const [terms, setTerms] = d(null);
+	const input = A(null), previousFocus = A(null), session = A(null);
+	const show = () => {
+		if (!open) previousFocus.current = document.activeElement;
+		setOpen(true);
+		requestAnimationFrame(() => {
+			input.current?.focus();
+			input.current?.select();
+		});
+	};
+	const close = () => {
+		session.current?.abort.abort();
+		setOpen(false);
+		if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
+	};
+	_(() => {
+		const key = (event) => {
+			if (event.isComposing || document.querySelector(".quick-switch[open], dialog.page-dialog[open]")) return;
+			if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "f") {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				show();
+			} else if (open && event.key === "Escape") {
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				close();
+			}
+		};
+		addEventListener("keydown", key, true);
+		return () => removeEventListener("keydown", key, true);
+	}, [open, user]);
+	const read = async (s, index) => {
+		const offset = Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
+		if (!s.pages.has(offset)) {
+			const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/search?${new URLSearchParams({
+				q: s.query,
+				limit: PAGE_SIZE,
+				offset
+			})}`, { signal: s.abort.signal });
+			if (!response.ok) throw Error("Could not search this conversation. Try again.");
+			const page = await response.json();
+			if (!Array.isArray(page.matches) || !Number.isInteger(page.total)) throw Error("Invalid search response.");
+			s.total = page.total;
+			if (Array.isArray(page.terms) && session.current === s) setTerms(page.terms);
+			s.pages.set(offset, page.matches);
+		}
+		return s.pages.get(offset)[index - offset] || null;
+	};
+	h(() => {
+		const s = {
+			query: query.trim(),
+			pages: /* @__PURE__ */ new Map(),
+			abort: new AbortController(),
+			index: 0,
+			total: 0,
+			sequence: 0
+		};
+		session.current = s;
+		if (!open || restoredQuery.current !== s.query) restoredQuery.current = null;
+		setTerms(null);
+		setResult({
+			total: 0,
+			index: 0,
+			busy: open && !!s.query,
+			error: "",
+			current: null
+		});
+		if (!open || !s.query) return () => {
+			s.abort.abort();
+		};
+		const timer = setTimeout(async () => {
+			try {
+				const current = await read(s, 0);
+				if (session.current !== s || s.abort.signal.aborted) return;
+				setResult({
+					total: s.total,
+					index: 0,
+					busy: false,
+					error: "",
+					current
+				});
+				if (current && restoredQuery.current !== s.query) showAgentMessage(user, current.id);
+				restoredQuery.current = null;
+			} catch (error) {
+				if (!s.abort.signal.aborted) setResult({
+					total: 0,
+					index: 0,
+					busy: false,
+					error: error.message,
+					current: null
+				});
+			}
+		}, 200);
+		return () => {
+			clearTimeout(timer);
+			s.abort.abort();
+		};
+	}, [
+		user,
+		query,
+		open
+	]);
+	const move = async (delta) => {
+		const s = session.current;
+		if (!s?.total || s.abort.signal.aborted) return;
+		const index = (s.index + delta + s.total) % s.total;
+		s.index = index;
+		const sequence = ++s.sequence;
+		setResult((prev) => ({
+			...prev,
+			index,
+			busy: true,
+			error: ""
+		}));
+		try {
+			const current = await read(s, index);
+			if (session.current !== s || sequence !== s.sequence || s.abort.signal.aborted) return;
+			setResult({
+				total: s.total,
+				index,
+				busy: false,
+				error: "",
+				current
+			});
+			if (current) showAgentMessage(user, current.id);
+		} catch (error) {
+			if (!s.abort.signal.aborted && sequence === s.sequence) setResult((prev) => ({
+				...prev,
+				busy: false,
+				error: error.message
+			}));
+		}
+	};
+	return {
+		open,
+		query,
+		setQuery,
+		input,
+		show,
+		close,
+		...result,
+		move,
+		words: open ? terms ?? query.trim().split(/\s+/).filter(Boolean) : []
+	};
+}
+function ConversationSearchBar({ search }) {
+	if (!search.open) return null;
+	const matchNumber = search.total - search.index;
+	return m$1`<div class="conversation-search" role="search" aria-label="Search this conversation">
+    <div class="conversation-search-controls">
+      <input ref=${search.input} type="search" value=${search.query} aria-label="Search conversation history"
+        placeholder='Search… "phrase" -word a OR b from:me'
+        title='Words: all must match. "exact phrase". -word or -"phrase" leaves out. a OR b: either. from:me / from:agent. after:2026-11-01, before:2026-11-10.' onInput=${(e) => search.setQuery(e.target.value)}
+        onKeyDown=${(e) => {
+		if (e.key === "Enter" && !e.isComposing) {
+			e.preventDefault();
+			e.stopPropagation();
+			search.move(e.shiftKey ? -1 : 1);
+		}
+	}} />
+      <span class="conversation-search-count" role="status">${search.busy ? "Searching…" : search.error ? "Search unavailable" : search.total ? `${matchNumber} of ${search.total}` : search.query.trim() ? "No matches" : "Full history"}</span>
+      <button type="button" aria-label="Older match" title="Older match (Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
+      <button type="button" aria-label="Newer match" title="Newer match (Shift+Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
+      <button type="button" aria-label="Close conversation search" title="Close search (Esc)" onClick=${search.close}>✕</button>
+    </div>
+    ${search.error && m$1`<div role="alert">${search.error}</div>`}
+  </div>`;
+}
+var highlights = /* @__PURE__ */ new Map();
+function highlightSearch(html, words) {
+	if (!words.length) return html;
+	const key = JSON.stringify([html, words]);
+	if (highlights.has(key)) return highlights.get(key);
+	const expression = new RegExp(words.slice().sort((a, b) => b.length - a.length).map(escapeRe).join("|"), "giu");
+	const root = document.createElement("div");
+	root.innerHTML = html;
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	const nodes = [];
+	while (walker.nextNode()) nodes.push(walker.currentNode);
+	for (const node of nodes) {
+		const text = node.textContent;
+		expression.lastIndex = 0;
+		const matches = [...text.matchAll(expression)];
+		if (!matches.length) continue;
+		const fragment = document.createDocumentFragment();
+		let offset = 0;
+		for (const match of matches) {
+			fragment.append(document.createTextNode(text.slice(offset, match.index)));
+			const mark = document.createElement("mark");
+			mark.className = "conversation-match";
+			mark.textContent = match[0];
+			fragment.append(mark);
+			offset = match.index + match[0].length;
+		}
+		fragment.append(document.createTextNode(text.slice(offset)));
+		node.replaceWith(fragment);
+	}
+	const out = root.innerHTML;
+	if (highlights.size >= 500) highlights.delete(highlights.keys().next().value);
+	highlights.set(key, out);
+	return out;
+}
+//#endregion
+//#region web/src/replies.js
+function replySnippet(message, limit = 100) {
+	const text = (message.content || "").replace(/\s+/g, " ").trim() || "(files)";
+	return text.length > limit ? `${text.slice(0, limit)}…` : text;
+}
+function selectedReplyQuote(messageBody, selection) {
+	if (!messageBody || selection?.rangeCount !== 1 || selection.isCollapsed) return "";
+	if (!messageBody.contains(selection.getRangeAt(0).commonAncestorContainer)) return "";
+	const chars = Array.from(selection.toString().trim().replace(/\s+/gu, " "));
+	return chars.length <= 300 ? chars.join("") : chars.slice(0, 299).join("").trimEnd() + "…";
+}
+//#endregion
 //#region web/src/reply-preview.js
 function ReplyPreview({ message, messages }) {
 	const id = message.reply_to;
@@ -10348,730 +10118,6 @@ function showNotice(message) {
 		confirmLabel: "OK",
 		cancelLabel: null
 	})).then(() => {});
-}
-//#endregion
-//#region web/src/task-trash.js
-async function trashTask(task) {
-	if (!await confirmDialog(`Permanently trash task #${task.id}: ${task.title}? This cannot be undone. Agent conversations and working files are kept.`)) return false;
-	const response = await fetch(`/tasks/${task.id}`, { method: "DELETE" });
-	const body = await response.json();
-	if (!response.ok) throw new Error(body.detail?.error || "Could not trash task.");
-	return true;
-}
-function TaskTrash({ task, refresh, onDeleted }) {
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const remove = async () => {
-		setBusy(true);
-		setError("");
-		try {
-			if (!await trashTask(task)) return;
-			onDeleted?.();
-			refresh();
-		} catch (err) {
-			setError(`${err.message} Refresh to check the task before retrying.`);
-		} finally {
-			setBusy(false);
-		}
-	};
-	return m$1`<span class="task-trash"><button type="button" class="mini danger" disabled=${busy}
-    title=${`Permanently trash task #${task.id}`} onClick=${remove}>${busy ? "trashing…" : "⌫ trash"}</button>
-    ${error && m$1`<span role="alert" class="tnote-err">${error}</span>`}</span>`;
-}
-//#endregion
-//#region web/src/task-status.js
-function TaskStatusActions({ task, refresh }) {
-	const [editing, setEditing] = d(false);
-	const [note, setNote] = d(task.note || "");
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const change = async (patch) => {
-		setBusy(true);
-		setError("");
-		try {
-			const result = await patchTask(task.id, patch);
-			if (!result.ok) {
-				setError(result.error);
-				return;
-			}
-			setEditing(false);
-			await refresh();
-		} catch {
-			setError("Could not update the task. Try again.");
-		} finally {
-			setBusy(false);
-		}
-	};
-	const complete = () => {
-		const verification = (editing ? note : task.note || "").trim();
-		if (!verification) {
-			setEditing(true);
-			return;
-		}
-		change({
-			status: "done",
-			note: verification
-		});
-	};
-	return m$1`<div class=${`task-status-actions ${editing ? "editing" : ""}`}>
-    ${task.status === "done" ? m$1`<button type="button" class="mini" disabled=${busy}
-          onClick=${() => change({ status: task.assignee || task.team_id ? "picked_up" : "open" })}>reopen</button>` : m$1`${task.status === "open" && m$1`<button type="button" class="mini"
-          disabled=${busy || !(task.assignee || task.team_id)}
-          title=${task.assignee || task.team_id ? "Start work on this task" : "Assign this task first"}
-          onClick=${() => change({ status: "picked_up" })}>start work</button>`}
-        <button type="button" class="mini" disabled=${busy || editing && !note.trim()}
-          onClick=${complete}>${busy ? "updating…" : "complete task"}</button>`}
-    ${editing && task.status !== "done" && m$1`<div class="task-verification">
-      <label>Verification note <span aria-hidden="true">*</span>
-        <textarea rows="3" value=${note} autofocus
-          placeholder="How to use or verify the result, and where to look."
-          onInput=${(e) => setNote(e.target.value)}></textarea>
-      </label>
-      <button type="button" class="mini" disabled=${busy}
-        onClick=${() => {
-		setEditing(false);
-		setError("");
-	}}>cancel</button>
-    </div>`}
-    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
-  </div>`;
-}
-//#endregion
-//#region web/src/restart-agent.js
-async function restartRequest(user, force, dryRun) {
-	const response = await fetch(`/agents/${encodeURIComponent(user)}/restart`, jsonInit("POST", {
-		force,
-		dry_run: dryRun
-	}));
-	const body = await response.json().catch(() => null);
-	if (response.ok && body) return body;
-	return { reason: errorText(body) };
-}
-var hasPlan = (result) => result.ok === true && result.status === "planned" && typeof result.launch === "string" && result.launch.length > 0;
-var canForce = (result) => result.ok === true && result.status === "skipped" && result.forceable === true;
-function RestartDialog({ user, initial, onClose }) {
-	const dialog = A(null);
-	const [plan, setPlan] = d(initial);
-	const [force, setForce] = d(false);
-	const [checking, setChecking] = d(false);
-	const [error, setError] = d("");
-	const forceable = canForce(initial);
-	const activity = initial.activity ?? "unknown";
-	h(() => {
-		dialog.current.showModal();
-	}, []);
-	const changeForce = async (event) => {
-		const checked = event.currentTarget.checked;
-		setForce(checked);
-		setError("");
-		if (!checked || hasPlan(plan)) return;
-		setChecking(true);
-		try {
-			const result = await restartRequest(user, true, true);
-			if (hasPlan(result)) setPlan(result);
-			else setError(result.reason || "Could not get a restart plan.");
-		} catch {
-			setError("Could not get a restart plan.");
-		} finally {
-			setChecking(false);
-		}
-	};
-	return m$1`<dialog ref=${dialog} class="page-dialog restart-dialog" aria-label=${`Restart ${user}`}
-      onClose=${() => onClose(dialog.current.returnValue === "restart", force)}
-      onKeyDown=${(event) => {
-		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
-	}}>
-    <form method="dialog">
-      <h2>Restart ${user}?</h2>
-      <p>Restarts the harness in the same pane and resumes its saved session. Work running in the pane will stop.</p>
-      ${forceable && m$1`
-        <p>${activity === "unknown" ? "The hub could not verify that the agent is idle." : `Agent is currently ${activity.replaceAll("_", " ")}.`} Restarting may interrupt an active turn.</p>
-        <label class="restart-force"><input type="checkbox" checked=${force}
-          disabled=${checking} onChange=${changeForce} /> Force restart</label>
-        ${!force && !hasPlan(plan) && m$1`<p class="restart-hint">Check Force restart to preview the launch.</p>`}`}
-      ${checking && m$1`<p role="status">Checking restart plan…</p>`}
-      ${error && m$1`<p class="restart-error" role="alert">${error}</p>`}
-      ${hasPlan(plan) && m$1`<div>
-        <p>${plan.node} · pane ${plan.pane}</p>
-        <pre aria-label="Launch command and working directory">${plan.launch}</pre>
-      </div>`}
-      <div class="page-dialog-actions">
-        <button type="submit" value="cancel" class="mini" autofocus>cancel</button>
-        <button type="submit" value="restart" class="act" disabled=${checking || !hasPlan(plan) || forceable && !force}>restart</button>
-      </div>
-    </form>
-  </dialog>`;
-}
-function RestartAgentButton({ r, refresh }) {
-	const inFlight = A(false);
-	const [busy, setBusy] = d("");
-	const [review, setReview] = d(null);
-	const [message, setMessage] = d("");
-	const user = r.user_id;
-	const preview = async (event) => {
-		if (!r.pane_alive || inFlight.current || review) return;
-		event.currentTarget.focus();
-		inFlight.current = true;
-		setBusy("checking…");
-		setMessage("");
-		try {
-			const result = await restartRequest(user, false, true);
-			if (hasPlan(result) || canForce(result)) setReview(result);
-			else setMessage(`Could not plan restart: ${result.reason || "the hub did not return a plan"}.`);
-		} catch {
-			setMessage("Could not get a restart plan. Try again.");
-		} finally {
-			inFlight.current = false;
-			setBusy("");
-		}
-	};
-	const confirm = async (approved, force) => {
-		setReview(null);
-		if (!approved || inFlight.current) return;
-		inFlight.current = true;
-		setBusy("restarting…");
-		try {
-			const result = await restartRequest(user, force, false);
-			if (result.ok === true && result.status === "restarted") setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
-			else if (result.status === "skipped") setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
-			else if (result.status === "unknown" || !result.reason) setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
-			else setMessage(`Could not restart agent: ${result.reason}`);
-		} catch {
-			setMessage("Restart not confirmed. Check the agent's status before retrying.");
-		} finally {
-			inFlight.current = false;
-			setBusy("");
-			refresh();
-		}
-	};
-	return m$1`<button type="button" class="mini restart-agent" disabled=${!r.pane_alive}
-      aria-disabled=${busy || review ? "true" : null} onClick=${preview}>${busy || "restart agent"}</button>
-    ${message && m$1`<span class="agent-action-result" role="status">${message}</span>`}
-    ${review && m$1`<${RestartDialog} user=${user} initial=${review} onClose=${confirm} />`}`;
-}
-//#endregion
-//#region web/src/switch-harness.js
-var TARGETS = [
-	"claude",
-	"codex",
-	"pi",
-	"agy"
-];
-async function switchRequest(user, { to, model }, dryRun, signal) {
-	const response = await fetch(`/agents/${encodeURIComponent(user)}/switch`, {
-		...jsonInit("POST", {
-			to,
-			...model && { model },
-			dry_run: dryRun
-		}),
-		signal
-	}).catch(() => {
-		throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
-	});
-	const body = await response.json().catch(() => null);
-	if (!response.ok) throw new Error(errorText(body) || body?.error || `The hub returned HTTP ${response.status}.`);
-	return body;
-}
-function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
-	const dialog = A(null);
-	const applying = A(false);
-	const [harnesses, setHarnesses] = d([]);
-	const [optionsError, setOptionsError] = d(false);
-	const [choice, setChoice] = d({
-		to: "",
-		model: ""
-	});
-	const [preview, setPreview] = d(null);
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const user = r.user_id;
-	const targets = TARGETS.filter((target) => target !== r.flavor);
-	const models = harnesses.find((h) => h.flavor === choice.to)?.models ?? [];
-	const available = !reason && targets.includes(choice.to);
-	const currentPreview = available && preview?.choice === choice && preview.flavor === r.flavor ? preview : null;
-	const plan = currentPreview?.plan;
-	h(() => {
-		dialog.current.showModal();
-		const controller = new AbortController();
-		fetch("/api/spawn-options", { signal: controller.signal }).then(async (response) => {
-			if (!response.ok) throw new Error("Could not load model options.");
-			const { harnesses } = await response.json();
-			if (!Array.isArray(harnesses)) throw new Error("Model options are missing.");
-			if (!controller.signal.aborted) setHarnesses(harnesses);
-		}).catch(() => {
-			if (!controller.signal.aborted) setOptionsError(true);
-		});
-		return () => controller.abort();
-	}, []);
-	h(() => {
-		if (!available) return;
-		const controller = new AbortController();
-		const save = (result) => {
-			if (!controller.signal.aborted) setPreview({
-				choice,
-				flavor: r.flavor,
-				...result
-			});
-		};
-		switchRequest(user, choice, true, controller.signal).then((result) => {
-			const plan = result?.plan;
-			if (result?.applied !== false || plan?.from_flavor !== r.flavor || plan?.to !== choice.to) save({ error: "The hub did not return a matching switch plan." });
-			else save({ plan });
-		}).catch((error) => save({ error: error.message }));
-		return () => controller.abort();
-	}, [
-		user,
-		r.flavor,
-		choice,
-		available
-	]);
-	const changeChoice = (next) => {
-		setError("");
-		setChoice(next);
-	};
-	const apply = async () => {
-		if (!plan || error || applying.current) return;
-		applying.current = true;
-		setBusy(true);
-		setError("");
-		try {
-			const result = await switchRequest(user, choice, false);
-			if (result?.applied !== true || result.plan?.to !== choice.to) throw new Error("Switch not confirmed. Check the agent before retrying.");
-			dialog.current?.close();
-			onApplied(choice.to, result.warning);
-		} catch (error) {
-			setError(error.message);
-		} finally {
-			applying.current = false;
-			setBusy(false);
-		}
-	};
-	return m$1`<dialog ref=${dialog} class="page-dialog switch-harness-dialog" aria-label=${`Switch harness for ${user}`}
-      onClose=${onClose} onCancel=${(event) => {
-		if (applying.current) event.preventDefault();
-	}}
-      onKeyDown=${(event) => {
-		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
-	}}>
-    <h2>Switch harness for ${user}</h2>
-    <label>Target harness
-      <select autofocus disabled=${busy} value=${targets.includes(choice.to) ? choice.to : ""}
-          onChange=${(event) => changeChoice({
-		to: event.currentTarget.value,
-		model: ""
-	})}>
-        <option value="">Choose a harness</option>
-        ${targets.map((target) => m$1`<option key=${target} value=${target}>${target}</option>`)}
-      </select>
-    </label>
-    ${available && m$1`<label>Model
-      <select disabled=${busy} value=${choice.model}
-          onChange=${(event) => changeChoice({
-		...choice,
-		model: event.currentTarget.value
-	})}>
-        <option value="">Harness default</option>
-        ${models.map((model) => m$1`<option key=${model} value=${model}>${model}</option>`)}
-      </select>
-    </label>`}
-    ${optionsError && m$1`<p>Model options are unavailable. You can use the harness default.</p>`}
-    ${(error || reason || currentPreview?.error) && m$1`<p class="switch-harness-error" role="alert">
-      ${error || reason || currentPreview?.error}
-    </p>`}
-    ${plan && m$1`<p class="switch-harness-plan" aria-live="polite">
-      Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
-      ${plan.cwd && m$1` in <code>${plan.cwd}</code>`}.${" "}
-      <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped.</span>
-    </p>`}
-    ${plan && r.activity?.status === "working" && m$1`<p class="switch-harness-warning">
-      This agent is working. Switching will interrupt its active turn.
-    </p>`}
-    ${available && !currentPreview && m$1`<p role="status">Checking switch plan…</p>`}
-    ${busy && m$1`<p role="status">Switching to ${choice.to}…</p>`}
-    <div class="page-dialog-actions">
-      <button type="button" class="mini" disabled=${busy} onClick=${() => dialog.current.close()}>cancel</button>
-      <button type="button" class="act" disabled=${busy || !plan || !!error} onClick=${apply}>switch</button>
-    </div>
-  </dialog>`;
-}
-function SwitchHarnessButton({ r, hub, refresh }) {
-	const [open, setOpen] = d(false);
-	const [result, setResult] = d("");
-	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `The agent runs on ${r.node}. Switch harnesses on that machine.` : !r.pane_alive ? "The agent is not running." : "";
-	return m$1`
-    <button type="button" class="mini" disabled=${!!reason} title=${reason || null} onClick=${(event) => {
-		event.currentTarget.focus();
-		setResult("");
-		setOpen(true);
-	}}>switch harness</button>
-    ${result && m$1`<span class="agent-action-result" role="status">${result}</span>`}
-    ${open && m$1`<${SwitchHarnessDialog} r=${r} reason=${reason} onClose=${() => setOpen(false)}
-        onApplied=${(to, warning) => {
-		setResult(warning ? `now ${to} · ${warning}` : `now ${to}`);
-		refresh();
-	}} />`}
-  `;
-}
-//#endregion
-//#region web/src/model-label.js
-var SWITCHABLE = [
-	"claude",
-	"codex",
-	"pi",
-	"agy"
-];
-var OTHER_MODEL = "\0other";
-function ModelLabel({ r, refresh }) {
-	const [editing, setEditing] = d(false);
-	const [value, setValue] = d("");
-	const [known, setKnown] = d([]);
-	const [busy, setBusy] = d(false);
-	const [other, setOther] = d(false);
-	const inputRef = A(null);
-	h(() => {
-		if (editing) inputRef.current?.focus();
-	}, [editing, other]);
-	const flavor = (r.flavor || "generic").toLowerCase();
-	const start = () => {
-		setValue(r.model || "");
-		setOther(false);
-		setEditing(true);
-		fetch("/api/spawn-options").then((res) => res.json()).then((d) => setKnown(((d.harnesses || []).find((h) => h.flavor === flavor) || {}).models || [])).catch(() => {});
-	};
-	const switchable = SWITCHABLE.includes(flavor);
-	const save = async () => {
-		if (busy) return;
-		if (value.trim() === (r.model || "")) {
-			setEditing(false);
-			return;
-		}
-		if (switchable && !value.trim()) return;
-		setBusy(true);
-		const path = switchable ? "switch-model" : "model";
-		const res = await fetch(`/agents/${encodeURIComponent(r.user_id)}/${path}`, jsonInit("POST", { model: value.trim() })).catch(() => null);
-		setBusy(false);
-		if (!res || !res.ok) {
-			const body = res ? await res.json().catch(() => ({})) : {};
-			const why = body.detail?.error || (res ? `error ${res.status}` : "no answer from the hub");
-			const screen = body.detail?.screen ? `\n\nLast screen:\n${body.detail.screen}` : "";
-			await showNotice(switchable ? `Could not switch ${r.user_id} to ${value.trim()}: ${why}${screen}` : `Could not update the model label for ${r.user_id}: ${why}`);
-			return;
-		}
-		setEditing(false);
-		refresh();
-	};
-	if (!editing) return m$1`<button type="button" class="model-label" onClick=${start}
-      title=${switchable ? "Switch this agent's model for its current session (drives /model in its pane)." : "Edit the model label. Display only: switch the real model in the agent's pane first."}>
-      ${r.model ? m$1`<b>${r.model}</b>` : m$1`<span class="unset">set model</span>`} <span class="pen">✎</span>
-    </button>`;
-	const options = [.../* @__PURE__ */ new Set([...r.model ? [r.model] : [], ...known])];
-	const typing = other || options.length === 0;
-	const keys = (e) => {
-		if (e.key === "Enter") {
-			e.preventDefault();
-			save();
-		}
-		if (e.key === "Escape") setEditing(false);
-	};
-	return m$1`<span class="model-edit">
-    ${typing ? m$1`<input type="text" value=${value} placeholder="e.g. claude-opus-4-7"
-          aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
-          onInput=${(e) => setValue(e.target.value)} onKeyDown=${keys} />` : m$1`<select value=${value} aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
-          onChange=${(e) => e.target.value === OTHER_MODEL ? (setOther(true), setValue("")) : setValue(e.target.value)}
-          onKeyDown=${keys}>
-          ${!value && m$1`<option value="" disabled>pick a model</option>`}
-          ${options.map((m) => m$1`<option key=${m} value=${m}>${m}</option>`)}
-          <option value=${OTHER_MODEL}>other…</option>
-        </select>`}
-    <button type="button" class="mini" disabled=${busy} onClick=${save}>${busy ? switchable ? "switching…" : "saving…" : switchable ? "switch" : "save"}</button>
-    <button type="button" class="mini" disabled=${busy} onClick=${() => setEditing(false)}>cancel</button>
-  </span>`;
-}
-//#endregion
-//#region web/src/outcome.js
-function structured(body) {
-	return body !== null && typeof body === "object" && !Array.isArray(body);
-}
-function deliveryOutcome(httpOk, body) {
-	if (!structured(body)) return {
-		status: "uncertain",
-		reason: "the server's answer could not be read"
-	};
-	const b = body;
-	if (b.status === "delivered") return {
-		status: "delivered",
-		reason: null
-	};
-	if (b.status === "unknown") return {
-		status: "unknown",
-		reason: b.delivery_error || "result lost"
-	};
-	if (b.status === "failed") return {
-		status: "failed",
-		reason: b.delivery_error || "delivery failed"
-	};
-	const detail = structured(b.detail) ? b.detail : {};
-	if (detail.status === "unknown") return {
-		status: "unknown",
-		reason: detail.error || detail.detail || "result lost"
-	};
-	if (!httpOk && (detail.error || b.error)) return {
-		status: "failed",
-		reason: detail.error || b.error
-	};
-	return {
-		status: "uncertain",
-		reason: "the server's answer was not recognised"
-	};
-}
-function unansweredOutcome(err) {
-	return {
-		status: "uncertain",
-		reason: err && err.message || "no answer from the server"
-	};
-}
-function draftClientId(draft, retryOf, makeId) {
-	return retryOf && retryOf.text === draft.text && retryOf.context === draft.context && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "") && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
-}
-function spawnTarget(nodes, selected, harnesses) {
-	const all = Array.isArray(nodes) ? nodes : [];
-	const dirsOf = (n) => n && Array.isArray(n.spawn_dirs) ? n.spawn_dirs : [];
-	const here = {
-		ok: true,
-		remote: false,
-		node: null,
-		harnesses,
-		dirs: dirsOf(all.find((n) => n.local) || null),
-		reason: null
-	};
-	if (!selected) return here;
-	const n = all.find((x) => x.name === selected);
-	const blocked = (reason) => ({
-		ok: false,
-		remote: true,
-		node: selected,
-		harnesses: [],
-		dirs: [],
-		reason
-	});
-	if (!n) return blocked(`${selected} is no longer enrolled`);
-	if (n.local) return here;
-	if (!n.connected) return blocked(`${selected} is not connected`);
-	const offered = (harnesses || []).filter((h) => (n.harnesses || []).includes(h.flavor));
-	if (offered.length === 0) return blocked(`${selected} reports no spawnable harness`);
-	return {
-		ok: true,
-		remote: true,
-		node: selected,
-		harnesses: offered,
-		dirs: dirsOf(n),
-		reason: null
-	};
-}
-function spawnOutcome(httpOk, body) {
-	if (!structured(body)) return {
-		status: "uncertain",
-		reason: "the server's answer could not be read"
-	};
-	const b = body;
-	if (b.launch === "ok" && b.user_id) return {
-		status: "ok",
-		reason: null,
-		user: b.user_id
-	};
-	if (b.launch === "unknown") return {
-		status: "unknown",
-		reason: b.launch_error || "the launch command did not report back",
-		user: b.user_id
-	};
-	const detail = structured(b.detail) ? b.detail : {};
-	if (detail.status === "unknown") return {
-		status: "unknown",
-		reason: detail.detail || detail.error || "no report"
-	};
-	if (!httpOk && (detail.status === "failed" || detail.error || detail.detail || b.error)) return {
-		status: "failed",
-		reason: detail.detail || detail.error || b.error || "spawn failed"
-	};
-	return {
-		status: "uncertain",
-		reason: "the server's answer was not recognised"
-	};
-}
-//#endregion
-//#region web/src/spawn-control.js
-var DEFAULT_MODEL = "default";
-var machineLabel = (n) => n.local ? `${n.name} (hub)` : n.gone ? `${n.name} (no longer enrolled)` : n.connected ? n.name : `${n.name} (not connected)`;
-function SpawnControl({ refresh, nodes }) {
-	const [harnesses, setHarnesses] = d([]);
-	const [node, setNode] = d("");
-	const [flavor, setFlavor] = d("claude");
-	const [model, setModel] = d(DEFAULT_MODEL);
-	const [dir, setDir] = d("");
-	const [busy, setBusy] = d(false);
-	const [err, setErr] = d("");
-	h(() => {
-		let live = true;
-		const load = () => fetch("/api/spawn-options").then((r) => r.json()).then((d) => {
-			if (live && d.harnesses) setHarnesses(d.harnesses);
-		}).catch(() => {});
-		const onVisible = () => {
-			if (document.visibilityState === "visible") load();
-		};
-		load();
-		document.addEventListener("visibilitychange", onVisible);
-		return () => {
-			live = false;
-			document.removeEventListener("visibilitychange", onVisible);
-		};
-	}, []);
-	const target = spawnTarget(nodes, node, harnesses);
-	const offered = target.harnesses || [];
-	const models = (offered.find((h) => h.flavor === flavor) || {}).models || [];
-	const dirs = target.dirs || [];
-	const cwd = dirs.includes(dir) ? dir : dirs[0] || "";
-	const pickFlavor = (f) => {
-		setFlavor(f);
-		setModel(DEFAULT_MODEL);
-	};
-	const pickNode = (n) => {
-		setNode(n);
-		const next = spawnTarget(nodes, n, harnesses);
-		if (next.ok && next.harnesses.length && !next.harnesses.some((h) => h.flavor === flavor)) pickFlavor(next.harnesses[0].flavor);
-	};
-	const enrolled = nodes || [];
-	const choices = enrolled.some((n) => n.name === node) || !node ? enrolled : enrolled.concat([{
-		name: node,
-		connected: false,
-		gone: true
-	}]);
-	const spawn = async (e) => {
-		e.preventDefault();
-		if (!target.ok) {
-			setErr(target.reason);
-			return;
-		}
-		setBusy(true);
-		setErr("");
-		const body = {
-			flavor,
-			model: model === DEFAULT_MODEL ? null : model
-		};
-		if (target.remote) body.node = target.node;
-		if (cwd) body.cwd = cwd;
-		try {
-			const r = await fetch("/agents/spawn", jsonInit("POST", body));
-			const payload = await r.json().catch(() => null);
-			const outcome = spawnOutcome(r.ok, payload);
-			if (outcome.status === "failed") setErr(`spawn failed: ${outcome.reason}`);
-			else if (outcome.status === "unknown") setErr(`spawn outcome unknown: ${outcome.reason}${outcome.user ? ` (registered as ${outcome.user})` : ""}`);
-			else if (outcome.status === "uncertain") setErr(`spawn not confirmed: ${outcome.reason}; check the agents list`);
-		} catch (err) {
-			setErr(`not confirmed: ${unansweredOutcome(err).reason}`);
-		} finally {
-			setBusy(false);
-			refresh();
-		}
-	};
-	const flavors = offered.length ? offered.map((h) => h.flavor) : [];
-	return m$1`<form class="spawn" onSubmit=${spawn}>
-    <div class="spawn-heading">Spawn agent</div>
-    ${(enrolled.length > 1 || node) && m$1`<select title="machine" value=${node} onChange=${(e) => pickNode(e.target.value)}>
-      ${choices.map((n) => m$1`<option key=${n.name} value=${n.local ? "" : n.name} disabled=${!n.local && !n.connected}>${machineLabel(n)}</option>`)}
-    </select>`}
-    ${!target.ok && m$1`<span class="spawn-note">${target.reason}. Pick a connected machine.</span>`}
-    <select title="harness" value=${flavor} onChange=${(e) => pickFlavor(e.target.value)} disabled=${!target.ok}>
-      ${flavors.map((f) => m$1`<option key=${f} value=${f}>${f}</option>`)}
-    </select>
-    <select title="model" value=${model} onChange=${(e) => setModel(e.target.value)}
-      disabled=${models.length === 0}>
-      <option value=${DEFAULT_MODEL}>default model</option>
-      ${models.map((m) => m$1`<option key=${m} value=${m}>${m}</option>`)}
-    </select>
-    ${dirs.length > 0 && m$1`<select title="start folder" aria-label="start folder" value=${cwd} onChange=${(e) => setDir(e.target.value)}>
-      ${dirs.map((d) => m$1`<option key=${d} value=${d}>${d}</option>`)}
-    </select>`}
-    <button class="act" type="submit" disabled=${busy || !target.ok}>${busy ? "spawning…" : "spawn agent"}</button>
-    ${err && m$1`<span style="color:var(--alert); font-size:11px">${err}</span>`}
-  </form>`;
-}
-//#endregion
-//#region web/src/chats.js
-function agentThreads(messages, { query = "", members = null, gap = 900, fanout = 120 } = {}) {
-	const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-	const seen = /* @__PURE__ */ new Set();
-	const own = [];
-	let selfNotes = 0;
-	for (const m of messages) {
-		if (seen.has(m.id)) continue;
-		seen.add(m.id);
-		if (m.sender === "owner" || m.recipient === "owner") continue;
-		if (m.sender === m.recipient) {
-			selfNotes += 1;
-			continue;
-		}
-		own.push(m);
-	}
-	own.sort((a, b) => a.ts - b.ts || a.id - b.id);
-	const items = [];
-	const lastCopy = /* @__PURE__ */ new Map();
-	for (const m of own) {
-		const key = `${m.sender}\u0000${m.content}`;
-		const prev = lastCopy.get(key);
-		if (prev && m.ts - prev.m.ts <= fanout && !prev.to.includes(m.recipient)) {
-			prev.to.push(m.recipient);
-			prev.ids.push(m.id);
-			continue;
-		}
-		const item = {
-			m,
-			to: [m.recipient],
-			ids: [m.id]
-		};
-		lastCopy.set(key, item);
-		items.push(item);
-	}
-	const open = /* @__PURE__ */ new Map();
-	const threads = [];
-	for (const item of items) {
-		const { m } = item;
-		const broadcast = item.to.length > 1;
-		const key = broadcast ? `${m.sender}\u0000*` : [m.sender, m.recipient].sort().join("\0");
-		let t = open.get(key);
-		if (!t || m.ts - t.end > gap) {
-			t = {
-				key: `${key}\u0000${m.id}`,
-				broadcast,
-				people: broadcast ? [m.sender] : [m.sender, m.recipient].sort(),
-				to: /* @__PURE__ */ new Set(),
-				start: m.ts,
-				end: m.ts,
-				items: [],
-				count: 0
-			};
-			open.set(key, t);
-			threads.push(t);
-		}
-		item.to.forEach((r) => t.to.add(r));
-		t.items.push(item);
-		t.end = m.ts;
-		t.count += item.ids.length;
-	}
-	const kept = threads.filter((t) => {
-		const names = [...t.people, ...t.to];
-		if (members && !names.some((n) => members.has(n))) return false;
-		if (!words.length) return true;
-		const text = `${names.join(" ")} ${t.items.map((i) => `${i.m.context || ""} ${i.m.content || ""}`).join(" ")}`.toLowerCase();
-		return words.every((w) => text.includes(w));
-	});
-	kept.sort((a, b) => b.end - a.end);
-	kept.forEach((t) => {
-		t.to = [...t.to].sort();
-	});
-	return {
-		threads: kept,
-		selfNotes
-	};
 }
 //#endregion
 //#region web/src/pins.js
@@ -11361,6 +10407,93 @@ function useMedia(query) {
 		return () => media.removeEventListener("change", update);
 	}, [query]);
 	return matches;
+}
+//#endregion
+//#region web/src/task-trash.js
+async function trashTask(task) {
+	if (!await confirmDialog(`Permanently trash task #${task.id}: ${task.title}? This cannot be undone. Agent conversations and working files are kept.`)) return false;
+	const response = await fetch(`/tasks/${task.id}`, { method: "DELETE" });
+	const body = await response.json();
+	if (!response.ok) throw new Error(body.detail?.error || "Could not trash task.");
+	return true;
+}
+function TaskTrash({ task, refresh, onDeleted }) {
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const remove = async () => {
+		setBusy(true);
+		setError("");
+		try {
+			if (!await trashTask(task)) return;
+			onDeleted?.();
+			refresh();
+		} catch (err) {
+			setError(`${err.message} Refresh to check the task before retrying.`);
+		} finally {
+			setBusy(false);
+		}
+	};
+	return m$1`<span class="task-trash"><button type="button" class="mini danger" disabled=${busy}
+    title=${`Permanently trash task #${task.id}`} onClick=${remove}>${busy ? "trashing…" : "⌫ trash"}</button>
+    ${error && m$1`<span role="alert" class="tnote-err">${error}</span>`}</span>`;
+}
+//#endregion
+//#region web/src/task-status.js
+function TaskStatusActions({ task, refresh }) {
+	const [editing, setEditing] = d(false);
+	const [note, setNote] = d(task.note || "");
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const change = async (patch) => {
+		setBusy(true);
+		setError("");
+		try {
+			const result = await patchTask(task.id, patch);
+			if (!result.ok) {
+				setError(result.error);
+				return;
+			}
+			setEditing(false);
+			await refresh();
+		} catch {
+			setError("Could not update the task. Try again.");
+		} finally {
+			setBusy(false);
+		}
+	};
+	const complete = () => {
+		const verification = (editing ? note : task.note || "").trim();
+		if (!verification) {
+			setEditing(true);
+			return;
+		}
+		change({
+			status: "done",
+			note: verification
+		});
+	};
+	return m$1`<div class=${`task-status-actions ${editing ? "editing" : ""}`}>
+    ${task.status === "done" ? m$1`<button type="button" class="mini" disabled=${busy}
+          onClick=${() => change({ status: task.assignee || task.team_id ? "picked_up" : "open" })}>reopen</button>` : m$1`${task.status === "open" && m$1`<button type="button" class="mini"
+          disabled=${busy || !(task.assignee || task.team_id)}
+          title=${task.assignee || task.team_id ? "Start work on this task" : "Assign this task first"}
+          onClick=${() => change({ status: "picked_up" })}>start work</button>`}
+        <button type="button" class="mini" disabled=${busy || editing && !note.trim()}
+          onClick=${complete}>${busy ? "updating…" : "complete task"}</button>`}
+    ${editing && task.status !== "done" && m$1`<div class="task-verification">
+      <label>Verification note <span aria-hidden="true">*</span>
+        <textarea rows="3" value=${note} autofocus
+          placeholder="How to use or verify the result, and where to look."
+          onInput=${(e) => setNote(e.target.value)}></textarea>
+      </label>
+      <button type="button" class="mini" disabled=${busy}
+        onClick=${() => {
+		setEditing(false);
+		setError("");
+	}}>cancel</button>
+    </div>`}
+    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
+  </div>`;
 }
 //#endregion
 //#region web/src/hive.js
@@ -13471,33 +12604,6 @@ function HistoryView({ state, refresh }) {
   </div>`;
 }
 //#endregion
-//#region web/src/scroll-follow.js
-function createBottomFollower() {
-	let pinned = true;
-	let lastTop = 0;
-	return {
-		onScroll(el) {
-			const top = Math.max(0, el.scrollTop);
-			if (top + el.clientHeight >= el.scrollHeight - 8) pinned = true;
-			else if (top < lastTop - 1) pinned = false;
-			lastTop = top;
-		},
-		follow(el) {
-			if (pinned) el.scrollTop = el.scrollHeight;
-			lastTop = Math.max(0, el.scrollTop);
-		},
-		unpin() {
-			pinned = false;
-		},
-		pinned() {
-			return pinned;
-		},
-		pin() {
-			pinned = true;
-		}
-	};
-}
-//#endregion
 //#region web/src/native.js
 function attentionAgents(recipients) {
 	return recipients.filter((r) => r.pane_alive && r.activity?.status === "needs_attention").map((r) => r.user_id).sort();
@@ -13550,6 +12656,684 @@ function notificationReporter({ invoke, Notification: Notice = globalThis.Notifi
 			} catch {}
 		}
 	};
+}
+//#endregion
+//#region web/src/teammates.js
+function teammates(recipients, teams, user) {
+	const me = recipients.find((r) => r.user_id === user);
+	const team = me && (teams || []).find((t) => t.id === me.team_id);
+	if (!team) return null;
+	return {
+		team,
+		members: recipients.filter((r) => r.team_id === team.id && (r.pane_alive || r.user_id === user)).sort((a, b) => (b.user_id === team.queen) - (a.user_id === team.queen) || a.user_id.localeCompare(b.user_id))
+	};
+}
+function stepTeammate(members, user, by) {
+	const ids = members.map((m) => m.user_id);
+	if (ids.length < 2) return null;
+	return ids[(Math.max(0, ids.indexOf(user)) + by + ids.length) % ids.length];
+}
+//#endregion
+//#region web/src/context.js
+function contextChip(context) {
+	if (!context) return null;
+	const { percent, window } = context;
+	const span = window ? ` of a ${window}-token window` : "";
+	if (typeof percent !== "number") return {
+		text: "context ?",
+		level: "normal",
+		title: `The harness shows no context figure right now${window ? ` (window ${window})` : ""}`
+	};
+	const shown = Number.isInteger(percent) ? String(percent) : percent.toFixed(1);
+	return {
+		text: `context ${context.estimated ? "≈" : ""}${shown}%`,
+		level: percent >= 90 ? "critical" : percent >= 70 ? "warn" : "normal",
+		title: context.estimated ? `Estimated from the last Gemini model call, assuming a ${window}-token window` : `Context window ${shown}% full${span}, as the harness's own footer shows it`
+	};
+}
+//#endregion
+//#region web/src/owner-note.js
+function OwnerNote({ agent, refresh }) {
+	const [editing, setEditing] = d(false);
+	const [text, setText] = d("");
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const save = async (value) => {
+		setBusy(true);
+		setError("");
+		try {
+			const response = await fetch(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, jsonInit("PUT", { text: value }));
+			if (!response.ok) {
+				const body = await response.json();
+				throw new Error(body.detail?.error || "Could not save note.");
+			}
+			setEditing(false);
+			refresh?.();
+		} catch (err) {
+			setError(err.message);
+		} finally {
+			setBusy(false);
+		}
+	};
+	return m$1`<div class="owner-note" aria-label=${`Owner note for ${agent.user_id}`}>
+    ${editing ? m$1`<form onSubmit=${(e) => {
+		e.preventDefault();
+		save(text);
+	}}>
+      <label>Your note<textarea aria-label=${`Your note for ${agent.user_id}`} maxLength="1000" rows="2"
+        value=${text} disabled=${busy} onInput=${(e) => setText(e.target.value)} /></label>
+      <div class="owner-note-actions"><button type="submit" disabled=${busy}>save note</button>
+        <button type="button" disabled=${busy} onClick=${() => {
+		setEditing(false);
+		setError("");
+	}}>cancel</button>
+        ${agent.owner_note && m$1`<button type="button" disabled=${busy} onClick=${() => save("")}>clear note</button>`}</div>
+    </form>` : m$1`<button type="button" class="owner-note-edit" aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
+      onClick=${() => {
+		setText(agent.owner_note || "");
+		setError("");
+		setEditing(true);
+	}}>
+      ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "+ your note"}</button>`}
+    ${error && m$1`<span role="alert">${error}</span>`}
+  </div>`;
+}
+//#endregion
+//#region web/src/history-spans.js
+function addSpan(spans, lo, hi) {
+	const merged = [];
+	for (const span of [...spans, {
+		lo,
+		hi
+	}].sort((a, b) => a.lo - b.lo)) {
+		const last = merged[merged.length - 1];
+		if (last && span.lo <= last.hi + 1) last.hi = Math.max(last.hi, span.hi);
+		else merged.push({ ...span });
+	}
+	return merged;
+}
+function spanOf(ids) {
+	return ids.length ? {
+		lo: Math.min(...ids),
+		hi: Math.max(...ids)
+	} : null;
+}
+function gapsOf(spans) {
+	return spans.slice(1).map((span, i) => ({
+		after: spans[i].hi,
+		before: span.lo
+	}));
+}
+//#endregion
+//#region web/src/agent-history.js
+var PAGE = 300;
+var FILL_PAGES = 10;
+function useAgentHistory(user, returnState = null) {
+	const [history, setHistory] = d(() => returnState?.history ?? {
+		messages: [],
+		loaded: false,
+		more: false,
+		busy: false,
+		error: "",
+		gaps: []
+	});
+	const [caughtUp, setCaughtUp] = d(false);
+	const [lookup, setLookup] = d({
+		id: null,
+		status: "idle"
+	});
+	const commands = A({
+		older: () => {},
+		around: () => {},
+		gap: () => {}
+	});
+	h(() => {
+		let active = true, polling = false, busy = false;
+		let spans = returnState?.spans ?? [];
+		let newest = returnState?.newest ?? null;
+		const abort = new AbortController();
+		const read = async (query) => {
+			const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
+			if (!response.ok) throw Error("History unavailable");
+			const page = await response.json();
+			if (!Array.isArray(page.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
+			return page;
+		};
+		const oldest = () => spans.length ? spans[0].lo : null;
+		const merge = (page, more) => {
+			if (!active) return;
+			const ids = page.messages.map((m) => m.id);
+			const span = spanOf(ids);
+			if (span) {
+				spans = addSpan(spans, span.lo, span.hi);
+				newest = Math.max(newest ?? 0, ...ids);
+			} else if (newest === null) newest = 0;
+			setHistory((prev) => ({
+				...prev,
+				loaded: true,
+				error: "",
+				more: more === void 0 ? prev.more : more,
+				messages: [...new Map([...prev.messages, ...page.messages].map((m) => [m.id, m])).values()]
+			}));
+			checkGaps();
+		};
+		const fail = (message) => {
+			if (active) setHistory((prev) => ({
+				...prev,
+				error: message
+			}));
+		};
+		const counts = /* @__PURE__ */ new Map();
+		const showGap = (gap, count) => setHistory((prev) => prev.gaps.some((g) => g.after === gap.after && g.before === gap.before) ? prev : {
+			...prev,
+			gaps: [...prev.gaps, {
+				...gap,
+				count
+			}].sort((a, b) => a.after - b.after)
+		});
+		const pruneGaps = (candidates) => setHistory((prev) => ({
+			...prev,
+			gaps: prev.gaps.filter((gap) => candidates.some((c) => c.after === gap.after && c.before === gap.before))
+		}));
+		const verify = async (gap) => {
+			const key = `${gap.after}:${gap.before}`;
+			if (counts.has(key)) {
+				const known = counts.get(key);
+				if (known) showGap(gap, known);
+				return;
+			}
+			counts.set(key, 0);
+			try {
+				const response = await fetch(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
+				if (!response.ok) throw Error("count unavailable");
+				const { count } = await response.json();
+				if (!active) return;
+				counts.set(key, count);
+				if (count) showGap(gap, count);
+			} catch {
+				counts.delete(key);
+			}
+		};
+		const checkGaps = () => {
+			const candidates = gapsOf(spans);
+			pruneGaps(candidates);
+			for (const gap of candidates) verify(gap);
+		};
+		const poll = async () => {
+			if (polling) return;
+			polling = true;
+			try {
+				const initial = newest === null;
+				let page = await read(initial ? `limit=${PAGE}` : `after=${newest}&limit=${PAGE}`);
+				merge(page, initial ? page.has_more : void 0);
+				while (active && !initial && page.has_more) {
+					page = await read(`after=${newest}&limit=${PAGE}`);
+					merge(page);
+				}
+				if (active) setCaughtUp(true);
+			} catch {
+				fail("Could not load conversation history. Retrying…");
+			} finally {
+				polling = false;
+			}
+		};
+		commands.current.older = async () => {
+			const before = oldest();
+			if (busy || before === null) return;
+			busy = true;
+			setHistory((prev) => ({
+				...prev,
+				busy: true
+			}));
+			try {
+				const page = await read(`before=${before}&limit=${PAGE}`);
+				merge(page, page.has_more);
+			} catch {
+				fail("Could not load older messages. Try again.");
+			} finally {
+				busy = false;
+				if (active) setHistory((prev) => ({
+					...prev,
+					busy: false
+				}));
+			}
+		};
+		commands.current.around = async (mid) => {
+			if (busy) return;
+			busy = true;
+			setLookup({
+				id: mid,
+				status: "loading"
+			});
+			setHistory((prev) => ({
+				...prev,
+				busy: true
+			}));
+			try {
+				const page = await read(`around=${mid}&limit=${PAGE}`);
+				const found = page.messages.some((m) => m.id === mid);
+				const below = oldest();
+				const extendsBottom = page.messages.length > 0 && (below === null || Math.min(...page.messages.map((m) => m.id)) < below);
+				merge(page, extendsBottom ? page.has_more : void 0);
+				setLookup({
+					id: mid,
+					status: found ? "found" : "missing"
+				});
+			} catch {
+				setLookup({
+					id: mid,
+					status: "failed"
+				});
+			} finally {
+				busy = false;
+				if (active) setHistory((prev) => ({
+					...prev,
+					busy: false
+				}));
+			}
+		};
+		commands.current.gap = async (gap) => {
+			if (busy) return;
+			busy = true;
+			setHistory((prev) => ({
+				...prev,
+				busy: true
+			}));
+			try {
+				let from = gap.after;
+				for (let page = 0; page < FILL_PAGES && active && from < gap.before; page += 1) {
+					const body = await read(`after=${from}&limit=${PAGE}`);
+					const ids = body.messages.map((m) => m.id);
+					merge(body);
+					if (!ids.length) break;
+					from = Math.max(...ids);
+					if (!body.has_more) break;
+				}
+			} catch {
+				fail("Could not load the missing messages. Try again.");
+			} finally {
+				busy = false;
+				if (active) setHistory((prev) => ({
+					...prev,
+					busy: false
+				}));
+			}
+		};
+		poll();
+		const timer = setInterval(poll, POLL_MS$1);
+		return () => {
+			active = false;
+			abort.abort();
+			clearInterval(timer);
+			if (returnState) Object.assign(returnState, {
+				spans,
+				newest
+			});
+		};
+	}, [user]);
+	if (returnState) returnState.history = {
+		...history,
+		busy: false
+	};
+	return {
+		...history,
+		caughtUp,
+		lookup,
+		loadOlder: () => commands.current.older(),
+		loadAround: (mid) => commands.current.around(mid),
+		loadGap: (gap) => commands.current.gap(gap)
+	};
+}
+//#endregion
+//#region web/src/model-label.js
+var SWITCHABLE = [
+	"claude",
+	"codex",
+	"pi",
+	"agy"
+];
+var OTHER_MODEL = "\0other";
+function ModelLabel({ r, refresh }) {
+	const [editing, setEditing] = d(false);
+	const [value, setValue] = d("");
+	const [known, setKnown] = d([]);
+	const [busy, setBusy] = d(false);
+	const [other, setOther] = d(false);
+	const inputRef = A(null);
+	h(() => {
+		if (editing) inputRef.current?.focus();
+	}, [editing, other]);
+	const flavor = (r.flavor || "generic").toLowerCase();
+	const start = () => {
+		setValue(r.model || "");
+		setOther(false);
+		setEditing(true);
+		fetch("/api/spawn-options").then((res) => res.json()).then((d) => setKnown(((d.harnesses || []).find((h) => h.flavor === flavor) || {}).models || [])).catch(() => {});
+	};
+	const switchable = SWITCHABLE.includes(flavor);
+	const save = async () => {
+		if (busy) return;
+		if (value.trim() === (r.model || "")) {
+			setEditing(false);
+			return;
+		}
+		if (switchable && !value.trim()) return;
+		setBusy(true);
+		const path = switchable ? "switch-model" : "model";
+		const res = await fetch(`/agents/${encodeURIComponent(r.user_id)}/${path}`, jsonInit("POST", { model: value.trim() })).catch(() => null);
+		setBusy(false);
+		if (!res || !res.ok) {
+			const body = res ? await res.json().catch(() => ({})) : {};
+			const why = body.detail?.error || (res ? `error ${res.status}` : "no answer from the hub");
+			const screen = body.detail?.screen ? `\n\nLast screen:\n${body.detail.screen}` : "";
+			await showNotice(switchable ? `Could not switch ${r.user_id} to ${value.trim()}: ${why}${screen}` : `Could not update the model label for ${r.user_id}: ${why}`);
+			return;
+		}
+		setEditing(false);
+		refresh();
+	};
+	if (!editing) return m$1`<button type="button" class="model-label" onClick=${start}
+      title=${switchable ? "Switch this agent's model for its current session (drives /model in its pane)." : "Edit the model label. Display only: switch the real model in the agent's pane first."}>
+      ${r.model ? m$1`<b>${r.model}</b>` : m$1`<span class="unset">set model</span>`} <span class="pen">✎</span>
+    </button>`;
+	const options = [.../* @__PURE__ */ new Set([...r.model ? [r.model] : [], ...known])];
+	const typing = other || options.length === 0;
+	const keys = (e) => {
+		if (e.key === "Enter") {
+			e.preventDefault();
+			save();
+		}
+		if (e.key === "Escape") setEditing(false);
+	};
+	return m$1`<span class="model-edit">
+    ${typing ? m$1`<input type="text" value=${value} placeholder="e.g. claude-opus-4-7"
+          aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
+          onInput=${(e) => setValue(e.target.value)} onKeyDown=${keys} />` : m$1`<select value=${value} aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
+          onChange=${(e) => e.target.value === OTHER_MODEL ? (setOther(true), setValue("")) : setValue(e.target.value)}
+          onKeyDown=${keys}>
+          ${!value && m$1`<option value="" disabled>pick a model</option>`}
+          ${options.map((m) => m$1`<option key=${m} value=${m}>${m}</option>`)}
+          <option value=${OTHER_MODEL}>other…</option>
+        </select>`}
+    <button type="button" class="mini" disabled=${busy} onClick=${save}>${busy ? switchable ? "switching…" : "saving…" : switchable ? "switch" : "save"}</button>
+    <button type="button" class="mini" disabled=${busy} onClick=${() => setEditing(false)}>cancel</button>
+  </span>`;
+}
+//#endregion
+//#region web/src/restart-agent.js
+async function restartRequest(user, force, dryRun) {
+	const response = await fetch(`/agents/${encodeURIComponent(user)}/restart`, jsonInit("POST", {
+		force,
+		dry_run: dryRun
+	}));
+	const body = await response.json().catch(() => null);
+	if (response.ok && body) return body;
+	return { reason: errorText(body) };
+}
+var hasPlan = (result) => result.ok === true && result.status === "planned" && typeof result.launch === "string" && result.launch.length > 0;
+var canForce = (result) => result.ok === true && result.status === "skipped" && result.forceable === true;
+function RestartDialog({ user, initial, onClose }) {
+	const dialog = A(null);
+	const [plan, setPlan] = d(initial);
+	const [force, setForce] = d(false);
+	const [checking, setChecking] = d(false);
+	const [error, setError] = d("");
+	const forceable = canForce(initial);
+	const activity = initial.activity ?? "unknown";
+	h(() => {
+		dialog.current.showModal();
+	}, []);
+	const changeForce = async (event) => {
+		const checked = event.currentTarget.checked;
+		setForce(checked);
+		setError("");
+		if (!checked || hasPlan(plan)) return;
+		setChecking(true);
+		try {
+			const result = await restartRequest(user, true, true);
+			if (hasPlan(result)) setPlan(result);
+			else setError(result.reason || "Could not get a restart plan.");
+		} catch {
+			setError("Could not get a restart plan.");
+		} finally {
+			setChecking(false);
+		}
+	};
+	return m$1`<dialog ref=${dialog} class="page-dialog restart-dialog" aria-label=${`Restart ${user}`}
+      onClose=${() => onClose(dialog.current.returnValue === "restart", force)}
+      onKeyDown=${(event) => {
+		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
+	}}>
+    <form method="dialog">
+      <h2>Restart ${user}?</h2>
+      <p>Restarts the harness in the same pane and resumes its saved session. Work running in the pane will stop.</p>
+      ${forceable && m$1`
+        <p>${activity === "unknown" ? "The hub could not verify that the agent is idle." : `Agent is currently ${activity.replaceAll("_", " ")}.`} Restarting may interrupt an active turn.</p>
+        <label class="restart-force"><input type="checkbox" checked=${force}
+          disabled=${checking} onChange=${changeForce} /> Force restart</label>
+        ${!force && !hasPlan(plan) && m$1`<p class="restart-hint">Check Force restart to preview the launch.</p>`}`}
+      ${checking && m$1`<p role="status">Checking restart plan…</p>`}
+      ${error && m$1`<p class="restart-error" role="alert">${error}</p>`}
+      ${hasPlan(plan) && m$1`<div>
+        <p>${plan.node} · pane ${plan.pane}</p>
+        <pre aria-label="Launch command and working directory">${plan.launch}</pre>
+      </div>`}
+      <div class="page-dialog-actions">
+        <button type="submit" value="cancel" class="mini" autofocus>cancel</button>
+        <button type="submit" value="restart" class="act" disabled=${checking || !hasPlan(plan) || forceable && !force}>restart</button>
+      </div>
+    </form>
+  </dialog>`;
+}
+function RestartAgentButton({ r, refresh }) {
+	const inFlight = A(false);
+	const [busy, setBusy] = d("");
+	const [review, setReview] = d(null);
+	const [message, setMessage] = d("");
+	const user = r.user_id;
+	const preview = async (event) => {
+		if (!r.pane_alive || inFlight.current || review) return;
+		event.currentTarget.focus();
+		inFlight.current = true;
+		setBusy("checking…");
+		setMessage("");
+		try {
+			const result = await restartRequest(user, false, true);
+			if (hasPlan(result) || canForce(result)) setReview(result);
+			else setMessage(`Could not plan restart: ${result.reason || "the hub did not return a plan"}.`);
+		} catch {
+			setMessage("Could not get a restart plan. Try again.");
+		} finally {
+			inFlight.current = false;
+			setBusy("");
+		}
+	};
+	const confirm = async (approved, force) => {
+		setReview(null);
+		if (!approved || inFlight.current) return;
+		inFlight.current = true;
+		setBusy("restarting…");
+		try {
+			const result = await restartRequest(user, force, false);
+			if (result.ok === true && result.status === "restarted") setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
+			else if (result.status === "skipped") setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
+			else if (result.status === "unknown" || !result.reason) setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
+			else setMessage(`Could not restart agent: ${result.reason}`);
+		} catch {
+			setMessage("Restart not confirmed. Check the agent's status before retrying.");
+		} finally {
+			inFlight.current = false;
+			setBusy("");
+			refresh();
+		}
+	};
+	return m$1`<button type="button" class="mini restart-agent" disabled=${!r.pane_alive}
+      aria-disabled=${busy || review ? "true" : null} onClick=${preview}>${busy || "restart agent"}</button>
+    ${message && m$1`<span class="agent-action-result" role="status">${message}</span>`}
+    ${review && m$1`<${RestartDialog} user=${user} initial=${review} onClose=${confirm} />`}`;
+}
+//#endregion
+//#region web/src/switch-harness.js
+var TARGETS = [
+	"claude",
+	"codex",
+	"pi",
+	"agy"
+];
+async function switchRequest(user, { to, model }, dryRun, signal) {
+	const response = await fetch(`/agents/${encodeURIComponent(user)}/switch`, {
+		...jsonInit("POST", {
+			to,
+			...model && { model },
+			dry_run: dryRun
+		}),
+		signal
+	}).catch(() => {
+		throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
+	});
+	const body = await response.json().catch(() => null);
+	if (!response.ok) throw new Error(errorText(body) || body?.error || `The hub returned HTTP ${response.status}.`);
+	return body;
+}
+function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
+	const dialog = A(null);
+	const applying = A(false);
+	const [harnesses, setHarnesses] = d([]);
+	const [optionsError, setOptionsError] = d(false);
+	const [choice, setChoice] = d({
+		to: "",
+		model: ""
+	});
+	const [preview, setPreview] = d(null);
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const user = r.user_id;
+	const targets = TARGETS.filter((target) => target !== r.flavor);
+	const models = harnesses.find((h) => h.flavor === choice.to)?.models ?? [];
+	const available = !reason && targets.includes(choice.to);
+	const currentPreview = available && preview?.choice === choice && preview.flavor === r.flavor ? preview : null;
+	const plan = currentPreview?.plan;
+	h(() => {
+		dialog.current.showModal();
+		const controller = new AbortController();
+		fetch("/api/spawn-options", { signal: controller.signal }).then(async (response) => {
+			if (!response.ok) throw new Error("Could not load model options.");
+			const { harnesses } = await response.json();
+			if (!Array.isArray(harnesses)) throw new Error("Model options are missing.");
+			if (!controller.signal.aborted) setHarnesses(harnesses);
+		}).catch(() => {
+			if (!controller.signal.aborted) setOptionsError(true);
+		});
+		return () => controller.abort();
+	}, []);
+	h(() => {
+		if (!available) return;
+		const controller = new AbortController();
+		const save = (result) => {
+			if (!controller.signal.aborted) setPreview({
+				choice,
+				flavor: r.flavor,
+				...result
+			});
+		};
+		switchRequest(user, choice, true, controller.signal).then((result) => {
+			const plan = result?.plan;
+			if (result?.applied !== false || plan?.from_flavor !== r.flavor || plan?.to !== choice.to) save({ error: "The hub did not return a matching switch plan." });
+			else save({ plan });
+		}).catch((error) => save({ error: error.message }));
+		return () => controller.abort();
+	}, [
+		user,
+		r.flavor,
+		choice,
+		available
+	]);
+	const changeChoice = (next) => {
+		setError("");
+		setChoice(next);
+	};
+	const apply = async () => {
+		if (!plan || error || applying.current) return;
+		applying.current = true;
+		setBusy(true);
+		setError("");
+		try {
+			const result = await switchRequest(user, choice, false);
+			if (result?.applied !== true || result.plan?.to !== choice.to) throw new Error("Switch not confirmed. Check the agent before retrying.");
+			dialog.current?.close();
+			onApplied(choice.to, result.warning);
+		} catch (error) {
+			setError(error.message);
+		} finally {
+			applying.current = false;
+			setBusy(false);
+		}
+	};
+	return m$1`<dialog ref=${dialog} class="page-dialog switch-harness-dialog" aria-label=${`Switch harness for ${user}`}
+      onClose=${onClose} onCancel=${(event) => {
+		if (applying.current) event.preventDefault();
+	}}
+      onKeyDown=${(event) => {
+		if (event.key === "Escape" || event.key === "Enter") event.stopPropagation();
+	}}>
+    <h2>Switch harness for ${user}</h2>
+    <label>Target harness
+      <select autofocus disabled=${busy} value=${targets.includes(choice.to) ? choice.to : ""}
+          onChange=${(event) => changeChoice({
+		to: event.currentTarget.value,
+		model: ""
+	})}>
+        <option value="">Choose a harness</option>
+        ${targets.map((target) => m$1`<option key=${target} value=${target}>${target}</option>`)}
+      </select>
+    </label>
+    ${available && m$1`<label>Model
+      <select disabled=${busy} value=${choice.model}
+          onChange=${(event) => changeChoice({
+		...choice,
+		model: event.currentTarget.value
+	})}>
+        <option value="">Harness default</option>
+        ${models.map((model) => m$1`<option key=${model} value=${model}>${model}</option>`)}
+      </select>
+    </label>`}
+    ${optionsError && m$1`<p>Model options are unavailable. You can use the harness default.</p>`}
+    ${(error || reason || currentPreview?.error) && m$1`<p class="switch-harness-error" role="alert">
+      ${error || reason || currentPreview?.error}
+    </p>`}
+    ${plan && m$1`<p class="switch-harness-plan" aria-live="polite">
+      Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
+      ${plan.cwd && m$1` in <code>${plan.cwd}</code>`}.${" "}
+      <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped.</span>
+    </p>`}
+    ${plan && r.activity?.status === "working" && m$1`<p class="switch-harness-warning">
+      This agent is working. Switching will interrupt its active turn.
+    </p>`}
+    ${available && !currentPreview && m$1`<p role="status">Checking switch plan…</p>`}
+    ${busy && m$1`<p role="status">Switching to ${choice.to}…</p>`}
+    <div class="page-dialog-actions">
+      <button type="button" class="mini" disabled=${busy} onClick=${() => dialog.current.close()}>cancel</button>
+      <button type="button" class="act" disabled=${busy || !plan || !!error} onClick=${apply}>switch</button>
+    </div>
+  </dialog>`;
+}
+function SwitchHarnessButton({ r, hub, refresh }) {
+	const [open, setOpen] = d(false);
+	const [result, setResult] = d("");
+	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `The agent runs on ${r.node}. Switch harnesses on that machine.` : !r.pane_alive ? "The agent is not running." : "";
+	return m$1`
+    <button type="button" class="mini" disabled=${!!reason} title=${reason || null} onClick=${(event) => {
+		event.currentTarget.focus();
+		setResult("");
+		setOpen(true);
+	}}>switch harness</button>
+    ${result && m$1`<span class="agent-action-result" role="status">${result}</span>`}
+    ${open && m$1`<${SwitchHarnessDialog} r=${r} reason=${reason} onClose=${() => setOpen(false)}
+        onApplied=${(to, warning) => {
+		setResult(warning ? `now ${to} · ${warning}` : `now ${to}`);
+		refresh();
+	}} />`}
+  `;
 }
 //#endregion
 //#region web/src/ansi.js
@@ -13678,23 +13462,162 @@ function trimAnsiEnd(text) {
 	return (text || "").replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, "");
 }
 //#endregion
-//#region web/src/teammates.js
-function teammates(recipients, teams, user) {
-	const me = recipients.find((r) => r.user_id === user);
-	const team = me && (teams || []).find((t) => t.id === me.team_id);
-	if (!team) return null;
-	return {
-		team,
-		members: recipients.filter((r) => r.team_id === team.id && (r.pane_alive || r.user_id === user)).sort((a, b) => (b.user_id === team.queen) - (a.user_id === team.queen) || a.user_id.localeCompare(b.user_id))
-	};
+//#region web/src/terminal.js
+function terminalRuns(text) {
+	const runs = parseAnsi(trimAnsiEnd(text));
+	if (!runs.some((r) => r.text.trim())) return "(pane is blank)";
+	return runs.map((r) => {
+		const css = runStyle(r.style);
+		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
+	});
 }
-function stepTeammate(members, user, by) {
-	const ids = members.map((m) => m.user_id);
-	if (ids.length < 2) return null;
-	return ids[(Math.max(0, ids.indexOf(user)) + by + ids.length) % ids.length];
+function Scope({ user }) {
+	const [open, setOpen] = d(false);
+	const scopeRef = A(null);
+	const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
+	_(() => {
+		const onKey = (e) => {
+			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (e.repeat) return;
+			const scope = scopeRef.current;
+			const next = !scope.open;
+			if (!next && scope.contains(document.activeElement)) scope.querySelector("summary")?.focus();
+			scope.open = next;
+			setOpen(next);
+			if (next) scope.scrollIntoView({ block: "nearest" });
+		};
+		addEventListener("keydown", onKey, true);
+		return () => removeEventListener("keydown", onKey, true);
+	}, []);
+	const [data, setData] = d(null);
+	const preRef = A(null);
+	const pinned = A(true);
+	h(() => {
+		let live = true;
+		setData(null);
+		if (!open) return;
+		pinned.current = true;
+		const load = async () => {
+			try {
+				const d = await (await fetch(`/api/peek/${encodeURIComponent(user)}`)).json();
+				if (live) setData(d);
+			} catch {}
+		};
+		load();
+		const t = setInterval(load, PEEK_MS);
+		return () => {
+			live = false;
+			clearInterval(t);
+		};
+	}, [user, open]);
+	h(() => {
+		const pre = preRef.current;
+		if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
+	}, [data]);
+	const onScroll = (e) => {
+		const el = e.target;
+		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+	};
+	return m$1`<details class="scope" ref=${scopeRef} onToggle=${(e) => setOpen(e.currentTarget.open)}>
+    <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
+      <span class="t">terminal</span><kbd>${shortcut}</kbd>
+      <span>${data ? data.pane_label : ""}</span>
+      <span style="margin-left:auto">${open ? "live capture · 2s" : "show terminal"}</span>
+    </summary>
+    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}>${data ? terminalRuns(data.text) : "capturing pane…"}</pre>`}
+    <${TerminalInput} user=${user} />
+  </details>`;
+}
+var TERMINAL_KEYS = [
+	["Escape", "esc"],
+	["Up", "↑"],
+	["Down", "↓"],
+	["Enter", "⏎"],
+	["Tab", "tab"]
+];
+var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
+var typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body)).catch(() => null);
+function InterruptAgent({ r }) {
+	const [busy, setBusy] = d(false);
+	const [cooling, setCooling] = d(false);
+	const [message, setMessage] = d("");
+	const flight = A(false);
+	const cooldown = A({
+		until: 0,
+		timer: null
+	});
+	h(() => () => clearTimeout(cooldown.current.timer), []);
+	const press = async (key, label) => {
+		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
+		flight.current = true;
+		setBusy(true);
+		setMessage("");
+		if (key === "C-c") setCooling(true);
+		const result = await controlRequest(terminalUrl(r.user_id), jsonInit("POST", { key }));
+		setMessage(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`);
+		if (key === "C-c") {
+			cooldown.current.until = Date.now() + 2e3;
+			clearTimeout(cooldown.current.timer);
+			cooldown.current.timer = setTimeout(() => setCooling(false), 2e3);
+		}
+		flight.current = false;
+		setBusy(false);
+	};
+	return m$1`<span class="agent-interrupt" role="group" aria-label=${`Interrupt ${r.user_id}`}>
+    <span class="agent-control-label" aria-hidden="true">Keys</span>
+    <button type="button" class="mini" disabled=${busy || !r.pane_alive || cooling}
+      aria-label=${`Send Ctrl+C to ${r.user_id}`} title=${cooling ? "Wait two seconds between Ctrl+C presses" : "Send Ctrl+C to interrupt current work"}
+      onClick=${() => press("C-c", "Ctrl+C")}>Ctrl+C</button>
+    <button type="button" class="mini" disabled=${busy || !r.pane_alive}
+      aria-label=${`Send Ctrl+B to ${r.user_id}`} title="Send Ctrl+B to the agent"
+      onClick=${() => press("C-b", "Ctrl+B")}>Ctrl+B</button>
+    ${message && m$1`<span role="status">${message}</span>`}
+  </span>`;
+}
+function TerminalInput({ user }) {
+	const [text, setText] = d("");
+	const [busy, setBusy] = d(false);
+	const [status, setStatus] = d("");
+	const send = async (body) => {
+		setBusy(true);
+		setStatus("");
+		const res = await typeInto(user, body);
+		setBusy(false);
+		if (!res) {
+			setStatus("The hub did not answer. Please try again.");
+			return false;
+		}
+		if (!res.ok) {
+			setStatus(await failure(res));
+			return false;
+		}
+		return true;
+	};
+	const submit = async (e) => {
+		e.preventDefault();
+		if (!text.trim() || busy) return;
+		if (await send({ text })) setText("");
+	};
+	return m$1`<form class="composer terminal-input" onSubmit=${submit}>
+    <div class="compose-row">
+      <span class="mark">$</span>
+      <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
+        placeholder="type into the terminal, e.g. /fast or /model sonnet"
+        onInput=${(e) => setText(e.target.value)} />
+      <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
+    </div>
+    <div class="compose-meta">
+      <span>keys</span>
+      ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
+        disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
+      ${status && m$1`<span class="err">${status}</span>`}
+    </div>
+  </form>`;
 }
 //#endregion
-//#region web/src/main.js
+//#region web/src/agent-controls.js
 function CopyPaneCommand({ command, paneLabel }) {
 	const [copied, setCopied] = d(false);
 	const copy = async (e) => {
@@ -13754,16 +13677,6 @@ function CompactButton({ r }) {
     title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
     onClick=${compact}>${busy ? "compacting…" : "compact"}</button>`;
 }
-async function stopAgent(r, state, focusUser, refresh) {
-	if (!await confirmDialog(stopAgentPrompt(r))) return;
-	const result = await stopRequest(r.user_id);
-	if (!result.ok) await showNotice(result.error);
-	else if (focusUser === r.user_id) {
-		const next = state.recipients.find((x) => x.pane_alive && x.user_id !== r.user_id);
-		location.hash = next ? focusHash(next.user_id) : "#/";
-	}
-	refresh();
-}
 async function retireOne(user, refresh) {
 	if (!await confirmDialog(`Retire ${user}? This stops its pane if running, archives its history, reopens unfinished tasks, and frees the name for a new agent.`)) return;
 	try {
@@ -13779,37 +13692,6 @@ async function retireOne(user, refresh) {
 	} catch {
 		await showNotice("Retirement not confirmed. Check the agent's status before retrying.");
 	}
-}
-async function retireAgents(ids, refresh) {
-	const names = ids.length > 6 ? `${ids.slice(0, 6).join(", ")} and ${ids.length - 6} more` : ids.join(", ");
-	if (!ids.length || !await confirmDialog(`Retire ${names}? ${ids.length > 1 ? "They leave" : "It leaves"} the dashboard and ${ids.length > 1 ? "their teams" : "its team"}. History is archived, unfinished tasks are reopened, and the names can be used again.`)) return null;
-	try {
-		const response = await fetch("/recipients/retire", jsonInit("POST", { user_ids: ids }));
-		const body = await response.json().catch(() => null);
-		if (!response.ok || !body?.ok) {
-			await showNotice("Could not retire. Try again.");
-			return null;
-		}
-		if (body.kept_live.length) await showNotice(`Still running, so not retired: ${body.kept_live.join(", ")}`);
-		if (Object.keys(body.failures || {}).length) await showNotice(Object.entries(body.failures).map(([user, error]) => `Could not retire ${user}: ${error}`).join("\n"));
-		return body;
-	} catch {
-		await showNotice("Could not retire. Try again.");
-		return null;
-	} finally {
-		refresh();
-	}
-}
-function RetireButton({ ids, refresh, label, onDone = () => {} }) {
-	const [busy, setBusy] = d(false);
-	return m$1`<button type="button" class="mini retire" disabled=${busy || !ids.length} onClick=${async (e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		setBusy(true);
-		const body = await retireAgents(ids, refresh);
-		setBusy(false);
-		if (body?.retired.length) onDone(body);
-	}}>${busy ? "retiring…" : label}</button>`;
 }
 function StopAgentButton({ r, refresh }) {
 	const [busy, setBusy] = d(false);
@@ -13859,64 +13741,119 @@ function ResumeAgentButton({ r, refresh }) {
 	return m$1`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
     ${busy ? "resuming…" : "resume agent"}</button>${message && m$1`<span role="status"> ${message}</span>`} `;
 }
-var AGENT_DRAG_TYPE = "application/x-agent-swarm-agent";
-async function persistTeamOrder(teamIds, refresh) {
-	try {
-		const response = await fetch("/teams/reorder", jsonInit("POST", { order: teamIds }));
-		if (!response.ok) await showNotice(`Could not save team order: ${await failure(response)}`);
-		else await refresh();
-	} catch {
-		await showNotice("Could not save team order. Check the hub before moving more teams.");
-	}
+//#endregion
+//#region web/src/outcome.js
+function structured(body) {
+	return body !== null && typeof body === "object" && !Array.isArray(body);
 }
-function agentDropProps(setOver, onDropUser) {
+function deliveryOutcome(httpOk, body) {
+	if (!structured(body)) return {
+		status: "uncertain",
+		reason: "the server's answer could not be read"
+	};
+	const b = body;
+	if (b.status === "delivered") return {
+		status: "delivered",
+		reason: null
+	};
+	if (b.status === "unknown") return {
+		status: "unknown",
+		reason: b.delivery_error || "result lost"
+	};
+	if (b.status === "failed") return {
+		status: "failed",
+		reason: b.delivery_error || "delivery failed"
+	};
+	const detail = structured(b.detail) ? b.detail : {};
+	if (detail.status === "unknown") return {
+		status: "unknown",
+		reason: detail.error || detail.detail || "result lost"
+	};
+	if (!httpOk && (detail.error || b.error)) return {
+		status: "failed",
+		reason: detail.error || b.error
+	};
 	return {
-		onDragOver: (e) => {
-			if (![...e.dataTransfer.types].includes(AGENT_DRAG_TYPE)) return;
-			e.preventDefault();
-			e.dataTransfer.dropEffect = "move";
-			setOver(true);
-		},
-		onDragLeave: (e) => {
-			if (!e.currentTarget.contains(e.relatedTarget)) setOver(false);
-		},
-		onDrop: (e) => {
-			e.preventDefault();
-			setOver(false);
-			const user = e.dataTransfer.getData(AGENT_DRAG_TYPE);
-			if (user) onDropUser(user);
-		}
+		status: "uncertain",
+		reason: "the server's answer was not recognised"
 	};
 }
-function NewTeam({ refresh }) {
-	const [name, setName] = d("");
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const create = async (e) => {
-		e.preventDefault();
-		if (!name.trim() || busy) return;
-		setBusy(true);
-		setError("");
-		const res = await fetch("/teams", jsonInit("POST", { name: name.trim() })).catch(() => null);
-		if (res?.ok) {
-			setName("");
-			refresh();
-		} else {
-			const body = res ? await res.json().catch(() => null) : null;
-			setError(errorText(body) || (res ? `Could not create team (HTTP ${res.status}).` : "Team creation not confirmed. Check the team list before retrying."));
-		}
-		setBusy(false);
+function unansweredOutcome(err) {
+	return {
+		status: "uncertain",
+		reason: err && err.message || "no answer from the server"
 	};
-	return m$1`<form class="newteam" onSubmit=${create}>
-    <input type="text" placeholder="team name" value=${name} disabled=${busy}
-      onInput=${(e) => {
-		setName(e.target.value);
-		setError("");
-	}} />
-    <button class="act" type="submit" disabled=${busy}>${busy ? "creating…" : "new team"}</button>
-    ${error && m$1`<p class="team-manage-error" role="alert">${error}</p>`}
-  </form>`;
 }
+function draftClientId(draft, retryOf, makeId) {
+	return retryOf && retryOf.text === draft.text && retryOf.context === draft.context && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "") && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
+}
+function spawnTarget(nodes, selected, harnesses) {
+	const all = Array.isArray(nodes) ? nodes : [];
+	const dirsOf = (n) => n && Array.isArray(n.spawn_dirs) ? n.spawn_dirs : [];
+	const here = {
+		ok: true,
+		remote: false,
+		node: null,
+		harnesses,
+		dirs: dirsOf(all.find((n) => n.local) || null),
+		reason: null
+	};
+	if (!selected) return here;
+	const n = all.find((x) => x.name === selected);
+	const blocked = (reason) => ({
+		ok: false,
+		remote: true,
+		node: selected,
+		harnesses: [],
+		dirs: [],
+		reason
+	});
+	if (!n) return blocked(`${selected} is no longer enrolled`);
+	if (n.local) return here;
+	if (!n.connected) return blocked(`${selected} is not connected`);
+	const offered = (harnesses || []).filter((h) => (n.harnesses || []).includes(h.flavor));
+	if (offered.length === 0) return blocked(`${selected} reports no spawnable harness`);
+	return {
+		ok: true,
+		remote: true,
+		node: selected,
+		harnesses: offered,
+		dirs: dirsOf(n),
+		reason: null
+	};
+}
+function spawnOutcome(httpOk, body) {
+	if (!structured(body)) return {
+		status: "uncertain",
+		reason: "the server's answer could not be read"
+	};
+	const b = body;
+	if (b.launch === "ok" && b.user_id) return {
+		status: "ok",
+		reason: null,
+		user: b.user_id
+	};
+	if (b.launch === "unknown") return {
+		status: "unknown",
+		reason: b.launch_error || "the launch command did not report back",
+		user: b.user_id
+	};
+	const detail = structured(b.detail) ? b.detail : {};
+	if (detail.status === "unknown") return {
+		status: "unknown",
+		reason: detail.detail || detail.error || "no report"
+	};
+	if (!httpOk && (detail.status === "failed" || detail.error || detail.detail || b.error)) return {
+		status: "failed",
+		reason: detail.detail || detail.error || b.error || "spawn failed"
+	};
+	return {
+		status: "uncertain",
+		reason: "the server's answer was not recognised"
+	};
+}
+//#endregion
+//#region web/src/composer.js
 async function ownerSend(message) {
 	const r = await fetch("/owner/send", jsonInit("POST", message));
 	const body = await r.json().catch(() => null);
@@ -13955,23 +13892,237 @@ function Resend({ m, refresh }) {
     aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
     title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
 }
-function MachineBar({ state, machine, selectMachine }) {
-	const machines = machineList(state.nodes, state.recipients);
-	return m$1`<section class="machine-bar" aria-label="Machine selector">
-    <div class="machine-heading"><span>Machines</span><small>Color identifies the machine</small></div>
-    <div class="machine-choices">
-      <button class=${`machine-choice all ${machine === null ? "active" : ""}`} aria-pressed=${machine === null}
-        onClick=${() => selectMachine(null)}><strong>all machines</strong><span>${machines.length} machines · ${state.recipients.filter((r) => r.pane_alive).length} live agents</span></button>
-      ${machines.map((n) => m$1`<button key=${n.name} class=${`machine-choice ${machine === n.name ? "active" : ""} ${n.connected ? "" : "disconnected"}`}
-          style=${`--machine:${machineColor(n.name)}`} aria-pressed=${machine === n.name}
-          onClick=${() => selectMachine(machine === n.name ? null : n.name)}>
-        <strong><span class="machine-mark" aria-hidden="true"></span>${n.name}${n.local && m$1`<small>hub</small>`}</strong>
-        <span>${n.connected ? "Connected" : n.missing ? "Not enrolled" : "Disconnected"} · ${n.live} live${n.total > n.live ? ` / ${n.total} registered` : " agents"}</span>
-      </button>`)}
+var pendingSends = new EventTarget();
+var pendingSeq = 0;
+var RESEND_DELAYS_MS = [
+	1e3,
+	3e3,
+	6e3
+];
+function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {} }) {
+	const narrow = useMedia(COMPACT_LAYOUT);
+	const compact = focused && narrow;
+	const [optionsOpen, setOptionsOpen] = d(false);
+	const [text, setText] = d("");
+	const [context, setContext] = d("");
+	const [images, setImages] = d([]);
+	const [status, setStatus] = d(null);
+	const [sending, setSending] = d(false);
+	const [retryOf, setRetryOf] = d(null);
+	const reply = replyTo || retryOf?.replyTo;
+	const cancelReply = () => {
+		clearReply();
+		setRetryOf(null);
+	};
+	const composerRef = A(null);
+	const draftKey = `agent-swarm:draft:${recipient}:thread`;
+	const attachments = useAttachments(images, setImages, (message) => setStatus({
+		tone: "error",
+		message
+	}), draftKey);
+	const { uploading, dragging } = attachments;
+	h(() => {
+		const draft = readJSON(draftKey);
+		setText(draft?.text || "");
+		setContext(draft?.context || "");
+		setImages(Array.isArray(draft?.images) ? draft.images : []);
+		setRetryOf(draft?.retryOf || null);
+		setStatus(null);
+	}, [draftKey]);
+	h(() => {
+		const el = composerRef.current;
+		const busy = document.activeElement?.closest?.("input, textarea, select, [contenteditable]");
+		if (autoFocus && el && (!busy || busy === el) && !matchMedia("(pointer: coarse)").matches) el.focus({ preventScroll: true });
+	}, [autoFocus, recipient]);
+	h(() => {
+		const el = composerRef.current;
+		if (!el) return;
+		el.style.height = "auto";
+		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+	}, [text, compact]);
+	h(() => {
+		if (replyTo) composerRef.current?.focus({ preventScroll: true });
+	}, [replyTo]);
+	h(() => {
+		let timer;
+		const onOutcome = (e) => {
+			if (e.detail.draftKey !== draftKey) return;
+			const { status: next, draft } = e.detail;
+			if (draft) {
+				setText((t) => t || draft.text);
+				setContext((c) => c || draft.context);
+				setImages((imgs) => imgs.length ? imgs : draft.images);
+				setRetryOf(draft.retryOf || null);
+			}
+			setStatus(next);
+			clearTimeout(timer);
+			if (next.tone === "sent") timer = setTimeout(() => setStatus((s) => s === next ? null : s), 2500);
+		};
+		pendingSends.addEventListener("outcome", onOutcome);
+		return () => {
+			clearTimeout(timer);
+			pendingSends.removeEventListener("outcome", onOutcome);
+		};
+	}, [draftKey]);
+	const loadedKey = A(null);
+	_(() => {
+		if (loadedKey.current !== draftKey) {
+			loadedKey.current = draftKey;
+			return;
+		}
+		writeJSON(draftKey, text || context || images.length ? {
+			text,
+			context,
+			images,
+			retryOf
+		} : null);
+	}, [
+		draftKey,
+		text,
+		context,
+		images,
+		retryOf
+	]);
+	const canSend = !sending && uploading === 0 && (text.trim() || images.length > 0);
+	const send = async (e) => {
+		e.preventDefault();
+		if (!canSend) return;
+		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
+		const replyId = reply?.id || null;
+		clearReply();
+		const payload = {
+			text,
+			context,
+			images,
+			reply_to: replyId,
+			replyTo: reply
+		};
+		const clientId = draftClientId(payload, retryOf, newClientId);
+		const draft = {
+			text,
+			context,
+			images,
+			retryOf: {
+				...payload,
+				clientId
+			}
+		};
+		const pending = {
+			id: `pending-${++pendingSeq}`,
+			pending: true,
+			status: "delivered",
+			sender: "owner",
+			recipient,
+			content,
+			reply_to: replyId,
+			reply_preview: reply ? {
+				sender: reply.sender,
+				content: replySnippet(reply)
+			} : null,
+			context: context.trim() || null,
+			attachments: images,
+			ts: Date.now() / 1e3
+		};
+		setSending(true);
+		setOptionsOpen(false);
+		setStatus({
+			tone: "pending",
+			message: "sending…"
+		});
+		setText("");
+		setContext("");
+		setImages([]);
+		setRetryOf(null);
+		writeStored(draftKey, null);
+		pendingSends.dispatchEvent(new CustomEvent("add", { detail: pending }));
+		const report = (tone, message, restoredDraft) => pendingSends.dispatchEvent(new CustomEvent("outcome", { detail: {
+			draftKey,
+			status: {
+				tone,
+				message
+			},
+			draft: restoredDraft
+		} }));
+		const keepDraft = () => writeJSON(draftKey, draft);
+		const attempt = () => ownerSend({
+			recipient,
+			content,
+			context: pending.context,
+			attachments: images,
+			client_id: clientId,
+			reply_to: replyId
+		}).catch(unansweredOutcome);
+		let outcome = await attempt();
+		for (const delay of RESEND_DELAYS_MS) {
+			if (outcome.status !== "uncertain") break;
+			report("warning", `not confirmed (${outcome.reason}); checking again…`);
+			await new Promise((resolve) => setTimeout(resolve, delay));
+			outcome = await attempt();
+		}
+		if (outcome.status === "delivered") report("sent", "delivered");
+		else if (outcome.status === "unknown") report("warning", `outcome unknown: ${outcome.reason}. The agent may have it; see the marked message.`);
+		else if (outcome.status === "uncertain") {
+			keepDraft();
+			report("warning", `not confirmed: ${outcome.reason}. Draft kept. Sending it again unchanged will not duplicate it`, draft);
+		} else {
+			keepDraft();
+			report("error", `delivery failed: ${outcome.reason}. Draft kept`, draft);
+		}
+		await refresh();
+		pendingSends.dispatchEvent(new CustomEvent("settle", { detail: pending.id }));
+		setSending(false);
+	};
+	const clearDraft = () => {
+		setText("");
+		setContext("");
+		setImages([]);
+		setStatus(null);
+		composerRef.current?.focus();
+	};
+	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}>
+    ${sending ? "sending…" : uploading ? "uploading…" : "send"}
+  </button>`;
+	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
+	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending ? {} : attachments.dropProps}>
+    ${reply && m$1`<div class="compose-reply">
+      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
+      <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
+    </div>`}
+    <div class="compose-row">
+      ${compact ? m$1`<button type="button" class="compose-options-toggle" aria-label="Message options"
+        aria-expanded=${optionsOpen} aria-controls=${optionsId}
+        onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
+      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
+        onInput=${(e) => setText(e.target.value)}
+        onPaste=${sending ? void 0 : attachments.onPaste}
+        onKeyDown=${(e) => {
+		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
+		else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) {
+			e.stopPropagation();
+			cancelReply();
+		}
+	}}
+        placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
+      ${compact && submit}
     </div>
-    ${machine !== null && m$1`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}
-  </section>`;
+    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
+    <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
+      <input class="context" type="text" value=${context} onInput=${(e) => setContext(e.target.value)}
+        placeholder="context tag (optional)" aria-label="Optional context tag" />
+      <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
+      ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
+      <div class="actions">
+        ${!compact && feedback}
+        ${(text || context || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
+        ${!compact && submit}
+      </div>
+    </div>
+    ${compact && feedback}
+  </form>`;
 }
+//#endregion
+//#region web/src/tasks.js
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 	const [dragging, setDragging] = d(false);
 	const [showNote, setShowNote] = d(false);
@@ -14027,7 +14178,6 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   </div>`;
 }
 var DONE_ON_BOARD = 10;
-var CLOCK_REFRESH_MS = 3e4;
 var taskFocusPending = false;
 function focusTaskBox() {
 	const input = document.querySelector("dialog.team-task-dialog[open] .task-title") || document.querySelector(".task-title");
@@ -14187,8 +14337,234 @@ function Kanban({ state, refresh }) {
     </div>
   </div>`;
 }
+function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
+	const [error, setError] = d("");
+	const assign = async (e) => {
+		const result = await assignTask(t.id, e.target.value);
+		if (!result.ok) {
+			setError(result.error);
+			return;
+		}
+		setError("");
+		refresh();
+	};
+	return m$1`<div class=${`trow ${t.status}`}>
+    <span class="tid">#${t.id}</span>
+    <span class="t">${t.title}<${AttachmentList} files=${t.attachments} />
+      ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
+    </span>
+    <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
+    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
+      disabled=${t.status === "done"} onChange=${assign}>
+      <option value="">unassigned</option>
+      ${teams?.length > 0 && m$1`<optgroup label="teams">
+        ${teams.map((team) => m$1`<option key=${team.id} value=${`t:${team.id}`}>${teamOption(team)}</option>`)}
+      </optgroup>`}
+      ${taskIds.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
+    </select>
+    <${TaskStatusActions} task=${t} refresh=${refresh} />
+    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
+  </div>`;
+}
+//#endregion
+//#region web/src/spawn-control.js
+var DEFAULT_MODEL = "default";
+var machineLabel = (n) => n.local ? `${n.name} (hub)` : n.gone ? `${n.name} (no longer enrolled)` : n.connected ? n.name : `${n.name} (not connected)`;
+function SpawnControl({ refresh, nodes }) {
+	const [harnesses, setHarnesses] = d([]);
+	const [node, setNode] = d("");
+	const [flavor, setFlavor] = d("claude");
+	const [model, setModel] = d(DEFAULT_MODEL);
+	const [dir, setDir] = d("");
+	const [busy, setBusy] = d(false);
+	const [err, setErr] = d("");
+	h(() => {
+		let live = true;
+		const load = () => fetch("/api/spawn-options").then((r) => r.json()).then((d) => {
+			if (live && d.harnesses) setHarnesses(d.harnesses);
+		}).catch(() => {});
+		const onVisible = () => {
+			if (document.visibilityState === "visible") load();
+		};
+		load();
+		document.addEventListener("visibilitychange", onVisible);
+		return () => {
+			live = false;
+			document.removeEventListener("visibilitychange", onVisible);
+		};
+	}, []);
+	const target = spawnTarget(nodes, node, harnesses);
+	const offered = target.harnesses || [];
+	const models = (offered.find((h) => h.flavor === flavor) || {}).models || [];
+	const dirs = target.dirs || [];
+	const cwd = dirs.includes(dir) ? dir : dirs[0] || "";
+	const pickFlavor = (f) => {
+		setFlavor(f);
+		setModel(DEFAULT_MODEL);
+	};
+	const pickNode = (n) => {
+		setNode(n);
+		const next = spawnTarget(nodes, n, harnesses);
+		if (next.ok && next.harnesses.length && !next.harnesses.some((h) => h.flavor === flavor)) pickFlavor(next.harnesses[0].flavor);
+	};
+	const enrolled = nodes || [];
+	const choices = enrolled.some((n) => n.name === node) || !node ? enrolled : enrolled.concat([{
+		name: node,
+		connected: false,
+		gone: true
+	}]);
+	const spawn = async (e) => {
+		e.preventDefault();
+		if (!target.ok) {
+			setErr(target.reason);
+			return;
+		}
+		setBusy(true);
+		setErr("");
+		const body = {
+			flavor,
+			model: model === DEFAULT_MODEL ? null : model
+		};
+		if (target.remote) body.node = target.node;
+		if (cwd) body.cwd = cwd;
+		try {
+			const r = await fetch("/agents/spawn", jsonInit("POST", body));
+			const payload = await r.json().catch(() => null);
+			const outcome = spawnOutcome(r.ok, payload);
+			if (outcome.status === "failed") setErr(`spawn failed: ${outcome.reason}`);
+			else if (outcome.status === "unknown") setErr(`spawn outcome unknown: ${outcome.reason}${outcome.user ? ` (registered as ${outcome.user})` : ""}`);
+			else if (outcome.status === "uncertain") setErr(`spawn not confirmed: ${outcome.reason}; check the agents list`);
+		} catch (err) {
+			setErr(`not confirmed: ${unansweredOutcome(err).reason}`);
+		} finally {
+			setBusy(false);
+			refresh();
+		}
+	};
+	const flavors = offered.length ? offered.map((h) => h.flavor) : [];
+	return m$1`<form class="spawn" onSubmit=${spawn}>
+    <div class="spawn-heading">Spawn agent</div>
+    ${(enrolled.length > 1 || node) && m$1`<select title="machine" value=${node} onChange=${(e) => pickNode(e.target.value)}>
+      ${choices.map((n) => m$1`<option key=${n.name} value=${n.local ? "" : n.name} disabled=${!n.local && !n.connected}>${machineLabel(n)}</option>`)}
+    </select>`}
+    ${!target.ok && m$1`<span class="spawn-note">${target.reason}. Pick a connected machine.</span>`}
+    <select title="harness" value=${flavor} onChange=${(e) => pickFlavor(e.target.value)} disabled=${!target.ok}>
+      ${flavors.map((f) => m$1`<option key=${f} value=${f}>${f}</option>`)}
+    </select>
+    <select title="model" value=${model} onChange=${(e) => setModel(e.target.value)}
+      disabled=${models.length === 0}>
+      <option value=${DEFAULT_MODEL}>default model</option>
+      ${models.map((m) => m$1`<option key=${m} value=${m}>${m}</option>`)}
+    </select>
+    ${dirs.length > 0 && m$1`<select title="start folder" aria-label="start folder" value=${cwd} onChange=${(e) => setDir(e.target.value)}>
+      ${dirs.map((d) => m$1`<option key=${d} value=${d}>${d}</option>`)}
+    </select>`}
+    <button class="act" type="submit" disabled=${busy || !target.ok}>${busy ? "spawning…" : "spawn agent"}</button>
+    ${err && m$1`<span style="color:var(--alert); font-size:11px">${err}</span>`}
+  </form>`;
+}
+//#endregion
+//#region web/src/team-bees.js
+async function stopAgent(r, state, focusUser, refresh) {
+	if (!await confirmDialog(stopAgentPrompt(r))) return;
+	const result = await stopRequest(r.user_id);
+	if (!result.ok) await showNotice(result.error);
+	else if (focusUser === r.user_id) {
+		const next = state.recipients.find((x) => x.pane_alive && x.user_id !== r.user_id);
+		location.hash = next ? focusHash(next.user_id) : "#/";
+	}
+	refresh();
+}
+async function retireAgents(ids, refresh) {
+	const names = ids.length > 6 ? `${ids.slice(0, 6).join(", ")} and ${ids.length - 6} more` : ids.join(", ");
+	if (!ids.length || !await confirmDialog(`Retire ${names}? ${ids.length > 1 ? "They leave" : "It leaves"} the dashboard and ${ids.length > 1 ? "their teams" : "its team"}. History is archived, unfinished tasks are reopened, and the names can be used again.`)) return null;
+	try {
+		const response = await fetch("/recipients/retire", jsonInit("POST", { user_ids: ids }));
+		const body = await response.json().catch(() => null);
+		if (!response.ok || !body?.ok) {
+			await showNotice("Could not retire. Try again.");
+			return null;
+		}
+		if (body.kept_live.length) await showNotice(`Still running, so not retired: ${body.kept_live.join(", ")}`);
+		if (Object.keys(body.failures || {}).length) await showNotice(Object.entries(body.failures).map(([user, error]) => `Could not retire ${user}: ${error}`).join("\n"));
+		return body;
+	} catch {
+		await showNotice("Could not retire. Try again.");
+		return null;
+	} finally {
+		refresh();
+	}
+}
+function RetireButton({ ids, refresh, label, onDone = () => {} }) {
+	const [busy, setBusy] = d(false);
+	return m$1`<button type="button" class="mini retire" disabled=${busy || !ids.length} onClick=${async (e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		setBusy(true);
+		const body = await retireAgents(ids, refresh);
+		setBusy(false);
+		if (body?.retired.length) onDone(body);
+	}}>${busy ? "retiring…" : label}</button>`;
+}
+var AGENT_DRAG_TYPE = "application/x-agent-swarm-agent";
+async function persistTeamOrder(teamIds, refresh) {
+	try {
+		const response = await fetch("/teams/reorder", jsonInit("POST", { order: teamIds }));
+		if (!response.ok) await showNotice(`Could not save team order: ${await failure(response)}`);
+		else await refresh();
+	} catch {
+		await showNotice("Could not save team order. Check the hub before moving more teams.");
+	}
+}
+function agentDropProps(setOver, onDropUser) {
+	return {
+		onDragOver: (e) => {
+			if (![...e.dataTransfer.types].includes(AGENT_DRAG_TYPE)) return;
+			e.preventDefault();
+			e.dataTransfer.dropEffect = "move";
+			setOver(true);
+		},
+		onDragLeave: (e) => {
+			if (!e.currentTarget.contains(e.relatedTarget)) setOver(false);
+		},
+		onDrop: (e) => {
+			e.preventDefault();
+			setOver(false);
+			const user = e.dataTransfer.getData(AGENT_DRAG_TYPE);
+			if (user) onDropUser(user);
+		}
+	};
+}
+function NewTeam({ refresh }) {
+	const [name, setName] = d("");
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const create = async (e) => {
+		e.preventDefault();
+		if (!name.trim() || busy) return;
+		setBusy(true);
+		setError("");
+		const res = await fetch("/teams", jsonInit("POST", { name: name.trim() })).catch(() => null);
+		if (res?.ok) {
+			setName("");
+			refresh();
+		} else {
+			const body = res ? await res.json().catch(() => null) : null;
+			setError(errorText(body) || (res ? `Could not create team (HTTP ${res.status}).` : "Team creation not confirmed. Check the team list before retrying."));
+		}
+		setBusy(false);
+	};
+	return m$1`<form class="newteam" onSubmit=${create}>
+    <input type="text" placeholder="team name" value=${name} disabled=${busy}
+      onInput=${(e) => {
+		setName(e.target.value);
+		setError("");
+	}} />
+    <button class="act" type="submit" disabled=${busy}>${busy ? "creating…" : "new team"}</button>
+    ${error && m$1`<p class="team-manage-error" role="alert">${error}</p>`}
+  </form>`;
+}
 var AGENTS_VIEW_KEY = "agent-swarm:mobile-agents-view";
-var SIDEBAR_VIEW_KEY = "agent-swarm:sidebar-agents-view";
 var AGENTS_VIEWS = [["teams", "teams"], ["tiles", "tiles"]];
 var COLLAPSED_TEAMS_KEY = "agent-swarm:collapsed-teams";
 function TeamManage({ team, members, focusQueen, refresh, onDone }) {
@@ -14508,399 +14884,39 @@ function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, 
     ${view === "tiles" ? m$1`<${CompactBees} state=${state} machine=${machine} harness=${harness} />` : m$1`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} onCreateTask=${onCreateTask} />`}
   </div>`;
 }
-function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
-	return m$1`<div>
-    <h2>activity</h2>
-    <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
-      compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
-    <${Kanban} state=${state} refresh=${refresh} />
-  </div>`;
-}
-function terminalRuns(text) {
-	const runs = parseAnsi(trimAnsiEnd(text));
-	if (!runs.some((r) => r.text.trim())) return "(pane is blank)";
-	return runs.map((r) => {
-		const css = runStyle(r.style);
-		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
-	});
-}
-function Scope({ user }) {
-	const [open, setOpen] = d(false);
-	const scopeRef = A(null);
-	const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
-	_(() => {
-		const onKey = (e) => {
-			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			if (e.repeat) return;
-			const scope = scopeRef.current;
-			const next = !scope.open;
-			if (!next && scope.contains(document.activeElement)) scope.querySelector("summary")?.focus();
-			scope.open = next;
-			setOpen(next);
-			if (next) scope.scrollIntoView({ block: "nearest" });
-		};
-		addEventListener("keydown", onKey, true);
-		return () => removeEventListener("keydown", onKey, true);
-	}, []);
-	const [data, setData] = d(null);
-	const preRef = A(null);
-	const pinned = A(true);
-	h(() => {
-		let live = true;
-		setData(null);
-		if (!open) return;
-		pinned.current = true;
-		const load = async () => {
-			try {
-				const d = await (await fetch(`/api/peek/${encodeURIComponent(user)}`)).json();
-				if (live) setData(d);
-			} catch {}
-		};
-		load();
-		const t = setInterval(load, PEEK_MS);
-		return () => {
-			live = false;
-			clearInterval(t);
-		};
-	}, [user, open]);
-	h(() => {
-		const pre = preRef.current;
-		if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
-	}, [data]);
-	const onScroll = (e) => {
-		const el = e.target;
-		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-	};
-	return m$1`<details class="scope" ref=${scopeRef} onToggle=${(e) => setOpen(e.currentTarget.open)}>
-    <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
-      <span class="t">terminal</span><kbd>${shortcut}</kbd>
-      <span>${data ? data.pane_label : ""}</span>
-      <span style="margin-left:auto">${open ? "live capture · 2s" : "show terminal"}</span>
-    </summary>
-    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}>${data ? terminalRuns(data.text) : "capturing pane…"}</pre>`}
-    <${TerminalInput} user=${user} />
-  </details>`;
-}
-var TERMINAL_KEYS = [
-	["Escape", "esc"],
-	["Up", "↑"],
-	["Down", "↓"],
-	["Enter", "⏎"],
-	["Tab", "tab"]
-];
-var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-var typeInto = (user, body) => fetch(terminalUrl(user), jsonInit("POST", body)).catch(() => null);
-function InterruptAgent({ r }) {
-	const [busy, setBusy] = d(false);
-	const [cooling, setCooling] = d(false);
-	const [message, setMessage] = d("");
-	const flight = A(false);
-	const cooldown = A({
-		until: 0,
-		timer: null
-	});
-	h(() => () => clearTimeout(cooldown.current.timer), []);
-	const press = async (key, label) => {
-		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
-		flight.current = true;
-		setBusy(true);
-		setMessage("");
-		if (key === "C-c") setCooling(true);
-		const result = await controlRequest(terminalUrl(r.user_id), jsonInit("POST", { key }));
-		setMessage(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`);
-		if (key === "C-c") {
-			cooldown.current.until = Date.now() + 2e3;
-			clearTimeout(cooldown.current.timer);
-			cooldown.current.timer = setTimeout(() => setCooling(false), 2e3);
+//#endregion
+//#region web/src/scroll-follow.js
+function createBottomFollower() {
+	let pinned = true;
+	let lastTop = 0;
+	return {
+		onScroll(el) {
+			const top = Math.max(0, el.scrollTop);
+			if (top + el.clientHeight >= el.scrollHeight - 8) pinned = true;
+			else if (top < lastTop - 1) pinned = false;
+			lastTop = top;
+		},
+		follow(el) {
+			if (pinned) el.scrollTop = el.scrollHeight;
+			lastTop = Math.max(0, el.scrollTop);
+		},
+		unpin() {
+			pinned = false;
+		},
+		pinned() {
+			return pinned;
+		},
+		pin() {
+			pinned = true;
 		}
-		flight.current = false;
-		setBusy(false);
 	};
-	return m$1`<span class="agent-interrupt" role="group" aria-label=${`Interrupt ${r.user_id}`}>
-    <span class="agent-control-label" aria-hidden="true">Keys</span>
-    <button type="button" class="mini" disabled=${busy || !r.pane_alive || cooling}
-      aria-label=${`Send Ctrl+C to ${r.user_id}`} title=${cooling ? "Wait two seconds between Ctrl+C presses" : "Send Ctrl+C to interrupt current work"}
-      onClick=${() => press("C-c", "Ctrl+C")}>Ctrl+C</button>
-    <button type="button" class="mini" disabled=${busy || !r.pane_alive}
-      aria-label=${`Send Ctrl+B to ${r.user_id}`} title="Send Ctrl+B to the agent"
-      onClick=${() => press("C-b", "Ctrl+B")}>Ctrl+B</button>
-    ${message && m$1`<span role="status">${message}</span>`}
-  </span>`;
 }
-async function failure(res) {
-	return (await res.json().catch(() => ({}))).detail?.error || `error ${res.status}`;
-}
-function TerminalInput({ user }) {
-	const [text, setText] = d("");
-	const [busy, setBusy] = d(false);
-	const [status, setStatus] = d("");
-	const send = async (body) => {
-		setBusy(true);
-		setStatus("");
-		const res = await typeInto(user, body);
-		setBusy(false);
-		if (!res) {
-			setStatus("The hub did not answer. Please try again.");
-			return false;
-		}
-		if (!res.ok) {
-			setStatus(await failure(res));
-			return false;
-		}
-		return true;
-	};
-	const submit = async (e) => {
-		e.preventDefault();
-		if (!text.trim() || busy) return;
-		if (await send({ text })) setText("");
-	};
-	return m$1`<form class="composer terminal-input" onSubmit=${submit}>
-    <div class="compose-row">
-      <span class="mark">$</span>
-      <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
-        placeholder="type into the terminal, e.g. /fast or /model sonnet"
-        onInput=${(e) => setText(e.target.value)} />
-      <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
-    </div>
-    <div class="compose-meta">
-      <span>keys</span>
-      ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
-        disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
-      ${status && m$1`<span class="err">${status}</span>`}
-    </div>
-  </form>`;
-}
-var pendingSends = new EventTarget();
-var pendingSeq = 0;
-var RESEND_DELAYS_MS = [
-	1e3,
-	3e3,
-	6e3
-];
-function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {} }) {
-	const narrow = useMedia(COMPACT_LAYOUT);
-	const compact = focused && narrow;
-	const [optionsOpen, setOptionsOpen] = d(false);
-	const [text, setText] = d("");
-	const [context, setContext] = d("");
-	const [images, setImages] = d([]);
-	const [status, setStatus] = d(null);
-	const [sending, setSending] = d(false);
-	const [retryOf, setRetryOf] = d(null);
-	const reply = replyTo || retryOf?.replyTo;
-	const cancelReply = () => {
-		clearReply();
-		setRetryOf(null);
-	};
-	const composerRef = A(null);
-	const draftKey = `agent-swarm:draft:${recipient}:thread`;
-	const attachments = useAttachments(images, setImages, (message) => setStatus({
-		tone: "error",
-		message
-	}), draftKey);
-	const { uploading, dragging } = attachments;
-	h(() => {
-		const draft = readJSON(draftKey);
-		setText(draft?.text || "");
-		setContext(draft?.context || "");
-		setImages(Array.isArray(draft?.images) ? draft.images : []);
-		setRetryOf(draft?.retryOf || null);
-		setStatus(null);
-	}, [draftKey]);
-	h(() => {
-		const el = composerRef.current;
-		const busy = document.activeElement?.closest?.("input, textarea, select, [contenteditable]");
-		if (autoFocus && el && (!busy || busy === el) && !matchMedia("(pointer: coarse)").matches) el.focus({ preventScroll: true });
-	}, [autoFocus, recipient]);
-	h(() => {
-		const el = composerRef.current;
-		if (!el) return;
-		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-	}, [text, compact]);
-	h(() => {
-		if (replyTo) composerRef.current?.focus({ preventScroll: true });
-	}, [replyTo]);
-	h(() => {
-		let timer;
-		const onOutcome = (e) => {
-			if (e.detail.draftKey !== draftKey) return;
-			const { status: next, draft } = e.detail;
-			if (draft) {
-				setText((t) => t || draft.text);
-				setContext((c) => c || draft.context);
-				setImages((imgs) => imgs.length ? imgs : draft.images);
-				setRetryOf(draft.retryOf || null);
-			}
-			setStatus(next);
-			clearTimeout(timer);
-			if (next.tone === "sent") timer = setTimeout(() => setStatus((s) => s === next ? null : s), 2500);
-		};
-		pendingSends.addEventListener("outcome", onOutcome);
-		return () => {
-			clearTimeout(timer);
-			pendingSends.removeEventListener("outcome", onOutcome);
-		};
-	}, [draftKey]);
-	const loadedKey = A(null);
-	_(() => {
-		if (loadedKey.current !== draftKey) {
-			loadedKey.current = draftKey;
-			return;
-		}
-		writeJSON(draftKey, text || context || images.length ? {
-			text,
-			context,
-			images,
-			retryOf
-		} : null);
-	}, [
-		draftKey,
-		text,
-		context,
-		images,
-		retryOf
-	]);
-	const canSend = !sending && uploading === 0 && (text.trim() || images.length > 0);
-	const send = async (e) => {
-		e.preventDefault();
-		if (!canSend) return;
-		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
-		const replyId = reply?.id || null;
-		clearReply();
-		const payload = {
-			text,
-			context,
-			images,
-			reply_to: replyId,
-			replyTo: reply
-		};
-		const clientId = draftClientId(payload, retryOf, newClientId);
-		const draft = {
-			text,
-			context,
-			images,
-			retryOf: {
-				...payload,
-				clientId
-			}
-		};
-		const pending = {
-			id: `pending-${++pendingSeq}`,
-			pending: true,
-			status: "delivered",
-			sender: "owner",
-			recipient,
-			content,
-			reply_to: replyId,
-			reply_preview: reply ? {
-				sender: reply.sender,
-				content: replySnippet(reply)
-			} : null,
-			context: context.trim() || null,
-			attachments: images,
-			ts: Date.now() / 1e3
-		};
-		setSending(true);
-		setOptionsOpen(false);
-		setStatus({
-			tone: "pending",
-			message: "sending…"
-		});
-		setText("");
-		setContext("");
-		setImages([]);
-		setRetryOf(null);
-		writeStored(draftKey, null);
-		pendingSends.dispatchEvent(new CustomEvent("add", { detail: pending }));
-		const report = (tone, message, restoredDraft) => pendingSends.dispatchEvent(new CustomEvent("outcome", { detail: {
-			draftKey,
-			status: {
-				tone,
-				message
-			},
-			draft: restoredDraft
-		} }));
-		const keepDraft = () => writeJSON(draftKey, draft);
-		const attempt = () => ownerSend({
-			recipient,
-			content,
-			context: pending.context,
-			attachments: images,
-			client_id: clientId,
-			reply_to: replyId
-		}).catch(unansweredOutcome);
-		let outcome = await attempt();
-		for (const delay of RESEND_DELAYS_MS) {
-			if (outcome.status !== "uncertain") break;
-			report("warning", `not confirmed (${outcome.reason}); checking again…`);
-			await new Promise((resolve) => setTimeout(resolve, delay));
-			outcome = await attempt();
-		}
-		if (outcome.status === "delivered") report("sent", "delivered");
-		else if (outcome.status === "unknown") report("warning", `outcome unknown: ${outcome.reason}. The agent may have it; see the marked message.`);
-		else if (outcome.status === "uncertain") {
-			keepDraft();
-			report("warning", `not confirmed: ${outcome.reason}. Draft kept. Sending it again unchanged will not duplicate it`, draft);
-		} else {
-			keepDraft();
-			report("error", `delivery failed: ${outcome.reason}. Draft kept`, draft);
-		}
-		await refresh();
-		pendingSends.dispatchEvent(new CustomEvent("settle", { detail: pending.id }));
-		setSending(false);
-	};
-	const clearDraft = () => {
-		setText("");
-		setContext("");
-		setImages([]);
-		setStatus(null);
-		composerRef.current?.focus();
-	};
-	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}>
-    ${sending ? "sending…" : uploading ? "uploading…" : "send"}
-  </button>`;
-	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
-	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending ? {} : attachments.dropProps}>
-    ${reply && m$1`<div class="compose-reply">
-      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
-      <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
-    </div>`}
-    <div class="compose-row">
-      ${compact ? m$1`<button type="button" class="compose-options-toggle" aria-label="Message options"
-        aria-expanded=${optionsOpen} aria-controls=${optionsId}
-        onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
-      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
-        onInput=${(e) => setText(e.target.value)}
-        onPaste=${sending ? void 0 : attachments.onPaste}
-        onKeyDown=${(e) => {
-		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
-		else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) {
-			e.stopPropagation();
-			cancelReply();
-		}
-	}}
-        placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
-      ${compact && submit}
-    </div>
-    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
-    <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
-      <input class="context" type="text" value=${context} onInput=${(e) => setContext(e.target.value)}
-        placeholder="context tag (optional)" aria-label="Optional context tag" />
-      <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
-      ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
-      <div class="actions">
-        ${!compact && feedback}
-        ${(text || context || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
-        ${!compact && submit}
-      </div>
-    </div>
-    ${compact && feedback}
-  </form>`;
-}
+//#endregion
+//#region web/src/thread.js
+var switchCarry = null;
+var setSwitchCarry = (carry) => {
+	switchCarry = carry;
+};
 var FOCUS_FONT = {
 	min: 12,
 	max: 26,
@@ -15320,6 +15336,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
     </div>
   </div>`;
 }
+//#endregion
+//#region web/src/agent-page.js
 function Doing({ summaries, now }) {
 	if (summaries.length === 0) return m$1`<div class="doing-box empty-doing">No status yet. Agents post one with
       <code>buzz status "working on …"</code>; Claude Code and Codex pane titles
@@ -15334,36 +15352,6 @@ function Doing({ summaries, now }) {
     </ol></details>`}
   </div>`;
 }
-function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
-	const [error, setError] = d("");
-	const assign = async (e) => {
-		const result = await assignTask(t.id, e.target.value);
-		if (!result.ok) {
-			setError(result.error);
-			return;
-		}
-		setError("");
-		refresh();
-	};
-	return m$1`<div class=${`trow ${t.status}`}>
-    <span class="tid">#${t.id}</span>
-    <span class="t">${t.title}<${AttachmentList} files=${t.attachments} />
-      ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
-    </span>
-    <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${t.team_id ? `t:${t.team_id}` : t.assignee || ""}
-      disabled=${t.status === "done"} onChange=${assign}>
-      <option value="">unassigned</option>
-      ${teams?.length > 0 && m$1`<optgroup label="teams">
-        ${teams.map((team) => m$1`<option key=${team.id} value=${`t:${team.id}`}>${teamOption(team)}</option>`)}
-      </optgroup>`}
-      ${taskIds.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
-    </select>
-    <${TaskStatusActions} task=${t} refresh=${refresh} />
-    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
-  </div>`;
-}
-var switchCarry = null;
 function useTeammateKeys(members) {
 	const current = A(null);
 	current.current = members;
@@ -15377,10 +15365,10 @@ function useTeammateKeys(members) {
 			const next = by && known && stepTeammate(members, here, by);
 			if (!next) return;
 			e.preventDefault();
-			switchCarry = {
+			setSwitchCarry({
 				composer: !!document.activeElement?.closest?.(".thread .composer"),
 				focus: !!document.querySelector(".thread.focused")
-			};
+			});
 			location.hash = agentHash(next);
 		};
 		addEventListener("keydown", onKey);
@@ -15428,7 +15416,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	]);
 	h(() => {
 		const carry = switchCarry;
-		switchCarry = null;
+		setSwitchCarry(null);
 		if (carry?.composer) requestAnimationFrame(() => document.querySelector(".thread .composer textarea")?.focus());
 	}, [user]);
 	const registered = new Set(state.recipients.map((x) => x.user_id));
@@ -15540,6 +15528,34 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
     ${!archived && m$1`<${TaskComposer} key=${user} user=${user} state=${state} refresh=${refresh} folded />`}
     ${myTasks.length === 0 ? m$1`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>` : myTasks.map((t) => m$1`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
           agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}
+  </div>`;
+}
+//#endregion
+//#region web/src/main.js
+function MachineBar({ state, machine, selectMachine }) {
+	const machines = machineList(state.nodes, state.recipients);
+	return m$1`<section class="machine-bar" aria-label="Machine selector">
+    <div class="machine-heading"><span>Machines</span><small>Color identifies the machine</small></div>
+    <div class="machine-choices">
+      <button class=${`machine-choice all ${machine === null ? "active" : ""}`} aria-pressed=${machine === null}
+        onClick=${() => selectMachine(null)}><strong>all machines</strong><span>${machines.length} machines · ${state.recipients.filter((r) => r.pane_alive).length} live agents</span></button>
+      ${machines.map((n) => m$1`<button key=${n.name} class=${`machine-choice ${machine === n.name ? "active" : ""} ${n.connected ? "" : "disconnected"}`}
+          style=${`--machine:${machineColor(n.name)}`} aria-pressed=${machine === n.name}
+          onClick=${() => selectMachine(machine === n.name ? null : n.name)}>
+        <strong><span class="machine-mark" aria-hidden="true"></span>${n.name}${n.local && m$1`<small>hub</small>`}</strong>
+        <span>${n.connected ? "Connected" : n.missing ? "Not enrolled" : "Disconnected"} · ${n.live} live${n.total > n.live ? ` / ${n.total} registered` : " agents"}</span>
+      </button>`)}
+    </div>
+    ${machine !== null && m$1`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}
+  </section>`;
+}
+var CLOCK_REFRESH_MS = 3e4;
+function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
+	return m$1`<div>
+    <h2>activity</h2>
+    <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
+      compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
+    <${Kanban} state=${state} refresh=${refresh} />
   </div>`;
 }
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
@@ -15860,10 +15876,10 @@ function App() {
     </nav>
     <${QuickSwitcher} state=${state} navigate=${(user, previous) => {
 		if (location.hash === focusHash(user)) return;
-		switchCarry = {
+		setSwitchCarry({
 			composer: !!previous?.closest?.(".thread .composer"),
 			focus: !!document.querySelector(".thread.focused")
-		};
+		});
 		setMachine(null);
 		location.hash = focusHash(user);
 	}} />
@@ -15900,7 +15916,7 @@ function App() {
     ${!compact && m$1`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>
       <aside class="roster">
         <${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTeamTask} />
+          storageKey=${"agent-swarm:sidebar-agents-view"} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTeamTask} />
       </aside>
     </div>`}
     ${taskTeam && m$1`<${TaskComposer} key=${taskTeam.id} state=${state} refresh=${poll} team=${taskTeam}
