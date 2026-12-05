@@ -515,9 +515,7 @@ Each step leaves the single-machine path working and the tests green.
 3. **Dashboard.** Node names, node strip, spawn node select and cwd,
    unknown-message marker and resend, login page and loopback trust
    switch. Rebuild the committed portal assets.
-4. **Docs.** README section "Multiple machines", `AGENT_PROMPT.md`
-   note that peers may be on other machines and paths are per node,
-   `docs/upgrading.md` entry, roadmap item closed.
+4. **Docs.** README section "Multiple machines", roadmap item closed.
 
 Rough size: `node.py` and `nodes.py` about 600 lines together,
 `server.py` diff about 250, `db.py` and `client.py` about 100, web

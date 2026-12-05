@@ -1,6 +1,6 @@
 # Plan: agent activity monitoring
 
-Status: plan agreed with owner 2026-07-14, not yet implemented.
+Status: implemented. The classifier is `agent_swarm/activity.py`; the hub's monitor loop runs it. This file is the original plan and may differ from the code in details.
 Problem: the owner wants live answers to "is each agent working, paused,
 or waiting on input?" without opening every pane, and eventually wants
 the system to help with permission prompts. Agents cannot self-report

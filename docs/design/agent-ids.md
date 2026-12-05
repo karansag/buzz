@@ -1,6 +1,10 @@
 # Stable agent IDs and reusable handles
 
-Task #547. Proposed design for review.
+Status: this is the original proposal. Retirement shipped in a simpler
+form. There is no `agents` table and no numeric ID. `db.retire_recipient`
+renames the agent's history to an archive handle (`retired-<date>-<handle>`),
+records it in `retired_agents`, and frees the handle. The text below is
+kept for its reasoning.
 
 Buzz currently uses `recipients.user_id` as both identity and address.
 Taking over an offline handle can consequently inherit its messages and

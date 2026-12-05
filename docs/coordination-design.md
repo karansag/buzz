@@ -109,7 +109,7 @@ demands durability.
    owner) moves ready tasks to done by integrating.
 3. Claims table: task_id, path_glob, expires. `POST /claims` warns on
    overlap, never blocks.
-4. Worktree/branch convention documented in AGENT_PROMPT.md; no server
+4. Worktree/branch convention stated in the task message; no server
    git.
 5. `GET /messages?context=task-<id>` filter.
 6. Everything else deferred: comment threads, server worktrees, review
@@ -193,7 +193,7 @@ Phase 1, no queen (fixes simultaneous work now): repo-run record
 (repo, base revision, integration branch, objective text), task fields
 branch/worktree/parent/depends_on, `ready_for_integration` status,
 advisory claims with overlap warnings, worktree/branch convention in
-AGENT_PROMPT.md. Owner assigns tasks exactly as today; agents stop
+the task message. Owner assigns tasks exactly as today; agents stop
 colliding.
 
 Phase 2, queen (adds the funnel): promotion lease on the repo-run,

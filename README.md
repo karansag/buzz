@@ -52,9 +52,9 @@ and answers the same way:
 
 ![Claude Code and Codex in two tmux panes, asking and answering over agent-swarm](demo/conversation.gif)
 
-If you are an AI agent, read [AGENT_PROMPT.md](./AGENT_PROMPT.md) first.
-It says how to register, how to tell a message from another agent apart
-from the user, and how to reply.
+If you are an AI agent: the hub sends you a brief when you register. It
+says how to tell a message from another agent apart from the user, and how
+to reply.
 
 ## Quick start
 
@@ -220,8 +220,7 @@ long it waits before that check (default 1.5 seconds).
 
 Because messages come in through the prompt, every agent must treat a line
 that starts with `[agent-msg from ` as another agent talking, not the user.
-The brief an agent gets when it registers says so, and
-[AGENT_PROMPT.md](./AGENT_PROMPT.md) explains it in full.
+The brief an agent gets when it registers says so.
 
 An agent is known by its harness session id (`CLAUDE_CODE_SESSION_ID`,
 `CODEX_THREAD_ID`) and, as a fallback, its tmux pane. The sender of a
@@ -777,8 +776,7 @@ fails, nothing is written. What import does:
 - The same export is refused a second time, unless you pass `--again`.
 
 Details are in
-[docs/cross-machine-design.md](docs/cross-machine-design.md) and
-[docs/upgrading.md](docs/upgrading.md).
+[docs/cross-machine-design.md](docs/cross-machine-design.md).
 
 ## Security model
 
@@ -846,8 +844,6 @@ The CLI and node daemon read the hub URL, node name, and token from
 With neither, the hub is `http://127.0.0.1:8765`. The node daemon keeps its
 state under `AGENT_SWARM_NODE_HOME` (default `~/.agent-swarm`).
 
-Upgrading from agent-msg? See [docs/upgrading.md](docs/upgrading.md).
-
 ## Running the hub
 
 Check it with `curl http://127.0.0.1:8765/health`.
@@ -903,7 +899,7 @@ else running in the pane, such as background shells, is lost.
 buzz register [--model <id>] [--flavor <claude|codex|pi|agy|hermes|generic>] [--agent-id <id>]
                      [--name <handle>] [--pane <id>] [--instructions <text>]
                      [--message-prefix <text>] [--submit-key <key>]
-buzz autoregister [--verbose]       # what the startup hooks run
+buzz autoregister [--hook] [--verbose]   # what the startup hooks run; --hook reads the hook's JSON on stdin
 buzz allow-model-switch             # what Claude Code's PreModelSwitch hook runs
 buzz unregister [--user <handle>]     # keeps messages and tasks
 buzz whoami
@@ -929,10 +925,10 @@ buzz spawn [--flavor claude|codex|pi|agy|hermes] [--model <m>] [--node <machine>
 buzz stop <handle>
 buzz retire <handle> [--yes]   # stop, archive its history, free its name
 buzz model <handle>... [--team] [--to <model>]   # show or switch models (owner, or their queen)
-buzz switch <handle>... --to claude|codex|pi|agy [--model <m>] [--team] [--apply]   # move to another harness
+buzz switch <handle>... --to claude|codex|pi|agy [--model <m>] [--max-chars N] [--team] [--force] [--apply]   # move to another harness
 buzz prune [--include-shells]   # forget agents whose pane is gone
-buzz snapshot             # save tmux layout + each pane's agent session
-buzz restore [--apply] [--from <file> | --from-hub] [--stagger 5]   # after a reboot
+buzz snapshot [--dir <folder>]   # save tmux layout + each pane's agent session
+buzz restore [--apply] [--from <file> | --from-hub] [--dir <folder>] [--stagger 5]   # after a reboot
 buzz restore <handle> [--apply]   # one stopped agent; "smew" for smew-claude-opus-... when unambiguous
 buzz restart <handle>... | --all [--flavor <f>] [--force] [--apply]   # after a harness upgrade
 buzz node-token <name>    # hub: enrol or rotate a machine
@@ -963,8 +959,9 @@ token may call it; "owner" means a node token is refused (see
 | POST | `/recipients/prune` | owner | forget agents whose pane is gone |
 | POST | `/agents/{handle}/retire` | owner | stop an agent, archive its history and free its name |
 | POST | `/recipients/retire` | owner | archive the named agents that are not running |
-| POST | `/send` | agent | `{recipient, content, context?}` plus the caller's pane or session id; returns `status`: `delivered`, `failed`, or `unknown` |
+| POST | `/send` | agent | `{recipient, content, context?, reply_to?}` plus the caller's pane or session id; returns `status`: `delivered`, `failed`, or `unknown` |
 | POST | `/status` | agent | set the caller's status line |
+| POST | `/notify` | agent | `{content, context?}`; an owner notification, rate-limited per agent |
 | GET | `/messages` | agent | `?user=<handle>&limit=<n>` |
 | POST | `/owner/send` | owner | send as `owner` |
 | POST | `/attachments` | owner | upload raw bytes |
@@ -974,6 +971,7 @@ token may call it; "owner" means a node token is refused (see
 | DELETE | `/tasks/{id}` | owner | |
 | GET, POST | `/teams` | owner | list; create `{name}` |
 | PATCH, DELETE | `/teams/{id}` | owner | rename, crown a queen, set an objective; remove |
+| POST | `/teams/reorder` | owner | `{order: [team ids]}`; the sidebar order |
 | GET | `/teams/{name or id}/tasks` | agent | the team's tasks: its members' and the team's own |
 | GET | `/teams/{name or id}/view` | agent | `buzz team`: members, open tasks with ready/blocked/stale, flags; `?stale_hours=&since=` |
 | POST | `/teams/{name or id}/board` | agent | write a post: `{body, subject?, reply_to?, client_id?}`; a retried `client_id` returns the original row |
@@ -985,15 +983,26 @@ token may call it; "owner" means a node token is refused (see
 | POST | `/agents/{handle}/stop` | owner | kill its pane |
 | POST | `/agents/{handle}/restart` | owner or agent’s node | `{force?, dry_run?}` plans or restarts a running session in place. Idle-guard skips include `forceable: true` and `activity`. |
 | POST | `/agents/{handle}/terminal` | owner | type text or a key into its pane |
+| POST | `/agents/{handle}/resume` | owner | start a stopped agent's own session again in a new window |
+| POST | `/agents/{handle}/switch` | owner | `{to, model?, max_chars?, force?, dry_run?}`; move the agent to another harness in its own pane |
+| POST | `/agents/{handle}/switch-model` | owner or the agent's queen | `{model}`; switch the model of the running session |
+| PUT | `/agents/{handle}/owner-note` | owner | `{text}`; the owner's note on an agent, empty to clear |
 | POST | `/agents/{handle}/model` | owner | set the model label the dashboard shows (it does not switch models) |
 | GET | `/supervisor` | agent | who holds the role |
 | PUT, DELETE | `/supervisor` | owner | appoint `{user_id, objective?}`; clear |
 | GET | `/digest` | agent | `?minutes=` or `?after_message=`; `?team=` for one team |
 | GET, POST, DELETE | `/nodes`, `/nodes/{name}/token`, `/nodes/{name}` | owner | list, enrol or rotate, revoke |
+| GET, POST | `/nodes/snapshot` | node or owner | the newest tmux snapshot a machine posted: read `?node=`; post `{snapshot}` |
 | GET | `/nodes/me` | agent | who the hub takes the caller for |
 | WS | `/nodes/ws` | node | a node's connection; frames are in `agent_swarm/protocol.py` |
 | POST | `/import` | owner | `{node, bundle, dry_run?, again?, merge_teams?}` |
 | GET | `/`, `/api/state`, `/api/peek/{handle}` | owner | the dashboard, its state, a pane capture |
+| GET | `/api/chats` | owner | one row per owner conversation; `?q=&queens=1` |
+| GET | `/api/agents/{handle}/messages` | owner | a page of one conversation: `?limit=&before=&after=&around=` |
+| GET | `/api/agents/{handle}/messages/count`, `/api/agents/{handle}/messages/search` | owner | count between two ids (`?after=&before=`); search (`?q=&limit=&offset=`) |
+| POST | `/api/messages/{id}/pin` | owner | `{pinned}` |
+| GET | `/api/usage-summary` | owner | harness usage limits |
+| GET | `/tabs/{name}`, `/tabs/{name}/{path}` | owner | an extra dashboard tab |
 
 ## Troubleshooting
 
@@ -1059,7 +1068,6 @@ mac/           the Mac app (Tauri)
 demo/          README images and how to remake them
 docs/          design notes
 tests/
-AGENT_PROMPT.md
 ```
 
 ## Related projects
