@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent_swarm import tmux
+from agent_swarm import harnesses, tmux
 
 
 CODEX_STARTUP = "codex -c check_for_update_on_startup=false -c notice.hide_rate_limit_model_nudge=true"
@@ -12,50 +12,50 @@ def test_each_harness_has_one_launch_and_no_permission_choice():
     # claude runs in auto mode, codex gets --yolo (its sandbox would block
     # the tmux socket and the agent-swarm API), and the default model passes
     # no model flag at all.
-    assert tmux.spawn_launch_command("claude") == "claude --permission-mode auto"
-    assert tmux.spawn_launch_command("codex") == f"{CODEX_STARTUP} --yolo"
-    assert tmux.spawn_launch_command("pi") == "pi"
-    assert tmux.spawn_launch_command("hermes") == "hermes --yolo --accept-hooks"
+    assert harnesses.spawn_launch_command("claude") == "claude --permission-mode auto"
+    assert harnesses.spawn_launch_command("codex") == f"{CODEX_STARTUP} --yolo"
+    assert harnesses.spawn_launch_command("pi") == "pi"
+    assert harnesses.spawn_launch_command("hermes") == "hermes --yolo --accept-hooks"
 
 
 def test_known_model_appends_harness_flag(codex_catalog):
     assert (
-        tmux.spawn_launch_command("claude", "opus")
+        harnesses.spawn_launch_command("claude", "opus")
         == "claude --model opus --permission-mode auto"
     )
     assert (
-        tmux.spawn_launch_command("codex", "gpt-6-astra")
+        harnesses.spawn_launch_command("codex", "gpt-6-astra")
         == f"{CODEX_STARTUP} --model gpt-6-astra --yolo"
     )
     # hermes uses -m rather than --model.
-    tmux.HARNESS_SPAWN["hermes"].models.append("_probe")
+    harnesses.HARNESS_SPAWN["hermes"].models.append("_probe")
     try:
         assert (
-            tmux.spawn_launch_command("hermes", "_probe")
+            harnesses.spawn_launch_command("hermes", "_probe")
             == "hermes -m _probe --yolo --accept-hooks"
         )
     finally:
-        tmux.HARNESS_SPAWN["hermes"].models.remove("_probe")
+        harnesses.HARNESS_SPAWN["hermes"].models.remove("_probe")
 
 
 def test_pi_pattern_is_shell_quoted():
     # Leading ~ must be quoted so the shell does not tilde-expand it.
-    cmd = tmux.spawn_launch_command("pi", "~anthropic/claude-opus-latest")
+    cmd = harnesses.spawn_launch_command("pi", "~anthropic/claude-opus-latest")
     assert cmd == "pi --model '~anthropic/claude-opus-latest'"
 
 
 def test_unknown_model_falls_back_to_bare_binary():
-    assert tmux.spawn_launch_command("claude", "not-a-real-model") == "claude --permission-mode auto"
-    assert tmux.spawn_launch_command("claude", "") == "claude --permission-mode auto"
+    assert harnesses.spawn_launch_command("claude", "not-a-real-model") == "claude --permission-mode auto"
+    assert harnesses.spawn_launch_command("claude", "") == "claude --permission-mode auto"
 
 
 def test_unspawnable_flavor_returns_none():
-    assert tmux.spawn_launch_command("generic") is None
-    assert tmux.spawn_launch_command("nonsense") is None
+    assert harnesses.spawn_launch_command("generic") is None
+    assert harnesses.spawn_launch_command("nonsense") is None
 
 
 def test_spawn_options_shape(codex_catalog):
-    opts = {o["flavor"]: o["models"] for o in tmux.spawn_options()}
+    opts = {o["flavor"]: o["models"] for o in harnesses.spawn_options()}
     assert set(opts) == {"claude", "codex", "pi", "agy", "hermes"}
     assert opts["claude"] == ["opus", "sonnet", "haiku", "fable"]
     # Codex's own picker list, in its priority order, hidden models left out.
@@ -63,8 +63,8 @@ def test_spawn_options_shape(codex_catalog):
 
 
 def test_codex_models_without_a_cache_offer_only_the_default():
-    assert tmux.codex_models() == []
-    assert tmux.spawn_launch_command("codex", "gpt-6-astra") == f"{CODEX_STARTUP} --yolo"
+    assert harnesses.codex_models() == []
+    assert harnesses.spawn_launch_command("codex", "gpt-6-astra") == f"{CODEX_STARTUP} --yolo"
 
 
 def test_codex_models_survive_a_malformed_cache(codex_catalog, tmp_path):
@@ -74,7 +74,7 @@ def test_codex_models_survive_a_malformed_cache(codex_catalog, tmp_path):
     cache = Path(os.environ["CODEX_HOME"]) / "models_cache.json"
     for text in ("not json", "[]", '{"models": 3}', '{"models": [1]}'):
         cache.write_text(text)
-        assert tmux.codex_models() == []
+        assert harnesses.codex_models() == []
 
 
 def test_local_node_prefers_the_node_override(monkeypatch):
@@ -86,14 +86,14 @@ def test_local_node_prefers_the_node_override(monkeypatch):
 
 
 def test_codex_spawn_skips_the_shared_daemon_when_codex_supports_it(monkeypatch):
-    monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: (binary, flag) == ("codex", "--no-daemon"))
-    assert tmux.spawn_launch_command("codex").endswith(" --no-daemon")
-    assert "--no-daemon" not in tmux.spawn_launch_command("claude")
+    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: (binary, flag) == ("codex", "--no-daemon"))
+    assert harnesses.spawn_launch_command("codex").endswith(" --no-daemon")
+    assert "--no-daemon" not in harnesses.spawn_launch_command("claude")
 
 
 def test_codex_spawn_leaves_out_flags_an_older_codex_rejects():
     # The autouse fixture reports every optional flag as unsupported.
-    assert "--no-daemon" not in tmux.spawn_launch_command("codex")
+    assert "--no-daemon" not in harnesses.spawn_launch_command("codex")
 
 
 def test_harness_accepts_probes_the_binary(monkeypatch):
@@ -106,17 +106,17 @@ def test_harness_accepts_probes_the_binary(monkeypatch):
     monkeypatch.undo()  # drop the autouse stub; test the real probe
     monkeypatch.setenv("SHELL", "/bin/zsh")
     monkeypatch.setattr(tmux.subprocess, "run", fake_run)
-    tmux.harness_accepts.cache_clear()
-    assert tmux.harness_accepts("fakeharness", "--new") is True
-    assert tmux.harness_accepts("fakeharness", "--old") is False
-    assert tmux.harness_accepts("fakeharness", "--new") is True  # cached
+    harnesses.harness_accepts.cache_clear()
+    assert harnesses.harness_accepts("fakeharness", "--new") is True
+    assert harnesses.harness_accepts("fakeharness", "--old") is False
+    assert harnesses.harness_accepts("fakeharness", "--new") is True  # cached
     # Through the login shell, so the binary is found on the user's PATH even
     # when the server itself runs with launchd's bare one.
     assert calls == [
         ["/bin/zsh", "-lc", "fakeharness --new --help"],
         ["/bin/zsh", "-lc", "fakeharness --old --help"],
     ]
-    tmux.harness_accepts.cache_clear()
+    harnesses.harness_accepts.cache_clear()
 
 
 def _run_sequence(monkeypatch, outcomes):
@@ -213,7 +213,7 @@ def test_spawn_window_reports_the_pane_with_the_server_that_made_it(monkeypatch)
 
 def test_login_shell_falls_back_to_the_account_shell(monkeypatch):
     monkeypatch.delenv("SHELL", raising=False)  # launchd gives none
-    assert tmux.login_shell().startswith("/")
+    assert harnesses.login_shell().startswith("/")
 
 
 def test_spawn_window_starts_in_the_home_directory(monkeypatch):
@@ -267,19 +267,19 @@ def test_pi_offers_the_owners_shortlist():
     import os
     from pathlib import Path
 
-    assert tmux.HARNESS_SPAWN["pi"].models == tmux.PI_ALIASES
+    assert harnesses.HARNESS_SPAWN["pi"].models == harnesses.PI_ALIASES
     home = Path(os.environ["PI_CODING_AGENT_DIR"])
     home.mkdir(parents=True)
     shortlist = ["openai-codex/gpt-6.1-sol", "openrouter/z-ai/glm-5.3", "local-llama//m/bonsai.gguf"]
     (home / "settings.json").write_text(json.dumps({"enabledModels": shortlist + [7, ""]}))
-    opts = {o["flavor"]: o["models"] for o in tmux.spawn_options()}
+    opts = {o["flavor"]: o["models"] for o in harnesses.spawn_options()}
     assert opts["pi"] == shortlist
-    assert tmux.spawn_launch_command("pi", "openrouter/z-ai/glm-5.3") == "pi --model openrouter/z-ai/glm-5.3"
+    assert harnesses.spawn_launch_command("pi", "openrouter/z-ai/glm-5.3") == "pi --model openrouter/z-ai/glm-5.3"
     # Not shortlisted: no model flag.
-    assert tmux.spawn_launch_command("pi", "~openai/gpt-latest") == "pi"
+    assert harnesses.spawn_launch_command("pi", "~openai/gpt-latest") == "pi"
     for text in ("not json", "[]", '{"enabledModels": 3}', '{"enabledModels": []}'):
         (home / "settings.json").write_text(text)
-        assert tmux.HARNESS_SPAWN["pi"].models == tmux.PI_ALIASES
+        assert harnesses.HARNESS_SPAWN["pi"].models == harnesses.PI_ALIASES
 
 
 @pytest.fixture()

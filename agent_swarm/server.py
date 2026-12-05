@@ -27,7 +27,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, digest, handoff, model_switch, nodes, tmux
+from . import activity, attachments, boards, context_usage, db, digest, handoff, harnesses, model_switch, nodes, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -1102,7 +1102,7 @@ def create_app(
                     body,
                     attachments=files,
                     message_prefix=recipient.get("message_prefix"),
-                    submit_key=recipient.get("submit_key") or tmux.DEFAULT_SUBMIT_KEY,
+                    submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                     flavor=recipient.get("flavor"),
                 )
             except Exception as e:  # noqa: BLE001 - anything at all after dispatch is unknown
@@ -1149,7 +1149,7 @@ def create_app(
         for r in recipients:
             r["pane_alive"] = r["alive"]
             r["summaries"] = summaries.get(r["user_id"], [])
-            r["compact_command"] = tmux.compact_command_for_flavor(r.get("flavor"))
+            r["compact_command"] = harnesses.compact_command_for_flavor(r.get("flavor"))
             row = registry.get(r["user_id"])
             if row and row.get("flavor", r["flavor"]) != r["flavor"]:
                 row = None  # A capture started before the pane switched harnesses.

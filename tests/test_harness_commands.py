@@ -6,23 +6,23 @@ import tomllib
 
 import pytest
 
-from agent_swarm import config, restore, tmux
+from agent_swarm import config, harnesses, restore, tmux
 
 
 def write_commands(text):
     config.config_path().write_text(text)
 
 
-@pytest.mark.parametrize("flavor", tmux.SPAWNABLE_FLAVORS)
+@pytest.mark.parametrize("flavor", harnesses.SPAWNABLE_FLAVORS)
 def test_env_overrides_file_and_defaults_for_every_harness(monkeypatch, flavor):
     write_commands(f'[harness_commands]\n{flavor} = "/file/wrapper --flag"\n')
-    assert tmux.spawn_launch_command(flavor) == "/file/wrapper --flag"
+    assert harnesses.spawn_launch_command(flavor) == "/file/wrapper --flag"
     monkeypatch.setenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", " /env/wrapper --other ")
-    assert tmux.spawn_launch_command(flavor) == "/env/wrapper --other"
+    assert harnesses.spawn_launch_command(flavor) == "/env/wrapper --other"
     monkeypatch.setenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", "  ")
-    assert tmux.spawn_launch_command(flavor) == "/file/wrapper --flag"
+    assert harnesses.spawn_launch_command(flavor) == "/file/wrapper --flag"
     write_commands(f'[harness_commands]\n{flavor} = "/edited/wrapper"\n')
-    assert tmux.spawn_launch_command(flavor) == "/edited/wrapper"
+    assert harnesses.spawn_launch_command(flavor) == "/edited/wrapper"
 
 
 @pytest.mark.parametrize("text", [
@@ -31,7 +31,7 @@ def test_env_overrides_file_and_defaults_for_every_harness(monkeypatch, flavor):
 ])
 def test_missing_blank_or_invalid_file_values_use_defaults(text):
     write_commands(text)
-    assert tmux.spawn_launch_command("claude") == "claude --permission-mode auto"
+    assert harnesses.spawn_launch_command("claude") == "claude --permission-mode auto"
 
 
 def test_config_rewrites_keep_commands_without_persisting_env_overrides(monkeypatch):
@@ -49,12 +49,12 @@ def test_config_rewrites_keep_commands_without_persisting_env_overrides(monkeypa
 
 def test_custom_command_keeps_shell_syntax_and_model_is_quoted(monkeypatch):
     monkeypatch.setenv("AGENT_SWARM_PI_COMMAND", 'env ACCOUNT="personal account" "/path with spaces/pi"')
-    command = tmux.spawn_launch_command("pi", "~anthropic/claude-opus-latest")
+    command = harnesses.spawn_launch_command("pi", "~anthropic/claude-opus-latest")
     assert shlex.split(command) == [
         "env", "ACCOUNT=personal account", "/path with spaces/pi",
         "--model", "~anthropic/claude-opus-latest",
     ]
-    assert tmux.spawn_launch_command("pi", "bogus; touch /tmp/unwanted") == (
+    assert harnesses.spawn_launch_command("pi", "bogus; touch /tmp/unwanted") == (
         'env ACCOUNT="personal account" "/path with spaces/pi"')
 
 
@@ -62,11 +62,11 @@ def test_custom_command_keeps_shell_syntax_and_model_is_quoted(monkeypatch):
                                            ("pi", "--model"), ("hermes", "-m")])
 def test_custom_command_only_appends_model_and_never_probes(monkeypatch, flavor, flag):
     monkeypatch.setenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", "/custom/wrapper --own-flag")
-    monkeypatch.setattr(tmux.HARNESS_SPAWN[flavor], "_models", ["test-model"])
+    monkeypatch.setattr(harnesses.HARNESS_SPAWN[flavor], "_models", ["test-model"])
     def unexpected_probe(*args):
         pytest.fail("custom commands must not be probed or get optional flags")
-    monkeypatch.setattr(tmux, "harness_accepts", unexpected_probe)
-    assert tmux.spawn_launch_command(flavor, "test-model") == f"/custom/wrapper --own-flag {flag} test-model"
+    monkeypatch.setattr(harnesses, "harness_accepts", unexpected_probe)
+    assert harnesses.spawn_launch_command(flavor, "test-model") == f"/custom/wrapper --own-flag {flag} test-model"
 
 
 @pytest.mark.parametrize("flavor, args", [
@@ -87,7 +87,7 @@ def test_absolute_command_bypasses_shell_account_picker(monkeypatch, tmp_path):
     wrapper.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
     wrapper.chmod(0o700)
     monkeypatch.setenv("AGENT_SWARM_CLAUDE_COMMAND", f"{shlex.quote(str(wrapper))} --custom")
-    command = tmux.spawn_launch_command("claude", "opus")
+    command = harnesses.spawn_launch_command("claude", "opus")
     result = subprocess.run(
         ["/bin/sh", "-c", 'claude() { echo "ACCOUNT PICKER"; }; ' + command],
         capture_output=True, text=True, check=True,

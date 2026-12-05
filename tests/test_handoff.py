@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_swarm import handoff, nodes, tmux
+from agent_swarm import handoff, harnesses, nodes, tmux
 
 OK = nodes.Result("ok")
 
@@ -28,7 +28,7 @@ def fake_homes(tmp_path, monkeypatch):
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(pi))
     monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home / ".gemini" / "antigravity-cli"))
     # Never probe the real harness binaries from a test.
-    monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: False)
+    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: False)
     return {"home": home, "codex": codex, "pi": pi, "agy": home / ".gemini" / "antigravity-cli"}
 
 
@@ -296,7 +296,7 @@ def test_codex_target_is_seeded_with_a_handoff_file(fake_homes, monkeypatch, tmp
     # one was not picked up by `codex resume` in testing, so a switch into Codex
     # writes the conversation to a file and starts a fresh session that reads it.
     session_id, path = source_for("claude", fake_homes)
-    monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: False)
+    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: False)
     calls = []
     monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(cwd=str(tmp_path)), "codex")

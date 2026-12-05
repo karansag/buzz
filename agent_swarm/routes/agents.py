@@ -11,7 +11,7 @@ import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import db, handoff, model_switch, names, nodes, restart, restore, tmux
+from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, tmux
 from ..server import ActorFields, OWNER, _protocol_brief, log
 
 RESTART_WAIT = 30.0
@@ -199,7 +199,7 @@ def register_routes(
                 "error": f"pane {req.tmux_pane} does not resolve on node {node.name}; "
                          "register from the agent's live pane or supply its --pane explicitly"
             })
-        flavor_hint = req.flavor or (tmux.infer_flavor(req.model) if req.model else None)
+        flavor_hint = req.flavor or (harnesses.infer_flavor(req.model) if req.model else None)
         existing_id = None
         session = req.agent_id or None
         if session:
@@ -304,8 +304,8 @@ def register_routes(
         # known harness to 'generic': the write COALESCEs, but only over NULL,
         # so fall back to what is already stored before defaulting.
         current = db.get_recipient(conn, user_id)
-        flavor = flavor_hint or (current["flavor"] if current else None) or tmux.infer_flavor(None)
-        submit_key = req.submit_key or tmux.submit_key_for_flavor(flavor)
+        flavor = flavor_hint or (current["flavor"] if current else None) or harnesses.infer_flavor(None)
+        submit_key = req.submit_key or harnesses.submit_key_for_flavor(flavor)
         db.register(
             conn,
             user_id,
@@ -340,7 +340,7 @@ def register_routes(
             "instructions": registered["instructions"] if registered else req.instructions,
             "message_prefix": registered["message_prefix"] if registered else req.message_prefix,
             "submit_key": (
-                registered["submit_key"] if registered and registered["submit_key"] else tmux.DEFAULT_SUBMIT_KEY
+                registered["submit_key"] if registered and registered["submit_key"] else harnesses.DEFAULT_SUBMIT_KEY
             ),
             "assigned": requested is None,
             "requested_user": requested,
@@ -467,13 +467,13 @@ def register_routes(
 
     @app.get("/api/spawn-options")
     def spawn_options(_: None = Depends(_require_owner)):
-        return {"harnesses": tmux.spawn_options()}
+        return {"harnesses": harnesses.spawn_options()}
 
     @app.post("/agents/spawn")
     def agents_spawn(req: SpawnReq, _: None = Depends(_require_owner)):
-        command = tmux.spawn_launch_command(req.flavor, req.model)
+        command = harnesses.spawn_launch_command(req.flavor, req.model)
         # Only record the model when it is one that actually launched.
-        spec = tmux.HARNESS_SPAWN.get(req.flavor)
+        spec = harnesses.HARNESS_SPAWN.get(req.flavor)
         model = req.model if (spec and req.model in spec.models) else None
         node = _node_or_422(req.node)
         dirs = node.spawn_dirs
@@ -500,7 +500,7 @@ def register_routes(
             req.flavor,
             None,
             None,
-            tmux.submit_key_for_flavor(req.flavor),
+            harnesses.submit_key_for_flavor(req.flavor),
             tmux_server=server,
             pane_label=label,
             node=node.name,
@@ -753,7 +753,7 @@ def register_routes(
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         db.record_harness_switch(
             conn, row, req.to, None if item.route == "seed" else item.session_id,
-            req.model, tmux.submit_key_for_flavor(req.to),
+            req.model, harnesses.submit_key_for_flavor(req.to),
         )
         registry.pop(user_id, None)
         _refresh_watch(node.name)
@@ -791,7 +791,7 @@ def register_routes(
         else:
             sent = node.deliver(
                 nodes.new_op_id(), pane, server, req.text,
-                submit_key=recipient.get("submit_key") or tmux.DEFAULT_SUBMIT_KEY,
+                submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                 flavor=recipient.get("flavor"),
                 # A command may open a menu; a retried Enter would pick from it.
                 retry_submit=False,
@@ -843,7 +843,7 @@ def register_routes(
             raise HTTPException(
                 status_code=422,
                 detail={"error": f"Pi needs a provider/id model, not {req.model!r}",
-                        "models": tmux.pi_models()},
+                        "models": harnesses.pi_models()},
             )
         node = _node_of(recipient)
         reason = _offline(recipient, node, _try_snapshot(node))
@@ -863,7 +863,7 @@ def register_routes(
                 )
             pane = model_switch.Pane(
                 node, recipient["tmux_pane"], recipient.get("tmux_server"),
-                recipient.get("submit_key") or tmux.DEFAULT_SUBMIT_KEY, flavor,
+                recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY, flavor,
                 session=recipient.get("agent_id"),
             )
             try:

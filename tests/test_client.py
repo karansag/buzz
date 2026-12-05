@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from agent_swarm import client, config, tmux
+from agent_swarm import client, config, harnesses, tmux
 
 
 def test_unregister_defaults_to_current_pane(monkeypatch, fake_hub):
@@ -66,12 +66,12 @@ def test_current_pane_without_tmux_pane_env_uses_tmux_current_target(monkeypatch
 
 
 def test_flavor_defaults_cover_pi_and_hermes():
-    assert tmux.submit_key_for_flavor("pi") == "Enter"
-    assert tmux.submit_key_for_flavor("hermes") == "C-m"
-    assert tmux.infer_flavor("pi") == "pi"
-    assert tmux.infer_flavor("pi-coding-agent") == "pi"
-    assert tmux.infer_flavor("hermes-agent") == "hermes"
-    assert tmux.infer_flavor("github-copilot/gpt-5.5") == "generic"
+    assert harnesses.submit_key_for_flavor("pi") == "Enter"
+    assert harnesses.submit_key_for_flavor("hermes") == "C-m"
+    assert harnesses.infer_flavor("pi") == "pi"
+    assert harnesses.infer_flavor("pi-coding-agent") == "pi"
+    assert harnesses.infer_flavor("hermes-agent") == "hermes"
+    assert harnesses.infer_flavor("github-copilot/gpt-5.5") == "generic"
 
 
 def _paste_calls(pane, text):

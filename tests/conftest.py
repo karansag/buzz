@@ -10,13 +10,13 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import client as buzz, server, tmux
+from agent_swarm import client as buzz, harnesses, server, tmux
 
 
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("AGENT_SWARM_CONFIG", str(tmp_path / "no-such-node.toml"))
-    for flavor in tmux.SPAWNABLE_FLAVORS:
+    for flavor in harnesses.SPAWNABLE_FLAVORS:
         monkeypatch.delenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", raising=False)
     # The harness session ids too: tests run inside Claude Code or Codex.
     for var in ("AGENT_SWARM_URL", "AGENT_SWARM_TOKEN", "AGENT_SWARM_NODE",
@@ -27,8 +27,8 @@ def _isolated_settings(monkeypatch, tmp_path):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "no-agy-home"))
     # `agy models` asks Google's servers; tests get no catalog unless they fake one.
-    monkeypatch.setattr(tmux, "_agy_models_output", lambda: "")
-    monkeypatch.setattr(tmux, "_agy_models", None)
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: "")
+    monkeypatch.setattr(harnesses, "_agy_models", None)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "no-codex-home"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "no-pi-home"))
     # And the process tree: `register` reads its harness from the ancestry.
@@ -93,7 +93,7 @@ def fake_hub(monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_optional_harness_flags(monkeypatch):
     """Tests that care about optional harness flags opt in by patching harness_accepts."""
-    monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: False)
+    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: False)
 
 
 @pytest.fixture
@@ -120,7 +120,7 @@ def client(tmp_path, monkeypatch):
         pane,
         text,
         message_prefix=None,
-        submit_key=tmux.DEFAULT_SUBMIT_KEY,
+        submit_key=harnesses.DEFAULT_SUBMIT_KEY,
         flavor=None,
         retry_submit=True,
     ):

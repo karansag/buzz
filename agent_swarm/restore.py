@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, config, tmux
+from . import activity, config, harnesses, tmux
 
 SNAPSHOT_DIR = Path("~/.agent-swarm/snapshots").expanduser()
 KEEP = 100
@@ -140,13 +140,13 @@ def pick(directory: Path, current_server: str | None) -> Path | None:
 def resume_command(agent: dict) -> str | None:
     """The command that resumes this agent's session, or None for an unknown harness.
 
-    Flags match a dashboard spawn (tmux.HARNESS_SPAWN), so a restored agent
+    Flags match a dashboard spawn (harnesses.HARNESS_SPAWN), so a restored agent
     runs with the same permissions as a newly spawned one.
     """
     flavor, sid = agent.get("flavor"), shlex.quote(agent["agent_id"])
     model = agent.get("model")
     model = None if not model or model in PLACEHOLDER_MODELS else shlex.quote(model)
-    spec = tmux.HARNESS_SPAWN.get(flavor or "")
+    spec = harnesses.HARNESS_SPAWN.get(flavor or "")
     if spec is None:
         return None
     command = config.harness_command(flavor)
@@ -179,7 +179,7 @@ def resume_command(agent: dict) -> str | None:
         parts.append("--yolo")
     elif spec.launch_args:
         parts.append(spec.launch_args)
-    parts += [f for f in spec.if_supported if tmux.harness_accepts(spec.binary, f)]
+    parts += [f for f in spec.if_supported if harnesses.harness_accepts(spec.binary, f)]
     return " ".join(parts)
 
 

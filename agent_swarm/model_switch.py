@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from . import nodes, restore, tmux
+from . import harnesses, nodes, restore, tmux
 
 SWITCHABLE = ("claude", "codex", "pi", "agy")
 
@@ -131,7 +131,7 @@ def _agy_id(name: str, effort: str) -> str:
     it, the label is turned into an id the same way agy names most models.
     """
     label = f"{name} ({effort})".lower()
-    for model, shown in tmux.agy_catalog():
+    for model, shown in harnesses.agy_catalog():
         if shown.lower() == label:
             return model
     return re.sub(r"\s+", "-", f"{name} {effort}".strip().lower())
@@ -190,7 +190,7 @@ def _pi_full_id(shown: str) -> str | None:
 
     A cut-off id matches by prefix. None unless exactly one entry fits.
     """
-    entries = [m for m in tmux.pi_models() if "/" in m]
+    entries = [m for m in harnesses.pi_models() if "/" in m]
     for fits in (lambda id_: id_ == shown, lambda id_: id_.startswith(shown)):
         found = [m for m in entries if fits(m.split("/", 1)[1])]
         if len(found) == 1:
@@ -628,7 +628,7 @@ def agy_model(wanted: str, current: str | None) -> str | None:
     """The agy model id for `wanted`: an id agy lists, one of its labels, or a
     family alias ("argon"), which keeps the current effort when agy offers it,
     else takes medium, else the first listed. None if agy has no such model."""
-    catalog = tmux.agy_catalog() or [(m, m) for m in tmux.AGY_FALLBACK_MODELS]
+    catalog = harnesses.agy_catalog() or [(m, m) for m in harnesses.AGY_FALLBACK_MODELS]
     wanted = wanted.strip().lower()
     for model, label in catalog:
         if wanted in (model, label.lower()):
@@ -656,7 +656,7 @@ def _agy_restart(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str
         raise SwitchFailed("no agy conversation id is registered for this agent, so it could not be resumed")
     model = agy_model(wanted, current)
     if model is None:
-        listed = ", ".join(m for m, _ in tmux.agy_catalog()) or ", ".join(tmux.AGY_FALLBACK_MODELS)
+        listed = ", ".join(m for m, _ in harnesses.agy_catalog()) or ", ".join(harnesses.AGY_FALLBACK_MODELS)
         raise SwitchFailed(f"agy has no model {wanted} (it lists: {listed})", screen)
     if model == current:
         return model

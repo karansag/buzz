@@ -39,7 +39,7 @@ from pathlib import Path
 
 import httpx
 
-from . import attachments, config, nodes, protocol, restore, tmux
+from . import attachments, config, harnesses, nodes, protocol, restore, tmux
 
 log = logging.getLogger("agent_swarm.node")
 
@@ -62,7 +62,7 @@ def package_version() -> str:
 
 def harnesses_here() -> list[str]:
     """Which spawnable harness binaries this machine has on its PATH."""
-    return [flavor for flavor, spec in tmux.HARNESS_SPAWN.items() if shutil.which(spec.binary)]
+    return [flavor for flavor, spec in harnesses.HARNESS_SPAWN.items() if shutil.which(spec.binary)]
 
 
 def fingerprint(kind: str, args: dict) -> str:
@@ -321,7 +321,7 @@ class Executor:
             r = self.local.deliver(
                 op_id, a["pane"], a.get("tmux_server"), text,
                 message_prefix=a.get("message_prefix"),
-                submit_key=a.get("submit_key") or tmux.DEFAULT_SUBMIT_KEY,
+                submit_key=a.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                 flavor=a.get("flavor"),
                 retry_submit=a.get("retry_submit", True),
             )

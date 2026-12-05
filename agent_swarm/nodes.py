@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, protocol, tmux
+from . import activity, config, harnesses, protocol, tmux
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -152,7 +152,7 @@ class Node(Protocol):
         *,
         attachments: list[str] = (),
         message_prefix: str | None = None,
-        submit_key: str = tmux.DEFAULT_SUBMIT_KEY,
+        submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
         flavor: str | None = None,
         retry_submit: bool = True,
     ) -> Result: ...
@@ -249,7 +249,7 @@ class LocalNode:
         *,
         attachments: list[str] = (),
         message_prefix: str | None = None,
-        submit_key: str = tmux.DEFAULT_SUBMIT_KEY,
+        submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
         flavor: str | None = None,
         retry_submit: bool = True,
     ) -> Result:
@@ -587,7 +587,7 @@ class RemoteNode:
         *,
         attachments: list[str] = (),
         message_prefix: str | None = None,
-        submit_key: str = tmux.DEFAULT_SUBMIT_KEY,
+        submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
         flavor: str | None = None,
         retry_submit: bool = True,
     ) -> Result:

@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from agent_swarm import activity, client, handoff, nodes, restore, tmux
+from agent_swarm import activity, client, handoff, harnesses, nodes, restore, tmux
 from agent_swarm import model_switch as ms
 
 CATALOG = (
@@ -32,7 +32,7 @@ def footer(model="Gemini 4 Neon · high", busy=False):
 
 @pytest.fixture()
 def catalog(monkeypatch):
-    monkeypatch.setattr(tmux, "_agy_models_output", lambda: CATALOG)
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: CATALOG)
 
 
 # --- finding agy and its session -------------------------------------------
@@ -67,19 +67,19 @@ def test_agy_session_is_its_conversation_id(monkeypatch):
 # --- launching and resuming --------------------------------------------------
 
 def test_spawn_skips_permission_prompts_and_takes_a_listed_model(catalog):
-    assert tmux.spawn_launch_command("agy") == "agy --dangerously-skip-permissions"
-    assert tmux.spawn_launch_command("agy", "gemini-4-argon-medium") == (
+    assert harnesses.spawn_launch_command("agy") == "agy --dangerously-skip-permissions"
+    assert harnesses.spawn_launch_command("agy", "gemini-4-argon-medium") == (
         "agy --model gemini-4-argon-medium --dangerously-skip-permissions")
-    assert tmux.spawn_launch_command("agy", "gemini-9-nope") == "agy --dangerously-skip-permissions"
-    assert tmux.submit_key_for_flavor("agy") == "Enter"
-    assert tmux.compact_command_for_flavor("agy") == "/compact"
+    assert harnesses.spawn_launch_command("agy", "gemini-9-nope") == "agy --dangerously-skip-permissions"
+    assert harnesses.submit_key_for_flavor("agy") == "Enter"
+    assert harnesses.compact_command_for_flavor("agy") == "/compact"
 
 
 def test_models_come_from_agy_and_fall_back_when_it_cannot_answer(monkeypatch, catalog):
-    assert tmux.agy_models()[:2] == ["gemini-4-neon-high", "gemini-4-carbon-medium"]
-    monkeypatch.setattr(tmux, "_agy_models", None)
-    monkeypatch.setattr(tmux, "_agy_models_output", lambda: "Error: Please sign in to view available models.\n")
-    assert tmux.agy_models() == tmux.AGY_FALLBACK_MODELS
+    assert harnesses.agy_models()[:2] == ["gemini-4-neon-high", "gemini-4-carbon-medium"]
+    monkeypatch.setattr(harnesses, "_agy_models", None)
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: "Error: Please sign in to view available models.\n")
+    assert harnesses.agy_models() == harnesses.AGY_FALLBACK_MODELS
 
 
 def test_resume_takes_the_conversation_and_a_session_only_model():
@@ -258,10 +258,10 @@ def test_switching_to_agy_seeds_a_new_session_with_the_handoff(tmp_path, monkeyp
 def test_a_failed_agy_models_call_is_not_repeated_at_once(monkeypatch):
     """The monitor asks for the catalog for every agy pane on every tick."""
     calls = []
-    monkeypatch.setattr(tmux, "_agy_models_output", lambda: calls.append(1) or "")
-    assert tmux.agy_catalog() == [] and tmux.agy_catalog() == []
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: calls.append(1) or "")
+    assert harnesses.agy_catalog() == [] and harnesses.agy_catalog() == []
     assert len(calls) == 1
     # After the retry time it asks again, and a good answer replaces the failure.
-    monkeypatch.setattr(tmux, "_agy_models", (tmux.time.monotonic() - tmux.AGY_MODELS_RETRY - 1, []))
-    monkeypatch.setattr(tmux, "_agy_models_output", lambda: "gemini-4-neon-high\tGemini 4 Neon (High)\n")
-    assert tmux.agy_catalog() == [("gemini-4-neon-high", "Gemini 4 Neon (High)")]
+    monkeypatch.setattr(harnesses, "_agy_models", (tmux.time.monotonic() - harnesses.AGY_MODELS_RETRY - 1, []))
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: "gemini-4-neon-high\tGemini 4 Neon (High)\n")
+    assert harnesses.agy_catalog() == [("gemini-4-neon-high", "Gemini 4 Neon (High)")]

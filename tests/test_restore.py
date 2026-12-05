@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_swarm import restore, tmux
+from agent_swarm import harnesses, restore, tmux
 
 SERVER = "100:1700000000"
 
@@ -16,7 +16,7 @@ SERVER = "100:1700000000"
 @pytest.fixture(autouse=True)
 def no_harness_probe(monkeypatch):
     # harness_accepts runs the installed binary; codex's --no-daemon counts as supported.
-    monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: True)
+    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: True)
 
 
 def row(session, window, pane, pane_id, command="bash", cwd="/w", layout="L1"):
@@ -75,7 +75,7 @@ def test_resume_commands_match_spawn_flags():
 
 
 def test_codex_restore_always_uses_yolo(monkeypatch):
-    monkeypatch.setattr(tmux.HARNESS_SPAWN["codex"], "launch_args", "")
+    monkeypatch.setattr(harnesses.HARNESS_SPAWN["codex"], "launch_args", "")
     command = restore.resume_command({"flavor": "codex", "agent_id": "saved-session"})
     assert command == (
         "codex resume saved-session -c check_for_update_on_startup=false -c notice.hide_rate_limit_model_nudge=true --yolo --no-daemon")

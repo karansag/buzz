@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import restore, tmux
+from . import harnesses, restore, tmux
 
 # Harnesses this module can move an agent to (and read transcripts from).
 FLAVORS = ("claude", "codex", "pi", "agy")
@@ -688,7 +688,7 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
 
 def seed_command(item: Switch, model: str | None) -> str | None:
     """Launch the target harness with one prompt: read the handoff file and go."""
-    launch = tmux.spawn_launch_command(item.to, model, allow_unlisted=True)
+    launch = harnesses.spawn_launch_command(item.to, model, allow_unlisted=True)
     if not launch or item.session_path is None:
         return None
     prompt = (f"This conversation was handed over from another harness. Read "

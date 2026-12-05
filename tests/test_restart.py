@@ -2,14 +2,14 @@
 
 import pytest
 
-from agent_swarm import restart, tmux
+from agent_swarm import harnesses, restart, tmux
 
 SERVER = "100:1700000000"
 
 
 @pytest.fixture(autouse=True)
 def no_harness_probe(monkeypatch):
-    monkeypatch.setattr(tmux, "harness_accepts", lambda binary, flag: True)
+    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: True)
 
 
 def pane(pane_id, command="claude", cwd="/w"):
