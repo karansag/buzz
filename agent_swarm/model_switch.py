@@ -56,6 +56,9 @@ SWITCHABLE = ("claude", "codex", "pi", "agy")
 # How long to wait for each screen change, and how often to look.
 STEP_TIMEOUT = 8.0
 POLL = 0.25
+# How long a message waits for a switch in the same pane to finish (and a
+# switch for a delivery) before it gives up.
+PANE_HOLD_SECONDS = 30.0
 # Status lines and pickers live at the bottom of the screen.
 FOOTER_LINES = 6
 # Most cursor moves a scrolled picker gets to bring a hidden row into view.

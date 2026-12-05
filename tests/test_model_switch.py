@@ -551,3 +551,73 @@ def test_monitor_keeps_the_label_in_step_with_the_screen(client, monkeypatch):
     asyncio.run(client.app.state.monitor_tick())
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == user)
     assert row["model"] == "claude-haiku-5-5"
+
+
+@pytest.fixture()
+def slow_switch(monkeypatch):
+    """A switch that stays in the picker until the test lets it finish."""
+    import threading
+
+    opened, finish = threading.Event(), threading.Event()
+
+    def fake_switch(pane, wanted, sleep=None):
+        opened.set()
+        assert finish.wait(10)
+        return f"seen-{wanted}"
+
+    monkeypatch.setattr(ms, "switch", fake_switch)
+    return opened, finish
+
+
+def _switch_in_background(client, worker, opened):
+    import threading
+
+    results = []
+    thread = threading.Thread(
+        target=lambda: results.append(client.post(f"/agents/{worker}/switch-model", json={"model": "gpt-6-luna"}))
+    )
+    thread.start()
+    assert opened.wait(10)
+    return thread, results
+
+
+def test_a_message_waits_for_an_open_model_picker(client, slow_switch):
+    """A paste into the picker is dropped and its Enter picks a model."""
+    import threading
+
+    opened, finish = slow_switch
+    queen, worker = _team_of_two(client)
+    switching, switched = _switch_in_background(client, worker, opened)
+    before = len(client._calls)
+    sent = []
+    sending = threading.Thread(target=lambda: sent.append(client.post(
+        "/owner/send", json={"recipient": worker, "content": "hello"})))
+    sending.start()
+    sending.join(0.5)
+    assert sending.is_alive() and len(client._calls) == before
+    finish.set()
+    switching.join(10)
+    sending.join(10)
+    assert switched[0].status_code == 200, switched[0].text
+    assert sent[0].json()["status"] == "delivered"
+    assert [call[0] for call in client._calls[before:]] == ["0:1.0"]
+
+
+def test_a_message_fails_when_the_model_picker_stays_open(client, slow_switch, monkeypatch):
+    monkeypatch.setattr(ms, "PANE_HOLD_SECONDS", 0.2)
+    opened, finish = slow_switch
+    queen, worker = _team_of_two(client)
+    switching, switched = _switch_in_background(client, worker, opened)
+    before = len(client._calls)
+    try:
+        r = client.post("/owner/send", json={"recipient": worker, "content": "hello", "client_id": "c1"})
+        assert r.json()["status"] == "failed"
+        assert "switching" in r.json()["delivery_error"]
+        assert len(client._calls) == before
+        # A message to another agent is not held.
+        assert client.post("/owner/send", json={"recipient": queen, "content": "hi"}).json()["status"] == "delivered"
+    finally:
+        finish.set()
+        switching.join(10)
+    again = client.post("/owner/send", json={"recipient": worker, "content": "hello", "client_id": "c1"})
+    assert again.json()["status"] == "delivered"

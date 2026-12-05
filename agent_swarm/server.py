@@ -1003,6 +1003,18 @@ def create_app(
                 board_delivery_locks[user_id] = lock
             return lock
 
+    # One holder at a time types into an agent's pane: a message delivery, or
+    # a model switch, which drives the harness's picker over several steps.
+    # A message pasted into an open picker is dropped, and the Enter that
+    # submits it picks a model (on Claude it also saves that model as the
+    # default for every new session).
+    pane_locks: dict[str, threading.Lock] = {}
+    pane_locks_lock = threading.Lock()
+
+    def _pane_lock(user_id: str) -> threading.Lock:
+        with pane_locks_lock:
+            return pane_locks.setdefault(user_id, threading.Lock())
+
     def _dispatch(
         node: nodes.Node,
         sender: str,
@@ -1045,8 +1057,16 @@ def create_app(
             db.set_message_status(conn, mid, "failed", err)
             return mid, "failed", err
         user_id, team_id = recipient["user_id"], recipient.get("team_id")
+        pane_lock = _pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            err = (f"not delivered: the hub is switching {user_id}'s model and its model picker is open. "
+                   "Send again in a moment.")
+            db.set_message_status(conn, mid, "failed", err)
+            return mid, "failed", err
         lock = _board_lock(user_id) if team_id is not None else contextlib.nullcontext()
-        with lock:
+        with contextlib.ExitStack() as held:
+            held.callback(pane_lock.release)
+            held.enter_context(lock)
             hint = None
             if team_id is not None:
                 try:
@@ -1171,7 +1191,7 @@ def create_app(
         _annotated_recipients=_annotated_recipients, _blocking_prompt_error=_blocking_prompt_error,
         _caller=_caller, _claimed_node=_claimed_node, _is_alive=_is_alive,
         _live_elsewhere=_live_elsewhere, _node_of=_node_of, _node_or_422=_node_or_422,
-        _offline=_offline, _pane_ref=_pane_ref, _refresh_watch=_refresh_watch,
+        _offline=_offline, _pane_lock=_pane_lock, _pane_ref=_pane_ref, _refresh_watch=_refresh_watch,
         _require_owner=_require_owner, _resolve_caller=_resolve_caller, _stale=_stale,
         _try_snapshot=_try_snapshot, conn=conn, fleet=fleet, registry=registry,
     )

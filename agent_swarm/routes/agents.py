@@ -154,7 +154,8 @@ class AgentModelReq(BaseModel):
 
 def register_routes(
     app: FastAPI, *, _actor, _agent_or_404, _annotated_recipients, _blocking_prompt_error, _caller,
-    _claimed_node, _is_alive, _live_elsewhere, _node_of, _node_or_422, _offline, _pane_ref,
+    _claimed_node, _is_alive, _live_elsewhere, _node_of, _node_or_422, _offline, _pane_lock,
+    _pane_ref,
     _refresh_watch, _require_owner, _resolve_caller, _stale, _try_snapshot, conn, fleet, registry,
 ) -> None:
     retirement_lock = threading.Lock()
@@ -853,6 +854,13 @@ def register_routes(
                 raise HTTPException(status_code=409, detail={"error": f"{user_id} is already switching models"})
             switching.add(user_id)
         try:
+            # Messages wait for the picker to close; see server._pane_lock.
+            pane_lock = _pane_lock(user_id)
+            if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"error": f"a message is still being delivered to {user_id}; try again"},
+                )
             pane = model_switch.Pane(
                 node, recipient["tmux_pane"], recipient.get("tmux_server"),
                 recipient.get("submit_key") or tmux.DEFAULT_SUBMIT_KEY, flavor,
@@ -865,6 +873,8 @@ def register_routes(
                 raise HTTPException(
                     status_code=502, detail={"error": str(e), "screen": tail or None},
                 ) from e
+            finally:
+                pane_lock.release()
         finally:
             with switching_lock:
                 switching.discard(user_id)
