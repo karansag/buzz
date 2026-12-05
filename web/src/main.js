@@ -133,6 +133,16 @@ function App() {
     if (compact && rosterOver) drawerRef.current?.querySelector("[aria-label=\"Hide agents\"]")?.focus();
   }, [compact, rosterOver]);
   useEffect(() => { setRosterOver(false); }, [location.hash, compact]);
+  // A link to the page already open changes no hash, so close on the tap too.
+  const drawerClick = e => { if (compact && e.target.closest?.("a[href]")) setRosterOver(false); };
+  // Keep the phone drawer's contents until it has slid out of view.
+  const [rosterLingers, setRosterLingers] = useState(false);
+  useEffect(() => {
+    if (!compact) return setRosterLingers(false);
+    if (rosterOver) return setRosterLingers(true);
+    const timer = setTimeout(() => setRosterLingers(false), 260);
+    return () => clearTimeout(timer);
+  }, [compact, rosterOver]);
   // A swipe to the right on the phone drawer closes it. A swipe that starts
   // on something that scrolls sideways belongs to that element.
   const swipeRef = useRef(null);
@@ -141,12 +151,14 @@ function App() {
     let el = e.target, sideways = false;
     for (; el && el !== e.currentTarget; el = el.parentElement)
       if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) sideways = true;
-    swipeRef.current = !compact || sideways || e.touches.length !== 1 ? null : { x: t.clientX, y: t.clientY };
+    swipeRef.current = !compact || sideways || e.touches.length !== 1 ? null : { id: t.identifier, x: t.clientX, y: t.clientY };
   };
+  const swipeCancel = () => { swipeRef.current = null; };
   const swipeEnd = e => {
-    const from = swipeRef.current, t = e.changedTouches[0];
+    const from = swipeRef.current, t = [...e.changedTouches].find(t => t.identifier === from?.id);
+    if (!t) return;
     swipeRef.current = null;
-    if (from && t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
+    if (t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
   };
   const closeRoster = () => { updateRoster(false); requestAnimationFrame(() => toggleRef.current?.focus()); };
   const rosterShortcut = IS_MAC ? "⌘B" : "Ctrl+B";
@@ -467,11 +479,12 @@ function App() {
                 : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
     </div>
     </div>
-    ${compact && rosterOpen && html`<div class="roster-backdrop" onClick=${closeRoster}></div>`}
+    ${compact && rosterOpen && html`<div class="roster-backdrop" onClick=${closeRoster}
+      onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}></div>`}
     <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
-      onTouchStart=${swipeStart} onTouchEnd=${swipeEnd}>
+      onClick=${drawerClick} onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}>
       <aside class="roster">
-        ${(!compact || rosterOpen) && html`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+        ${(!compact || rosterOpen || rosterLingers) && html`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
           storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
       </aside>
     </div>

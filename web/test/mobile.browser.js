@@ -300,6 +300,30 @@ test('phone: the sidebar slides over the page and closes by tap, swipe, link and
     await page.waitForFunction(() => location.hash === '#/agent/ferret');
     await closed();
 
+    // So does a link to the page already open. The contents stay while it slides out.
+    await toggle.tap();
+    await open();
+    assert.equal(await drawer.locator('.team-bees-queen').first().evaluate(e => e.scrollWidth <= e.clientWidth), true);
+    assert.equal(await drawer.locator('.team-bees-name').first().evaluate(e => e.scrollWidth <= e.clientWidth), true);
+    await drawer.locator('.team-mate[href="#/agent/ferret"]').tap();
+    assert.equal(await drawer.locator('.agents-panel').count(), 1);
+    await closed();
+    await drawer.locator('.agents-panel').waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => location.hash), '#/agent/ferret');
+
+    // A swipe to the right that starts beside the drawer closes it too.
+    await toggle.tap();
+    await open();
+    await page.locator('.roster-backdrop').evaluate(el => {
+      const at = (type, x) => {
+        const touch = new Touch({ identifier: 4, target: el, clientX: x, clientY: 300 });
+        el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true,
+          touches: type === 'touchend' ? [] : [touch], changedTouches: [touch] }));
+      };
+      at('touchstart', 20); at('touchend', 110);
+    });
+    await closed();
+
     // Escape closes it, and it stays closed after a reload.
     await toggle.tap();
     await open();

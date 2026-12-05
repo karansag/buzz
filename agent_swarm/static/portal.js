@@ -15720,20 +15720,35 @@ function App() {
 	h(() => {
 		setRosterOver(false);
 	}, [location.hash, compact]);
+	const drawerClick = (e) => {
+		if (compact && e.target.closest?.("a[href]")) setRosterOver(false);
+	};
+	const [rosterLingers, setRosterLingers] = d(false);
+	h(() => {
+		if (!compact) return setRosterLingers(false);
+		if (rosterOver) return setRosterLingers(true);
+		const timer = setTimeout(() => setRosterLingers(false), 260);
+		return () => clearTimeout(timer);
+	}, [compact, rosterOver]);
 	const swipeRef = A(null);
 	const swipeStart = (e) => {
 		const t = e.touches[0];
 		let el = e.target, sideways = false;
 		for (; el && el !== e.currentTarget; el = el.parentElement) if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) sideways = true;
 		swipeRef.current = !compact || sideways || e.touches.length !== 1 ? null : {
+			id: t.identifier,
 			x: t.clientX,
 			y: t.clientY
 		};
 	};
-	const swipeEnd = (e) => {
-		const from = swipeRef.current, t = e.changedTouches[0];
+	const swipeCancel = () => {
 		swipeRef.current = null;
-		if (from && t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
+	};
+	const swipeEnd = (e) => {
+		const from = swipeRef.current, t = [...e.changedTouches].find((t) => t.identifier === from?.id);
+		if (!t) return;
+		swipeRef.current = null;
+		if (t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
 	};
 	const closeRoster = () => {
 		updateRoster(false);
@@ -16038,11 +16053,12 @@ function App() {
                   onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
     </div>
     </div>
-    ${compact && rosterOpen && m$1`<div class="roster-backdrop" onClick=${closeRoster}></div>`}
+    ${compact && rosterOpen && m$1`<div class="roster-backdrop" onClick=${closeRoster}
+      onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}></div>`}
     <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
-      onTouchStart=${swipeStart} onTouchEnd=${swipeEnd}>
+      onClick=${drawerClick} onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}>
       <aside class="roster">
-        ${(!compact || rosterOpen) && m$1`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+        ${(!compact || rosterOpen || rosterLingers) && m$1`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
           storageKey=${"agent-swarm:sidebar-agents-view"} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
       </aside>
     </div>

@@ -835,6 +835,10 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
   /* The heading wraps: title and hide button first, the harness filter under them. */
   .roster-heading { flex-wrap: wrap; align-items: center; gap: 8px; }
   .roster-heading .harness-filter { order: 3; width: 100%; margin: 0; }
+  /* In the narrow drawer the queen goes under the team name; neither is cut to "…". */
+  .roster-drawer .team-bees-title { flex-wrap: wrap; row-gap: 0; }
+  .roster-drawer .team-bees-name { max-width: 100%; }
+  .roster-drawer .team-bees-queen { flex: 0 1 auto; max-width: 100%; }
   .roster-backdrop { position: fixed; inset: 0; z-index: 59; background: rgba(0,0,0,.55); touch-action: none; }
 }
 @media (prefers-reduced-motion: reduce) {
