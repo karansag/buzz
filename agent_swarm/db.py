@@ -366,7 +366,6 @@ def register(
             node,
         ),
     )
-    conn.commit()
 
 
 def name_taken_by_other(
@@ -602,7 +601,6 @@ def adopt_agent_id(
         "AND NOT EXISTS (SELECT 1 FROM recipients WHERE agent_id=?)",
         (agent_id, user_id, node, tmux_pane, tmux_server, *([replacing] if replacing else []), agent_id),
     )
-    conn.commit()
     return cur.rowcount == 1
 
 
@@ -625,8 +623,7 @@ def list_recipients(conn: sqlite3.Connection) -> list[dict]:
 
 @_writes
 def delete_recipient(conn: sqlite3.Connection, user_id: str) -> bool:
-    with conn:
-        return _drop_recipient(conn, user_id)
+    return _drop_recipient(conn, user_id)
 
 
 def retired_agents(conn: sqlite3.Connection) -> list[dict]:
@@ -716,11 +713,10 @@ def set_supervisor(
         raise ValueError(f"{user_id} is not registered")
     row = {"user_id": user_id, "objective": objective, "since": time.time(),
            "cursor": cursor, "nudged_at": None}
-    with conn:
-        conn.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
-            (SUPERVISOR_KEY, json.dumps(row)),
-        )
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)",
+        (SUPERVISOR_KEY, json.dumps(row)),
+    )
     return row
 
 
@@ -730,15 +726,13 @@ def set_supervisor_cursor(conn: sqlite3.Connection, cursor: int, nudged_at: floa
     if not row:
         return
     row["cursor"], row["nudged_at"] = cursor, nudged_at
-    with conn:
-        conn.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(row), SUPERVISOR_KEY))
+    conn.execute("UPDATE meta SET value=? WHERE key=?", (json.dumps(row), SUPERVISOR_KEY))
 
 
 @_writes
 def clear_supervisor(conn: sqlite3.Connection) -> dict | None:
     row = _supervisor_row(conn)
-    with conn:
-        conn.execute("DELETE FROM meta WHERE key=?", (SUPERVISOR_KEY,))
+    conn.execute("DELETE FROM meta WHERE key=?", (SUPERVISOR_KEY,))
     return row or None
 
 
@@ -760,41 +754,38 @@ def record_summary(
     ).fetchone()
     if latest is not None and (latest["text"], latest["source"]) == (text, source):
         return False
-    with conn:
-        conn.execute(
-            "INSERT INTO summaries(user_id, text, source, ts) VALUES(?,?,?,?)",
-            (user_id, text, source, time.time() if ts is None else ts),
-        )
-        conn.execute(
-            "DELETE FROM summaries WHERE user_id=? AND id NOT IN ("
-            "SELECT id FROM summaries WHERE user_id=? ORDER BY ts DESC, id DESC LIMIT ?)",
-            (user_id, user_id, SUMMARY_HISTORY),
-        )
+    conn.execute(
+        "INSERT INTO summaries(user_id, text, source, ts) VALUES(?,?,?,?)",
+        (user_id, text, source, time.time() if ts is None else ts),
+    )
+    conn.execute(
+        "DELETE FROM summaries WHERE user_id=? AND id NOT IN ("
+        "SELECT id FROM summaries WHERE user_id=? ORDER BY ts DESC, id DESC LIMIT ?)",
+        (user_id, user_id, SUMMARY_HISTORY),
+    )
     return True
 
 
 @_writes
 def set_cwd(conn: sqlite3.Connection, user_id: str, cwd: str) -> None:
-    with conn:
-        conn.execute("UPDATE recipients SET cwd=? WHERE user_id=?", (cwd, user_id))
+    conn.execute("UPDATE recipients SET cwd=? WHERE user_id=?", (cwd, user_id))
 
 
 @_writes
 def record_harness_switch(conn: sqlite3.Connection, source: dict, flavor: str, agent_id: str | None,
                           model: str | None, submit_key: str) -> None:
     """Replace session-specific fields together unless startup already registered."""
-    with conn:
-        updated = conn.execute(
-            "UPDATE recipients SET flavor=?, agent_id=?, model=?, submit_key=?, registered_at=? "
-            "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
-            (flavor, agent_id, model, submit_key, time.time(), source["user_id"],
-             source["flavor"], source["agent_id"]),
+    updated = conn.execute(
+        "UPDATE recipients SET flavor=?, agent_id=?, model=?, submit_key=?, registered_at=? "
+        "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
+        (flavor, agent_id, model, submit_key, time.time(), source["user_id"],
+         source["flavor"], source["agent_id"]),
+    )
+    if not updated.rowcount and model:
+        conn.execute(
+            "UPDATE recipients SET model=? WHERE user_id=? AND flavor=? AND model IS NULL",
+            (model, source["user_id"], flavor),
         )
-        if not updated.rowcount and model:
-            conn.execute(
-                "UPDATE recipients SET model=? WHERE user_id=? AND flavor=? AND model IS NULL",
-                (model, source["user_id"], flavor),
-            )
 
 
 @_writes
@@ -803,9 +794,8 @@ def set_owner_note(conn: sqlite3.Connection, user_id: str, text: str) -> dict | 
     if recipient is None:
         return None
     if (recipient["owner_note"] or "") != text:
-        with conn:
-            conn.execute("UPDATE recipients SET owner_note=? WHERE user_id=?", (text or None, user_id))
-            record_summary(conn, user_id, text, "owner")
+        conn.execute("UPDATE recipients SET owner_note=? WHERE user_id=?", (text or None, user_id))
+        record_summary(conn, user_id, text, "owner")
     return get_recipient(conn, user_id)
 
 
@@ -863,33 +853,31 @@ def create_task(
     now = time.time()
     if team_id is not None:
         assignee = None
-    with conn:
-        deps = sorted(set(depends_on or []))
-        for dep in deps:
-            if conn.execute("SELECT 1 FROM tasks WHERE id=?", (dep,)).fetchone() is None:
-                raise ValueError(f"unknown dependency: #{dep}")
-        cur = conn.execute(
-            "INSERT INTO tasks(title, description, assignee, team_id, status, created_at, updated_at, attachments) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (title, description, assignee, team_id, "open", now, now, json.dumps(attachments or [])),
-        )
-        task_id = int(cur.lastrowid)
-        conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)", [(task_id, d) for d in deps])
+    deps = sorted(set(depends_on or []))
+    for dep in deps:
+        if conn.execute("SELECT 1 FROM tasks WHERE id=?", (dep,)).fetchone() is None:
+            raise ValueError(f"unknown dependency: #{dep}")
+    cur = conn.execute(
+        "INSERT INTO tasks(title, description, assignee, team_id, status, created_at, updated_at, attachments) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (title, description, assignee, team_id, "open", now, now, json.dumps(attachments or [])),
+    )
+    task_id = int(cur.lastrowid)
+    conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)", [(task_id, d) for d in deps])
     return get_task(conn, int(cur.lastrowid))
 
 
 @_writes
 def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
     """Remove a task without silently satisfying another task's dependency."""
-    with conn:
-        dependents = [r[0] for r in conn.execute(
-            "SELECT task_id FROM task_deps WHERE depends_on=?", (task_id,)
-        )]
-        if dependents:
-            raise ValueError("remove this dependency from tasks " +
-                             ", ".join(f"#{i}" for i in dependents) + " first")
-        conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
-        return conn.execute("DELETE FROM tasks WHERE id=?", (task_id,)).rowcount > 0
+    dependents = [r[0] for r in conn.execute(
+        "SELECT task_id FROM task_deps WHERE depends_on=?", (task_id,)
+    )]
+    if dependents:
+        raise ValueError("remove this dependency from tasks " +
+                         ", ".join(f"#{i}" for i in dependents) + " first")
+    conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
+    return conn.execute("DELETE FROM tasks WHERE id=?", (task_id,)).rowcount > 0
 
 
 def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
@@ -994,63 +982,62 @@ def update_task(
     depends_on: list[int] | object = _UNSET,
 ) -> dict | None:
     """Validate and commit the full task aggregate against one database snapshot."""
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        task = get_task(conn, task_id)
-        if task is None:
-            return None
-        if status is not None:
-            if status not in TASK_STATUSES:
-                raise ValueError(f"invalid status: {status}")
-            task["status"] = status
-        if title is not None:
-            task["title"] = title
-        if description is not _UNSET:
-            task["description"] = description
-        # A task is owned by an individual or a team, never both; setting one
-        # side clears the other.
-        if assignee is not _UNSET:
-            task["assignee"] = assignee
-            if assignee is not None:
-                task["team_id"] = None
-        if team_id is not _UNSET:
-            task["team_id"] = team_id
-            if team_id is not None:
-                task["assignee"] = None
-        if worktree is not _UNSET:
-            task["worktree"] = worktree
-        # A path only means something on the machine it is on; the two are set
-        # and cleared together.
-        if worktree_node is not _UNSET:
-            task["worktree_node"] = worktree_node
-        if task["worktree"] is None:
-            task["worktree_node"] = None
-        if note is not _UNSET:
-            task["note"] = note
-        if task["status"] == "done" and not (task["note"] or "").strip():
-            raise TaskNoteRequired("a task needs a note before it can be closed")
-        deps = _validate_task_deps(conn, task_id, depends_on) if depends_on is not _UNSET else None
-        conn.execute(
-            "UPDATE tasks SET status=?, title=?, description=?, assignee=?, team_id=?, worktree=?, "
-            "worktree_node=?, note=?, updated_at=? WHERE id=?",
-            (
-                task["status"],
-                task["title"],
-                task["description"],
-                task["assignee"],
-                task["team_id"],
-                task["worktree"],
-                task["worktree_node"],
-                task["note"],
-                time.time(),
-                task_id,
-            ),
-        )
-        if deps is not None:
-            conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
-            conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)",
-                             [(task_id, dep) for dep in deps])
-        return get_task(conn, task_id)
+    conn.execute("BEGIN IMMEDIATE")
+    task = get_task(conn, task_id)
+    if task is None:
+        return None
+    if status is not None:
+        if status not in TASK_STATUSES:
+            raise ValueError(f"invalid status: {status}")
+        task["status"] = status
+    if title is not None:
+        task["title"] = title
+    if description is not _UNSET:
+        task["description"] = description
+    # A task is owned by an individual or a team, never both; setting one
+    # side clears the other.
+    if assignee is not _UNSET:
+        task["assignee"] = assignee
+        if assignee is not None:
+            task["team_id"] = None
+    if team_id is not _UNSET:
+        task["team_id"] = team_id
+        if team_id is not None:
+            task["assignee"] = None
+    if worktree is not _UNSET:
+        task["worktree"] = worktree
+    # A path only means something on the machine it is on; the two are set
+    # and cleared together.
+    if worktree_node is not _UNSET:
+        task["worktree_node"] = worktree_node
+    if task["worktree"] is None:
+        task["worktree_node"] = None
+    if note is not _UNSET:
+        task["note"] = note
+    if task["status"] == "done" and not (task["note"] or "").strip():
+        raise TaskNoteRequired("a task needs a note before it can be closed")
+    deps = _validate_task_deps(conn, task_id, depends_on) if depends_on is not _UNSET else None
+    conn.execute(
+        "UPDATE tasks SET status=?, title=?, description=?, assignee=?, team_id=?, worktree=?, "
+        "worktree_node=?, note=?, updated_at=? WHERE id=?",
+        (
+            task["status"],
+            task["title"],
+            task["description"],
+            task["assignee"],
+            task["team_id"],
+            task["worktree"],
+            task["worktree_node"],
+            task["note"],
+            time.time(),
+            task_id,
+        ),
+    )
+    if deps is not None:
+        conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
+        conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)",
+                         [(task_id, dep) for dep in deps])
+    return get_task(conn, task_id)
 
 
 class TeamNameConflict(ValueError):
@@ -1074,7 +1061,6 @@ def create_team(conn: sqlite3.Connection, name: str) -> dict:
         "INSERT INTO teams(name, queen, created_at, position) VALUES(?,?,?,?)",
         (name, None, time.time(), position),
     )
-    conn.commit()
     return get_team(conn, int(cur.lastrowid))
 
 
@@ -1104,9 +1090,8 @@ def reorder_teams(conn: sqlite3.Connection, team_ids: list[int]) -> bool:
     current = [int(row["id"]) for row in conn.execute("SELECT id FROM teams")]
     if len(current) != len(team_ids) or set(current) != set(team_ids):
         raise ValueError("order must contain every team exactly once")
-    with conn:
-        for position, team_id in enumerate(team_ids, start=1):
-            conn.execute("UPDATE teams SET position=? WHERE id=?", (position, team_id))
+    for position, team_id in enumerate(team_ids, start=1):
+        conn.execute("UPDATE teams SET position=? WHERE id=?", (position, team_id))
     return True
 
 
@@ -1130,7 +1115,6 @@ def update_team(
         "UPDATE teams SET name=?, queen=? WHERE id=?",
         (team["name"], team["queen"], team_id),
     )
-    conn.commit()
     return get_team(conn, team_id)
 
 
@@ -1146,18 +1130,16 @@ def delete_team(conn: sqlite3.Connection, team_id: int) -> bool:
     conn.execute("UPDATE recipients SET team_id=NULL WHERE team_id=?", (team_id,))
     conn.execute("UPDATE tasks SET team_id=NULL WHERE team_id=?", (team_id,))
     conn.execute("DELETE FROM teams WHERE id=?", (team_id,))
-    conn.commit()
     return True
 
 
 @_writes
 def record_observed_model(conn: sqlite3.Connection, row: dict, model: str) -> None:
     """Only apply a screen observation while its registration and label still match."""
-    with conn:
-        conn.execute(
-            "UPDATE recipients SET model=? WHERE user_id=? AND flavor IS ? AND agent_id IS ? AND model IS ?",
-            (model, row["user_id"], row["flavor"], row["agent_id"], row["model"]),
-        )
+    conn.execute(
+        "UPDATE recipients SET model=? WHERE user_id=? AND flavor IS ? AND agent_id IS ? AND model IS ?",
+        (model, row["user_id"], row["flavor"], row["agent_id"], row["model"]),
+    )
 
 
 @_writes
@@ -1166,7 +1148,6 @@ def set_recipient_model(
 ) -> dict | None:
     """Relabel an agent's model on the dashboard. Never touches the agent itself."""
     cur = conn.execute("UPDATE recipients SET model=? WHERE user_id=?", (model, user_id))
-    conn.commit()
     return get_recipient(conn, user_id) if cur.rowcount else None
 
 
@@ -1205,7 +1186,6 @@ def set_agent_team(
         "UPDATE recipients SET team_id=? WHERE user_id=?", (team_id, user_id)
     )
     _init_board_read(conn, user_id, team_id)
-    conn.commit()
     return get_recipient(conn, user_id)
 
 
@@ -1284,7 +1264,6 @@ def record_message(
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)
-    conn.commit()
     return int(cur.lastrowid)
 
 
@@ -1294,26 +1273,25 @@ def record_notification(conn: sqlite3.Connection, sender: str, content: str,
     """Check limits and store together, including across hub connections."""
     now = time.time()
     day = now // 86400 * 86400
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute(
-            "SELECT MAX(ts) AS latest, COUNT(CASE WHEN ts >= ? THEN 1 END) AS today "
-            "FROM messages WHERE sender=? AND recipient='owner' AND notify=1",
-            (day, sender),
-        ).fetchone()
-        waits = []
-        if row["latest"] is not None and now - row["latest"] < COOLDOWN_SECONDS:
-            waits.append(row["latest"] + COOLDOWN_SECONDS - now)
-        if row["today"] >= DAILY_LIMIT:
-            waits.append(day + 86400 - now)
-        if waits:
-            raise NotificationLimit(max(1, math.ceil(max(waits))))
-        cur = conn.execute(
-            "INSERT INTO messages(sender,recipient,context,content,ts,status,notify) "
-            "VALUES(?,'owner',?,?,?,'delivered',1)", (sender, context, content, now),
-        )
-        message_index.add(conn, cur.lastrowid, content, context)
-        return int(cur.lastrowid)
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        "SELECT MAX(ts) AS latest, COUNT(CASE WHEN ts >= ? THEN 1 END) AS today "
+        "FROM messages WHERE sender=? AND recipient='owner' AND notify=1",
+        (day, sender),
+    ).fetchone()
+    waits = []
+    if row["latest"] is not None and now - row["latest"] < COOLDOWN_SECONDS:
+        waits.append(row["latest"] + COOLDOWN_SECONDS - now)
+    if row["today"] >= DAILY_LIMIT:
+        waits.append(day + 86400 - now)
+    if waits:
+        raise NotificationLimit(max(1, math.ceil(max(waits))))
+    cur = conn.execute(
+        "INSERT INTO messages(sender,recipient,context,content,ts,status,notify) "
+        "VALUES(?,'owner',?,?,?,'delivered',1)", (sender, context, content, now),
+    )
+    message_index.add(conn, cur.lastrowid, content, context)
+    return int(cur.lastrowid)
 
 
 def get_message(conn: sqlite3.Connection, message_id: int) -> dict | None:
@@ -1326,12 +1304,11 @@ def set_pinned(conn: sqlite3.Connection, message_id: int, pinned: bool) -> bool:
     """Pin or unpin a message. False if there is no such message."""
     if conn.execute("SELECT 1 FROM messages WHERE id=?", (message_id,)).fetchone() is None:
         return False
-    with conn:
-        if pinned:
-            conn.execute("INSERT OR IGNORE INTO pins(message_id, pinned_at) VALUES(?, ?)",
-                         (message_id, time.time()))
-        else:
-            conn.execute("DELETE FROM pins WHERE message_id=?", (message_id,))
+    if pinned:
+        conn.execute("INSERT OR IGNORE INTO pins(message_id, pinned_at) VALUES(?, ?)",
+                     (message_id, time.time()))
+    else:
+        conn.execute("DELETE FROM pins WHERE message_id=?", (message_id,))
     return True
 
 
@@ -1383,7 +1360,6 @@ def abandon_pending_messages(conn: sqlite3.Connection, reason: str) -> int:
         "UPDATE messages SET status='unknown', delivery_error=? WHERE status='pending'",
         (reason,),
     )
-    conn.commit()
     return cur.rowcount
 
 
@@ -1399,7 +1375,6 @@ def set_message_status(
         "client_id=CASE WHEN ?='failed' THEN NULL ELSE client_id END WHERE id=?",
         (status, delivery_error, status, message_id),
     )
-    conn.commit()
 
 
 def fetch_messages(
@@ -1612,7 +1587,6 @@ def delete_messages_before(conn: sqlite3.Connection, cutoff: float) -> int:
     cur = conn.execute(
         "DELETE FROM messages WHERE ts < ? AND id NOT IN (SELECT message_id FROM pins)", (cutoff,)
     )
-    conn.commit()
     return cur.rowcount
 
 
@@ -1669,7 +1643,6 @@ def hub_id(conn: sqlite3.Connection) -> str:
         return row["value"]
     value = uuid.uuid4().hex
     conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES('hub_id', ?)", (value,))
-    conn.commit()
     return conn.execute("SELECT value FROM meta WHERE key='hub_id'").fetchone()["value"]
 
 
@@ -1688,7 +1661,6 @@ def set_node_token(conn: sqlite3.Connection, name: str, token: str) -> None:
         "ON CONFLICT(name) DO UPDATE SET token_hash=excluded.token_hash",
         (name, hash_token(token), now),
     )
-    conn.commit()
 
 
 def node_for_token(conn: sqlite3.Connection, token: str) -> str | None:
@@ -1719,7 +1691,6 @@ def touch_node(
             name,
         ),
     )
-    conn.commit()
 
 
 @_writes
@@ -1758,7 +1729,6 @@ def list_nodes(conn: sqlite3.Connection) -> list[dict]:
 @_writes
 def delete_node(conn: sqlite3.Connection, name: str) -> bool:
     cur = conn.execute("DELETE FROM nodes WHERE name=?", (name,))
-    conn.commit()
     return cur.rowcount > 0
 
 
@@ -1817,7 +1787,6 @@ class AlreadyImported(Exception):
 def clear_reservation(conn: sqlite3.Connection, user_id: str) -> None:
     """The agent registered: its row is a real registration now."""
     conn.execute("UPDATE recipients SET reserved=0 WHERE user_id=?", (user_id,))
-    conn.commit()
 
 
 def imported_report(conn: sqlite3.Connection, source_id: str) -> dict | None:
@@ -1846,104 +1815,99 @@ def apply_import(
     # IMMEDIATE, so the state the plan is made from and the writes it turns
     # into are one transaction against one snapshot.
     conn.execute("BEGIN IMMEDIATE")
-    try:
-        row = conn.execute(
-            "SELECT report FROM imports WHERE source_id=?", (source_id,)
-        ).fetchone()
-        if row is not None and not again:
-            raise AlreadyImported(json.loads(row["report"]))
+    row = conn.execute(
+        "SELECT report FROM imports WHERE source_id=?", (source_id,)
+    ).fetchone()
+    if row is not None and not again:
+        raise AlreadyImported(json.loads(row["report"]))
 
-        plan = make_plan(_hub_state(conn))
-        now = time.time()
+    plan = make_plan(_hub_state(conn))
+    now = time.time()
 
-        team_ids: dict[str, int] = {}
-        for team in plan["teams"]:
-            if team["existing_id"] is not None:
-                team_ids[team["name"]] = team["existing_id"]
-            else:
-                position = (conn.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM teams").fetchone()[0])
-                cur = conn.execute(
-                    "INSERT INTO teams(name, queen, created_at, position) VALUES(?,?,?,?)",
-                    (team["name"], None, now, position),
-                )
-                team_ids[team["name"]] = int(cur.lastrowid)
-
-        for agent in plan["agents"]:
-            binding = agent.get("binding")
-            conn.execute(
-                "INSERT INTO recipients(user_id, tmux_pane, agent_id, model, flavor, instructions, "
-                "message_prefix, submit_key, registered_at, tmux_server, pane_label, node, team_id, reserved) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    agent["user_id"],
-                    # Unique per handle, and never a pane id, so no two
-                    # reservations collide and none matches a real pane.
-                    binding["pane"] if binding else f"reserved:{agent['user_id']}",
-                    agent["agent_id"], agent["model"], agent["flavor"], agent["instructions"],
-                    agent["message_prefix"], agent["submit_key"], now,
-                    binding["server"] if binding else None,
-                    binding["label"] if binding else None, agent["node"],
-                    team_ids.get(agent["team"]) if agent["team"] else None,
-                    0 if binding else 1,
-                ),
-            )
-
-        for team in plan["teams"]:
-            for member in team["members"]:
-                conn.execute(
-                    "UPDATE recipients SET team_id=? WHERE user_id=?",
-                    (team_ids[team["name"]], member),
-                )
-                _init_board_read(conn, member, team_ids[team["name"]])
-            if team["queen"]:
-                conn.execute(
-                    "UPDATE teams SET queen=? WHERE id=?", (team["queen"], team_ids[team["name"]])
-                )
-
-        task_ids: dict = {}
-        for task in plan["tasks"]:
+    team_ids: dict[str, int] = {}
+    for team in plan["teams"]:
+        if team["existing_id"] is not None:
+            team_ids[team["name"]] = team["existing_id"]
+        else:
+            position = (conn.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM teams").fetchone()[0])
             cur = conn.execute(
-                "INSERT INTO tasks(title, description, assignee, team_id, status, worktree, "
-                "worktree_node, note, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (
-                    task["title"], task["description"], task["assignee"],
-                    team_ids.get(task["team"]) if task["team"] else None,
-                    task["status"], task["worktree"], task["worktree_node"], task["note"],
-                    task["created_at"], task["updated_at"],
-                ),
+                "INSERT INTO teams(name, queen, created_at, position) VALUES(?,?,?,?)",
+                (team["name"], None, now, position),
             )
-            if task["old_id"] is not None:
-                task_ids[task["old_id"]] = int(cur.lastrowid)
-        for task in plan["tasks"]:
-            here = task_ids.get(task["old_id"])
-            for dep in task["depends_on"]:
-                if here is not None and dep in task_ids:
-                    conn.execute(
-                        "INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES(?,?)",
-                        (here, task_ids[dep]),
-                    )
+            team_ids[team["name"]] = int(cur.lastrowid)
 
-        for message in plan["messages"]:
-            cur = conn.execute(
-                "INSERT INTO messages(sender, recipient, context, content, ts, "
-                "delivery_error, attachments, status) VALUES(?,?,?,?,?,?,NULL,?)",
-                (
-                    message["sender"], message["recipient"], message["context"],
-                    message["content"], message["ts"],
-                    message["delivery_error"], message["status"],
-                ),
-            )
-            message_index.add(conn, cur.lastrowid, message["content"], message["context"])
-
-        report = summarize(plan)
-        report["task_ids"] = {str(k): v for k, v in task_ids.items()}
-        report["imported_at"] = now
+    for agent in plan["agents"]:
+        binding = agent.get("binding")
         conn.execute(
-            "INSERT OR REPLACE INTO imports(source_id, node, imported_at, report) VALUES(?,?,?,?)",
-            (source_id, node, now, json.dumps(report)),
+            "INSERT INTO recipients(user_id, tmux_pane, agent_id, model, flavor, instructions, "
+            "message_prefix, submit_key, registered_at, tmux_server, pane_label, node, team_id, reserved) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                agent["user_id"],
+                # Unique per handle, and never a pane id, so no two
+                # reservations collide and none matches a real pane.
+                binding["pane"] if binding else f"reserved:{agent['user_id']}",
+                agent["agent_id"], agent["model"], agent["flavor"], agent["instructions"],
+                agent["message_prefix"], agent["submit_key"], now,
+                binding["server"] if binding else None,
+                binding["label"] if binding else None, agent["node"],
+                team_ids.get(agent["team"]) if agent["team"] else None,
+                0 if binding else 1,
+            ),
         )
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
+
+    for team in plan["teams"]:
+        for member in team["members"]:
+            conn.execute(
+                "UPDATE recipients SET team_id=? WHERE user_id=?",
+                (team_ids[team["name"]], member),
+            )
+            _init_board_read(conn, member, team_ids[team["name"]])
+        if team["queen"]:
+            conn.execute(
+                "UPDATE teams SET queen=? WHERE id=?", (team["queen"], team_ids[team["name"]])
+            )
+
+    task_ids: dict = {}
+    for task in plan["tasks"]:
+        cur = conn.execute(
+            "INSERT INTO tasks(title, description, assignee, team_id, status, worktree, "
+            "worktree_node, note, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                task["title"], task["description"], task["assignee"],
+                team_ids.get(task["team"]) if task["team"] else None,
+                task["status"], task["worktree"], task["worktree_node"], task["note"],
+                task["created_at"], task["updated_at"],
+            ),
+        )
+        if task["old_id"] is not None:
+            task_ids[task["old_id"]] = int(cur.lastrowid)
+    for task in plan["tasks"]:
+        here = task_ids.get(task["old_id"])
+        for dep in task["depends_on"]:
+            if here is not None and dep in task_ids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO task_deps(task_id, depends_on) VALUES(?,?)",
+                    (here, task_ids[dep]),
+                )
+
+    for message in plan["messages"]:
+        cur = conn.execute(
+            "INSERT INTO messages(sender, recipient, context, content, ts, "
+            "delivery_error, attachments, status) VALUES(?,?,?,?,?,?,NULL,?)",
+            (
+                message["sender"], message["recipient"], message["context"],
+                message["content"], message["ts"],
+                message["delivery_error"], message["status"],
+            ),
+        )
+        message_index.add(conn, cur.lastrowid, message["content"], message["context"])
+
+    report = summarize(plan)
+    report["task_ids"] = {str(k): v for k, v in task_ids.items()}
+    report["imported_at"] = now
+    conn.execute(
+        "INSERT OR REPLACE INTO imports(source_id, node, imported_at, report) VALUES(?,?,?,?)",
+        (source_id, node, now, json.dumps(report)),
+    )
     return report

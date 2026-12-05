@@ -265,3 +265,24 @@ def test_connect_fills_status_from_the_old_flag_and_drops_it(tmp_path):
     }
     # A second start finds nothing to do.
     db.connect(path).close()
+
+
+def test_a_write_inside_a_failed_write_is_rolled_back(tmp_path):
+    """Only the outermost write function ends the transaction."""
+    conn = db.connect(tmp_path / "db.sqlite")
+    db.register(conn, "otter", "%1")
+    team = db.create_team(conn, "hive")
+
+    @db._writes
+    def two_steps(conn):
+        db.set_cwd(conn, "otter", "/somewhere")
+        db.set_agent_team(conn, "otter", team["id"])
+        db.record_summary(conn, "otter", "half done", "agent")
+        raise RuntimeError("the second half failed")
+
+    with pytest.raises(RuntimeError):
+        two_steps(conn)
+    otter = db.get_recipient(conn, "otter")
+    assert otter["cwd"] is None and otter["team_id"] is None
+    assert conn.execute("SELECT COUNT(*) FROM summaries").fetchone()[0] == 0
+    assert not conn.in_transaction
