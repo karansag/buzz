@@ -22,7 +22,7 @@ import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
 import { pendingSends } from "./composer.js";
-import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, Kanban } from "./tasks.js";
+import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 
 // The same machine key drives the hive and roster, including disconnected
@@ -221,7 +221,7 @@ function App() {
   useEffect(() => { if (focusUser) noteOpened(focusUser); }, [focusUser]);
   // A roster link may be several screens down on a phone. Bring the new
   // view into sight; polling and task-history filters must not move it.
-  const boardKey = boardRoute ? `${boardRoute.team}:${boardRoute.post}` : null;
+  const boardKey = boardRoute ? `${boardRoute.team}:${boardRoute.post}:${boardRoute.view}` : null;
   const previousView = useRef({ focusUser, onHistory, boardKey });
   useEffect(() => {
     const before = previousView.current;
@@ -431,8 +431,10 @@ function App() {
           : onChats
             ? html`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />`
             : boardRoute
-              ? html`<${BoardView} key=${boardKey} teamId=${boardRoute.team} postId=${boardRoute.post}
-                  teams=${state.teams || []} now=${state.now} onCreateTask=${openTask} />`
+              ? html`<${BoardView} key=${boardRoute.team ?? "index"} teamId=${boardRoute.team} postId=${boardRoute.post}
+                  view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
+                  tasksView=${html`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
+                  onCreateTask=${openTask} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
                 : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}

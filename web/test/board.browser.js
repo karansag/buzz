@@ -29,6 +29,11 @@ async function setup(width) {
   let lost = false, nextId = 20, cursor = 1;
   const byClientId = new Map();
   await mock(page, state);
+  await page.route("**/teams/*/tasks", route => {
+    const id = Number(new URL(route.request().url()).pathname.split("/")[2]);
+    const tasks = state.tasks.filter(task => task.team_id === id);
+    return route.fulfill({ json: { tasks } });
+  });
   await page.route(/\/teams\/\d+\/board(?:\/\d+)?(?:\?.*)?$/, async route => {
     const req = route.request();
     const url = new URL(req.url());
@@ -89,7 +94,7 @@ for (const width of [390, 1280]) {
   test(`create team tasks from the agent list and board at ${width}px`, async () => {
     const { page, state, errors } = await setup(width);
     const submitted = [];
-    await page.route("**/tasks", route => {
+    await page.route(/^https?:\/\/[^/]+\/tasks$/, route => {
       const body = route.request().postDataJSON();
       submitted.push(body);
       const task = { ...body, id: 100 + submitted.length, status: "open",
@@ -132,6 +137,7 @@ for (const width of [390, 1280]) {
       await open(boardButton);
       assert.equal(await title.inputValue(), "");
       await create(boardButton, "Task from the team board", "Created task #102 · assigned to team");
+      await page.locator(".team-board .tcard").getByText("Task from the team board", { exact: true }).waitFor();
 
       await open(boardButton);
       await assignee.selectOption(state.teams[0].members[1]);
@@ -139,7 +145,7 @@ for (const width of [390, 1280]) {
       assert.deepEqual(submitted, [
         { title: "Task from the agent list", description: null, attachments: [], team_id: 1 },
         { title: "Task from the team board", description: null, attachments: [], team_id: 1 },
-        { title: "Task for a team member", description: null, attachments: [], assignee: state.teams[0].members[1] },
+        { title: "Task for a team member", description: null, attachments: [], team_id: 1, assignee: state.teams[0].members[1] },
       ]);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
@@ -154,6 +160,11 @@ for (const width of [390, 1280]) {
       assert.equal(await page.locator(".board-unread").first().textContent(), "3");
       assert.equal(requests.length, 0);
       await boardLink.click();
+
+      await page.getByRole("link", { name: "Tasks", exact: true }).waitFor();
+      assert.equal(await page.getByRole("link", { name: "Tasks", exact: true }).getAttribute("aria-current"), "page");
+      assert.equal(requests.length, 0);
+      await page.getByRole("link", { name: /^Forum/ }).click();
 
       const feed = page.locator(".board-posts .board-preview-link");
       await feed.first().waitFor();
@@ -202,7 +213,7 @@ for (const width of [390, 1280]) {
 test("a lost post acknowledgement keeps the draft and retries the same client ID", async () => {
   const { page, loseNextPost, submissions } = await setup(1280);
   try {
-    await page.goto(base + "#/board?team=1");
+    await page.goto(base + "#/board?team=1&view=forum");
     const body = page.getByRole("textbox", { name: "New post" });
     await body.fill("Keep only one copy.");
     const submit = page.getByRole("button", { name: "post", exact: true });
@@ -221,7 +232,7 @@ test("only the open feed polls, reads forward, and archived links stay read-only
   const { page, state, requests, add } = await setup(390);
   try {
     await page.clock.install();
-    await page.goto(base + "#/board?team=1");
+    await page.goto(base + "#/board?team=1&view=forum");
     await page.getByText("Existing reply", { exact: true }).waitFor();
     assert.equal(requests.length, 1);
     add(12, "New since the last page");
@@ -231,10 +242,14 @@ test("only the open feed polls, reads forward, and archived links stay read-only
     await page.getByText("New since the last page", { exact: true }).waitFor();
     assert.equal(requests[1].searchParams.get("after"), "8");
 
+    await page.getByRole("link", { name: "Tasks", exact: true }).click();
+    await page.locator(".team-board .col.open").waitFor();
+    const count = requests.length;
+    await page.clock.runFor(6000);
+    assert.equal(requests.length, count);
     await page.getByRole("link", { name: "Team boards", exact: true }).click();
     await page.getByRole("region", { name: "Team boards", exact: true }).waitFor();
     await page.locator(".board-teams .board-unread").waitFor({ state: "detached" });
-    const count = requests.length;
     await page.clock.runFor(6000);
     assert.equal(requests.length, count);
 
@@ -242,5 +257,47 @@ test("only the open feed polls, reads forward, and archived links stay read-only
     await page.goto(base + "#/board?team=1&post=7");
     await page.getByText("Archived · read-only").waitFor();
     assert.equal(await page.getByRole("textbox", { name: "Reply", exact: true }).count(), 0);
+  } finally { await page.close(); }
+});
+
+
+test("team tasks use the saved team, include older done work, and link to scoped history", async () => {
+  const { page, state, requests } = await setup(1280);
+  const [mine, dependency, other] = state.tasks;
+  const unrelated = { ...other, id: 75, title: "Another team's done task", team_id: 2 };
+  Object.assign(mine, { team_id: 1, assignee: "ferret", depends_on: [dependency.id] });
+  Object.assign(dependency, { status: "done", team_id: 2 });
+  Object.assign(other, { team_id: 1, title: "Earlier completed team task" });
+  state.task_counts = { open: 20, picked_up: 9, done: 99 };
+  state.tasks = [mine, dependency, unrelated];
+  const assignments = [];
+  await page.route(`**/tasks/${mine.id}`, route => {
+    const patch = route.request().postDataJSON();
+    assignments.push(patch);
+    Object.assign(mine, patch);
+    return route.fulfill({ json: { task: mine } });
+  });
+  await page.route("**/teams/1/tasks", route => route.fulfill({ json: { tasks: [mine, other, unrelated] } }));
+  await page.route(/^https?:\/\/[^/]+\/tasks$/, route => route.fulfill({ json: { tasks: [...state.tasks, other] } }));
+  try {
+    await page.goto(base + "#/board?team=1");
+    const board = page.locator(".team-board .board");
+    const card = board.locator(".col.picked_up .tcard");
+    await card.getByText(mine.title, { exact: true }).waitFor();
+    assert.equal(await card.getByRole("link", { name: "ferret", exact: true }).count(), 1);
+    assert.equal(await card.getByText("blocked by", { exact: false }).count(), 0);
+    assert.equal(await board.locator(".col.done .colhead .n").textContent(), "1");
+    assert.deepEqual(await board.locator(".tcard .t").allTextContents(), [mine.title, other.title]);
+    assert.equal(requests.length, 0);
+    const assignee = card.getByRole("combobox", { name: `Assign task #${mine.id}` });
+    assert.equal(await assignee.inputValue(), "ferret");
+    await assignee.selectOption("stoat");
+    await card.getByRole("link", { name: "stoat", exact: true }).waitFor();
+    assert.deepEqual(assignments, [{ assignee: "stoat" }]);
+
+    await board.getByRole("link", { name: "search done tasks" }).click();
+    await page.getByRole("heading", { name: /^agent-swarm task history/ }).waitFor();
+    await page.getByText(other.title, { exact: false }).waitFor();
+    assert.equal(await page.getByText(unrelated.title, { exact: false }).count(), 0);
   } finally { await page.close(); }
 });

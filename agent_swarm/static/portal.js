@@ -12034,10 +12034,11 @@ var BOARD_ROUTE = "#/board";
 var POLL_MS = 5e3;
 var BODY_LIMIT = 16384;
 var SUBJECT_LIMIT = 120;
-function boardHash(team, post) {
+function boardHash(team, post, view) {
 	const params = new URLSearchParams();
 	if (team != null) params.set("team", team);
 	if (post != null) params.set("post", post);
+	else if (view === "forum") params.set("view", view);
 	return params.size ? `${BOARD_ROUTE}?${params}` : BOARD_ROUTE;
 }
 function parseBoardRoute(hash) {
@@ -12048,9 +12049,11 @@ function parseBoardRoute(hash) {
 		const value = params.get(name);
 		return /^[1-9]\d*$/.test(value ?? "") && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 	};
+	const post = id("post");
 	return {
 		team: id("team"),
-		post: id("post")
+		post,
+		view: post !== null || params.get("view") === "forum" ? "forum" : "tasks"
 	};
 }
 function UnreadBadge({ count }) {
@@ -12258,28 +12261,15 @@ function BoardPost({ post, teamId, now, members }) {
     </${ChatMessage}>
   </article>`;
 }
-function BoardView({ teamId, postId, teams, now, onCreateTask }) {
+function Forum({ teamId, postId, team, now, onLoad }) {
 	const { data, busy, error, read } = useBoard(teamId, postId);
-	const team = teams.find((team) => team.id === teamId);
 	const members = T(() => new Set((team?.members || []).map((name) => name.toLowerCase())), [team?.members]);
 	const archived = !team || data?.archived;
-	const title = data?.name || team?.name || `Team #${teamId}`;
-	if (teamId === null) return m$1`<section class="team-board" aria-label="Team boards">
-    <h2>Team boards</h2>
-    ${teams.length ? m$1`<ul class="board-teams">
-      ${teams.map((team) => m$1`<li key=${team.id}><a href=${boardHash(team.id)}>
-        ${team.name} <${UnreadBadge} count=${team.board_unread} />
-      </a></li>`)}
-    </ul>` : m$1`<p class="board-status">No teams yet.</p>`}
-  </section>`;
-	return m$1`<section class="team-board" aria-label=${`${title} board`}>
-    <header class="board-head">
-      <a href=${boardHash()}>Team boards</a>
-      <h2>${title} board</h2>
-      ${postId !== null && m$1`<a href=${boardHash(teamId)}>Back to feed</a>`}
-      ${archived && data && m$1`<span class="board-status">Archived · read-only</span>`}
-      ${!archived && m$1`<${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />`}
-    </header>
+	h(() => {
+		if (data?.name) onLoad(data.name);
+	}, [data?.name, onLoad]);
+	return m$1`<${S}>
+    ${archived && data && m$1`<span class="board-status">Archived · read-only</span>`}
     ${error && m$1`<div class="board-error" role="alert">${error}
       <button type="button" class="mini" onClick=${() => read("refresh")}>retry</button>
     </div>`}
@@ -12295,6 +12285,34 @@ function BoardView({ teamId, postId, teams, now, onCreateTask }) {
         </div>`)}
     ${data && !archived && (postId === null || data.post.reply_to === null) && m$1`
       <${BoardComposer} teamId=${teamId} replyTo=${postId} onPosted=${() => read("afterWrite")} />`}
+  </${S}>`;
+}
+function BoardView({ teamId, postId, view, teams, now, tasksView, onCreateTask }) {
+	const [forumName, setForumName] = d(null);
+	const team = teams.find((team) => team.id === teamId);
+	if (teamId === null) return m$1`<section class="team-board" aria-label="Team boards">
+    <h2>Team boards</h2>
+    ${teams.length ? m$1`<ul class="board-teams">
+      ${teams.map((team) => m$1`<li key=${team.id}><a href=${boardHash(team.id)}>
+        ${team.name} <${UnreadBadge} count=${team.board_unread} />
+      </a></li>`)}
+    </ul>` : m$1`<p class="board-status">No teams yet.</p>`}
+  </section>`;
+	const title = team?.name || forumName || `Team #${teamId}`;
+	const forum = view === "forum" || !team;
+	const feed = boardHash(teamId, null, "forum");
+	return m$1`<section class="team-board" aria-label=${`${title} board`}>
+    <header class="board-head">
+      <a href=${boardHash()}>Team boards</a>
+      <h2>${title} board</h2>
+      ${team && m$1`<${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />`}
+    </header>
+    ${team && m$1`<nav class="board-views" aria-label="Team board views">
+      <a href=${boardHash(teamId)} aria-current=${forum ? null : "page"}>Tasks</a>
+      <a href=${feed} aria-current=${forum ? "page" : null}>Forum <${UnreadBadge} count=${team.board_unread} /></a>
+    </nav>`}
+    ${postId !== null && m$1`<a href=${feed}>Back to feed</a>`}
+    ${forum ? m$1`<${Forum} key=${postId ?? "feed"} teamId=${teamId} postId=${postId} team=${team} now=${now} onLoad=${setForumName} />` : tasksView}
   </section>`;
 }
 //#endregion
@@ -12317,11 +12335,12 @@ var STATUSES = [
 	["picked_up", "picked up"],
 	["done", "done"]
 ];
-function historyHash({ q = "", status = "", agent = "", sort = "newest" } = {}) {
+function historyHash({ q = "", status = "", agent = "", sort = "newest", teamId = null } = {}) {
 	const p = new URLSearchParams();
 	if (q) p.set("q", q);
 	if (status) p.set("status", status);
 	if (agent) p.set("agent", agent);
+	if (teamId !== null) p.set("team", teamId);
 	if (sort === "oldest") p.set("sort", "oldest");
 	const s = p.toString();
 	return s ? `${HISTORY_ROUTE}?${s}` : HISTORY_ROUTE;
@@ -12329,10 +12348,12 @@ function historyHash({ q = "", status = "", agent = "", sort = "newest" } = {}) 
 function parseHash(hash) {
 	const i = hash.indexOf("?");
 	const p = new URLSearchParams(i < 0 ? "" : hash.slice(i + 1));
+	const team = p.get("team") || "";
 	return {
 		q: p.get("q") || "",
 		status: p.get("status") || "",
 		agent: p.get("agent") || "",
+		teamId: /^[1-9]\d*$/.test(team) && Number.isSafeInteger(Number(team)) ? Number(team) : null,
 		sort: p.get("sort") === "oldest" ? "oldest" : "newest"
 	};
 }
@@ -12590,11 +12611,12 @@ function HistoryView({ state, refresh }) {
 	const tasks = T(() => {
 		const byId = new Map(allTasks.map((t) => [t.id, t]));
 		for (const t of state.tasks) byId.set(t.id, t);
-		return taskRecords([...byId.values()].sort((a, b) => b.id - a.id), state.teams);
+		return taskRecords([...byId.values()].filter((t) => s.teamId === null || t.team_id === s.teamId).sort((a, b) => b.id - a.id), state.teams);
 	}, [
 		allTasks,
 		state.tasks,
-		state.teams
+		state.teams,
+		s.teamId
 	]);
 	const archives = new Map((state.retired_agents || []).map((r) => [r.archive_id, retiredLabel(r)]));
 	const agentLabel = (id) => archives.get(id) || id;
@@ -12605,7 +12627,7 @@ function HistoryView({ state, refresh }) {
 	const tokens = searchWords(s.q);
 	const re = markRe(tokens);
 	const picked = taskNumber(tokens, tasks);
-	const linesPossible = !picked && !!(tokens.length || s.agent) && !s.status;
+	const linesPossible = s.teamId === null && !picked && !!(tokens.length || s.agent) && !s.status;
 	const withLines = linesPossible && showLines;
 	const records = picked ? [picked] : withLines ? tasks.concat(lines) : tasks;
 	const textHits = !tokens.length || picked ? records : records.filter((r) => matches(r, tokens));
@@ -12625,12 +12647,13 @@ function HistoryView({ state, refresh }) {
 	}
 	const agents = agentChips(agentCount, state.recipients, s.agent);
 	const shown = textHits.filter((r) => inStatus(r) && hasAgent(r)).sort((a, b) => s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts);
+	const teamName = state.teams?.find((t) => t.id === s.teamId)?.name || `Team #${s.teamId}`;
 	return m$1`<div class="history">
-    <h2>task history <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
+    <h2>${s.teamId === null ? "task history" : `${teamName} task history`} <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
     <div class="h-controls">
       <input ref=${inputRef} type="text" class="h-search" value=${s.q} autofocus
         placeholder="search tasks, notes, status lines, agent, worktree, #id…  ( / to focus )"
-        aria-label="Search all tasks"
+        aria-label=${s.teamId === null ? "Search all tasks" : "Search team tasks"}
         onInput=${(e) => update({ q: e.target.value })}
         onKeyDown=${(e) => {
 		if (e.key === "Escape" && s.q) {
@@ -14271,7 +14294,10 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
 			attachments: files
 		};
 		if (assignee.startsWith("t:")) body.team_id = Number(assignee.slice(2));
-		else if (assignee) body.assignee = assignee;
+		else {
+			if (team) body.team_id = team.id;
+			if (assignee) body.assignee = assignee;
+		}
 		try {
 			const { ok, body: result } = await api("/tasks", { json: body });
 			if (!ok || !result?.task?.id) {
@@ -14324,26 +14350,26 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
     ${form}
   </details>`;
 }
-function Kanban({ state, refresh }) {
+function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
 	const agentIds = state.recipients.filter((r) => r.pane_alive).map((r) => r.user_id);
 	const teams = state.teams || [];
 	const byId = new Map(state.tasks.map((t) => [t.id, t]));
-	const count = (status) => state.task_counts?.[status] ?? state.tasks.filter((t) => t.status === status).length;
+	const count = (status) => (teamId === null ? state.task_counts?.[status] : void 0) ?? tasks.filter((t) => t.status === status).length;
 	const total = [
 		"open",
 		"picked_up",
 		"done"
 	].reduce((n, status) => n + count(status), 0);
 	return m$1`<div>
-    <h2>tasks ${total > 0 && m$1`<span class="count">· ${total}</span>`}</h2>
-    <${TaskComposer} key="board" state=${state} refresh=${refresh} />
+    ${teamId === null && m$1`<h2>tasks ${total > 0 && m$1`<span class="count">· ${total}</span>`}</h2>
+      <${TaskComposer} key="board" state=${state} refresh=${refresh} />`}
     <div class="board">
       ${[
 		["open", "open"],
 		["picked_up", "picked up"],
 		["done", "done"]
 	].map(([status, label]) => {
-		const all = state.tasks.filter((t) => t.status === status);
+		const all = tasks.filter((t) => t.status === status);
 		const items = status === "done" ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD) : all;
 		return m$1`<div key=${status} class=${`col ${status}`}>
           <div class="colhead">${label}<span class="n">${count(status)}</span></div>
@@ -14353,12 +14379,45 @@ function Kanban({ state, refresh }) {
                   blockers=${(t.depends_on || []).filter((d) => (byId.get(d) || {}).status !== "done")}
                   refresh=${refresh} />`)}
           </div>
-          ${status === "done" && all.length > 0 && m$1`<a class="col-more" href=${historyHash({ status: "done" })}
-            title="Search every task in the history view">${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
+          ${status === "done" && all.length > 0 && m$1`<a class="col-more" href=${historyHash({
+			status: "done",
+			teamId
+		})}
+            title=${teamId === null ? "Search every task in the history view" : "Search this team's done tasks"}>${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
 	})}
     </div>
   </div>`;
+}
+function TeamTasks({ teamId, state, refresh }) {
+	const [tasks, setTasks] = d(null);
+	const [error, setError] = d(false);
+	const [retry, setRetry] = d(0);
+	h(() => {
+		const controller = new AbortController();
+		const { signal } = controller;
+		api(`/teams/${teamId}/tasks`, {
+			signal,
+			cache: "no-store"
+		}).then(({ ok, body }) => {
+			if (signal.aborted) return;
+			const valid = ok && Array.isArray(body?.tasks);
+			if (valid) setTasks(body.tasks.filter((t) => t.team_id === teamId));
+			setError(!valid);
+		});
+		return () => controller.abort();
+	}, [
+		teamId,
+		state.tasks,
+		state.task_counts,
+		retry
+	]);
+	return m$1`<${S}>
+    ${error && m$1`<div class="board-error" role="alert">Could not load team tasks.
+      <button type="button" class="mini" onClick=${() => setRetry((n) => n + 1)}>retry</button>
+    </div>`}
+    ${tasks ? m$1`<${Kanban} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />` : !error && m$1`<p class="board-status" role="status">Loading team tasks…</p>`}
+  </${S}>`;
 }
 function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
 	const [error, setError] = d("");
@@ -15738,7 +15797,7 @@ function App() {
 	h(() => {
 		if (focusUser) noteOpened(focusUser);
 	}, [focusUser]);
-	const boardKey = boardRoute ? `${boardRoute.team}:${boardRoute.post}` : null;
+	const boardKey = boardRoute ? `${boardRoute.team}:${boardRoute.post}:${boardRoute.view}` : null;
 	const previousView = A({
 		focusUser,
 		onHistory,
@@ -15930,8 +15989,10 @@ function App() {
       ${focusUser ? m$1`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
             state=${view} refresh=${poll} freshIds=${freshIds} unreadFor=${unreadFor}
             returnState=${currentAgent ? conversation.current : null}
-            taskPopup=${taskPopup} setTaskPopup=${setTaskPopup} onCreateTask=${openTask} />` : onHistory ? m$1`<${HistoryView} state=${state} refresh=${poll} />` : onChats ? m$1`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />` : boardRoute ? m$1`<${BoardView} key=${boardKey} teamId=${boardRoute.team} postId=${boardRoute.post}
-                  teams=${state.teams || []} now=${state.now} onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
+            taskPopup=${taskPopup} setTaskPopup=${setTaskPopup} onCreateTask=${openTask} />` : onHistory ? m$1`<${HistoryView} state=${state} refresh=${poll} />` : onChats ? m$1`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />` : boardRoute ? m$1`<${BoardView} key=${boardRoute.team ?? "index"} teamId=${boardRoute.team} postId=${boardRoute.post}
+                  view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
+                  tasksView=${m$1`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
+                  onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
     </div>
     </div>
     ${!compact && m$1`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>

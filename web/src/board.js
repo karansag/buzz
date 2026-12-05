@@ -1,4 +1,5 @@
 import { html } from "htm/preact";
+import { Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { mentionParts } from "./board-mentions.js";
@@ -11,10 +12,11 @@ const POLL_MS = 5000;
 const BODY_LIMIT = 16384;
 const SUBJECT_LIMIT = 120;
 
-export function boardHash(team, post) {
+export function boardHash(team, post, view) {
   const params = new URLSearchParams();
   if (team != null) params.set("team", team);
   if (post != null) params.set("post", post);
+  else if (view === "forum") params.set("view", view);
   return params.size ? `${BOARD_ROUTE}?${params}` : BOARD_ROUTE;
 }
 
@@ -26,7 +28,8 @@ export function parseBoardRoute(hash) {
     const value = params.get(name);
     return /^[1-9]\d*$/.test(value ?? "") && Number.isSafeInteger(Number(value)) ? Number(value) : null;
   };
-  return { team: id("team"), post: id("post") };
+  const post = id("post");
+  return { team: id("team"), post, view: post !== null || params.get("view") === "forum" ? "forum" : "tasks" };
 }
 
 function UnreadBadge({ count }) {
@@ -231,30 +234,16 @@ function BoardPost({ post, teamId, now, members }) {
   </article>`;
 }
 
-export function BoardView({ teamId, postId, teams, now, onCreateTask }) {
+function Forum({ teamId, postId, team, now, onLoad }) {
   const { data, busy, error, read } = useBoard(teamId, postId);
-  const team = teams.find(team => team.id === teamId);
   const members = useMemo(() => new Set((team?.members || []).map(name => name.toLowerCase())), [team?.members]);
   const archived = !team || data?.archived;
-  const title = data?.name || team?.name || `Team #${teamId}`;
+  useEffect(() => {
+    if (data?.name) onLoad(data.name);
+  }, [data?.name, onLoad]);
 
-  if (teamId === null) return html`<section class="team-board" aria-label="Team boards">
-    <h2>Team boards</h2>
-    ${teams.length ? html`<ul class="board-teams">
-      ${teams.map(team => html`<li key=${team.id}><a href=${boardHash(team.id)}>
-        ${team.name} <${UnreadBadge} count=${team.board_unread} />
-      </a></li>`)}
-    </ul>` : html`<p class="board-status">No teams yet.</p>`}
-  </section>`;
-
-  return html`<section class="team-board" aria-label=${`${title} board`}>
-    <header class="board-head">
-      <a href=${boardHash()}>Team boards</a>
-      <h2>${title} board</h2>
-      ${postId !== null && html`<a href=${boardHash(teamId)}>Back to feed</a>`}
-      ${archived && data && html`<span class="board-status">Archived · read-only</span>`}
-      ${!archived && html`<${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />`}
-    </header>
+  return html`<${Fragment}>
+    ${archived && data && html`<span class="board-status">Archived · read-only</span>`}
     ${error && html`<div class="board-error" role="alert">${error}
       <button type="button" class="mini" onClick=${() => read("refresh")}>retry</button>
     </div>`}
@@ -272,5 +261,38 @@ export function BoardView({ teamId, postId, teams, now, onCreateTask }) {
         </div>`)}
     ${data && !archived && (postId === null || data.post.reply_to === null) && html`
       <${BoardComposer} teamId=${teamId} replyTo=${postId} onPosted=${() => read("afterWrite")} />`}
+  </${Fragment}>`;
+}
+
+export function BoardView({ teamId, postId, view, teams, now, tasksView, onCreateTask }) {
+  const [forumName, setForumName] = useState(null);
+  const team = teams.find(team => team.id === teamId);
+
+  if (teamId === null) return html`<section class="team-board" aria-label="Team boards">
+    <h2>Team boards</h2>
+    ${teams.length ? html`<ul class="board-teams">
+      ${teams.map(team => html`<li key=${team.id}><a href=${boardHash(team.id)}>
+        ${team.name} <${UnreadBadge} count=${team.board_unread} />
+      </a></li>`)}
+    </ul>` : html`<p class="board-status">No teams yet.</p>`}
+  </section>`;
+
+  const title = team?.name || forumName || `Team #${teamId}`;
+  const forum = view === "forum" || !team;
+  const feed = boardHash(teamId, null, "forum");
+  return html`<section class="team-board" aria-label=${`${title} board`}>
+    <header class="board-head">
+      <a href=${boardHash()}>Team boards</a>
+      <h2>${title} board</h2>
+      ${team && html`<${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />`}
+    </header>
+    ${team && html`<nav class="board-views" aria-label="Team board views">
+      <a href=${boardHash(teamId)} aria-current=${forum ? null : "page"}>Tasks</a>
+      <a href=${feed} aria-current=${forum ? "page" : null}>Forum <${UnreadBadge} count=${team.board_unread} /></a>
+    </nav>`}
+    ${postId !== null && html`<a href=${feed}>Back to feed</a>`}
+    ${forum
+      ? html`<${Forum} key=${postId ?? "feed"} teamId=${teamId} postId=${postId} team=${team} now=${now} onLoad=${setForumName} />`
+      : tasksView}
   </section>`;
 }

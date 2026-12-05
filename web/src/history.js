@@ -46,11 +46,12 @@ const STATUSES = [
 
 // Search state lives in the hash so a view can be bookmarked or shared:
 //   #/tasks?q=hive+canvas&status=done&agent=fennec&sort=oldest
-export function historyHash({ q = "", status = "", agent = "", sort = "newest" } = {}) {
+export function historyHash({ q = "", status = "", agent = "", sort = "newest", teamId = null } = {}) {
   const p = new URLSearchParams();
   if (q) p.set("q", q);
   if (status) p.set("status", status);
   if (agent) p.set("agent", agent);
+  if (teamId !== null) p.set("team", teamId);
   if (sort === "oldest") p.set("sort", "oldest");
   const s = p.toString();
   return s ? `${HISTORY_ROUTE}?${s}` : HISTORY_ROUTE;
@@ -59,10 +60,12 @@ export function historyHash({ q = "", status = "", agent = "", sort = "newest" }
 function parseHash(hash) {
   const i = hash.indexOf("?");
   const p = new URLSearchParams(i < 0 ? "" : hash.slice(i + 1));
+  const team = p.get("team") || "";
   return {
     q: p.get("q") || "",
     status: p.get("status") || "",
     agent: p.get("agent") || "",
+    teamId: /^[1-9]\d*$/.test(team) && Number.isSafeInteger(Number(team)) ? Number(team) : null,
     sort: p.get("sort") === "oldest" ? "oldest" : "newest",
   };
 }
@@ -326,8 +329,9 @@ export function HistoryView({ state, refresh }) {
   const tasks = useMemo(() => {
     const byId = new Map(allTasks.map(t => [t.id, t]));
     for (const t of state.tasks) byId.set(t.id, t);
-    return taskRecords([...byId.values()].sort((a, b) => b.id - a.id), state.teams);
-  }, [allTasks, state.tasks, state.teams]);
+    const scoped = [...byId.values()].filter(t => s.teamId === null || t.team_id === s.teamId);
+    return taskRecords(scoped.sort((a, b) => b.id - a.id), state.teams);
+  }, [allTasks, state.tasks, state.teams, s.teamId]);
   const archives = new Map((state.retired_agents || []).map(r => [r.archive_id, retiredLabel(r)]));
   const agentLabel = (id) => archives.get(id) || id;
   const lines = useMemo(() => statusRecords([
@@ -338,7 +342,7 @@ export function HistoryView({ state, refresh }) {
   const re = markRe(tokens);
   const picked = taskNumber(tokens, tasks);
   // Lines can appear only while searching or filtering by agent, and never under a status chip.
-  const linesPossible = !picked && !!(tokens.length || s.agent) && !s.status;
+  const linesPossible = s.teamId === null && !picked && !!(tokens.length || s.agent) && !s.status;
   const withLines = linesPossible && showLines;
   const records = picked ? [picked] : withLines ? tasks.concat(lines) : tasks;
   const textHits = !tokens.length || picked ? records : records.filter(r => matches(r, tokens));
@@ -366,12 +370,13 @@ export function HistoryView({ state, refresh }) {
     .filter(r => inStatus(r) && hasAgent(r))
     .sort((a, b) => (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
 
+  const teamName = state.teams?.find(t => t.id === s.teamId)?.name || `Team #${s.teamId}`;
   return html`<div class="history">
-    <h2>task history <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
+    <h2>${s.teamId === null ? "task history" : `${teamName} task history`} <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
     <div class="h-controls">
       <input ref=${inputRef} type="text" class="h-search" value=${s.q} autofocus
         placeholder="search tasks, notes, status lines, agent, worktree, #id…  ( / to focus )"
-        aria-label="Search all tasks"
+        aria-label=${s.teamId === null ? "Search all tasks" : "Search team tasks"}
         onInput=${e => update({ q: e.target.value })}
         onKeyDown=${e => { if (e.key === "Escape" && s.q) { e.stopPropagation(); update({ q: "" }); } }} />
       <div class="h-chips" role="group" aria-label="Filter by status">

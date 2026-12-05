@@ -3,6 +3,7 @@
 import { TaskTrash } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
 import { html } from "htm/preact";
+import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "./dialogs.js";
 import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
@@ -128,7 +129,10 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     setBusy(true); setStatus("Creating task…");
     const body = { title: title.trim(), description: description.trim() || null, attachments: files };
     if (assignee.startsWith("t:")) body.team_id = Number(assignee.slice(2));
-    else if (assignee) body.assignee = assignee;
+    else {
+      if (team) body.team_id = team.id;
+      if (assignee) body.assignee = assignee;
+    }
     try {
       const { ok, body: result } = await api("/tasks", { json: body });
       if (!ok || !result?.task?.id) {
@@ -178,12 +182,13 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
   </details>`;
 }
 
-export function Kanban({ state, refresh }) {
+export function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
   const agentIds = state.recipients.filter(r => r.pane_alive).map(r => r.user_id);
   const teams = state.teams || [];
   const byId = new Map(state.tasks.map(t => [t.id, t]));
   // The state carries only recent done tasks; the counts cover all of them.
-  const count = (status) => state.task_counts?.[status] ?? state.tasks.filter(t => t.status === status).length;
+  const count = status => (teamId === null ? state.task_counts?.[status] : undefined)
+    ?? tasks.filter(t => t.status === status).length;
   const total = ["open", "picked_up", "done"].reduce((n, status) => n + count(status), 0);
   const cols = [
     ["open", "open"],
@@ -191,11 +196,11 @@ export function Kanban({ state, refresh }) {
     ["done", "done"],
   ];
   return html`<div>
-    <h2>tasks ${total > 0 && html`<span class="count">· ${total}</span>`}</h2>
-    <${TaskComposer} key="board" state=${state} refresh=${refresh} />
+    ${teamId === null && html`<h2>tasks ${total > 0 && html`<span class="count">· ${total}</span>`}</h2>
+      <${TaskComposer} key="board" state=${state} refresh=${refresh} />`}
     <div class="board">
       ${cols.map(([status, label]) => {
-        const all = state.tasks.filter(t => t.status === status);
+        const all = tasks.filter(t => t.status === status);
         // Done keeps growing forever; the board shows only the latest few and
         // the history view holds the rest.
         const items = status === "done"
@@ -211,12 +216,37 @@ export function Kanban({ state, refresh }) {
                   blockers=${(t.depends_on || []).filter(d => (byId.get(d) || {}).status !== "done")}
                   refresh=${refresh} />`)}
           </div>
-          ${status === "done" && all.length > 0 && html`<a class="col-more" href=${historyHash({ status: "done" })}
-            title="Search every task in the history view">${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
+          ${status === "done" && all.length > 0 && html`<a class="col-more" href=${historyHash({ status: "done", teamId })}
+            title=${teamId === null ? "Search every task in the history view" : "Search this team's done tasks"}>${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
       })}
     </div>
   </div>`;
+}
+
+export function TeamTasks({ teamId, state, refresh }) {
+  const [tasks, setTasks] = useState(null);
+  const [error, setError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    api(`/teams/${teamId}/tasks`, { signal, cache: "no-store" }).then(({ ok, body }) => {
+      if (signal.aborted) return;
+      const valid = ok && Array.isArray(body?.tasks);
+      if (valid) setTasks(body.tasks.filter(t => t.team_id === teamId));
+      setError(!valid);
+    });
+    return () => controller.abort();
+  }, [teamId, state.tasks, state.task_counts, retry]);
+
+  return html`<${Fragment}>
+    ${error && html`<div class="board-error" role="alert">Could not load team tasks.
+      <button type="button" class="mini" onClick=${() => setRetry(n => n + 1)}>retry</button>
+    </div>`}
+    ${tasks ? html`<${Kanban} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />`
+      : !error && html`<p class="board-status" role="status">Loading team tasks…</p>`}
+  </${Fragment}>`;
 }
 
 export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {

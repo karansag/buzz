@@ -1209,6 +1209,13 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
 .board-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 18px; }
 .board-head > a:first-child { flex-basis:100%; }
 .board-head h2 { flex:1; min-width:0; overflow-wrap:anywhere; }
+.board-views { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+.board-views a {
+  display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px;
+  color: var(--cream-dim); text-decoration: none; border-bottom: 2px solid transparent;
+}
+.board-views a:hover, .board-views a[aria-current="page"] { color: var(--honey); }
+.board-views a[aria-current="page"] { border-bottom-color: var(--honey); }
 .board-status, .board-post-meta { color: var(--cream-dim); font-size: 12px; }
 .board-teams, .board-posts, .board-replies { list-style: none; display: grid; gap: 8px; }
 .board-teams a, .board-preview-link {
@@ -1242,7 +1249,7 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
 .board-compose-actions, .board-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .board-error, .board-compose-actions [role="alert"] { color: var(--alert); }
 @media (pointer: coarse) {
-  .team-board-link, .board-page-button, .board-composer .act { min-height: 44px; }
+  .team-board-link, .board-views a, .board-page-button, .board-composer .act { min-height: 44px; }
 }
 
 dialog.page-dialog.restart-dialog { width: min(700px, calc(100vw - 24px)); }
