@@ -62,7 +62,7 @@ def package_version() -> str:
 
 def harnesses_here() -> list[str]:
     """Which spawnable harness binaries this machine has on its PATH."""
-    return [flavor for flavor, spec in harnesses.HARNESS_SPAWN.items() if shutil.which(spec.binary)]
+    return [flavor for flavor, spec in harnesses.HARNESSES.items() if shutil.which(spec.binary)]
 
 
 def fingerprint(kind: str, args: dict) -> str:

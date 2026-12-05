@@ -28,14 +28,14 @@ def test_known_model_appends_harness_flag(codex_catalog):
         == f"{CODEX_STARTUP} --model gpt-6-astra --yolo"
     )
     # hermes uses -m rather than --model.
-    harnesses.HARNESS_SPAWN["hermes"].models.append("_probe")
+    harnesses.HARNESSES["hermes"].models.append("_probe")
     try:
         assert (
             harnesses.spawn_launch_command("hermes", "_probe")
             == "hermes -m _probe --yolo --accept-hooks"
         )
     finally:
-        harnesses.HARNESS_SPAWN["hermes"].models.remove("_probe")
+        harnesses.HARNESSES["hermes"].models.remove("_probe")
 
 
 def test_pi_pattern_is_shell_quoted():
@@ -267,7 +267,7 @@ def test_pi_offers_the_owners_shortlist():
     import os
     from pathlib import Path
 
-    assert harnesses.HARNESS_SPAWN["pi"].models == harnesses.PI_ALIASES
+    assert harnesses.HARNESSES["pi"].models == harnesses.PI_ALIASES
     home = Path(os.environ["PI_CODING_AGENT_DIR"])
     home.mkdir(parents=True)
     shortlist = ["openai-codex/gpt-6.1-sol", "openrouter/z-ai/glm-5.3", "local-llama//m/bonsai.gguf"]
@@ -279,7 +279,7 @@ def test_pi_offers_the_owners_shortlist():
     assert harnesses.spawn_launch_command("pi", "~openai/gpt-latest") == "pi"
     for text in ("not json", "[]", '{"enabledModels": 3}', '{"enabledModels": []}'):
         (home / "settings.json").write_text(text)
-        assert harnesses.HARNESS_SPAWN["pi"].models == harnesses.PI_ALIASES
+        assert harnesses.HARNESSES["pi"].models == harnesses.PI_ALIASES
 
 
 @pytest.fixture()

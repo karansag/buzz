@@ -140,45 +140,27 @@ def pick(directory: Path, current_server: str | None) -> Path | None:
 def resume_command(agent: dict) -> str | None:
     """The command that resumes this agent's session, or None for an unknown harness.
 
-    Flags match a dashboard spawn (harnesses.HARNESS_SPAWN), so a restored agent
+    Flags match a dashboard spawn (harnesses.HARNESSES), so a restored agent
     runs with the same permissions as a newly spawned one.
     """
     flavor, sid = agent.get("flavor"), shlex.quote(agent["agent_id"])
     model = agent.get("model")
     model = None if not model or model in PLACEHOLDER_MODELS else shlex.quote(model)
-    spec = harnesses.HARNESS_SPAWN.get(flavor or "")
+    spec = harnesses.get(flavor)
     if spec is None:
         return None
     command = config.harness_command(flavor)
-    if command is not None:
-        resume_flag = {"claude": "--resume", "codex": "resume", "pi": "--session",
-                       "agy": "--conversation", "hermes": "--resume"}[flavor]
-        parts = [command, resume_flag, sid]
-        if model and flavor != "pi":
-            parts += [spec.model_flag, model]
-        return " ".join(parts)
-    if flavor == "claude":
-        parts = ["claude", "--resume", sid]
-    elif flavor == "codex":
-        parts = ["codex", "resume", sid]
-    elif flavor == "pi":
-        parts = ["pi", "--session", sid]
-    elif flavor == "agy":
-        # A launch --model is for this session only; agy's /model would save it.
-        parts = ["agy", "--conversation", sid]
-    else:
-        parts = ["hermes", "--resume", sid]
-    if spec.startup_args:
+    parts = [command or spec.binary, spec.resume_flag, sid]
+    if command is None and spec.startup_args:
         parts.append(spec.startup_args)
-    # A Pi session file records its model, and Pi's registered model can be a
-    # local file path that --model does not take.
-    if model and flavor != "pi":
+    if model and spec.resume_takes_model:
         parts += [spec.model_flag, model]
-    if flavor == "codex":
-        # Restored Codex agents must use --yolo even if dashboard defaults change.
-        parts.append("--yolo")
-    elif spec.launch_args:
-        parts.append(spec.launch_args)
+    if command is not None:
+        # The owner's own command carries its own flags.
+        return " ".join(parts)
+    args = spec.launch_args if spec.resume_args is None else spec.resume_args
+    if args:
+        parts.append(args)
     parts += [f for f in spec.if_supported if harnesses.harness_accepts(spec.binary, f)]
     return " ".join(parts)
 

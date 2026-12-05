@@ -27,7 +27,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, digest, handoff, harnesses, model_switch, nodes, tmux
+from . import activity, attachments, boards, context_usage, db, digest, harnesses, model_switch, nodes, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -408,7 +408,7 @@ def create_app(
             seen = model_switch.screen_model(r.get("flavor"), capture)
             fallback_context = None
             if node is fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
-                fallback_context = context_usage.agy_transcript_context(handoff.agy_home(), r.get("agent_id"))
+                fallback_context = context_usage.agy_transcript_context(harnesses.home("agy"), r.get("agent_id"))
             return colored, capture, seen, fallback_context
 
         async def _look_safely(r: dict, node: nodes.Node):

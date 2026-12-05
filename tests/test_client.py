@@ -661,14 +661,14 @@ def test_process_in_pane_refuses_a_dead_pane_on_a_reachable_server(monkeypatch):
 
 
 def test_harness_of_names_each_harness_process():
-    assert client.harness_of("claude --permission-mode bypassPermissions") == "claude"
-    assert client.harness_of("/home/k/.local/share/claude/versions/2.1.280") == "claude"
-    assert client.harness_of(
+    assert harnesses.of_command("claude --permission-mode bypassPermissions") == "claude"
+    assert harnesses.of_command("/home/k/.local/share/claude/versions/2.1.280") == "claude"
+    assert harnesses.of_command(
         "/n/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x/bin/codex --yolo"
     ) == "codex"
-    assert client.harness_of("pi") == "pi"
-    assert client.harness_of("node /n/bin/pip install x") is None
-    assert client.harness_of("/bin/bash -c buzz register") is None
+    assert harnesses.of_command("pi") == "pi"
+    assert harnesses.of_command("node /n/bin/pip install x") is None
+    assert harnesses.of_command("/bin/bash -c buzz register") is None
 
 
 def _register_under(monkeypatch, *ancestry):

@@ -27,10 +27,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import harnesses, restore, tmux
+from . import harnesses, restore
 
 # Harnesses this module can move an agent to (and read transcripts from).
-FLAVORS = ("claude", "codex", "pi", "agy")
+FLAVORS = harnesses.HANDOFF_TARGETS
 # Harnesses whose own session files are not safe to hand-write yet. A switch
 # into one of these writes the conversation to a markdown file in the agent's
 # folder and starts a fresh session that is told to read it: the conversation
@@ -38,7 +38,7 @@ FLAVORS = ("claude", "codex", "pi", "agy")
 # written by its app server and `codex resume <id>` did not pick up a
 # hand-written one in testing (it started empty), so it takes this route.
 # The Antigravity CLI keeps conversations in its own SQLite databases.
-SEED_TARGETS = frozenset({"codex", "agy"})
+SEED_TARGETS = frozenset(name for name in FLAVORS if harnesses.HARNESSES[name].handoff == "seed")
 
 # Roughly 4 characters per token, so this is about 37k tokens of conversation
 # plus the target's own system prompt and instructions.
@@ -126,24 +126,6 @@ class Switch:
 # ---------- where each harness keeps sessions ----------
 
 
-def claude_home() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude"))
-
-
-def codex_home() -> Path:
-    return Path(os.environ.get("CODEX_HOME") or (Path.home() / ".codex"))
-
-
-def pi_home() -> Path:
-    return Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi" / "agent"))
-
-
-def agy_home() -> Path:
-    """The Antigravity CLI's data folder (it tells its commands as ANTIGRAVITY_APP_DATA_DIR)."""
-    return Path(os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
-                or (Path.home() / ".gemini" / "antigravity-cli"))
-
-
 def claude_project_dir(cwd: str) -> str:
     """Claude's directory name for a working directory: /home/karan → -home-karan.
 
@@ -156,7 +138,7 @@ def claude_project_dir(cwd: str) -> str:
 
 def pi_session_dir(cwd: str, agent_dir: Path | None = None) -> Path:
     """Pi's session directory for a cwd, which mirrors Pi's own encoding."""
-    root = agent_dir or pi_home()
+    root = agent_dir or harnesses.home("pi")
     safe = "--" + re.sub(r"[/\\:]", "-", str(Path(cwd)).lstrip("/")) + "--"
     return root / "sessions" / safe
 
@@ -166,7 +148,7 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
     if not agent_id:
         return None
     if flavor == "claude":
-        root = claude_home() / "projects"
+        root = harnesses.home("claude") / "projects"
         if not root.is_dir():
             return None
         for project in root.iterdir():
@@ -175,14 +157,14 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
                 return candidate
         return None
     if flavor == "codex":
-        root = codex_home() / "sessions"
+        root = harnesses.home("codex") / "sessions"
         if not root.is_dir():
             return None
         for candidate in root.rglob(f"*{agent_id}*.jsonl"):
             return candidate
         return None
     if flavor == "pi":
-        root = pi_home() / "sessions"
+        root = harnesses.home("pi") / "sessions"
         if not root.is_dir():
             return None
         for candidate in root.rglob(f"*{agent_id}.jsonl"):
@@ -193,7 +175,7 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
         # readable copy, step by step, under brain/<id>/.
         if "/" in agent_id or agent_id.startswith("."):
             return None
-        candidate = agy_home() / "brain" / agent_id / ".system_generated" / "logs" / "transcript.jsonl"
+        candidate = harnesses.home("agy") / "brain" / agent_id / ".system_generated" / "logs" / "transcript.jsonl"
         return candidate if candidate.is_file() else None
     return None
 
@@ -535,7 +517,7 @@ def _write_lines(path: Path, lines: list[dict]) -> Path:
 
 
 def _write_claude(turns, *, cwd, model, session_id, now) -> Path:
-    path = claude_home() / "projects" / claude_project_dir(cwd) / f"{session_id}.jsonl"
+    path = harnesses.home("claude") / "projects" / claude_project_dir(cwd) / f"{session_id}.jsonl"
     lines: list[dict] = []
     parent = None
     for index, turn in enumerate(turns):
@@ -702,7 +684,7 @@ def seed_command(item: Switch, model: str | None) -> str | None:
 def target_path(flavor: str, cwd: str, session_id: str) -> Path | None:
     """Where a new session would live for `flavor`, for a dry run to show."""
     if flavor == "claude":
-        return claude_home() / "projects" / claude_project_dir(cwd) / f"{session_id}.jsonl"
+        return harnesses.home("claude") / "projects" / claude_project_dir(cwd) / f"{session_id}.jsonl"
     if flavor == "pi":
         now = datetime.now(timezone.utc)
         return pi_session_dir(cwd) / f"{now:%Y-%m-%dT%H-%M-%S}-000Z_{session_id}.jsonl"

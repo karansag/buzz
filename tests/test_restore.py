@@ -1,5 +1,6 @@
 """Pure tests for snapshot capture, the restore plan, and resume commands."""
 
+import dataclasses
 import json
 import shutil
 import subprocess
@@ -75,7 +76,8 @@ def test_resume_commands_match_spawn_flags():
 
 
 def test_codex_restore_always_uses_yolo(monkeypatch):
-    monkeypatch.setattr(harnesses.HARNESS_SPAWN["codex"], "launch_args", "")
+    monkeypatch.setitem(
+        harnesses.HARNESSES, "codex", dataclasses.replace(harnesses.HARNESSES["codex"], launch_args=""))
     command = restore.resume_command({"flavor": "codex", "agent_id": "saved-session"})
     assert command == (
         "codex resume saved-session -c check_for_update_on_startup=false -c notice.hide_rate_limit_model_nudge=true --yolo --no-daemon")

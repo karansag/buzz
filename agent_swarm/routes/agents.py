@@ -95,7 +95,7 @@ class RestartReq(BaseModel):
 class SwitchReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    to: Literal["claude", "codex", "pi", "agy"] = Field(description="The harness to move the agent to.")
+    to: Literal[*harnesses.HANDOFF_TARGETS] = Field(description="The harness to move the agent to.")
     model: str | None = Field(default=None, description="Optional model for the new harness.")
     max_chars: int = Field(default=handoff.DEFAULT_MAX_CHARS, ge=2000, le=2_000_000,
                            description="How much conversation to carry over, in characters.")
@@ -106,7 +106,7 @@ class SwitchReq(BaseModel):
 class SpawnReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    flavor: Literal["claude", "codex", "pi", "agy", "hermes"] = "claude"
+    flavor: Literal[*harnesses.SPAWNABLE_FLAVORS] = "claude"
     model: str | None = Field(
         default=None,
         description="Optional harness model. Only honored when it is one of "
@@ -473,7 +473,7 @@ def register_routes(
     def agents_spawn(req: SpawnReq, _: None = Depends(_require_owner)):
         command = harnesses.spawn_launch_command(req.flavor, req.model)
         # Only record the model when it is one that actually launched.
-        spec = harnesses.HARNESS_SPAWN.get(req.flavor)
+        spec = harnesses.HARNESSES.get(req.flavor)
         model = req.model if (spec and req.model in spec.models) else None
         node = _node_or_422(req.node)
         dirs = node.spawn_dirs
@@ -831,11 +831,11 @@ def register_routes(
                             "detail": "only the owner or the agent's queen can switch its model"},
                 )
         flavor = recipient.get("flavor")
-        if flavor not in model_switch.SWITCHABLE:
+        if flavor not in harnesses.MODEL_SWITCHABLE:
             raise HTTPException(
                 status_code=422,
                 detail={"error": f"switching models is not supported for {flavor} agents",
-                        "supported": list(model_switch.SWITCHABLE)},
+                        "supported": list(harnesses.MODEL_SWITCHABLE)},
             )
         if flavor == "pi" and "/" not in req.model:
             # Pi takes "provider/id"; a bare name ("sonnet", sent to a mixed

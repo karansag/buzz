@@ -1,5 +1,6 @@
 """Custom launch commands survive config updates and all launch paths."""
 
+import dataclasses
 import shlex
 import subprocess
 import tomllib
@@ -62,7 +63,8 @@ def test_custom_command_keeps_shell_syntax_and_model_is_quoted(monkeypatch):
                                            ("pi", "--model"), ("hermes", "-m")])
 def test_custom_command_only_appends_model_and_never_probes(monkeypatch, flavor, flag):
     monkeypatch.setenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", "/custom/wrapper --own-flag")
-    monkeypatch.setattr(harnesses.HARNESS_SPAWN[flavor], "_models", ["test-model"])
+    monkeypatch.setitem(
+        harnesses.HARNESSES, flavor, dataclasses.replace(harnesses.HARNESSES[flavor], model_list=["test-model"]))
     def unexpected_probe(*args):
         pytest.fail("custom commands must not be probed or get optional flags")
     monkeypatch.setattr(harnesses, "harness_accepts", unexpected_probe)
@@ -93,3 +95,23 @@ def test_absolute_command_bypasses_shell_account_picker(monkeypatch, tmp_path):
         capture_output=True, text=True, check=True,
     )
     assert result.stdout.splitlines() == ["--custom", "--model", "opus"]
+
+
+def test_each_harness_row_answers_for_itself(monkeypatch, tmp_path):
+    """Callers read the table; no module keeps its own list of harnesses."""
+    assert harnesses.SPAWNABLE_FLAVORS == ("claude", "codex", "pi", "agy", "hermes")
+    assert harnesses.MODEL_SWITCHABLE == harnesses.HANDOFF_TARGETS == ("claude", "codex", "pi", "agy")
+    assert [harnesses.submit_key_for_flavor(f) for f in ("claude", "codex", "Pi", None, "new")] == [
+        "C-m", "Enter", "Enter", "C-m", "C-m"]
+    assert harnesses.submit_delay_for_flavor("codex") == 0.2 and harnesses.submit_delay_for_flavor("pi") == 0
+    assert harnesses.compact_command_for_flavor("hermes") == "/compress"
+    assert harnesses.compact_command_for_flavor("generic") is None
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for var in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "ANTIGRAVITY_APP_DATA_DIR"):
+        monkeypatch.delenv(var, raising=False)
+    assert harnesses.home("pi") == tmp_path / ".pi" / "agent"
+    monkeypatch.setenv("CODEX_HOME", "/elsewhere")
+    assert str(harnesses.home("codex")) == "/elsewhere"
+    assert harnesses.runs_in_pane("claude", "2.1.280") and not harnesses.runs_in_pane("claude", "vim")
+    assert harnesses.runs_in_pane("codex", "codex-x86") and harnesses.runs_in_pane("hermes", "anything")
+    assert ("codex", "CODEX_SESSION_ID") in harnesses.SESSION_ENV

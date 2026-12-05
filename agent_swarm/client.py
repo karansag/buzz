@@ -21,7 +21,7 @@ import httpx
 
 from pathlib import Path
 
-from . import bundle, config, handoff, restore, tmux
+from . import bundle, config, handoff, harnesses, restore, tmux
 from .tmux import current_pane, local_node
 
 
@@ -81,52 +81,22 @@ def hub_request(method: str, path: str, *, ok: Container[int] = (), timeout: flo
     raise HubError(f"{_error_text(r)} (HTTP {r.status_code})")
 
 
-# Each harness tells its commands which session they belong to. That is the
-# caller's identity wherever the command runs: Claude Code and Codex can run a
-# session's tools in a background host whose TMUX_PANE is missing or names
-# another agent's pane, so the pane alone can't say who is calling.
-SESSION_ENV = (
-    ("claude", "CLAUDE_CODE_SESSION_ID"),
-    ("codex", "CODEX_THREAD_ID"),
-    ("codex", "CODEX_SESSION_ID"),
-    ("pi", "PI_SESSION_ID"),
-    # The Antigravity CLI. Its ANTIGRAVITY_TRAJECTORY_ID is a different id.
-    ("agy", "ANTIGRAVITY_CONVERSATION_ID"),
-)
+# Each harness tells its commands which session they belong to (session_env
+# in harnesses.HARNESSES). That is the caller's identity wherever the command
+# runs: Claude Code and Codex can run a session's tools in a background host
+# whose TMUX_PANE is missing or names another agent's pane, so the pane alone
+# can't say who is calling.
+SESSION_ENV = harnesses.SESSION_ENV
 
 
 class AmbiguousSession(RuntimeError):
     """Both harnesses' session ids are set and the caller can't be told apart."""
 
 
-def harness_of(command: str) -> str | None:
-    """The harness a process command line belongs to, or None.
-
-    Codex runs as its native binary under .../codex/..., Claude Code as
-    `claude` or a versioned binary, Pi renames its process to `pi`, and the
-    Antigravity CLI is a native `agy` binary.
-    """
-    executable, _, rest = command.partition(" ")
-    program = executable.rsplit("/", 1)[-1]
-    if program == "node":
-        # npm installs launch the harness as `node .../bin/codex`.
-        script = rest.split(" ", 1)[0].rsplit("/", 1)[-1]
-        program = script if script in ("codex", "pi", "claude") else program
-    if program == "codex" or "/codex/" in executable:
-        return "codex"
-    if program == "claude" or "/claude/versions/" in executable:
-        return "claude"
-    if program == "pi":
-        return "pi"
-    if program == "agy":
-        return "agy"
-    return None
-
-
 def nearest_harness() -> str | None:
     """The harness this command runs under: the nearest one in its ancestry."""
     for _, command in tmux.ancestors():
-        harness = harness_of(command)
+        harness = harnesses.of_command(command)
         if harness:
             return harness
     return None
@@ -139,19 +109,19 @@ def harness_model(harness: str | None) -> str | None:
     in its config. Claude Code exposes nothing reliable, so a Claude agent
     passes --model from its system prompt.
     """
-    if harness == "pi":
-        return os.environ.get("PI_MODEL") or None
+    spec = harnesses.get(harness)
+    if spec is None:
+        return None
+    for var in spec.model_env:
+        if os.environ.get(var):
+            return os.environ[var]
     if harness == "codex":
-        if os.environ.get("CODEX_MODEL"):
-            return os.environ["CODEX_MODEL"]
-        path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+        path = harnesses.home("codex") / "config.toml"
         try:
             model = tomllib.loads(path.read_text()).get("model")
         except (OSError, tomllib.TOMLDecodeError):
             return None
         return model if isinstance(model, str) and model else None
-    if harness == "claude":
-        return os.environ.get("CLAUDE_MODEL") or os.environ.get("ANTHROPIC_MODEL") or None
     return None
 
 
@@ -170,7 +140,7 @@ def harness_session() -> tuple[str | None, str | None]:
     if len(found) < 2:
         return next(iter(found.items()), (None, None))
     for _, command in tmux.ancestors():
-        harness = harness_of(command)
+        harness = harnesses.of_command(command)
         if harness in found:
             return harness, found[harness]
     names = [var for _, var in SESSION_ENV if os.environ.get(var, "").strip()]
@@ -304,7 +274,7 @@ def _one_shot(harness: str, command: str) -> bool:
     """Whether a harness command line is a non-interactive run (`claude -p`,
     `codex exec`): it has no pane of its own to receive messages."""
     words = command.split()[1:]
-    if words and harness_of(command) and command.split(" ", 1)[0].rsplit("/", 1)[-1] == "node":
+    if words and harnesses.of_command(command) and command.split(" ", 1)[0].rsplit("/", 1)[-1] == "node":
         words = words[1:]  # `node .../bin/codex exec`: skip the script path
     if harness == "codex":
         # Global options can precede the subcommand. Their values are not the
@@ -364,7 +334,7 @@ def own_pane_harness(pane: str) -> tuple[str | None, str]:
     """
     chain = tmux.ancestors()
     for i, (_, command) in enumerate(chain):
-        harness = harness_of(command)
+        harness = harnesses.of_command(command)
         if harness:
             break
     else:
@@ -374,7 +344,7 @@ def own_pane_harness(pane: str) -> tuple[str | None, str]:
         return None, f"tmux does not know pane {pane}"
     own = True
     for pid, command in chain[i:]:
-        if own and harness_of(command) == harness:
+        if own and harnesses.of_command(command) == harness:
             if _one_shot(harness, command):
                 return None, f"not an interactive {harness} in a pane (one-shot run or daemon): {command[:80]}"
             if pid == pane_pid:
@@ -1592,7 +1562,7 @@ def main(argv: list[str] | None = None) -> int:
     sup.set_defaults(func=cmd_supervisor)
 
     sp = sub.add_parser("spawn", help="launch a new agent in a fresh tmux window and register it")
-    sp.add_argument("--flavor", default="claude", choices=["claude", "codex", "pi", "agy", "hermes"])
+    sp.add_argument("--flavor", default="claude", choices=list(harnesses.SPAWNABLE_FLAVORS))
     sp.add_argument("--model", help="one of the harness's known models (see the dashboard's spawn menu)")
     sp.add_argument("--node", help="machine to spawn on (default: the hub)")
     sp.add_argument("--cwd", help="start folder, one of that machine's AGENT_SWARM_SPAWN_DIRS "

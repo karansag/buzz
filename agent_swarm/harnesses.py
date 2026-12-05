@@ -1,4 +1,12 @@
-"""The harnesses Buzz knows: how each is launched, which models it offers, and how text is submitted to it."""
+"""The harnesses Buzz knows, as one table.
+
+HARNESSES has one row per harness: how it is launched and resumed, which
+models it offers, how text is submitted to it, where it keeps its data, and
+how its process and its session id are recognised. Code that needs to know
+something about a harness reads it from the row. What stays elsewhere is
+code, not facts: reading each harness's screen (activity, context_usage,
+model_switch) and its transcript format (handoff).
+"""
 
 from __future__ import annotations
 
@@ -11,6 +19,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Callable
 
 from . import config
@@ -19,33 +28,6 @@ DEFAULT_FLAVOR = "generic"
 
 
 DEFAULT_SUBMIT_KEY = "C-m"
-
-
-FLAVOR_SUBMIT_KEYS = {
-    "generic": DEFAULT_SUBMIT_KEY,
-    "claude": DEFAULT_SUBMIT_KEY,
-    "codex": "Enter",
-    "hermes": DEFAULT_SUBMIT_KEY,
-    "pi": "Enter",
-    "agy": "Enter",
-}
-
-
-# The slash command that compacts each harness's context, sent from the
-# dashboard's compact button. Each one checked by pasting it into a live pane
-# of the installed harness. "generic" has none: there is no known harness.
-FLAVOR_COMPACT_COMMANDS = {
-    "claude": "/compact",
-    "codex": "/compact",
-    "pi": "/compact",
-    "agy": "/compact",
-    "hermes": "/compress",
-}
-
-
-FLAVOR_SUBMIT_DELAYS = {
-    "codex": 0.2,
-}
 
 
 def _has_label_token(label: str, token: str) -> bool:
@@ -73,62 +55,6 @@ def infer_flavor(model: str | None) -> str:
     return DEFAULT_FLAVOR
 
 
-def submit_key_for_flavor(flavor: str | None) -> str:
-    """Return the default submit key for a delivery flavor."""
-    if not flavor:
-        return DEFAULT_SUBMIT_KEY
-    return FLAVOR_SUBMIT_KEYS.get(flavor.lower(), DEFAULT_SUBMIT_KEY)
-
-
-def compact_command_for_flavor(flavor: str | None) -> str | None:
-    """The slash command that compacts a harness's context, or None."""
-    return FLAVOR_COMPACT_COMMANDS.get((flavor or DEFAULT_FLAVOR).lower())
-
-
-def submit_delay_for_flavor(flavor: str | None) -> float:
-    """Return the delay to wait after text injection before submit."""
-    if not flavor:
-        return 0.0
-    return FLAVOR_SUBMIT_DELAYS.get(flavor.lower(), 0.0)
-
-
-# Harnesses the dashboard can spawn. Each has a launch binary, the CLI flag
-# that selects a model, and the models offered in the UI. A fixed model list
-# goes stale as models are released, so each list is either aliases the
-# harness resolves to its newest model (claude, pi) or read from the
-# harness's own settings or catalog (codex's catalog, pi's shortlist).
-# "generic" is intentionally not spawnable: launching a bare shell produces a
-# registered pane with no agent in it, which is not a working target.
-#
-# Default launch per harness, unless overridden in the owner's configuration:
-# `binary [model_flag model] launch_args`, and no model flag at all when the
-# harness default is wanted. startup_args remove interactive startup blockers
-# that would leave a fresh pane stuck before the agent is usable (codex's
-# update prompt). Every flag verified against the installed harness.
-class HarnessSpec:
-    def __init__(
-        self,
-        binary: str,
-        model_flag: str,
-        models: list[str] | Callable[[], list[str]],
-        startup_args: str = "",
-        launch_args: str = "",
-        if_supported: tuple[str, ...] = (),
-    ):
-        self.binary = binary
-        self.model_flag = model_flag
-        self._models = models
-        self.startup_args = startup_args
-        self.launch_args = launch_args
-        # Flags passed only when the installed harness accepts them, so a
-        # flag added in a newer release can't stop an older one from starting.
-        self.if_supported = if_supported
-
-    @property
-    def models(self) -> list[str]:
-        return self._models() if callable(self._models) else self._models
-
-
 def codex_models() -> list[str]:
     """The models Codex's own /model picker lists, in its order.
 
@@ -136,7 +62,7 @@ def codex_models() -> list[str]:
     models show up here without a code change. Empty when Codex has never
     run on this machine; the menu then offers only the default model.
     """
-    path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
+    path = home("codex") / "models_cache.json"
     try:
         models = json.loads(path.read_text())["models"]
         listed = [m for m in models if m.get("visibility") == "list" and m.get("slug")]
@@ -159,9 +85,8 @@ def pi_models() -> list[str]:
     there shows up in the menu without a code change. Without a shortlist,
     the aliases Pi resolves to the newest models.
     """
-    home = os.environ.get("PI_CODING_AGENT_DIR") or Path.home() / ".pi" / "agent"
     try:
-        enabled = json.loads((Path(home) / "settings.json").read_text())["enabledModels"]
+        enabled = json.loads((home("pi") / "settings.json").read_text())["enabledModels"]
         shortlist = [m for m in enabled if isinstance(m, str) and m]
     except (OSError, ValueError, KeyError, TypeError):
         shortlist = []
@@ -230,8 +155,74 @@ def agy_models() -> list[str]:
     return [model for model, _ in agy_catalog()] or AGY_FALLBACK_MODELS
 
 
-HARNESS_SPAWN: dict[str, HarnessSpec] = {
-    "claude": HarnessSpec(
+# One row per harness. Each has a launch binary, the CLI flag that selects a
+# model, and the models offered in the UI. A fixed model list goes stale as
+# models are released, so each list is either aliases the harness resolves to
+# its newest model (claude, pi) or read from the harness's own settings or
+# catalog (codex's catalog, pi's shortlist). There is no row for "generic": a
+# pane with no known harness takes the defaults, and cannot be spawned,
+# because launching a bare shell gives a registered pane with no agent in it.
+#
+# Default launch per harness, unless overridden in the owner's configuration:
+# `binary [model_flag model] launch_args`, and no model flag at all when the
+# harness default is wanted. startup_args remove interactive startup blockers
+# that would leave a fresh pane stuck before the agent is usable (codex's
+# update prompt). Every flag verified against the installed harness.
+@dataclass(frozen=True)
+class Harness:
+    binary: str
+    model_flag: str
+    model_list: list[str] | Callable[[], list[str]]
+    startup_args: str = ""
+    launch_args: str = ""
+    # Flags passed only when the installed harness accepts them, so a flag
+    # added in a newer release can't stop an older one from starting.
+    if_supported: tuple[str, ...] = ()
+    # `binary resume_flag SESSION` resumes a session.
+    resume_flag: str = "--resume"
+    # False when the session itself records the model and --model must not
+    # be passed on resume.
+    resume_takes_model: bool = True
+    # Used on resume in place of launch_args, when a restored agent must not
+    # follow a change to the spawn default.
+    resume_args: str | None = None
+    # The key that submits pasted text, and how long to wait before it.
+    submit_key: str = DEFAULT_SUBMIT_KEY
+    submit_delay: float = 0.0
+    # The slash command that compacts the context, sent from the dashboard's
+    # compact button. Each one checked by pasting it into a live pane.
+    compact_command: str | None = "/compact"
+    # Environment variables in which the harness tells its commands which
+    # session they belong to, and which model it runs.
+    session_env: tuple[str, ...] = ()
+    model_env: tuple[str, ...] = ()
+    # Where the harness keeps its data: this variable, else this folder
+    # under the home directory.
+    home_env: str | None = None
+    home_default: str | None = None
+    # What a pane's foreground command is while the harness runs in it:
+    # one of these names, or a full match of the pattern. Neither set means
+    # any command that is not a shell.
+    pane_commands: frozenset[str] = frozenset()
+    pane_command_pattern: str | None = None
+    # A part of the executable's path that marks the harness, whatever the
+    # process is called (a versioned binary), and whether an npm install
+    # runs it as `node .../bin/<binary>`.
+    executable_hint: str | None = None
+    runs_under_node: bool = False
+    # Whether `buzz model` can switch its model, and how `buzz switch` moves
+    # a conversation into it: "session" writes a session file it resumes,
+    # "seed" starts a new session that reads the old conversation.
+    switches_model: bool = False
+    handoff: str | None = None
+
+    @property
+    def models(self) -> list[str]:
+        return self.model_list() if callable(self.model_list) else self.model_list
+
+
+HARNESSES: dict[str, Harness] = {
+    "claude": Harness(
         "claude",
         "--model",
         # Aliases: Claude Code maps each to the newest model of that family.
@@ -239,8 +230,19 @@ HARNESS_SPAWN: dict[str, HarnessSpec] = {
         # Auto mode lets a classifier approve routine commands, so a spawned
         # agent can work without bypassing permission checks entirely.
         launch_args="--permission-mode auto",
+        session_env=("CLAUDE_CODE_SESSION_ID",),
+        model_env=("CLAUDE_MODEL", "ANTHROPIC_MODEL"),
+        home_env="CLAUDE_CONFIG_DIR",
+        home_default=".claude",
+        # Claude Code's process shows up as its version number, e.g. 2.1.280.
+        pane_commands=frozenset({"claude", "node"}),
+        pane_command_pattern=r"\d+(\.\d+)+",
+        executable_hint="/claude/versions/",
+        runs_under_node=True,
+        switches_model=True,
+        handoff="session",
     ),
-    "codex": HarnessSpec(
+    "codex": Harness(
         "codex",
         "--model",
         codex_models,
@@ -255,15 +257,43 @@ HARNESS_SPAWN: dict[str, HarnessSpec] = {
         # the agent's agent-swarm commands would claim that pane. Older
         # releases reject the flag.
         if_supported=("--no-daemon",),
+        resume_flag="resume",
+        # Restored Codex agents must use --yolo even if dashboard defaults change.
+        resume_args="--yolo",
+        submit_key="Enter",
+        submit_delay=0.2,
+        session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
+        model_env=("CODEX_MODEL",),
+        home_env="CODEX_HOME",
+        home_default=".codex",
+        pane_commands=frozenset({"codex", "node"}),
+        pane_command_pattern=r"codex.*",
+        executable_hint="/codex/",
+        runs_under_node=True,
+        switches_model=True,
+        handoff="seed",
     ),
-    "pi": HarnessSpec(
+    "pi": Harness(
         "pi",
         "--model",
         # The owner's Pi shortlist ("provider/id", which `pi --model` accepts).
         pi_models,
         # pi does not gate commands behind approval prompts: no extra flags.
+        resume_flag="--session",
+        # A Pi session file records its model, and Pi's registered model can
+        # be a local file path that --model does not take.
+        resume_takes_model=False,
+        submit_key="Enter",
+        session_env=("PI_SESSION_ID",),
+        model_env=("PI_MODEL",),
+        home_env="PI_CODING_AGENT_DIR",
+        home_default=".pi/agent",
+        pane_commands=frozenset({"pi", "node", "bun"}),
+        runs_under_node=True,
+        switches_model=True,
+        handoff="session",
     ),
-    "agy": HarnessSpec(
+    "agy": Harness(
         "agy",
         "--model",
         agy_models,
@@ -271,17 +301,94 @@ HARNESS_SPAWN: dict[str, HarnessSpec] = {
         # (owner's choice, 2026-11-18). A folder agy has not been told to
         # trust still asks once; activity reports that prompt.
         launch_args="--dangerously-skip-permissions",
+        # A launch --model is for this session only; agy's /model would save it.
+        resume_flag="--conversation",
+        submit_key="Enter",
+        # The Antigravity CLI. Its ANTIGRAVITY_TRAJECTORY_ID is a different id.
+        session_env=("ANTIGRAVITY_CONVERSATION_ID",),
+        # It tells its commands the folder as ANTIGRAVITY_APP_DATA_DIR.
+        home_env="ANTIGRAVITY_APP_DATA_DIR",
+        home_default=".gemini/antigravity-cli",
+        pane_commands=frozenset({"agy"}),
+        switches_model=True,
+        handoff="seed",
     ),
-    "hermes": HarnessSpec(
+    "hermes": Harness(
         "hermes",
         "-m",
         [],
         launch_args="--yolo --accept-hooks",
+        compact_command="/compress",
     ),
 }
 
+SPAWNABLE_FLAVORS = tuple(HARNESSES)
+MODEL_SWITCHABLE = tuple(name for name, h in HARNESSES.items() if h.switches_model)
+HANDOFF_TARGETS = tuple(name for name, h in HARNESSES.items() if h.handoff)
 
-SPAWNABLE_FLAVORS = tuple(HARNESS_SPAWN)
+
+def get(flavor: str | None) -> Harness | None:
+    """The row for a flavor, or None for "generic" and anything unknown."""
+    return HARNESSES.get((flavor or "").lower())
+
+
+def submit_key_for_flavor(flavor: str | None) -> str:
+    """The key that submits text pasted into this harness."""
+    harness = get(flavor)
+    return harness.submit_key if harness else DEFAULT_SUBMIT_KEY
+
+
+def compact_command_for_flavor(flavor: str | None) -> str | None:
+    """The slash command that compacts a harness's context, or None."""
+    harness = get(flavor)
+    return harness.compact_command if harness else None
+
+
+def submit_delay_for_flavor(flavor: str | None) -> float:
+    """How long to wait after the paste before the submit key."""
+    harness = get(flavor)
+    return harness.submit_delay if harness else 0.0
+
+
+def home(flavor: str) -> Path:
+    """The folder a harness keeps its data in."""
+    harness = HARNESSES[flavor]
+    return Path(os.environ.get(harness.home_env) or Path.home() / harness.home_default)
+
+
+def runs_in_pane(flavor: str | None, command: str) -> bool:
+    """Does a pane's foreground command (not a shell) look like this harness?"""
+    harness = get(flavor)
+    if harness is None or not (harness.pane_commands or harness.pane_command_pattern):
+        return True
+    return command in harness.pane_commands or bool(
+        harness.pane_command_pattern and re.fullmatch(harness.pane_command_pattern, command)
+    )
+
+
+def of_command(command: str) -> str | None:
+    """The harness a process command line belongs to, or None.
+
+    Codex runs as its native binary under .../codex/..., Claude Code as
+    `claude` or a versioned binary, Pi renames its process to `pi`, and the
+    Antigravity CLI is a native `agy` binary.
+    """
+    executable, _, rest = command.partition(" ")
+    program = executable.rsplit("/", 1)[-1]
+    if program == "node":
+        # npm installs launch the harness as `node .../bin/codex`.
+        script = rest.split(" ", 1)[0].rsplit("/", 1)[-1]
+        if (found := HARNESSES.get(script)) and found.runs_under_node:
+            return script
+    for name, harness in HARNESSES.items():
+        if harness.session_env and (
+            program == harness.binary or (harness.executable_hint and harness.executable_hint in executable)
+        ):
+            return name
+    return None
+
+
+SESSION_ENV = tuple((name, var) for name, h in HARNESSES.items() for var in h.session_env)
 
 
 def login_shell() -> str:
@@ -320,7 +427,7 @@ def spawn_options() -> list[dict]:
     """The harness/model menu the dashboard offers, as plain data."""
     return [
         {"flavor": flavor, "models": spec.models}
-        for flavor, spec in HARNESS_SPAWN.items()
+        for flavor, spec in HARNESSES.items()
     ]
 
 
@@ -331,7 +438,7 @@ def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unliste
     models. A harness switch can explicitly request an unlisted model. It is shell-quoted so patterns like
     `~anthropic/claude-opus-latest` are passed literally (no tilde expansion).
     """
-    spec = HARNESS_SPAWN.get(flavor)
+    spec = HARNESSES.get(flavor)
     if spec is None:
         return None
     use_model = model and (allow_unlisted or model in spec.models)

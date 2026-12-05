@@ -1045,7 +1045,8 @@ agent_swarm/
   server.py    FastAPI app: API, dashboard, monitor, protocol brief
   client.py    the CLI
   db/          SQLite: one module per kind of record
-  tmux.py      pane detection, delivery, capture, spawn commands
+  tmux.py      pane detection, delivery, capture
+  harnesses.py one table of the harnesses: launch, resume, models, keys, paths
   activity.py  what each agent is doing, read off its screen
   boards.py    team boards
   digest.py    the supervisor's digest

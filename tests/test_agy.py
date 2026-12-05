@@ -44,7 +44,7 @@ def _tree(monkeypatch, *chain, pane_pid=100):
 
 def test_agy_in_its_pane_is_its_own_and_one_shot_runs_are_not(monkeypatch):
     # agy runs the agent's shell commands as its own children.
-    assert client.harness_of("/home/k/.local/bin/agy --dangerously-skip-permissions") == "agy"
+    assert harnesses.of_command("/home/k/.local/bin/agy --dangerously-skip-permissions") == "agy"
     _tree(monkeypatch, (7, "agy --dangerously-skip-permissions"), (100, "-bash"))
     assert client.own_pane_harness("%5") == ("agy", "")
     for command in ("agy --conversation 81ff1259 --model gemini-4-argon-medium",

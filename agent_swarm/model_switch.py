@@ -42,16 +42,13 @@ requested model. It ends by reading the model back off the screen.
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Callable
 
-from . import harnesses, nodes, restore, tmux
+from . import harnesses, nodes, restore
 
-SWITCHABLE = ("claude", "codex", "pi", "agy")
 
 # How long to wait for each screen change, and how often to look.
 STEP_TIMEOUT = 8.0
@@ -102,7 +99,7 @@ def _codex_display_names() -> dict[str, str]:
     kept until it changes.
     """
     global _codex_names
-    path = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json"
+    path = harnesses.home("codex") / "models_cache.json"
     try:
         key = (str(path), path.stat().st_mtime)
         if _codex_names is not None and _codex_names[0] == key:
