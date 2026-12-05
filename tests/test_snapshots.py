@@ -183,25 +183,21 @@ def test_no_interval_takes_no_snapshots(tmp_path, monkeypatch):
 # --- the CLI --------------------------------------------------------------
 
 
-def test_buzz_snapshot_hands_the_hub_a_copy(tmp_path, monkeypatch):
-    posted = []
+def test_buzz_snapshot_hands_the_hub_a_copy(tmp_path, monkeypatch, fake_hub):
     monkeypatch.setattr(cli, "tmux", SimpleNamespace(server_id=lambda: "srv:1"))
-    monkeypatch.setattr(cli.httpx, "get", lambda url, **kw: SimpleNamespace(
-        raise_for_status=lambda: None, json=lambda: {"recipients": []}))
-    monkeypatch.setattr(cli.httpx, "post", lambda url, json=None, **kw: posted.append(json["snapshot"])
-                        or SimpleNamespace(raise_for_status=lambda: None))
+    fake_hub.handler = lambda method, path, kwargs: (200, {"recipients": []} if method == "GET" else {"ok": True})
     monkeypatch.setattr(cli.restore, "read_layout", lambda: [])
     monkeypatch.setattr(cli.restore, "save", lambda snap, directory: tmp_path / "s.json")
     monkeypatch.setattr(cli, "local_node", lambda: "macbook")
     args = SimpleNamespace(dir=str(tmp_path))
     assert cli.cmd_snapshot(args) == 0
+    posted = [k["json"]["snapshot"] for m, p, k in fake_hub.calls if (m, p) == ("POST", "/nodes/snapshot")]
     assert len(posted) == 1 and posted[0]["node"] == "macbook"
 
 
-def test_restore_from_hub_uses_the_hubs_copy(tmp_path, monkeypatch):
+def test_restore_from_hub_uses_the_hubs_copy(tmp_path, monkeypatch, fake_hub):
     snap = {**SNAPSHOT, "node": "macbook"}
-    monkeypatch.setattr(cli.httpx, "get", lambda url, **kw: SimpleNamespace(
-        status_code=200, raise_for_status=lambda: None, json=lambda: snap))
+    fake_hub.handler = lambda method, path, kwargs: (200, snap)
     monkeypatch.setattr(cli, "local_node", lambda: "macbook")
     monkeypatch.setattr(cli.restore, "read_layout", lambda: [])
     monkeypatch.setattr(cli.restore, "running_sessions", lambda recipients, agents: set())
@@ -214,13 +210,14 @@ def test_restore_from_hub_uses_the_hubs_copy(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_run_restore", fake_run)
     args = SimpleNamespace(from_hub=True, from_file=None, dir=str(tmp_path), apply=False, stagger=0.0)
     assert cli._restore_from_hub(args, tmp_path, [], set()) == 0
+    assert [(m, p) for m, p, _ in fake_hub.calls] == [("GET", "/nodes/snapshot")]
     # The copy is kept locally, so a second restore needs no hub.
     assert list(tmp_path.glob("*.json"))
     assert seen["steps"] == restore.plan(snap, [], set())
 
 
-def test_restore_from_hub_says_so_when_the_hub_has_none(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(cli.httpx, "get", lambda url, **kw: SimpleNamespace(status_code=404))
+def test_restore_from_hub_says_so_when_the_hub_has_none(tmp_path, monkeypatch, capsys, fake_hub):
+    fake_hub.handler = lambda method, path, kwargs: (404, {"detail": "no snapshot"})
     args = SimpleNamespace(from_hub=True, from_file=None)
     assert cli._restore_from_hub(args, tmp_path, [], set()) == 1
     assert "no snapshot for this machine" in capsys.readouterr().err

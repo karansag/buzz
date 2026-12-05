@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -10,19 +9,8 @@ import pytest
 from agent_swarm import client
 
 
-def _response(status: int = 200, body: dict | None = None) -> SimpleNamespace:
-    body = {} if body is None else body
-    return SimpleNamespace(
-        is_success=status < 400,
-        status_code=status,
-        text=json.dumps(body),
-        headers={"content-type": "application/json"},
-        json=lambda: body,
-    )
-
-
 @pytest.fixture()
-def hub(monkeypatch):
+def hub(monkeypatch, fake_hub):
     """Recipients on the hub, and a record of what the switch posted."""
     recipients = [
         {"user_id": "otter", "team_id": 7, "flavor": "claude"},
@@ -32,22 +20,23 @@ def hub(monkeypatch):
     ]
     posts: list[tuple[str, dict]] = []
     failing: set[str] = set()
-
-    monkeypatch.setattr(client.httpx, "get",
-                        lambda url, **kw: _response(200, {"recipients": recipients}))
     monkeypatch.setattr(client, "caller", lambda *a, **k: {"pane": "%1"})
     monkeypatch.setattr(client, "whoami_lookup", lambda who: {"user_id": "otter"})
 
-    def post(url, json=None, **_kw):
-        handle = url.rsplit("/", 2)[-2]
-        posts.append((handle, json))
+    def answer(method, path, kwargs):
+        if method == "GET":
+            assert path == "/recipients"
+            return 200, {"recipients": recipients}
+        handle = path.rsplit("/", 2)[-2]
+        body = kwargs["json"]
+        posts.append((handle, body))
         if handle in failing:
-            return _response(409, {"detail": {"error": "otter is not running"}})
-        return _response(200, {"ok": True, "applied": json.get("dry_run") is False,
-                               "plan": {"handle": handle, "to": json["to"], "route": "native",
-                                        "session_id": f"session-{handle}", "turns": 3, "chars": 900}})
+            return 409, {"detail": {"error": "otter is not running"}}
+        return 200, {"ok": True, "applied": body.get("dry_run") is False,
+                     "plan": {"handle": handle, "to": body["to"], "route": "native",
+                              "session_id": f"session-{handle}", "turns": 3, "chars": 900}}
 
-    monkeypatch.setattr(client.httpx, "post", post)
+    fake_hub.handler = answer
     return SimpleNamespace(posts=posts, failing=failing)
 
 
@@ -89,7 +78,8 @@ def test_a_failure_does_not_stop_the_rest_and_exits_one(hub, capsys):
     assert run("stoat", "marten", apply=True) == 1
     assert [h for h, _ in hub.posts] == ["stoat", "marten"]
     err = capsys.readouterr().err
-    assert "stoat: failed: otter is not running" in err
+    # switch reads its own failures: one line per agent, and no "buzz:" abort.
+    assert "stoat: failed: otter is not running" in err and "buzz:" not in err
 
 
 def test_team_switches_the_members_but_not_the_caller(hub, capsys):

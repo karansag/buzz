@@ -85,9 +85,7 @@ def test_force_keeps_pane_and_session_safety_checks():
     assert "not in this machine" in plan("far", force=True)
 
 
-def test_restart_cli_all_uses_the_hub_and_limits_a_node_to_its_own_agents(monkeypatch, capsys):
-    import httpx
-
+def test_restart_cli_all_uses_the_hub_and_limits_a_node_to_its_own_agents(monkeypatch, capsys, fake_hub):
     from agent_swarm import client
 
     rows = [
@@ -96,27 +94,23 @@ def test_restart_cli_all_uses_the_hub_and_limits_a_node_to_its_own_agents(monkey
         {**agent("other", "%2", flavor="claude"), "alive": True},
         {**agent("stopped", "%3", flavor="pi"), "alive": False},
     ]
-    gets = []
-    posts = []
     monkeypatch.setattr(client, "base_url", lambda: "http://hub")
     monkeypatch.setattr(client, "_headers", lambda: {"Authorization": "Bearer fake-node"})
     monkeypatch.delenv("TMUX_PANE", raising=False)
 
-    def get(url, **kw):
-        gets.append((url, kw["headers"]))
-        data = {"recipients": rows} if url.endswith("/recipients") else {"kind": "node", "node": "n1"}
-        return httpx.Response(200, json=data, request=httpx.Request("GET", url))
+    def answer(method, path, kwargs):
+        if path == "/recipients":
+            return 200, {"recipients": rows}
+        if path == "/nodes/me":
+            return 200, {"kind": "node", "node": "n1"}
+        return 200, {"status": "restarted", "node": "n1"}
 
-    def post(url, **kw):
-        posts.append((url, kw["json"]))
-        return httpx.Response(200, json={"status": "restarted", "node": "n1"})
-
-    monkeypatch.setattr(client.httpx, "get", get)
-    monkeypatch.setattr(client.httpx, "post", post)
+    fake_hub.handler = answer
     assert client.main(["restart", "--all", "--flavor", "pi", "--force", "--apply"]) == 0
-    assert gets == [(f"http://hub/{path}", {"Authorization": "Bearer fake-node"})
-                    for path in ("recipients", "nodes/me")]
-    assert posts == [("http://hub/agents/puffin/restart", {"force": True, "dry_run": False})]
+    assert [(m, p, k["headers"]) for m, p, k in fake_hub.calls if m == "GET"] == [
+        ("GET", path, {"Authorization": "Bearer fake-node"}) for path in ("/recipients", "/nodes/me")]
+    assert [(p, k["json"]) for m, p, k in fake_hub.calls if m == "POST"] == [
+        ("/agents/puffin/restart", {"force": True, "dry_run": False})]
     assert "restarted puffin on n1" in capsys.readouterr().out
 
 

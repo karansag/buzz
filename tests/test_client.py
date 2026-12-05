@@ -9,27 +9,23 @@ import pytest
 from agent_swarm import client, config, tmux
 
 
-def test_unregister_defaults_to_current_pane(monkeypatch):
-    calls = []
+def test_unregister_defaults_to_current_pane(monkeypatch, fake_hub):
     monkeypatch.setattr(client, "current_pane", lambda: "marin:1.2")
     monkeypatch.setattr(
         client, "whoami_lookup", lambda who: {"user_id": "marten" if who["pane"] == "marin:1.2" else None}
     )
     monkeypatch.setattr(client, "base_url", lambda: "http://localhost:8765")
-
-    def delete(url, headers, timeout):
-        calls.append((url, timeout))
-        return SimpleNamespace(text='{"ok":true}', is_success=True)
-
-    monkeypatch.setattr(client.httpx, "delete", delete)
+    fake_hub.handler = lambda method, path, kwargs: (200, {"ok": True})
     assert client.main(["unregister"]) == 0
-    assert calls == [("http://localhost:8765/recipients/marten", 5)]
+    assert [(m, p, k["timeout"]) for m, p, k in fake_hub.calls] == [("DELETE", "/recipients/marten", 5)]
 
 
-def test_unregister_explicit_handle_propagates_failure(monkeypatch):
+def test_unregister_explicit_handle_propagates_failure(monkeypatch, fake_hub, capsys):
     monkeypatch.setattr(client, "current_pane", lambda: None)
-    monkeypatch.setattr(client.httpx, "delete", lambda url, headers, timeout: SimpleNamespace(text="not registered", is_success=False))
+    fake_hub.handler = lambda method, path, kwargs: (404, {"detail": "not registered"})
     assert client.main(["unregister", "--user", "marten"]) == 1
+    assert [(m, p) for m, p, _ in fake_hub.calls] == [("DELETE", "/recipients/marten")]
+    assert capsys.readouterr().err == "buzz: not registered (HTTP 404)\n"
 
 
 def test_unregister_without_identity_does_not_delete(monkeypatch, capsys):
@@ -162,19 +158,11 @@ def test_deliver_reports_tmux_failure(monkeypatch):
     assert tmux.deliver("session-a:9.0", "hello") == (False, "can't find pane")
 
 
-def test_cmd_register_uses_detected_current_pane(monkeypatch, capsys):
+def test_cmd_register_uses_detected_current_pane(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane: None)
-    captured = {}
-
-    def fake_post(url, json, headers, timeout):
-        captured["url"] = url
-        captured["json"] = json
-        captured["timeout"] = timeout
-        return SimpleNamespace(text='{"ok": true}', is_success=True)
-
+    fake_hub.handler = lambda method, path, kwargs: (200, '{"ok": true}')
     monkeypatch.setattr(client, "current_pane", lambda: "session-a:9.0")
     monkeypatch.setenv("AGENT_SWARM_NODE", "testbox")
-    monkeypatch.setattr(client.httpx, "post", fake_post)
 
     args = Namespace(
         pane=None,
@@ -189,20 +177,15 @@ def test_cmd_register_uses_detected_current_pane(monkeypatch, capsys):
 
     assert client.cmd_register(args) == 0
     # The node travels with every registration and is stored on the row.
-    assert captured["json"] == {"tmux_pane": "session-a:9.0", "node": "testbox"}
+    (method, path, kwargs), = fake_hub.calls
+    assert (method, path) == ("POST", "/register")
+    assert kwargs["json"] == {"tmux_pane": "session-a:9.0", "node": "testbox"}
     assert capsys.readouterr().out == '{"ok": true}\n'
 
 
-def test_cmd_task_update_records_worktree(monkeypatch, capsys):
+def test_cmd_task_update_records_worktree(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane: None)
-    captured = {}
-
-    def fake_patch(url, json, headers, timeout):
-        captured["url"] = url
-        captured["json"] = json
-        return SimpleNamespace(text='{"ok": true}', is_success=True)
-
-    monkeypatch.setattr(client.httpx, "patch", fake_patch)
+    fake_hub.handler = lambda method, path, kwargs: (200, '{"ok": true}')
     monkeypatch.setattr(client, "current_pane", lambda: "%3")
     monkeypatch.setattr(client, "local_node", lambda: "testbox")
     args = Namespace(
@@ -215,10 +198,11 @@ def test_cmd_task_update_records_worktree(monkeypatch, capsys):
     )
 
     assert client.cmd_task_update(args) == 0
-    assert captured["url"].endswith("/tasks/7")
+    (method, path, kwargs), = fake_hub.calls
+    assert (method, path) == ("PATCH", "/tasks/7")
     # A path only means something on the machine it is on, and the update is
     # signed by the pane it came from.
-    assert captured["json"] == {
+    assert kwargs["json"] == {
         "status": "picked_up",
         "worktree": "/tmp/repo-task-7",
         "worktree_node": "testbox",
@@ -228,16 +212,9 @@ def test_cmd_task_update_records_worktree(monkeypatch, capsys):
     assert capsys.readouterr().out == '{"ok": true}\n'
 
 
-def test_cmd_task_create_files_task(monkeypatch, capsys):
-    captured = {}
-
-    def fake_post(url, json, headers, timeout):
-        captured["url"] = url
-        captured["json"] = json
-        return SimpleNamespace(text='{"ok": true, "task": {"id": 8}}', is_success=True)
-
+def test_cmd_task_create_files_task(monkeypatch, capsys, fake_hub):
+    fake_hub.handler = lambda method, path, kwargs: (200, '{"ok": true, "task": {"id": 8}}')
     monkeypatch.setattr(client, "current_pane", lambda: None)  # outside tmux: no acting pane
-    monkeypatch.setattr(client.httpx, "post", fake_post)
     args = Namespace(
         title="Investigate flaky build",
         description="CI failed twice",
@@ -246,8 +223,9 @@ def test_cmd_task_create_files_task(monkeypatch, capsys):
     )
 
     assert client.cmd_task_create(args) == 0
-    assert captured["url"].endswith("/tasks")
-    assert captured["json"] == {
+    (method, path, kwargs), = fake_hub.calls
+    assert (method, path) == ("POST", "/tasks")
+    assert kwargs["json"] == {
         "title": "Investigate flaky build",
         "description": "CI failed twice",
         "assignee": "stoat",
@@ -256,17 +234,10 @@ def test_cmd_task_create_files_task(monkeypatch, capsys):
     assert capsys.readouterr().out == '{"ok": true, "task": {"id": 8}}\n'
 
 
-def test_cmd_register_sends_requested_name(monkeypatch, capsys):
+def test_cmd_register_sends_requested_name(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane: None)
-    captured = {}
-
-    def fake_post(url, json, headers, timeout):
-        captured["json"] = json
-        return SimpleNamespace(text='{"ok": true}', is_success=True)
-
     monkeypatch.setattr(client, "current_pane", lambda: "session-a:9.0")
     monkeypatch.setenv("AGENT_SWARM_NODE", "testbox")
-    monkeypatch.setattr(client.httpx, "post", fake_post)
 
     args = Namespace(
         pane=None,
@@ -280,7 +251,7 @@ def test_cmd_register_sends_requested_name(monkeypatch, capsys):
     )
 
     assert client.cmd_register(args) == 0
-    assert captured["json"] == {
+    assert fake_hub.calls[0][2]["json"] == {
         "tmux_pane": "session-a:9.0",
         "node": "testbox",
         "requested_user": "jax",
@@ -310,15 +281,8 @@ def test_base_url_comes_from_the_environment(monkeypatch):
     assert client.base_url() == "http://new.example:8765"
 
 
-def test_cmd_task_update_forwards_the_closing_note(monkeypatch, capsys):
-    captured = {}
-
-    def fake_patch(url, json, headers, timeout):
-        captured["json"] = json
-        return SimpleNamespace(text='{"ok": true}', is_success=True)
-
+def test_cmd_task_update_forwards_the_closing_note(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(client, "current_pane", lambda: None)  # outside tmux: no acting pane
-    monkeypatch.setattr(client.httpx, "patch", fake_patch)
     args = Namespace(
         id=42,
         status="done",
@@ -329,7 +293,8 @@ def test_cmd_task_update_forwards_the_closing_note(monkeypatch, capsys):
     )
 
     assert client.cmd_task_update(args) == 0
-    assert captured["json"] == {
+    assert fake_hub.calls[0][:2] == ("PATCH", "/tasks/42")
+    assert fake_hub.calls[0][2]["json"] == {
         "status": "done",
         "note": "Run the suite; see tests/test_server.py.",
     }
@@ -421,22 +386,23 @@ def test_process_in_pane_is_unknown_without_tmux(monkeypatch):
     assert tmux.process_in_pane("%5", pid=1) is None
 
 
-def _fake_server(monkeypatch, answer):
-    """Stub /whoami (returning `answer`) and /send; returns the recorded calls."""
-    calls = {"get": [], "post": []}
+@pytest.fixture
+def fake_server(monkeypatch, fake_hub):
+    """Stub /whoami (answering `fake_server.answer`) and every POST; GET
+    params and POST bodies are recorded in `get` and `post`."""
+    server = SimpleNamespace(answer={}, get=[], post=[])
 
-    def get(url, params, headers, timeout):
-        calls["get"].append(params)
-        return SimpleNamespace(is_success=True, json=lambda: answer)
+    def handler(method, path, kwargs):
+        if method == "GET":
+            assert path == "/whoami"
+            server.get.append(kwargs["params"])
+            return 200, server.answer
+        server.post.append(kwargs["json"])
+        return 200, {"ok": True}
 
-    def post(url, json, headers, timeout):
-        calls["post"].append(json)
-        return SimpleNamespace(is_success=True, text='{"ok": true}')
-
-    monkeypatch.setattr(client.httpx, "get", get)
-    monkeypatch.setattr(client.httpx, "post", post)
+    fake_hub.handler = handler
     monkeypatch.setattr(client, "local_node", lambda: "laptop")
-    return calls
+    return server
 
 
 def test_harness_session_comes_from_the_environment(monkeypatch):
@@ -469,99 +435,93 @@ def test_with_both_ids_set_the_nearest_harness_wins(monkeypatch):
     assert client.harness_session()[1] == "codex-thread"
 
 
-def test_attached_command_sends_its_session_and_verified_pane(monkeypatch):
+def test_attached_command_sends_its_session_and_verified_pane(monkeypatch, fake_server):
     # A harness whose commands run inside its own pane.
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-a")
     monkeypatch.setattr(client, "current_pane", lambda: "%5")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: True)
-    calls = _fake_server(monkeypatch, {"user_id": "otter", "identified_by": "session"})
+    fake_server.answer = {"user_id": "otter", "identified_by": "session"}
     assert client.main(["send", "--to", "owner", "--message", "hi"]) == 0
-    assert calls["get"][0] == {"node": "laptop", "tmux_pane": "%5", "agent_id": "sess-a", "pane_verified": True,
+    assert fake_server.get[0] == {"node": "laptop", "tmux_pane": "%5", "agent_id": "sess-a", "pane_verified": True,
                                "pane_in_tree": True, "harness": "claude"}
-    assert calls["post"][0]["agent_id"] == "sess-a" and calls["post"][0]["pane_verified"] is True
+    assert fake_server.post[0]["agent_id"] == "sess-a" and fake_server.post[0]["pane_verified"] is True
     # Inside its own pane: the hub may move the registration to this session.
-    assert calls["post"][0]["pane_in_tree"] is True and calls["post"][0]["harness"] == "claude"
+    assert fake_server.post[0]["pane_in_tree"] is True and fake_server.post[0]["harness"] == "claude"
 
 
-def test_daemon_command_sends_by_session_without_a_pane(monkeypatch, capsys):
+def test_daemon_command_sends_by_session_without_a_pane(monkeypatch, capsys, fake_server):
     # A Claude Code background host or Codex app-server: no TMUX_PANE, so the
     # pane is tmux's active-pane guess and unverified. The session id decides.
     monkeypatch.delenv("TMUX_PANE", raising=False)
     monkeypatch.setenv("CODEX_THREAD_ID", "thread-b")
     monkeypatch.setattr(client, "current_pane", lambda: "%49")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: False)
-    calls = _fake_server(monkeypatch, {"user_id": "stoat", "identified_by": "session"})
+    fake_server.answer = {"user_id": "stoat", "identified_by": "session"}
     assert client.main(["send", "--to", "owner", "--message", "hi"]) == 0
-    assert calls["post"][0]["agent_id"] == "thread-b" and calls["post"][0]["pane_verified"] is False
-    assert "pane_in_tree" not in calls["post"][0]
+    assert fake_server.post[0]["agent_id"] == "thread-b" and fake_server.post[0]["pane_verified"] is False
+    assert "pane_in_tree" not in fake_server.post[0]
 
 
-def test_daemon_command_with_an_unregistered_session_is_refused(monkeypatch, capsys):
+def test_daemon_command_with_an_unregistered_session_is_refused(monkeypatch, capsys, fake_server):
     monkeypatch.setenv("CODEX_THREAD_ID", "thread-unknown")
     monkeypatch.setattr(client, "current_pane", lambda: "%98")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: False)
-    calls = _fake_server(monkeypatch, {"user_id": None, "detail": "this session is not registered"})
+    fake_server.answer = {"user_id": None, "detail": "this session is not registered"}
     assert client.main(["send", "--to", "owner", "--message", "hi"]) == 2
-    assert calls["post"] == []  # nothing sent as the agent in %98
+    assert fake_server.post == []  # nothing sent as the agent in %98
     assert "not registered" in capsys.readouterr().err
 
 
-def test_without_a_session_id_a_borrowed_pane_is_refused(monkeypatch, capsys):
+def test_without_a_session_id_a_borrowed_pane_is_refused(monkeypatch, capsys, fake_server):
     monkeypatch.setenv("TMUX_PANE", "%98")
     monkeypatch.setattr(client, "current_pane", lambda: "%98")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: False)
-    calls = _fake_server(monkeypatch, {"user_id": None, "detail": "x"})
+    fake_server.answer = {"user_id": None, "detail": "x"}
     assert client.main(["send", "--to", "owner", "--message", "hi"]) == 2
-    assert calls["post"] == []
+    assert fake_server.post == []
     assert "not running inside tmux pane %98" in capsys.readouterr().err
 
 
-def test_register_refuses_a_pane_the_caller_is_not_in(monkeypatch, capsys):
+def test_register_refuses_a_pane_the_caller_is_not_in(monkeypatch, capsys, fake_server):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-c")
     monkeypatch.setattr(client, "current_pane", lambda: "%49")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: False)
-    calls = _fake_server(monkeypatch, {})
     assert client.main(["register", "--name", "explainer"]) == 2
-    assert calls["post"] == []
+    assert fake_server.post == []
     assert "--pane" in capsys.readouterr().err
 
 
-def test_register_with_an_explicit_pane_binds_it_and_the_session(monkeypatch):
+def test_register_with_an_explicit_pane_binds_it_and_the_session(monkeypatch, fake_server):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-c")
     monkeypatch.setattr(client, "current_pane", lambda: "%49")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: False)
-    calls = _fake_server(monkeypatch, {})
     assert client.main(["register", "--name", "explainer", "--pane", "%64"]) == 0
-    assert calls["post"][0]["tmux_pane"] == "%64" and calls["post"][0]["agent_id"] == "sess-c"
+    assert fake_server.post[0]["tmux_pane"] == "%64" and fake_server.post[0]["agent_id"] == "sess-c"
 
 
-def test_explicit_agent_id_beats_the_environment(monkeypatch):
+def test_explicit_agent_id_beats_the_environment(monkeypatch, fake_server):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "from-env")
     monkeypatch.setattr(client, "current_pane", lambda: "%5")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: True)
-    calls = _fake_server(monkeypatch, {})
     assert client.main(["register", "--agent-id", "explicit"]) == 0
-    assert calls["post"][0]["agent_id"] == "explicit"
+    assert fake_server.post[0]["agent_id"] == "explicit"
 
 
-def test_whoami_lookup_asks_the_server_for_this_pane_on_this_node(monkeypatch):
+def test_whoami_lookup_asks_the_server_for_this_pane_on_this_node(monkeypatch, fake_hub):
     # Matching the pane id alone would confuse this pane with one of the same
     # id on another machine, so the CLI hands the full address to the server.
-    captured = {}
     monkeypatch.setattr(client, "base_url", lambda: "http://localhost:8765")
     monkeypatch.setattr(client, "local_node", lambda: "laptop")
-
-    def get(url, params, headers, timeout):
-        captured["url"], captured["params"] = url, params
-        return SimpleNamespace(is_success=True, json=lambda: {"user_id": "laptop-agent"})
-
-    monkeypatch.setattr(client.httpx, "get", get)
+    fake_hub.handler = lambda method, path, kwargs: (200, {"user_id": "laptop-agent"})
     who = {"pane": "%1", "agent_id": None, "pane_verified": True, "pane_in_tree": True, "harness": None}
     assert client.whoami_lookup(who)["user_id"] == "laptop-agent"
-    assert captured["url"] == "http://localhost:8765/whoami"
-    assert captured["params"] == {"tmux_pane": "%1", "node": "laptop", "pane_verified": True, "pane_in_tree": True}
-    monkeypatch.setattr(client.httpx, "get", lambda url, params, headers, timeout: SimpleNamespace(is_success=False))
-    assert client.whoami_lookup(who)["user_id"] is None
+    (method, path, kwargs), = fake_hub.calls
+    assert (method, path) == ("GET", "/whoami")
+    assert kwargs["params"] == {"tmux_pane": "%1", "node": "laptop", "pane_verified": True, "pane_in_tree": True}
+    # A hub that refuses the lookup is an error, not an unregistered caller.
+    fake_hub.handler = lambda method, path, kwargs: (500, "boom")
+    with pytest.raises(client.HubError, match=r"boom \(HTTP 500\)"):
+        client.whoami_lookup(who)
 
 
 def test_settings_come_from_env_then_file_then_defaults(monkeypatch, tmp_path):
@@ -581,71 +541,53 @@ def test_settings_come_from_env_then_file_then_defaults(monkeypatch, tmp_path):
     assert config.load().hub == "http://other:1" and config.load().node == "override"
 
 
-def test_join_writes_settings_and_checks_the_hub(monkeypatch, tmp_path, capsys):
+def test_join_writes_settings_and_checks_the_hub(monkeypatch, tmp_path, capsys, fake_hub):
     from agent_swarm import config
 
     monkeypatch.setenv("AGENT_SWARM_CONFIG", str(tmp_path / "node.toml"))
-    seen = {}
-
-    def get(url, headers=None, timeout=5):
-        seen[url] = headers
-        return SimpleNamespace(is_success=True, status_code=200, json=lambda: {"kind": "node", "node": "macbook"})
-
-    monkeypatch.setattr(client.httpx, "get", get)
+    fake_hub.handler = lambda method, path, kwargs: (200, {"kind": "node", "node": "macbook"})
     assert client.main(["join", "http://hub:8765", "--token", "tok", "--node", "macbook"]) == 0
-    assert seen["http://hub:8765/nodes/me"] == {"Authorization": "Bearer tok"}
+    headers = {path: kwargs["headers"] for _, path, kwargs in fake_hub.calls}
+    assert headers["/nodes/me"] == {"Authorization": "Bearer tok"}
     assert config.load() == config.Settings("http://hub:8765", "tok", "macbook")
     assert '"hub_reachable": true' in capsys.readouterr().out
 
 
-def test_node_token_asks_the_hub_and_prints_the_join_command(monkeypatch, capsys):
+def test_node_token_asks_the_hub_and_prints_the_join_command(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(client, "base_url", lambda: "http://hub:8765")
-    monkeypatch.setattr(
-        client.httpx, "post",
-        lambda url, headers, timeout: SimpleNamespace(
-            is_success=True, json=lambda: {"ok": True, "name": "macbook", "token": "tok"}
-        ),
-    )
+    fake_hub.handler = lambda method, path, kwargs: (200, {"ok": True, "name": "macbook", "token": "tok"})
     assert client.main(["node-token", "macbook"]) == 0
+    assert [(m, p) for m, p, _ in fake_hub.calls] == [("POST", "/nodes/macbook/token")]
     out, err = capsys.readouterr()
     assert '"token": "tok"' in out
     assert "buzz join http://hub:8765 --token tok --node macbook" in err
 
 
-def test_node_token_guesses_a_reachable_hub_address_for_a_loopback_hub(monkeypatch, capsys):
+def test_node_token_guesses_a_reachable_hub_address_for_a_loopback_hub(monkeypatch, capsys, fake_hub):
     from agent_swarm import config
 
     monkeypatch.setattr(client, "base_url", lambda: "http://127.0.0.1:8765")
     monkeypatch.setattr(config.socket, "gethostname", lambda: "workstation.local")
-    monkeypatch.setattr(
-        client.httpx, "post",
-        lambda url, headers, timeout: SimpleNamespace(
-            is_success=True, json=lambda: {"ok": True, "name": "macbook", "token": "t k"}
-        ),
-    )
+    fake_hub.handler = lambda method, path, kwargs: (200, {"ok": True, "name": "macbook", "token": "t k"})
     assert client.main(["node-token", "macbook"]) == 0
     err = capsys.readouterr().err
     assert "buzz join http://workstation:8765 --token 't k' --node macbook" in err
     assert "guessed" in err
 
 
-def test_join_verifies_the_token_names_this_node(monkeypatch, tmp_path, capsys):
+def test_join_verifies_the_token_names_this_node(monkeypatch, tmp_path, capsys, fake_hub):
     from agent_swarm import config
 
     monkeypatch.setenv("AGENT_SWARM_CONFIG", str(tmp_path / "node.toml"))
-    answers = {"/health": SimpleNamespace(is_success=True, status_code=200)}
-
-    def get(url, headers=None, timeout=5):
-        return answers[url.split("8765", 1)[1]]
-
-    monkeypatch.setattr(client.httpx, "get", get)
-    answers["/nodes/me"] = SimpleNamespace(is_success=False, status_code=401)
+    answers = {"/health": (200, {"ok": True})}
+    fake_hub.handler = lambda method, path, kwargs: answers[path]
+    answers["/nodes/me"] = (401, {"detail": "bad token"})
     assert client.main(["join", "http://hub:8765", "--token", "bad", "--node", "macbook"]) == 1
     assert "rejected the token" in capsys.readouterr().err
-    answers["/nodes/me"] = SimpleNamespace(is_success=True, status_code=200, json=lambda: {"kind": "node", "node": "laptop"})
+    answers["/nodes/me"] = (200, {"kind": "node", "node": "laptop"})
     assert client.main(["join", "http://hub:8765", "--token", "tok", "--node", "macbook"]) == 1
     assert "belongs to node 'laptop'" in capsys.readouterr().err
-    answers["/nodes/me"] = SimpleNamespace(is_success=True, status_code=200, json=lambda: {"kind": "node", "node": "macbook"})
+    answers["/nodes/me"] = (200, {"kind": "node", "node": "macbook"})
     assert client.main(["join", "http://hub:8765", "--token", "tok", "--node", "macbook"]) == 0
     assert '"enrolled": true' in capsys.readouterr().out
     assert config.load() == config.Settings("http://hub:8765", "tok", "macbook")
@@ -687,19 +629,19 @@ def test_an_unwritable_settings_file_does_not_break_the_cli(monkeypatch, tmp_pat
         (tmp_path / "ro").chmod(0o700)
 
 
-def test_ambiguous_nested_sessions_are_an_error_not_a_guess(monkeypatch, capsys):
+def test_ambiguous_nested_sessions_are_an_error_not_a_guess(monkeypatch, capsys, fake_server):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "claude-session")
     monkeypatch.setenv("CODEX_THREAD_ID", "codex-thread")
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [(3, "/bin/zsh -c x"), (1, "launchd")])
     monkeypatch.setattr(client, "current_pane", lambda: "%5")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: True)
-    calls = _fake_server(monkeypatch, {"user_id": "otter", "identified_by": "session"})
+    fake_server.answer = {"user_id": "otter", "identified_by": "session"}
     assert client.main(["send", "--to", "owner", "--message", "hi"]) == 2
-    assert calls["post"] == []
+    assert fake_server.post == []
     assert "--agent-id" in capsys.readouterr().err
     # An explicit id bypasses detection.
     assert client.main(["register", "--agent-id", "chosen"]) == 0
-    assert calls["post"][-1]["agent_id"] == "chosen"
+    assert fake_server.post[-1]["agent_id"] == "chosen"
 
 
 def test_task_commands_keep_unverified_identity_for_server_refusal(monkeypatch):
@@ -733,85 +675,116 @@ def _register_under(monkeypatch, *ancestry):
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [(9, "/bin/bash -c x"), *enumerate(ancestry)])
     monkeypatch.setattr(client, "current_pane", lambda: "%5")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: True)
-    return _fake_server(monkeypatch, {})
 
 
-def test_register_takes_flavor_and_model_from_pi(monkeypatch):
+def test_register_takes_flavor_and_model_from_pi(monkeypatch, fake_server):
     monkeypatch.setenv("PI_MODEL", "gpt-6.1-sol")
-    calls = _register_under(monkeypatch, "pi", "tmux")
+    _register_under(monkeypatch, "pi", "tmux")
     assert client.main(["register"]) == 0
-    assert calls["post"][0]["flavor"] == "pi" and calls["post"][0]["model"] == "gpt-6.1-sol"
+    assert fake_server.post[0]["flavor"] == "pi" and fake_server.post[0]["model"] == "gpt-6.1-sol"
 
 
-def test_register_takes_codex_model_from_its_config(monkeypatch, tmp_path):
+def test_register_takes_codex_model_from_its_config(monkeypatch, tmp_path, fake_server):
     home = tmp_path / "codex"
     home.mkdir()
     (home / "config.toml").write_text('model = "gpt-6-sol"\n\n[profiles.x]\nmodel = "other"\n')
     monkeypatch.setenv("CODEX_HOME", str(home))
-    calls = _register_under(monkeypatch, "/x/codex/bin/codex --yolo")
+    _register_under(monkeypatch, "/x/codex/bin/codex --yolo")
     assert client.main(["register"]) == 0
-    assert calls["post"][0]["flavor"] == "codex" and calls["post"][0]["model"] == "gpt-6-sol"
+    assert fake_server.post[0]["flavor"] == "codex" and fake_server.post[0]["model"] == "gpt-6-sol"
 
 
-def test_register_under_pi_inside_claude_is_pi(monkeypatch):
+def test_register_under_pi_inside_claude_is_pi(monkeypatch, fake_server):
     # A pi started from a Claude Code pane: the nearest harness is the caller.
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "outer-claude")
-    calls = _register_under(monkeypatch, "pi", "claude --model opus")
+    _register_under(monkeypatch, "pi", "claude --model opus")
     assert client.main(["register", "--model", "x-1"]) == 0
-    assert calls["post"][0]["flavor"] == "pi" and calls["post"][0]["model"] == "x-1"
+    assert fake_server.post[0]["flavor"] == "pi" and fake_server.post[0]["model"] == "x-1"
 
 
-def test_register_flag_beats_detection_and_claude_sends_no_guessed_model(monkeypatch):
-    calls = _register_under(monkeypatch, "claude")
+def test_register_flag_beats_detection_and_claude_sends_no_guessed_model(monkeypatch, fake_server):
+    _register_under(monkeypatch, "claude")
     assert client.main(["register"]) == 0
-    assert calls["post"][0]["flavor"] == "claude" and "model" not in calls["post"][0]
+    assert fake_server.post[0]["flavor"] == "claude" and "model" not in fake_server.post[0]
     assert client.main(["register", "--flavor", "hermes"]) == 0
-    assert calls["post"][1]["flavor"] == "hermes"
+    assert fake_server.post[1]["flavor"] == "hermes"
 
 
-def test_send_passes_reply_reference(monkeypatch):
+def test_send_passes_reply_reference(monkeypatch, fake_server):
     monkeypatch.setattr(client, 'caller', lambda pane=None: {'pane':'%1'})
     monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)
     monkeypatch.setattr(client, '_identity_payload', lambda who: {'tmux_pane':'%1'})
-    calls = _fake_server(monkeypatch, {})
     assert client.main(['send','--to','owner','--message','answer','--reply-to','42']) == 0
-    assert calls['post'][0]['reply_to'] == 42
-    assert calls['post'][0]['content'] == 'answer'
+    assert fake_server.post[0]['reply_to'] == 42
+    assert fake_server.post[0]['content'] == 'answer'
 
 
-def test_send_to_queen_asks_the_hub_to_resolve_the_team(monkeypatch):
+def test_send_to_queen_asks_the_hub_to_resolve_the_team(monkeypatch, fake_server):
     monkeypatch.setattr(client, 'caller', lambda pane=None: {'pane':'%1'})
     monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)
     monkeypatch.setattr(client, '_identity_payload', lambda who: {'tmux_pane':'%1'})
-    calls = _fake_server(monkeypatch, {})
     assert client.main(['send','--to-queen','hive mind','--message','status?']) == 0
-    assert calls['post'][0]['recipient'] == 'queen:hive mind'
+    assert fake_server.post[0]['recipient'] == 'queen:hive mind'
     with pytest.raises(SystemExit):
         client.main(['send','--to','x','--to-queen','y','--message','m'])
     with pytest.raises(SystemExit):
         client.main(['send','--message','m'])
 
 
-def test_notify_sends_text_context_and_registered_identity(monkeypatch):
+def test_notify_sends_text_context_and_registered_identity(monkeypatch, fake_server):
     monkeypatch.setattr(client, 'caller', lambda pane=None: {'pane': '%1'})
     monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)
     monkeypatch.setattr(client, '_identity_payload', lambda who: {'tmux_pane': '%1'})
-    calls = _fake_server(monkeypatch, {})
     assert client.main(['notify', 'Fake job done', '--context', 'fake-job']) == 0
-    assert calls['post'][0] == {'tmux_pane': '%1', 'content': 'Fake job done', 'context': 'fake-job'}
+    assert fake_server.post[0] == {'tmux_pane': '%1', 'content': 'Fake job done', 'context': 'fake-job'}
 
 
-def test_notify_reports_rate_limit_without_retrying(monkeypatch, capsys):
+def test_notify_reports_rate_limit_without_retrying(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(client, 'caller', lambda pane=None: {})
     monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)
     monkeypatch.setattr(client, '_identity_payload', lambda who: {'agent_id': 'fake-session'})
-    urls = []
-
-    def reject(url, **kwargs):
-        urls.append(url)
-        return httpx.Response(429, json={'detail': 'notification limit reached; send a normal message instead'})
-
-    monkeypatch.setattr(httpx, 'post', reject)
+    fake_hub.handler = lambda method, path, kwargs: (
+        429, {'detail': 'notification limit reached; send a normal message instead'})
     assert client.main(['notify', 'Fake result']) == 1
-    assert len(urls) == 1 and urls[0].endswith('/notify')
-    assert 'send a normal message instead' in capsys.readouterr().out
+    assert [(m, p) for m, p, _ in fake_hub.calls] == [('POST', '/notify')]
+    out, err = capsys.readouterr()
+    assert out == ''
+    assert err == 'buzz: notification limit reached; send a normal message instead (HTTP 429)\n'
+
+
+def test_a_hub_that_is_down_is_one_line_not_a_traceback(monkeypatch, capsys, fake_hub):
+    monkeypatch.setattr(client, "base_url", lambda: "http://hub.test:8765")
+
+    def down(method, path, kwargs):
+        raise httpx.ConnectError("[Errno 111] Connection refused")
+
+    fake_hub.handler = down
+    assert client.main(["recipients"]) == 1
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert err.startswith("buzz: cannot reach the hub at http://hub.test:8765")
+    assert err.count("\n") == 1 and "Traceback" not in err and "Connection refused" in err
+
+
+def test_a_refusal_prints_the_hubs_reason_and_exits_one(monkeypatch, capsys, fake_hub):
+    monkeypatch.setattr(client, 'caller', lambda pane=None: {'pane': '%1'})
+    monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)
+    monkeypatch.setattr(client, '_identity_payload', lambda who: {'tmux_pane': '%1'})
+    fake_hub.handler = lambda method, path, kwargs: (409, {"detail": {"error": "recipient offline"}})
+    assert client.main(['send', '--to', 'stoat', '--message', 'hi']) == 1
+    assert [(m, p) for m, p, _ in fake_hub.calls] == [('POST', '/send')]
+    out, err = capsys.readouterr()
+    assert out == ''
+    assert err == 'buzz: recipient offline (HTTP 409)\n'
+
+
+def test_a_command_that_reads_its_own_failures_still_gets_them(monkeypatch, capsys, fake_hub, tmp_path):
+    # restore --from-hub asks for a 404 back: it means "no copy yet", not an error.
+    monkeypatch.setattr(client, "local_node", lambda: "macbook")
+    answers = {"/recipients": (200, {"recipients": [], "retired_sessions": []}),
+               "/nodes/snapshot": (404, {"detail": "no snapshot"})}
+    fake_hub.handler = lambda method, path, kwargs: answers[path]
+    assert client.main(["restore", "--from-hub", "--dir", str(tmp_path)]) == 1
+    assert [p for _, p, _ in fake_hub.calls] == ["/recipients", "/nodes/snapshot"]
+    err = capsys.readouterr().err
+    assert err == "the hub has no snapshot for this machine yet\n"

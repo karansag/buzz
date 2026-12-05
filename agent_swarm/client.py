@@ -14,6 +14,7 @@ import sys
 import time
 import uuid
 import tomllib
+from collections.abc import Container
 from urllib.parse import quote, urlparse
 
 import httpx
@@ -36,6 +37,48 @@ def _headers() -> dict[str, str]:
     """
     token = config.load().token
     return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+class HubError(Exception):
+    """A hub request that failed. main() prints it as one line and exits 1."""
+
+
+# Pass as `ok` to get every answer back, for a command that reads its own failures.
+ANY_STATUS = range(100, 600)
+
+
+def _error_text(r: httpx.Response) -> str:
+    """The hub's own words for a refusal: {"detail": {"error", "detail"?}} or a plain detail."""
+    try:
+        detail = r.json().get("detail")
+    except (ValueError, AttributeError):
+        return r.text[:200] or r.reason_phrase
+    if isinstance(detail, dict):
+        message = detail.get("error") or r.text[:200]
+        hint = detail.get("detail")
+        return f"{message} ({hint})" if hint else str(message)
+    if isinstance(detail, list):  # FastAPI's validation errors
+        return "; ".join(str(item.get("msg", item)) if isinstance(item, dict) else str(item) for item in detail)
+    return str(detail or r.text[:200])
+
+
+def hub_request(method: str, path: str, *, ok: Container[int] = (), timeout: float = 5,
+                **kwargs) -> httpx.Response:
+    """Send one request to the hub with this machine's token.
+
+    Returns the response when it succeeds or its status is in `ok`. Otherwise
+    raises HubError saying why: the hub could not be reached, or what it refused.
+    """
+    hub = base_url()
+    try:
+        r = httpx.request(method, f"{hub}{path}", headers=_headers(), timeout=timeout, **kwargs)
+    except httpx.TimeoutException as e:
+        raise HubError(f"the hub at {hub} did not answer within {timeout:g}s") from e
+    except httpx.HTTPError as e:
+        raise HubError(f"cannot reach the hub at {hub}: {str(e) or type(e).__name__}") from e
+    if r.is_success or r.status_code in ok:
+        return r
+    raise HubError(f"{_error_text(r)} (HTTP {r.status_code})")
 
 
 # Each harness tells its commands which session they belong to. That is the
@@ -179,11 +222,7 @@ def _identity_payload(who: dict) -> dict:
 
 def whoami_lookup(who: dict) -> dict:
     """The server's view of `who`: user_id, identified_by, detail, pane label."""
-    r = httpx.get(f"{base_url()}/whoami", params=_identity_payload(who), headers=_headers(), timeout=5)
-    if not r.is_success:
-        code, text = getattr(r, "status_code", "?"), getattr(r, "text", "")
-        return {"user_id": None, "detail": f"server said {code}: {text[:200]}"}
-    return r.json()
+    return hub_request("GET", "/whoami", params=_identity_payload(who)).json()
 
 
 def _not_in_pane_message(who: dict) -> str:
@@ -215,10 +254,10 @@ def _identify_or_explain(who: dict) -> str | None:
     return None
 
 
-def _report(r, pretty: bool = False) -> int:
-    """Print the hub's answer and turn it into an exit code."""
+def _report(r: httpx.Response, pretty: bool = False) -> int:
+    """Print the hub's answer to a request that succeeded."""
     print(json.dumps(r.json(), indent=2) if pretty else r.text)
-    return 0 if r.is_success else 1
+    return 0
 
 
 def cmd_register(args: argparse.Namespace) -> int:
@@ -252,8 +291,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         payload["message_prefix"] = args.message_prefix
     if args.submit_key:
         payload["submit_key"] = args.submit_key
-    r = httpx.post(f"{base_url()}/register", json=payload, headers=_headers(), timeout=5)
-    return _report(r)
+    return _report(hub_request("POST", "/register", json=payload))
 
 
 # Processes that may sit between a pane's shell and its harness: shells and
@@ -425,11 +463,9 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     if model:
         payload["model"] = model
     try:
-        r = httpx.post(f"{base_url()}/register", json=payload, headers=_headers(), timeout=5)
-    except httpx.HTTPError as e:
-        return skip(f"hub unreachable: {e}")
-    if not r.is_success:
-        return skip(f"hub refused: {r.status_code} {r.text[:200]}")
+        r = hub_request("POST", "/register", json=payload)
+    except HubError as e:
+        return skip(str(e))
     try:
         response = r.json()
     except ValueError:
@@ -458,27 +494,22 @@ def cmd_send(args: argparse.Namespace) -> int:
         payload["reply_to"] = args.reply_to
     if args.context:
         payload["context"] = args.context
-    r = httpx.post(f"{base_url()}/send", json=payload, headers=_headers(), timeout=10)
-    return _report(r)
+    return _report(hub_request("POST", "/send", json=payload, timeout=10))
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
     who = caller(getattr(args, "pane", None))
     if not _identify_or_explain(who):
         return 2
-    r = httpx.post(f"{base_url()}/notify", json={**_identity_payload(who),
-                   "content": args.text, "context": args.context}, headers=_headers(), timeout=10)
-    return _report(r)
+    payload = {**_identity_payload(who), "content": args.text, "context": args.context}
+    return _report(hub_request("POST", "/notify", json=payload, timeout=10))
 
 
 def cmd_status(args: argparse.Namespace) -> int:
     who = caller(getattr(args, "pane", None))
     if not _identify_or_explain(who):
         return 2
-    r = httpx.post(
-        f"{base_url()}/status", json={**_identity_payload(who), "text": args.text}, headers=_headers(), timeout=5
-    )
-    return _report(r)
+    return _report(hub_request("POST", "/status", json={**_identity_payload(who), "text": args.text}))
 
 
 def cmd_messages(args: argparse.Namespace) -> int:
@@ -487,13 +518,11 @@ def cmd_messages(args: argparse.Namespace) -> int:
         params["id"] = args.id
     if args.user:
         params["user"] = args.user
-    r = httpx.get(f"{base_url()}/messages", params=params, headers=_headers(), timeout=5)
-    return _report(r, pretty=True)
+    return _report(hub_request("GET", "/messages", params=params), pretty=True)
 
 
 def cmd_recipients(_: argparse.Namespace) -> int:
-    r = httpx.get(f"{base_url()}/recipients", headers=_headers(), timeout=5)
-    return _report(r, pretty=True)
+    return _report(hub_request("GET", "/recipients"), pretty=True)
 
 
 def cmd_snapshot(args: argparse.Namespace) -> int:
@@ -501,9 +530,8 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     if server is None:
         print("no tmux server is running; nothing to save", file=sys.stderr)
         return 1
-    r = httpx.get(f"{base_url()}/recipients", headers=_headers(), timeout=5)
-    r.raise_for_status()
-    snap = restore.capture(restore.read_layout(), r.json()["recipients"], local_node(), server)
+    recipients = hub_request("GET", "/recipients").json()["recipients"]
+    snap = restore.capture(restore.read_layout(), recipients, local_node(), server)
     directory = Path(args.dir).expanduser()
     path = restore.save(snap, directory)
     panes = sum(len(w["panes"]) for sess in snap["sessions"] for w in sess["windows"])
@@ -512,10 +540,8 @@ def cmd_snapshot(args: argparse.Namespace) -> int:
     # Keep a copy on the hub too, so this machine can be restored after losing
     # its disk. The local file above is what restore reads first.
     try:
-        up = httpx.post(f"{base_url()}/nodes/snapshot", json={"snapshot": snap},
-                        headers=_headers(), timeout=10)
-        up.raise_for_status()
-    except httpx.HTTPError as e:
+        hub_request("POST", "/nodes/snapshot", json={"snapshot": snap}, timeout=10)
+    except HubError as e:
         print(f"the hub did not keep a copy: {e}", file=sys.stderr)
     return 0
 
@@ -525,18 +551,9 @@ def cmd_restart(args: argparse.Namespace) -> int:
         print("name the agents to restart, or pass --all (optionally with --flavor)", file=sys.stderr)
         return 2
 
-    hub, headers = base_url(), _headers()
-    try:
-        response = httpx.get(f"{hub}/recipients", headers=headers, timeout=10)
-        response.raise_for_status()
-        recipients = response.json()["recipients"]
-        if args.all and not args.handles:
-            response = httpx.get(f"{hub}/nodes/me", headers=headers, timeout=10)
-            response.raise_for_status()
-            principal = response.json()
-    except (httpx.HTTPError, ValueError) as exc:
-        print(f"could not list restart candidates: {exc}", file=sys.stderr)
-        return 1
+    recipients = hub_request("GET", "/recipients", timeout=10).json()["recipients"]
+    if args.all and not args.handles:
+        principal = hub_request("GET", "/nodes/me", timeout=10).json()
 
     rows = []
     if args.handles:
@@ -574,12 +591,12 @@ def cmd_restart(args: argparse.Namespace) -> int:
         if args.apply and is_own(row):
             print(f"  requesting restart of {handle} (this pane); a restart ends this command", flush=True)
         try:
-            response = httpx.post(
-                f"{hub}/agents/{quote(handle, safe='')}/restart", headers=headers,
-                json={"force": args.force, "dry_run": not args.apply}, timeout=60,
+            response = hub_request(
+                "POST", f"/agents/{quote(handle, safe='')}/restart",
+                json={"force": args.force, "dry_run": not args.apply}, timeout=60, ok=ANY_STATUS,
             )
             result = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
+        except (HubError, ValueError) as exc:
             print(f"  UNKNOWN {handle}: restart was not confirmed: {exc}", flush=True)
             failed = True
             continue
@@ -614,11 +631,9 @@ def _restore_register(recipients: list[dict]):
         if (rows.get(agent["handle"]) or {}).get("submit_key"):
             payload["submit_key"] = rows[agent["handle"]]["submit_key"]
         try:
-            response = httpx.post(f"{base_url()}/register", json=payload, headers=_headers(), timeout=5)
-        except httpx.HTTPError as e:
+            hub_request("POST", "/register", json=payload)
+        except HubError as e:
             return str(e)
-        if not response.is_success:
-            return f"hub said {response.status_code}: {response.text[:200]}"
         return None
 
     return register
@@ -638,11 +653,10 @@ def _run_restore(steps: list, args: argparse.Namespace, recipients: list[dict]) 
 
 def _restore_from_hub(args: argparse.Namespace, directory: Path, recipients: list[dict], retired: set[str]) -> int:
     """Restore from the copy the hub keeps, for a machine that lost its own."""
-    r = httpx.get(f"{base_url()}/nodes/snapshot", headers=_headers(), timeout=10)
+    r = hub_request("GET", "/nodes/snapshot", timeout=10, ok={404})
     if r.status_code == 404:
         print("the hub has no snapshot for this machine yet", file=sys.stderr)
         return 1
-    r.raise_for_status()
     snap = r.json()
     if snap.get("node") != local_node():
         print(f"the hub's snapshot is for {snap.get('node')}, not {local_node()}", file=sys.stderr)
@@ -657,9 +671,7 @@ def _restore_from_hub(args: argparse.Namespace, directory: Path, recipients: lis
 
 def cmd_restore(args: argparse.Namespace) -> int:
     directory = Path(args.dir).expanduser()
-    r = httpx.get(f"{base_url()}/recipients", headers=_headers(), params={"include_retired_sessions": "true"}, timeout=5)
-    r.raise_for_status()
-    data = r.json()
+    data = hub_request("GET", "/recipients", params={"include_retired_sessions": "true"}).json()
     recipients = data["recipients"]
     retired = set(data.get("retired_sessions", []))
     if args.handle:
@@ -698,11 +710,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    r = httpx.post(
-        f"{base_url()}/recipients/prune",
-        json={"include_shells": args.include_shells},
-        timeout=10,
-    )
+    r = hub_request("POST", "/recipients/prune", json={"include_shells": args.include_shells}, timeout=10)
     return _report(r, pretty=True)
 
 
@@ -715,17 +723,12 @@ def cmd_unregister(args: argparse.Namespace) -> int:
     if user is None:
         print("error: current pane is not registered; pass --user HANDLE", file=sys.stderr)
         return 2
-    response = httpx.delete(f"{base_url()}/recipients/{quote(user, safe='')}", headers=_headers(), timeout=5)
-    return _report(response)
+    return _report(hub_request("DELETE", f"/recipients/{quote(user, safe='')}"))
 
 
 def cmd_tasks(args: argparse.Namespace) -> int:
     path = f"/teams/{quote(args.team, safe='')}/tasks" if args.team else "/tasks"
-    r = httpx.get(f"{base_url()}{path}", headers=_headers(), timeout=5)
-    if not r.is_success:
-        print(r.text, file=sys.stderr)
-        return 1
-    tasks = r.json()["tasks"]
+    tasks = hub_request("GET", path).json()["tasks"]
     if args.status:
         tasks = [t for t in tasks if t["status"] == args.status]
     print(json.dumps({"tasks": tasks}, indent=2))
@@ -758,8 +761,7 @@ def cmd_task_create(args: argparse.Namespace) -> int:
         payload["assignee"] = args.assignee
     if args.depends_on is not None:
         payload["depends_on"] = _parse_deps(args.depends_on)
-    r = httpx.post(f"{base_url()}/tasks", json=payload, headers=_headers(), timeout=5)
-    return _report(r)
+    return _report(hub_request("POST", "/tasks", json=payload))
 
 
 def cmd_task_update(args: argparse.Namespace) -> int:
@@ -785,13 +787,12 @@ def cmd_task_update(args: argparse.Namespace) -> int:
         )
         return 2
     payload.update(fields)
-    r = httpx.patch(f"{base_url()}/tasks/{args.id}", json=payload, headers=_headers(), timeout=5)
-    return _report(r)
+    return _report(hub_request("PATCH", f"/tasks/{args.id}", json=payload))
 
 
 def cmd_model(args: argparse.Namespace) -> int:
     """Switch agents' models, or show what they run and can switch to."""
-    recipients = httpx.get(f"{base_url()}/recipients", headers=_headers(), timeout=5).json()["recipients"]
+    recipients = hub_request("GET", "/recipients").json()["recipients"]
     by_name = {r["user_id"]: r for r in recipients}
     handles = list(args.handles)
     if args.team:
@@ -817,17 +818,15 @@ def cmd_model(args: argparse.Namespace) -> int:
     fields = _acting_fields()
     failed = 0
     for h in dict.fromkeys(handles):
-        r = httpx.post(
-            f"{base_url()}/agents/{quote(h)}/switch-model",
-            json={"model": args.to, **fields}, headers=_headers(), timeout=90,
-        )
+        r = hub_request("POST", f"/agents/{quote(h)}/switch-model",
+                        json={"model": args.to, **fields}, timeout=90, ok=ANY_STATUS)
         if r.is_success:
             print(f"{h}: now {r.json()['model']}")
             continue
         failed += 1
-        detail = r.json().get("detail", {}) if r.headers.get("content-type", "").startswith("application/json") else {}
-        print(f"{h}: failed: {detail.get('error') or r.text[:200]}", file=sys.stderr)
-        if detail.get("screen"):
+        print(f"{h}: failed: {_error_text(r)}", file=sys.stderr)
+        detail = r.json().get("detail") if r.headers.get("content-type", "").startswith("application/json") else None
+        if isinstance(detail, dict) and detail.get("screen"):
             print("  last screen:\n    " + detail["screen"].replace("\n", "\n    "), file=sys.stderr)
     return 1 if failed else 0
 
@@ -837,7 +836,7 @@ def _own_team() -> str | None:
     me = whoami_lookup(caller()).get("user_id")
     if me is None:
         return None
-    recipients = httpx.get(f"{base_url()}/recipients", headers=_headers(), timeout=5).json()["recipients"]
+    recipients = hub_request("GET", "/recipients").json()["recipients"]
     team_id = next((r.get("team_id") for r in recipients if r["user_id"] == me), None)
     return None if team_id is None else str(team_id)
 
@@ -871,10 +870,7 @@ def cmd_team(args: argparse.Namespace) -> int:
         except ValueError:
             print("error: --since takes 30m, 2h, 1d, or epoch seconds", file=sys.stderr)
             return 2
-    r = httpx.get(f"{base_url()}/teams/{quote(ref, safe='')}/view", params=params, headers=_headers(), timeout=10)
-    if not r.is_success:
-        print(r.text, file=sys.stderr)
-        return 1
+    r = hub_request("GET", f"/teams/{quote(ref, safe='')}/view", params=params, timeout=10)
     print(r.json()["text"] if not args.json else json.dumps(r.json(), indent=2))
     return 0
 
@@ -891,13 +887,8 @@ def cmd_team_membership(args: argparse.Namespace) -> int:
             print("error: you are on no team", file=sys.stderr)
             return 2
         team_id = int(team)
-    response = httpx.post(
-        f"{base_url()}/agents/{quote(args.agent, safe='')}/team",
-        json={"team_id": team_id, **_identity_payload(who)}, headers=_headers(), timeout=10,
-    )
-    if not response.is_success:
-        print(_board_error(response), file=sys.stderr)
-        return 1
+    hub_request("POST", f"/agents/{quote(args.agent, safe='')}/team",
+                json={"team_id": team_id, **_identity_payload(who)}, timeout=10)
     print(f"{'Added' if args.add else 'Removed'} {args.agent}")
     return 0
 
@@ -917,19 +908,6 @@ def _board_team_or_fail(args: argparse.Namespace) -> str | None:
     if team is None:
         print("error: you are on no team; pass --team NAME or ID", file=sys.stderr)
     return team
-
-
-def _board_error(r) -> str:
-    """The hub's own words for a refusal, or its status and body."""
-    try:
-        detail = r.json().get("detail")
-    except ValueError:
-        return f"{r.status_code} {r.text[:200]}"
-    if isinstance(detail, dict):
-        message = detail.get("error") or r.text
-        hint = detail.get("detail")
-        return f"{message} ({hint})" if hint else str(message)
-    return str(detail or r.text)
 
 
 def cmd_board_read(args: argparse.Namespace) -> int:
@@ -954,12 +932,7 @@ def cmd_board_read(args: argparse.Namespace) -> int:
         params["unread"] = 1
     if args.limit is not None:
         params["limit"] = args.limit
-    r = httpx.get(f"{base_url()}/teams/{quote(team, safe='')}/board",
-                  params=params, headers=_headers(), timeout=15)
-    if not r.is_success:
-        print(f"error: {_board_error(r)}", file=sys.stderr)
-        return 1
-    body = r.json()
+    body = hub_request("GET", f"/teams/{quote(team, safe='')}/board", params=params, timeout=15).json()
     if getattr(args, "json", False):
         print(json.dumps(body, indent=2))
         return 0
@@ -999,12 +972,8 @@ def cmd_board_show(args: argparse.Namespace) -> int:
     team = _board_team_or_fail(args)
     if team is None:
         return 2
-    r = httpx.get(f"{base_url()}/teams/{quote(team, safe='')}/board/{args.id}",
-                  params=_acting_fields(), headers=_headers(), timeout=15)
-    if not r.is_success:
-        print(f"error: {_board_error(r)}", file=sys.stderr)
-        return 1
-    body = r.json()
+    body = hub_request("GET", f"/teams/{quote(team, safe='')}/board/{args.id}",
+                       params=_acting_fields(), timeout=15).json()
     if getattr(args, "json", False):
         print(json.dumps(body, indent=2))
         return 0
@@ -1025,25 +994,26 @@ def cmd_board_show(args: argparse.Namespace) -> int:
     return 0
 
 
-def _board_write(team: str, payload: dict, timeout: float = 20) -> "httpx.Response":
+def _board_write(team: str, payload: dict, timeout: float = 20) -> httpx.Response:
     """POST one post or reply; retry once on a timeout with the same client_id,
     so a lost acknowledgement cannot become a second copy on the board."""
-    url = f"{base_url()}/teams/{quote(team, safe='')}/board"
+    path = f"/teams/{quote(team, safe='')}/board"
     payload = {**payload, **_acting_fields()}
-    for attempt in (1, 2):
-        try:
-            return httpx.post(url, json=payload, headers=_headers(), timeout=timeout)
-        except httpx.TimeoutException:
-            if attempt == 2:
-                raise
-            print("the hub did not answer; retrying once with the same client id", file=sys.stderr)
-    raise AssertionError("unreachable")
+    try:
+        return hub_request("POST", path, json=payload, timeout=timeout)
+    except HubError as e:
+        if not isinstance(e.__cause__, httpx.TimeoutException):
+            raise
+        print("the hub did not answer; retrying once with the same client id", file=sys.stderr)
+    try:
+        return hub_request("POST", path, json=payload, timeout=timeout)
+    except HubError as e:
+        if not isinstance(e.__cause__, httpx.TimeoutException):
+            raise
+        raise HubError(f"{e}, so it is not on the board") from e.__cause__
 
 
-def _board_confirm(r, args: argparse.Namespace, team: str, verb: str) -> int:
-    if not r.is_success:
-        print(f"error: {_board_error(r)}", file=sys.stderr)
-        return 1
+def _board_confirm(r: httpx.Response, args: argparse.Namespace, team: str, verb: str) -> int:
     body = r.json()
     if getattr(args, "json", False):
         print(json.dumps(body, indent=2))
@@ -1061,12 +1031,7 @@ def cmd_board_post(args: argparse.Namespace) -> int:
     payload: dict = {"body": body, "client_id": uuid.uuid4().hex}
     if args.subject:
         payload["subject"] = args.subject
-    try:
-        r = _board_write(team, payload)
-    except httpx.HTTPError as e:
-        print(f"error: the hub did not answer, so the post is not on the board: {e}", file=sys.stderr)
-        return 1
-    return _board_confirm(r, args, team, "posted")
+    return _board_confirm(_board_write(team, payload), args, team, "posted")
 
 
 def cmd_board_reply(args: argparse.Namespace) -> int:
@@ -1076,12 +1041,7 @@ def cmd_board_reply(args: argparse.Namespace) -> int:
         return 2
     body = sys.stdin.read() if args.body == "-" else args.body
     payload: dict = {"body": body, "reply_to": args.id, "client_id": uuid.uuid4().hex}
-    try:
-        r = _board_write(team, payload)
-    except httpx.HTTPError as e:
-        print(f"error: the hub did not answer, so the reply is not on the board: {e}", file=sys.stderr)
-        return 1
-    return _board_confirm(r, args, team, f"replied to #{args.id}:")
+    return _board_confirm(_board_write(team, payload), args, team, f"replied to #{args.id}:")
 
 
 def cmd_digest(args: argparse.Namespace) -> int:
@@ -1095,29 +1055,25 @@ def cmd_digest(args: argparse.Namespace) -> int:
             return 2
         params["team"] = team
         params.update(_board_scope_params())
-    r = httpx.get(f"{base_url()}/digest", params=params, headers=_headers(), timeout=10)
-    if not r.is_success:
-        print(r.text, file=sys.stderr)
-        return 1
+    r = hub_request("GET", "/digest", params=params, timeout=10)
     print(r.json()["text"] if not args.json else json.dumps(r.json(), indent=2))
     return 0
 
 
 def cmd_supervisor(args: argparse.Namespace) -> int:
     if args.clear:
-        r = httpx.delete(f"{base_url()}/supervisor", headers=_headers(), timeout=10)
+        r = hub_request("DELETE", "/supervisor", timeout=10)
     elif args.handle:
         payload = {"user_id": args.handle}
         if args.objective:
             payload["objective"] = args.objective
-        r = httpx.put(f"{base_url()}/supervisor", json=payload, headers=_headers(), timeout=15)
+        r = hub_request("PUT", "/supervisor", json=payload, timeout=15)
     else:
-        r = httpx.get(f"{base_url()}/supervisor", headers=_headers(), timeout=5)
-        if r.is_success and r.json()["supervisor"] is None:
+        r = hub_request("GET", "/supervisor")
+        if r.json()["supervisor"] is None:
             print("no supervisor is set; appoint one with: buzz supervisor <handle> --objective \"...\"")
             return 0
-    print(json.dumps(r.json(), indent=2) if r.headers.get("content-type", "").startswith("application/json") else r.text)
-    return 0 if r.is_success else 1
+    return _report(r, pretty=True)
 
 
 def cmd_spawn(args: argparse.Namespace) -> int:
@@ -1128,8 +1084,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         payload["node"] = args.node
     if args.cwd:
         payload["cwd"] = args.cwd
-    r = httpx.post(f"{base_url()}/agents/spawn", json=payload, headers=_headers(), timeout=30)
-    return _report(r)
+    return _report(hub_request("POST", "/agents/spawn", json=payload, timeout=30))
 
 
 def cmd_switch(args: argparse.Namespace) -> int:
@@ -1138,7 +1093,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
     Several handles switch one after another; the caller's own agent goes last,
     because a switch respawns the pane this command is running in.
     """
-    recipients = httpx.get(f"{base_url()}/recipients", headers=_headers(), timeout=5).json()["recipients"]
+    recipients = hub_request("GET", "/recipients").json()["recipients"]
     by_name = {r["user_id"]: r for r in recipients}
     me = whoami_lookup(caller()).get("user_id")
     handles = list(args.handles)
@@ -1167,15 +1122,12 @@ def cmd_switch(args: argparse.Namespace) -> int:
                "force": args.force, "dry_run": not args.apply}
     failed = 0
     for h in ordered:
-        r = httpx.post(f"{base_url()}/agents/{quote(h, safe='')}/switch",
-                       json=payload, headers=_headers(), timeout=120)
-        body = r.json() if r.headers.get("content-type", "").startswith("application/json") else {}
+        r = hub_request("POST", f"/agents/{quote(h, safe='')}/switch", json=payload, timeout=120, ok=ANY_STATUS)
         if not r.is_success:
             failed += 1
-            detail = body.get("detail")
-            reason = detail.get("error") if isinstance(detail, dict) else (detail or r.text or r.status_code)
-            print(f"{h}: failed: {reason}", file=sys.stderr)
+            print(f"{h}: failed: {_error_text(r)}", file=sys.stderr)
             continue
+        body = r.json()
         plan = body.get("plan") or {}
         if not args.apply:
             print(json.dumps(body, indent=2))
@@ -1188,8 +1140,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    r = httpx.post(f"{base_url()}/agents/{quote(args.handle, safe='')}/stop", headers=_headers(), timeout=15)
-    return _report(r)
+    return _report(hub_request("POST", f"/agents/{quote(args.handle, safe='')}/stop", timeout=15))
 
 
 def cmd_retire(args: argparse.Namespace) -> int:
@@ -1203,16 +1154,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
             return 1
         if answer.strip().lower() not in {"y", "yes"}:
             return 1
-    try:
-        response = httpx.post(f"{base_url()}/agents/{quote(args.handle, safe='')}/retire",
-                              headers=_headers(), timeout=30)
-    except httpx.HTTPError as exc:
-        print(f"Retirement not confirmed: {exc}", file=sys.stderr)
-        return 1
-    if not response.is_success:
-        print(response.text, file=sys.stderr)
-        return 1
-    result = response.json()
+    result = hub_request("POST", f"/agents/{quote(args.handle, safe='')}/retire", timeout=30).json()
     print(f"Retired {args.handle}. History: {result['archive_id']}. The name is available again.")
     for task in result["reopened_tasks"]:
         print(f"Reopened and unassigned #{task['id']}: {task['title']}")
@@ -1224,25 +1166,23 @@ def cmd_join(args: argparse.Namespace) -> int:
     hub answers and takes this token for this node."""
     node = args.node or config.hostname()
     path = config.write(args.hub, args.token, node)
-    hub = config.load().hub
+    hub = base_url()
     reachable, enrolled, problem = False, False, None
     try:
-        reachable = httpx.get(f"{hub}/health", timeout=5).is_success
-        r = httpx.get(f"{hub}/nodes/me", headers=_headers(), timeout=5)
+        hub_request("GET", "/health")
+        reachable = True
+        r = hub_request("GET", "/nodes/me", ok={401})
+        me = r.json() if r.is_success else {}
         if r.status_code == 401:
             problem = "the hub rejected the token"
-        elif r.is_success:
-            me = r.json()
-            if me.get("kind") == "node" and me.get("node") != node:
-                problem = f"the token belongs to node {me.get('node')!r}, not {node!r}; pass --node {me.get('node')}"
-            elif me.get("kind") == "node":
-                enrolled = True
-            else:
-                problem = "no token given: the hub sees this as the owner, which only works on the hub itself"
+        elif me.get("kind") == "node" and me.get("node") != node:
+            problem = f"the token belongs to node {me.get('node')!r}, not {node!r}; pass --node {me.get('node')}"
+        elif me.get("kind") == "node":
+            enrolled = True
         else:
-            problem = f"unexpected answer from the hub: {r.status_code}"
-    except httpx.HTTPError as e:
-        problem = f"the hub did not answer: {e}"
+            problem = "no token given: the hub sees this as the owner, which only works on the hub itself"
+    except HubError as e:
+        problem = str(e)
     print(json.dumps({"config": str(path), "hub": hub, "node": node,
                       "hub_reachable": reachable, "enrolled": enrolled}, indent=2))
     if problem:
@@ -1253,13 +1193,7 @@ def cmd_join(args: argparse.Namespace) -> int:
 
 def cmd_node_token(args: argparse.Namespace) -> int:
     """Enrol a node with the hub (or rotate its token). Prints the token once."""
-    r = httpx.post(
-        f"{base_url()}/nodes/{quote(args.name, safe='')}/token", headers=_headers(), timeout=5
-    )
-    if not r.is_success:
-        print(r.text, file=sys.stderr)
-        return 1
-    body = r.json()
+    body = hub_request("POST", f"/nodes/{quote(args.name, safe='')}/token").json()
     print(json.dumps(body, indent=2))
     # The join command runs on the other machine, so a loopback hub address
     # would point at that machine itself; guess this host's name instead.
@@ -1278,8 +1212,7 @@ def cmd_node_token(args: argparse.Namespace) -> int:
 
 
 def cmd_nodes(_: argparse.Namespace) -> int:
-    r = httpx.get(f"{base_url()}/nodes", headers=_headers(), timeout=5)
-    return _report(r, pretty=True)
+    return _report(hub_request("GET", "/nodes"), pretty=True)
 
 
 def cmd_export(args: argparse.Namespace) -> int:
@@ -1318,11 +1251,7 @@ def cmd_import(args: argparse.Namespace) -> int:
         "node": args.node, "bundle": data, "dry_run": args.dry_run,
         "again": args.again, "merge_teams": args.merge_teams,
     }
-    r = httpx.post(f"{base_url()}/import", json=payload, headers=_headers(), timeout=120)
-    if not r.is_success:
-        print(r.text, file=sys.stderr)
-        return 1
-    body = r.json()
+    body = hub_request("POST", "/import", json=payload, timeout=120).json()
     print(json.dumps(body["report"], indent=2))
     if body["dry_run"]:
         print("\nnothing was written; run again without --dry-run", file=sys.stderr)
@@ -1739,6 +1668,9 @@ def main(argv: list[str] | None = None) -> int:
     except AmbiguousSession as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    except HubError as e:
+        print(f"buzz: {e}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

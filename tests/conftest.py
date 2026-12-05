@@ -4,11 +4,13 @@
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import server, tmux
+from agent_swarm import client as buzz, server, tmux
 
 
 @pytest.fixture(autouse=True)
@@ -56,6 +58,36 @@ def _no_real_network(request, monkeypatch):
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", refuse)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", refuse)
+
+
+def hub_response(status: int = 200, body=None, method: str = "GET", url: str = "http://hub.test/") -> httpx.Response:
+    """A real httpx.Response from the hub: a str body is sent as text, anything else as JSON."""
+    content = {"text": body} if isinstance(body, str) else {"json": body}
+    return httpx.Response(status, **content, request=httpx.Request(method, url))
+
+
+@pytest.fixture
+def fake_hub(monkeypatch):
+    """The hub behind client.hub_request, faked at httpx.request.
+
+    Each call is kept in `fake_hub.calls` as (method, path, kwargs), where path
+    is the URL without base_url(). `fake_hub.handler(method, path, kwargs)`
+    answers it: with an httpx.Response, a (status, body) pair for hub_response,
+    or by raising (httpx.ConnectError for a hub that is down). The default
+    answers 200 {}.
+    """
+    hub = SimpleNamespace(calls=[], handler=lambda method, path, kwargs: (200, {}))
+
+    def request(method, url, **kwargs):
+        base = buzz.base_url()
+        assert url.startswith(base), f"{url} is not on the hub at {base}"
+        path = url[len(base):]
+        hub.calls.append((method, path, kwargs))
+        answer = hub.handler(method, path, kwargs)
+        return answer if isinstance(answer, httpx.Response) else hub_response(*answer, method=method, url=url)
+
+    monkeypatch.setattr(buzz.httpx, "request", request)
+    return hub
 
 
 @pytest.fixture(autouse=True)

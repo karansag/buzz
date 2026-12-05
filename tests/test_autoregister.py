@@ -8,6 +8,8 @@ import os
 import shlex
 import shutil
 import subprocess
+
+import httpx
 import pytest
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,16 +94,22 @@ def test_harness_outside_this_pane_is_not(monkeypatch):
     assert client.own_pane_harness("%5")[0] is None
 
 
-def _hub(monkeypatch, brief="You are registered as 'otter'.\nCurrently registered peers:\n  - a (x)\n  - b (y)\nPeers tagged OFFLINE are ...\nEnd."):
-    posts = []
+BRIEF = "You are registered as 'otter'.\nCurrently registered peers:\n  - a (x)\n  - b (y)\nPeers tagged OFFLINE are ...\nEnd."
 
-    def post(url, json, headers, timeout):
-        posts.append(json)
-        return SimpleNamespace(is_success=True, status_code=200, text="", json=lambda: {"protocol_brief": brief})
 
-    monkeypatch.setattr(client.httpx, "post", post)
+@pytest.fixture
+def hub(monkeypatch, fake_hub):
+    """A hub that registers anyone and answers with BRIEF; `hub.posts` holds each /register body."""
+    hub = SimpleNamespace(posts=[], fake=fake_hub)
+
+    def register(method, path, kwargs):
+        assert (method, path) == ("POST", "/register")
+        hub.posts.append(kwargs["json"])
+        return 200, {"protocol_brief": BRIEF}
+
+    fake_hub.handler = register
     monkeypatch.setattr(client, "local_node", lambda: "laptop")
-    return posts
+    return hub
 
 
 def _run(monkeypatch, capsys, hook: dict | None):
@@ -111,14 +119,13 @@ def _run(monkeypatch, capsys, hook: dict | None):
     return capsys.readouterr()
 
 
-def test_antigravity_hook_injects_its_brief_and_registers_its_conversation(monkeypatch, capsys):
+def test_antigravity_hook_injects_its_brief_and_registers_its_conversation(monkeypatch, capsys, hub):
     # Antigravity CLI names the session and model differently from the others,
     # and it reads the brief from injectSteps instead of hookSpecificOutput.
     monkeypatch.setenv("TMUX_PANE", "%5")
     monkeypatch.setattr(client, "own_pane_harness", lambda pane: ("agy", ""))
-    posts = _hub(monkeypatch)
     out = _run(monkeypatch, capsys, {"conversationId": "agy-session", "modelName": "gemini-3-agy"})
-    assert posts == [{"tmux_pane": "%5", "node": "laptop", "flavor": "agy",
+    assert hub.posts == [{"tmux_pane": "%5", "node": "laptop", "flavor": "agy",
                       "agent_id": "agy-session", "model": "gemini-3-agy"}]
     brief = ("You are registered as 'otter'.\nCurrently registered peers:\n"
              "  (2 registered)\nEnd.")
@@ -134,69 +141,71 @@ def test_allow_model_switch_answers_a_pre_model_switch_hook(capsys):
         "hookSpecificOutput": {"hookEventName": "PreModelSwitch", "permissionDecision": "allow"}}
 
 
-def test_hook_registers_with_the_hooks_session_and_model(monkeypatch, capsys):
+def test_hook_registers_with_the_hooks_session_and_model(monkeypatch, capsys, hub):
     # The env holds an outer session's id; the hook input names the new one.
     monkeypatch.setenv("TMUX_PANE", "%5")
     monkeypatch.setenv("CODEX_THREAD_ID", "outer-thread")
     _tree(monkeypatch, (7, "/x/codex/bin/codex"), (PANE_SHELL, "zsh"))
-    posts = _hub(monkeypatch)
     out = _run(monkeypatch, capsys, {"session_id": "new-thread", "model": "gpt-6-sol"})
-    assert posts == [{"tmux_pane": "%5", "node": "laptop", "flavor": "codex",
+    assert hub.posts == [{"tmux_pane": "%5", "node": "laptop", "flavor": "codex",
                       "agent_id": "new-thread", "model": "gpt-6-sol"}]
     context = json.loads(out.out)["hookSpecificOutput"]["additionalContext"]
     # The roster stays out of every session's context.
     assert "  - a" not in context and "(2 registered)" in context and "OFFLINE" not in context
 
 
-def test_env_session_of_another_harness_is_not_used(monkeypatch, capsys):
+def test_env_session_of_another_harness_is_not_used(monkeypatch, capsys, hub):
     monkeypatch.setenv("TMUX_PANE", "%5")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "the-claude-that-made-the-pane")
     monkeypatch.setenv("PI_MODEL", "m-1")
     _tree(monkeypatch, (PANE_SHELL, "pi"))
-    posts = _hub(monkeypatch)
     _run(monkeypatch, capsys, None)
-    assert posts[0]["flavor"] == "pi" and "agent_id" not in posts[0] and posts[0]["model"] == "m-1"
+    assert hub.posts[0]["flavor"] == "pi" and "agent_id" not in hub.posts[0] and hub.posts[0]["model"] == "m-1"
 
 
-def test_skips_quietly_outside_tmux_or_when_turned_off(monkeypatch, capsys):
-    posts = _hub(monkeypatch)
+def test_skips_quietly_outside_tmux_or_when_turned_off(monkeypatch, capsys, hub):
     monkeypatch.delenv("TMUX_PANE", raising=False)
     assert "not inside tmux" in _run(monkeypatch, capsys, {}).err
     monkeypatch.setenv("TMUX_PANE", "%5")
     monkeypatch.setenv("AGENT_SWARM_AUTOREGISTER", "0")
     assert "AGENT_SWARM_AUTOREGISTER=0" in _run(monkeypatch, capsys, {}).err
-    assert posts == []
+    assert hub.fake.calls == []
 
 
-def test_hub_down_never_fails_the_harness(monkeypatch, capsys):
+def test_hub_down_never_fails_the_harness(monkeypatch, capsys, hub):
     monkeypatch.setenv("TMUX_PANE", "%5")
     _tree(monkeypatch, (7, "claude"), (PANE_SHELL, "zsh"))
 
-    def post(*a, **k):
-        raise client.httpx.ConnectError("refused")
+    def down(method, path, kwargs):
+        raise httpx.ConnectError("refused")
 
-    monkeypatch.setattr(client.httpx, "post", post)
+    hub.fake.handler = down
     out = _run(monkeypatch, capsys, {"session_id": "s"})
-    assert out.out == "" and "hub unreachable" in out.err
+    assert out.out == "" and "skipped: cannot reach the hub at" in out.err
 
 
-@pytest.mark.parametrize("body", [[], None, "not an object", {}, {"protocol_brief": None}])
-def test_unexpected_hub_response_never_fails_the_harness(monkeypatch, capsys, body):
+def test_a_refusal_never_fails_the_harness(monkeypatch, capsys, hub):
     monkeypatch.setenv("TMUX_PANE", "%5")
     _tree(monkeypatch, (7, "claude"), (PANE_SHELL, "zsh"))
-    _hub(monkeypatch)
-    monkeypatch.setattr(client.httpx, "post", lambda *a, **k: SimpleNamespace(is_success=True, json=lambda: body))
+    hub.fake.handler = lambda method, path, kwargs: (409, {"detail": {"error": "name taken"}})
+    out = _run(monkeypatch, capsys, {"session_id": "s"})
+    assert out.out == "" and "skipped: name taken (HTTP 409)" in out.err
+
+
+# Raw JSON text: a list, null, a bare string, an empty object, a null brief.
+@pytest.mark.parametrize("body", ["[]", "null", '"not an object"', "{}", '{"protocol_brief": null}'])
+def test_unexpected_hub_response_never_fails_the_harness(monkeypatch, capsys, hub, body):
+    monkeypatch.setenv("TMUX_PANE", "%5")
+    _tree(monkeypatch, (7, "claude"), (PANE_SHELL, "zsh"))
+    hub.fake.handler = lambda method, path, kwargs: (200, body)
     out = _run(monkeypatch, capsys, {"session_id": "s"})
     assert not out.out and "no protocol brief" in out.err
 
 
-def test_invalid_hub_json_never_fails_the_harness(monkeypatch, capsys):
+def test_invalid_hub_json_never_fails_the_harness(monkeypatch, capsys, hub):
     monkeypatch.setenv("TMUX_PANE", "%5")
     _tree(monkeypatch, (7, "claude"), (PANE_SHELL, "zsh"))
-    _hub(monkeypatch)
-    def invalid_json():
-        raise ValueError("not JSON")
-    monkeypatch.setattr(client.httpx, "post", lambda *a, **k: SimpleNamespace(is_success=True, json=invalid_json))
+    hub.fake.handler = lambda method, path, kwargs: (200, "<html>not JSON</html>")
     out = _run(monkeypatch, capsys, {"session_id": "s"})
     assert not out.out and "invalid JSON" in out.err
 
