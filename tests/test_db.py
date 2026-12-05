@@ -112,22 +112,6 @@ def test_task_update_rejects_bad_status_and_unknown_id(tmp_path):
     assert db.update_task(conn, 999, status="done") is None
 
 
-def test_connect_adds_worktree_to_existing_tasks_table(tmp_path):
-    path = tmp_path / "legacy.sqlite"
-    conn = sqlite3.connect(path)
-    conn.execute(
-        "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, "
-        "description TEXT, assignee TEXT, status TEXT NOT NULL, "
-        "created_at REAL NOT NULL, updated_at REAL NOT NULL)"
-    )
-    conn.commit()
-    conn.close()
-
-    migrated = db.connect(path)
-    cols = {row[1] for row in migrated.execute("PRAGMA table_info(tasks)")}
-    assert "worktree" in cols
-
-
 def test_rename_recipient_moves_handle_and_references(tmp_path):
     conn = db.connect(tmp_path / "t.sqlite")
     db.register(conn, "dormouse", "0:0.0", agent_id="a1")
@@ -198,36 +182,6 @@ def test_owner_reminder_history_survives_database_reopen(tmp_path):
     conn.close()
 
 
-def test_reply_migration_legacy_preview_and_missing_original(tmp_path):
-    path = tmp_path / 'replies.sqlite'
-    conn = db.connect(path)
-    original = db.record_message(conn, 'stoat', 'owner', None, 'Original message', 'delivered')
-    legacy_text = f'Old answer\n\n(reply to message {original}; `buzz messages --id {original}` shows it)'
-    legacy = db.record_message(conn, 'owner', 'stoat', None, legacy_text, 'delivered')
-    conn.execute('ALTER TABLE messages DROP COLUMN reply_to')
-    conn.commit()
-    conn.close()
-    conn = db.connect(path)
-    old = db.get_message(conn, legacy)
-    assert old['reply_to'] == original
-    assert old['reply_preview']['content'] == 'Original message'
-    assert old['content'] == 'Old answer'
-    assert conn.execute('SELECT reply_to FROM messages WHERE id=?', (legacy,)).fetchone()[0] == original
-    untouched = db.record_message(conn, 'owner', 'stoat', None, legacy_text, 'delivered')
-    reply = db.record_message(conn, 'owner', 'stoat', None, 'New answer', 'delivered', reply_to=original)
-    conn.close()
-    conn = db.connect(path)
-    assert db.get_message(conn, reply)['reply_to'] == original
-    assert db.get_message(conn, untouched)['reply_to'] is None
-    assert db.get_message(conn, untouched)['content'] == legacy_text
-    conn.execute('DELETE FROM messages WHERE id=?', (original,))
-    conn.commit()
-    retained = db.get_message(conn, reply)
-    assert retained['reply_to'] == original
-    assert retained['reply_preview'] is None
-    conn.close()
-
-
 def test_task_patch_rolls_back_fields_when_dependency_write_fails(tmp_path):
     import pytest
     conn = db.connect(tmp_path / 'atomic.sqlite')
@@ -239,32 +193,6 @@ def test_task_patch_rolls_back_fields_when_dependency_write_fails(tmp_path):
     assert db.get_task(conn,before['id']) == before
     assert not conn.in_transaction
     conn.close()
-
-
-def test_connect_fills_status_from_the_old_flag_and_drops_it(tmp_path):
-    path = tmp_path / "old.sqlite"
-    db.connect(path).close()
-    raw = sqlite3.connect(path)
-    # The shape a database had before message statuses settled.
-    raw.execute("ALTER TABLE messages ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
-    raw.executemany(
-        "INSERT INTO messages(sender, recipient, content, ts, delivered, status) VALUES(?,?,?,?,?,?)",
-        [("a", "b", "sent before statuses", 1, 1, None),
-         ("a", "b", "failed before statuses", 2, 0, None),
-         ("a", "b", "unknown, with a status", 3, 0, "unknown")],
-    )
-    raw.commit()
-    raw.close()
-    conn = db.connect(path)
-    assert "delivered" not in {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
-    by_content = {m["content"]: m["status"] for m in db.fetch_messages(conn)}
-    assert by_content == {
-        "sent before statuses": "delivered",
-        "failed before statuses": "failed",
-        "unknown, with a status": "unknown",
-    }
-    # A second start finds nothing to do.
-    db.connect(path).close()
 
 
 def test_a_write_inside_a_failed_write_is_rolled_back(tmp_path):
@@ -286,3 +214,26 @@ def test_a_write_inside_a_failed_write_is_rolled_back(tmp_path):
     assert otter["cwd"] is None and otter["team_id"] is None
     assert conn.execute("SELECT COUNT(*) FROM summaries").fetchone()[0] == 0
     assert not conn.in_transaction
+
+
+def test_connect_refuses_a_database_that_lacks_a_column(tmp_path):
+    """The schema is one script; a file from an older Buzz is not upgraded."""
+    path = tmp_path / "old.sqlite"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT, "
+                "created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+    old.commit()
+    old.close()
+    with pytest.raises(RuntimeError, match=r"older Buzz and lacks tasks\.assignee, .*tasks\.worktree"):
+        db.connect(path)
+
+
+def test_a_reply_outlives_the_message_it_answers(tmp_path):
+    conn = db.connect(tmp_path / "replies.sqlite")
+    original = db.record_message(conn, "stoat", "owner", None, "Original message", "delivered")
+    reply = db.record_message(conn, "owner", "stoat", None, "New answer", "delivered", reply_to=original)
+    assert db.get_message(conn, reply)["reply_preview"]["content"] == "Original message"
+    conn.execute("DELETE FROM messages WHERE id=?", (original,))
+    conn.commit()
+    retained = db.get_message(conn, reply)
+    assert retained["reply_to"] == original and retained["reply_preview"] is None

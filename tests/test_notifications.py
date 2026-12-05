@@ -62,19 +62,6 @@ def test_notification_limits_persist_and_reset_on_utc_day(tmp_path, monkeypatch)
     conn.close()
 
 
-def test_notify_migration_keeps_old_messages(tmp_path):
-    path = tmp_path / 'old.sqlite'
-    conn = db.connect(path)
-    mid = db.record_message(conn, 'fake-agent', 'owner', None, 'old', 'delivered')
-    conn.execute('ALTER TABLE messages DROP COLUMN notify')
-    conn.close()
-    conn = db.connect(path)
-    assert db.get_message(conn, mid)['notify'] == 0
-    db.record_notification(conn, 'fake-agent', 'new')
-    assert conn.execute('SELECT COUNT(*) FROM messages').fetchone()[0] == 2
-    conn.close()
-
-
 def test_daily_api_limit_and_owner_messages_are_unaffected(client, monkeypatch):
     user = client.post('/register', json={'tmux_pane': '0:0.0'}).json()['user_id']
     now = [86400 * 100 + 1.0]

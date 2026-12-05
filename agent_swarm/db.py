@@ -25,7 +25,22 @@ CREATE TABLE IF NOT EXISTS recipients (
     instructions TEXT,
     message_prefix TEXT,
     submit_key  TEXT,
-    registered_at REAL NOT NULL
+    registered_at REAL NOT NULL,
+    owner_note  TEXT,
+    -- The folder the agent's harness last ran in: where resuming its
+    -- session starts it again, long after its pane is gone.
+    cwd         TEXT,
+    team_id     INTEGER,
+    -- tmux_pane holds the pane id (%N); tmux_server is the tmux server that
+    -- issued it; pane_label is the last-known session:window.pane, display only.
+    tmux_server TEXT,
+    pane_label  TEXT,
+    -- The machine the agent's pane is on.
+    node        TEXT,
+    -- A reservation: a handle imported from another hub, holding its history
+    -- until the agent registers here. It has no pane yet, so it is offline,
+    -- and prune leaves it alone.
+    reserved    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS retired_agents (
@@ -45,7 +60,11 @@ CREATE TABLE IF NOT EXISTS messages (
     content     TEXT NOT NULL,
     ts          REAL NOT NULL,
     delivery_error TEXT,
-    status      TEXT
+    status      TEXT,
+    reply_to    INTEGER,
+    notify      INTEGER NOT NULL DEFAULT 0,
+    attachments TEXT,
+    client_id   TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_ts
@@ -59,6 +78,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_recipient_id ON messages(recipient, id);
 -- from each side, without reading rows (ts sits after the long content).
 CREATE INDEX IF NOT EXISTS idx_messages_sender_recipient_ts ON messages(sender, recipient, ts);
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_sender_ts ON messages(recipient, sender, ts);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client
+    ON messages(sender, client_id) WHERE client_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS tasks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -70,7 +91,9 @@ CREATE TABLE IF NOT EXISTS tasks (
     worktree_node TEXT,
     note        TEXT,
     created_at  REAL NOT NULL,
-    updated_at  REAL NOT NULL
+    updated_at  REAL NOT NULL,
+    team_id     INTEGER,
+    attachments TEXT
 );
 
 CREATE TABLE IF NOT EXISTS teams (
@@ -289,8 +312,9 @@ def connect(path: str | Path) -> Connections:
     with _write_lock:
         # WAL is a property of the file: set once, every later connection uses it.
         conns.execute("PRAGMA journal_mode=WAL")
+        # The old file is checked first: SCHEMA's indexes name its newest columns.
+        _check_columns(conns)
         conns.executescript(SCHEMA)
-        _ensure_columns(conns)
         message_index.ensure(conns, path)
     return conns
 
@@ -440,93 +464,32 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute("DELETE FROM board_reads WHERE user_id=?", (old_id,))
 
 
-@_writes
-def _ensure_columns(conn: sqlite3.Connection) -> None:
-    """Add columns that a database from an older version lacks. `connect`
-    runs this once per process, before anything else reads the file."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(recipients)")}
-    for col in (
-        "agent_id",
-        "model",
-        "flavor",
-        "instructions",
-        "message_prefix",
-        "submit_key",
-        "owner_note",
-        # The folder the agent's harness last ran in: where resuming its
-        # session starts it again, long after its pane is gone.
-        "cwd",
-    ):
-        if col not in cols:
-            conn.execute(f"ALTER TABLE recipients ADD COLUMN {col} TEXT")
-    if "team_id" not in cols:
-        conn.execute("ALTER TABLE recipients ADD COLUMN team_id INTEGER")
-    # tmux_pane holds the pane id (%N); tmux_server is the tmux server that
-    # issued it; pane_label is the last-known session:window.pane, display only.
-    for col in ("tmux_server", "pane_label"):
-        if col not in cols:
-            conn.execute(f"ALTER TABLE recipients ADD COLUMN {col} TEXT")
-    # node is the machine the agent's pane lives on. Metadata for now; the
-    # server fills it for rows that predate the column (fill_missing_node).
-    if "node" not in cols:
-        conn.execute("ALTER TABLE recipients ADD COLUMN node TEXT")
-    # A reservation: a handle imported from another hub, holding its history
-    # until the agent registers here. It has no pane yet, so it is offline,
-    # and prune leaves it alone.
-    if "reserved" not in cols:
-        conn.execute("ALTER TABLE recipients ADD COLUMN reserved INTEGER NOT NULL DEFAULT 0")
-    task_cols = {row[1] for row in conn.execute("PRAGMA table_info(tasks)")}
-    if "worktree" not in task_cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN worktree TEXT")
-    if "team_id" not in task_cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN team_id INTEGER")
-    if "note" not in task_cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN note TEXT")
-    if "worktree_node" not in task_cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN worktree_node TEXT")
-    if "attachments" not in task_cols:
-        conn.execute("ALTER TABLE tasks ADD COLUMN attachments TEXT")
-    msg_cols = {row[1] for row in conn.execute("PRAGMA table_info(messages)")}
-    if "reply_to" not in msg_cols:
-        # Convert the old composer suffix once, atomically with the column.
-        with conn:
-            conn.execute("SAVEPOINT reply_backfill")
-            conn.execute("ALTER TABLE messages ADD COLUMN reply_to INTEGER")
-            suffix = re.compile(r'(?:^|\n\n)\(reply to message ([1-9]\d*); `(?:buzz|agent-swarm) messages --id \1` shows it\)$')
-            for row in conn.execute("SELECT id, content FROM messages").fetchall():
-                if match := suffix.search(row["content"]):
-                    conn.execute("UPDATE messages SET reply_to=?, content=? WHERE id=?",
-                                 (int(match[1]), row["content"][:match.start()], row["id"]))
-            conn.execute("RELEASE SAVEPOINT reply_backfill")
-    if "notify" not in msg_cols:
-        conn.execute("ALTER TABLE messages ADD COLUMN notify INTEGER NOT NULL DEFAULT 0")
-    if "attachments" not in msg_cols:
-        conn.execute("ALTER TABLE messages ADD COLUMN attachments TEXT")
-    if "status" not in msg_cols:
-        conn.execute("ALTER TABLE messages ADD COLUMN status TEXT")
-    if "delivered" in msg_cols:
-        # The flag before statuses. A row from then was recorded only after
-        # its delivery was tried, so the flag says all there is: fill the
-        # status from it once, then drop the column.
-        with conn:
-            conn.execute(
-                "UPDATE messages SET status=CASE WHEN delivered THEN 'delivered' ELSE 'failed' END "
-                "WHERE status IS NULL"
-            )
-            conn.execute("ALTER TABLE messages DROP COLUMN delivered")
-    if "client_id" not in msg_cols:
-        conn.execute("ALTER TABLE messages ADD COLUMN client_id TEXT")
-    team_cols = {row[1] for row in conn.execute("PRAGMA table_info(teams)")}
-    if "position" not in team_cols:
-        conn.execute("ALTER TABLE teams ADD COLUMN position REAL")
-        for index, row in enumerate(conn.execute("SELECT id FROM teams ORDER BY id"), start=1):
-            conn.execute("UPDATE teams SET position=? WHERE id=?", (index, row["id"]))
-        conn.execute("UPDATE teams SET position=id WHERE position IS NULL")
-    conn.execute(
-        "CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client "
-        "ON messages(sender, client_id) WHERE client_id IS NOT NULL"
-    )
-    conn.commit()
+def _check_columns(conn: sqlite3.Connection) -> None:
+    """Refuse a database that lacks a column SCHEMA names.
+
+    `CREATE TABLE IF NOT EXISTS` leaves an existing table as it is, so a
+    file from an older Buzz would otherwise fail later, in whichever query
+    first names a missing column. The column migrations were removed once
+    every database had them.
+    """
+    fresh = sqlite3.connect(":memory:")
+    try:
+        fresh.executescript(SCHEMA)
+        tables = [row[0] for row in fresh.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        missing = []
+        for table in tables:
+            want = {row[1] for row in fresh.execute(f"PRAGMA table_info({table})")}
+            have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+            # No columns: the table is not there yet, and SCHEMA creates it.
+            if have:
+                missing += [f"{table}.{col}" for col in sorted(want - have)]
+    finally:
+        fresh.close()
+    if missing:
+        raise RuntimeError(
+            "this database is from an older Buzz and lacks " + ", ".join(missing)
+            + "; open it once with Buzz at commit f424a0b to upgrade it"
+        )
 
 
 def lookup_user_by_pane(
