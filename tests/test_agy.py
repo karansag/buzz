@@ -253,3 +253,15 @@ def test_switching_to_agy_seeds_a_new_session_with_the_handoff(tmp_path, monkeyp
     item = handoff.plan(row, "agy", force=True)
     assert item.route == "seed"
     assert item.command.startswith("agy --dangerously-skip-permissions -i ")
+
+
+def test_a_failed_agy_models_call_is_not_repeated_at_once(monkeypatch):
+    """The monitor asks for the catalog for every agy pane on every tick."""
+    calls = []
+    monkeypatch.setattr(tmux, "_agy_models_output", lambda: calls.append(1) or "")
+    assert tmux.agy_catalog() == [] and tmux.agy_catalog() == []
+    assert len(calls) == 1
+    # After the retry time it asks again, and a good answer replaces the failure.
+    monkeypatch.setattr(tmux, "_agy_models", (tmux.time.monotonic() - tmux.AGY_MODELS_RETRY - 1, []))
+    monkeypatch.setattr(tmux, "_agy_models_output", lambda: "gemini-4-neon-high\tGemini 4 Neon (High)\n")
+    assert tmux.agy_catalog() == [("gemini-4-neon-high", "Gemini 4 Neon (High)")]

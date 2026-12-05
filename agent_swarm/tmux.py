@@ -9,6 +9,7 @@ import re
 import shlex
 import socket
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Callable, NamedTuple
@@ -446,6 +447,9 @@ AGY_FALLBACK_MODELS = [
     "gemini-3.8-flash-medium",
 ]
 AGY_MODELS_TTL = 600.0
+AGY_MODELS_RETRY = 60.0
+# The monitor reads every agy pane at once; only one of them asks agy.
+_agy_models_lock = threading.Lock()
 _agy_models: tuple[float, list[tuple[str, str]]] | None = None
 
 
@@ -465,17 +469,21 @@ def agy_catalog() -> list[tuple[str, str]]:
     "Gemini 4 Carbon (Medium)".
     """
     global _agy_models
-    now = time.monotonic()
-    if _agy_models is not None and now - _agy_models[0] < AGY_MODELS_TTL:
-        return _agy_models[1]
-    rows = []
-    for line in _agy_models_output().splitlines():
-        model, sep, label = line.partition("\t")
-        if sep and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", model.strip()):
-            rows.append((model.strip(), label.strip()))
-    if rows:
-        _agy_models = (now, rows)
-    return rows
+    with _agy_models_lock:
+        now = time.monotonic()
+        if _agy_models is not None:
+            # An empty list is a failed call (agy missing, signed out, or timed
+            # out after 10 s). It is kept for a shorter time, then tried again.
+            age, rows = now - _agy_models[0], _agy_models[1]
+            if age < (AGY_MODELS_TTL if rows else AGY_MODELS_RETRY):
+                return rows
+        rows = []
+        for line in _agy_models_output().splitlines():
+            model, sep, label = line.partition("\t")
+            if sep and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", model.strip()):
+                rows.append((model.strip(), label.strip()))
+        _agy_models = (time.monotonic(), rows)
+        return rows
 
 
 def agy_models() -> list[str]:
