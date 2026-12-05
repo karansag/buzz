@@ -581,7 +581,7 @@ def test_send_to_queen_who_cannot_receive_is_recorded_as_undelivered(client):
     r = client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "queen:hivemind", "content": "hello?"})
     assert r.status_code == 409
     msg = client.get("/messages", params={"limit": 1}).json()["messages"][0]
-    assert msg["recipient"] == shell and msg["content"] == "hello?" and not msg["delivered"]
+    assert msg["recipient"] == shell and msg["content"] == "hello?" and msg["status"] == "failed"
 
 
 def test_send_to_queen_after_the_queen_leaves_says_the_team_has_none(client):

@@ -60,8 +60,8 @@ def test_casefold_expansion_is_found(tmp_path):
 def test_unindexed_message_falls_back_to_scan(tmp_path):
     conn = _db(tmp_path, n_filler=400)
     # A message written by something that does not know the index.
-    conn.execute("INSERT INTO messages(sender, recipient, content, ts, delivered, status) "
-                 "VALUES('owner','otter','sneaky rareword',1,1,'delivered')")
+    conn.execute("INSERT INTO messages(sender, recipient, content, ts, status) "
+                 "VALUES('owner','otter','sneaky rareword',1,'delivered')")
     conn.commit()
     assert not message_index.prefilter(conn, "rareword")[0]
     assert db.search_agent_messages(conn, "otter", "rareword")["total"] == 1

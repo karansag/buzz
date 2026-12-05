@@ -43,7 +43,7 @@ def test_record_and_fetch(tmp_path):
     rows = db.fetch_messages(conn, "bob")
     assert len(rows) == 1
     assert rows[0]["sender"] == "alice"
-    assert rows[0]["delivered"] == 1
+    assert rows[0]["status"] == "delivered"
 
 
 def test_list_recipients(tmp_path):
@@ -185,27 +185,6 @@ def test_name_taken_by_other_distinguishes_self_from_peer(tmp_path):
     assert db.name_taken_by_other(conn, "pip", None, "hub", "0:5.0", "srv-2") is True
 
 
-def test_rows_written_by_an_older_server_read_their_status_from_the_flag(tmp_path):
-    # An older server, still running during an upgrade, writes rows with no
-    # status. They must never look pending, or a restart would mark them
-    # unknown even though they were delivered.
-    conn = db.connect(tmp_path / "t.sqlite")
-    ok = db.record_message(conn, "a", "b", None, "sent", "delivered")
-    bad = db.record_message(conn, "a", "b", None, "lost", "failed", "pane gone")
-    conn.execute("UPDATE messages SET status=NULL")
-    conn.commit()
-    conn.close()
-    conn = db.connect(tmp_path / "t.sqlite")
-    assert db.abandon_pending_messages(conn, "restart") == 0
-    by_id = {m["id"]: m["status"] for m in db.fetch_messages(conn)}
-    assert by_id == {ok: "delivered", bad: "failed"}
-    cols = {r[1]: r[4] for r in conn.execute("PRAGMA table_info(messages)")}
-    assert cols["status"] is None  # no default, so older writers leave NULL
-    db.set_message_status(conn, bad, "unknown", "result lost")
-    m = next(m for m in db.fetch_messages(conn) if m["id"] == bad)
-    assert (m["status"], m["delivered"], m["delivery_error"]) == ("unknown", 0, "result lost")
-
-
 def test_owner_reminder_history_survives_database_reopen(tmp_path):
     path = tmp_path / 'reminders.sqlite'
     conn = db.connect(path)
@@ -260,3 +239,29 @@ def test_task_patch_rolls_back_fields_when_dependency_write_fails(tmp_path):
     assert db.get_task(conn,before['id']) == before
     assert not conn.in_transaction
     conn.close()
+
+
+def test_connect_fills_status_from_the_old_flag_and_drops_it(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db.connect(path).close()
+    raw = sqlite3.connect(path)
+    # The shape a database had before message statuses settled.
+    raw.execute("ALTER TABLE messages ADD COLUMN delivered INTEGER NOT NULL DEFAULT 0")
+    raw.executemany(
+        "INSERT INTO messages(sender, recipient, content, ts, delivered, status) VALUES(?,?,?,?,?,?)",
+        [("a", "b", "sent before statuses", 1, 1, None),
+         ("a", "b", "failed before statuses", 2, 0, None),
+         ("a", "b", "unknown, with a status", 3, 0, "unknown")],
+    )
+    raw.commit()
+    raw.close()
+    conn = db.connect(path)
+    assert "delivered" not in {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+    by_content = {m["content"]: m["status"] for m in db.fetch_messages(conn)}
+    assert by_content == {
+        "sent before statuses": "delivered",
+        "failed before statuses": "failed",
+        "unknown, with a status": "unknown",
+    }
+    # A second start finds nothing to do.
+    db.connect(path).close()

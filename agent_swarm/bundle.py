@@ -495,7 +495,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
         content = raw.get("content") or ""
         if raw.get("attachments"):
             content += f"\n\n[{raw['attachments']} attachment(s) not migrated]"
-        status = raw.get("status") or ("delivered" if raw.get("delivered") else "failed")
+        status = raw.get("status")
         messages.append({
             "sender": sender, "recipient": recipient,
             # Marked as history: task numbers in the text are the old board's.

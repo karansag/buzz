@@ -6,7 +6,7 @@ from agent_swarm import db, search
 
 def _fill(conn):
     rec = lambda s, r, c, ts: conn.execute(
-        "INSERT INTO messages(sender, recipient, content, ts, delivered) VALUES(?,?,?,?,1)",
+        "INSERT INTO messages(sender, recipient, content, ts, status) VALUES(?,?,?,?,'delivered')",
         (s, r, c, ts))
     rec("owner", "otter", "can you check the zephyr reducers?", 10)
     rec("otter", "owner", "yes, skew is small", 20)
@@ -82,7 +82,7 @@ def test_matches_the_window_query_with_ties_filters_and_search(tmp_path):
         sender, recipient = rng.choice([("owner", a), (a, "owner"), (a, rng.choice(agents)), ("owner", "owner")])
         # Coarse timestamps, so many messages in a conversation share one.
         conn.execute(
-            "INSERT INTO messages(sender, recipient, content, ts, delivered) VALUES(?,?,?,?,1)",
+            "INSERT INTO messages(sender, recipient, content, ts, status) VALUES(?,?,?,?,'delivered')",
             (sender, recipient, " ".join(rng.sample(words, 2)), float(rng.randint(0, 400))))
     conn.commit()
     for analyzed in (False, True):

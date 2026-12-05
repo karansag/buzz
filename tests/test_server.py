@@ -291,7 +291,7 @@ def test_send_unknown_recipient_404_but_still_recorded(client):
     msgs = client.get("/messages", params={"user": "ghost"}).json()["messages"]
     assert len(msgs) == 1
     assert msgs[0]["sender"] == sender
-    assert msgs[0]["delivered"] == 0
+    assert msgs[0]["status"] != "delivered"
     assert msgs[0]["delivery_error"] == "recipient not registered"
 
 
@@ -786,7 +786,7 @@ def test_agent_can_reply_to_owner_without_tmux_delivery(client):
 
     msgs = client.get("/messages", params={"user": "owner"}).json()["messages"]
     assert msgs[0]["sender"] == user
-    assert msgs[0]["delivered"] == 1
+    assert msgs[0]["status"] == "delivered"
 
 
 def test_protocol_brief_mentions_owner_and_tasks(client):
@@ -1376,7 +1376,7 @@ def test_send_to_bare_shell_pane_is_refused_and_recorded(client):
     assert "bare shell" in r.json()["detail"]["error"]
     assert len(client._calls) == before  # nothing typed into the shell
     msg = client.get("/messages", params={"limit": 1}).json()["messages"][0]
-    assert msg["recipient"] == shell and not msg["delivered"]
+    assert msg["recipient"] == shell and msg["status"] == "failed"
     assert "bare shell" in msg["delivery_error"]
 
 
@@ -1744,7 +1744,7 @@ def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(clie
     # The node saw the pending row, keyed by the message id, before pasting.
     assert node.seen == [(str(body["message_id"]), "0:0.0", "srv-1", "pending")]
     msg = client.get("/messages").json()["messages"][0]
-    assert msg["status"] == "unknown" and msg["delivered"] == 0
+    assert msg["status"] == "unknown"
     assert msg["delivery_error"] == "socket closed"
     # The owner path records the same way.
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "hello"})
@@ -1761,8 +1761,8 @@ def test_failed_and_delivered_results_settle_the_message(client, tmp_path):
     node.result = nodes.Result("ok")
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "y"})
     assert r.json()["status"] == "delivered" and r.json()["ok"] is True
-    statuses = [(m["status"], m["delivered"]) for m in client.get("/messages").json()["messages"]]
-    assert statuses == [("delivered", 1), ("failed", 0)]
+    statuses = [m["status"] for m in client.get("/messages").json()["messages"]]
+    assert statuses == ["delivered", "failed"]
 
 
 def test_refused_and_owner_bound_messages_carry_a_status(client):

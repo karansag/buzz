@@ -3567,7 +3567,7 @@ for (const width of [390, 1500]) {
       // Wait for the initial snapshot before adding a new notification.
       await page.evaluate(() => { window.testHidden = true; });
       state.messages.push({id: 9001, sender: names[0], recipient: 'owner', content: 'Fake long job finished',
-        ts: Date.now() / 1000, status: 'delivered', delivered: 1, notify: 1});
+        ts: Date.now() / 1000, status: 'delivered', notify: 1});
       await page.waitForFunction(() => window.notices.length === 1);
       assert.deepEqual(await page.evaluate(() => [window.notices[0].title, window.notices[0].options.body]),
         [names[0], 'Fake long job finished']);

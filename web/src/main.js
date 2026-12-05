@@ -1144,7 +1144,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
     const clientId = draftClientId(payload, retryOf, newClientId);
     const draft = { text, context, images, retryOf: { ...payload, clientId } };
     const pending = {
-      id: `pending-${++pendingSeq}`, pending: true, delivered: true, status: "delivered",
+      id: `pending-${++pendingSeq}`, pending: true, status: "delivered",
       sender: "owner", recipient, content, reply_to: replyId, reply_preview: reply ? {sender:reply.sender,content:replySnippet(reply)} : null, context: context.trim() || null,
       attachments: images, ts: Date.now() / 1000,
     };

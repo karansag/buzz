@@ -14790,7 +14790,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		const pending = {
 			id: `pending-${++pendingSeq}`,
 			pending: true,
-			delivered: true,
 			status: "delivered",
 			sender: "owner",
 			recipient,

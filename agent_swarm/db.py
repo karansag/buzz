@@ -44,7 +44,6 @@ CREATE TABLE IF NOT EXISTS messages (
     context     TEXT,
     content     TEXT NOT NULL,
     ts          REAL NOT NULL,
-    delivered   INTEGER NOT NULL DEFAULT 0,
     delivery_error TEXT,
     status      TEXT
 );
@@ -505,10 +504,17 @@ def _ensure_columns(conn: sqlite3.Connection) -> None:
     if "attachments" not in msg_cols:
         conn.execute("ALTER TABLE messages ADD COLUMN attachments TEXT")
     if "status" not in msg_cols:
-        # No default on purpose: a row an older server writes during an
-        # upgrade has NULL here, and _message reads its flag instead. A
-        # default of 'pending' would make such rows look in flight.
         conn.execute("ALTER TABLE messages ADD COLUMN status TEXT")
+    if "delivered" in msg_cols:
+        # The flag before statuses. A row from then was recorded only after
+        # its delivery was tried, so the flag says all there is: fill the
+        # status from it once, then drop the column.
+        with conn:
+            conn.execute(
+                "UPDATE messages SET status=CASE WHEN delivered THEN 'delivered' ELSE 'failed' END "
+                "WHERE status IS NULL"
+            )
+            conn.execute("ALTER TABLE messages DROP COLUMN delivered")
     if "client_id" not in msg_cols:
         conn.execute("ALTER TABLE messages ADD COLUMN client_id TEXT")
     team_cols = {row[1] for row in conn.execute("PRAGMA table_info(teams)")}
@@ -1231,7 +1237,7 @@ def record_message(
 
     A message bound for a pane is recorded as pending before dispatch and
     settled with set_message_status afterwards, so the row exists even when
-    the outcome is lost. `delivered` is kept as the flag form of the status.
+    the outcome is lost.
 
     `client_id` is the sender's own id for the message, so a retry after a
     lost answer is recognised: if a row with it exists, DuplicateMessage is
@@ -1249,15 +1255,14 @@ def record_message(
         if row:
             raise DuplicateMessage(_message(row))
     cur = conn.execute(
-        "INSERT INTO messages(sender, recipient, context, content, ts, delivered, delivery_error, "
-        "attachments, status, client_id, reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO messages(sender, recipient, context, content, ts, delivery_error, "
+        "attachments, status, client_id, reply_to) VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
             recipient,
             context,
             content,
             time.time(),
-            1 if status == "delivered" else 0,
             delivery_error,
             json.dumps(attachments) if attachments else None,
             status,
@@ -1291,8 +1296,8 @@ def record_notification(conn: sqlite3.Connection, sender: str, content: str,
         if waits:
             raise notifications.NotificationLimit(max(1, math.ceil(max(waits))))
         cur = conn.execute(
-            "INSERT INTO messages(sender,recipient,context,content,ts,delivered,status,notify) "
-            "VALUES(?,'owner',?,?,?,1,'delivered',1)", (sender, context, content, now),
+            "INSERT INTO messages(sender,recipient,context,content,ts,status,notify) "
+            "VALUES(?,'owner',?,?,?,'delivered',1)", (sender, context, content, now),
         )
         message_index.add(conn, cur.lastrowid, content, context)
         return int(cur.lastrowid)
@@ -1345,7 +1350,7 @@ def owner_reply_reminder_due(
     """
     row = conn.execute(
         "SELECT MAX(CASE WHEN sender='owner' THEN ts END), MAX(ts) FROM messages "
-        "WHERE delivered=1 AND ts>=? AND "
+        "WHERE status='delivered' AND ts>=? AND "
         "((sender='owner' AND recipient=?) OR (sender=? AND recipient='owner'))",
         (since, recipient, recipient),
     ).fetchone()
@@ -1362,7 +1367,7 @@ def abandon_pending_messages(conn: sqlite3.Connection, reason: str) -> int:
     never replayed. Returns the number of rows changed.
     """
     cur = conn.execute(
-        "UPDATE messages SET status='unknown', delivered=0, delivery_error=? WHERE status='pending'",
+        "UPDATE messages SET status='unknown', delivery_error=? WHERE status='pending'",
         (reason,),
     )
     conn.commit()
@@ -1377,9 +1382,9 @@ def set_message_status(
         raise ValueError(f"invalid message status: {status}")
     # A failed message gives up its client id: sending it again is a retry.
     conn.execute(
-        "UPDATE messages SET status=?, delivered=?, delivery_error=?, "
+        "UPDATE messages SET status=?, delivery_error=?, "
         "client_id=CASE WHEN ?='failed' THEN NULL ELSE client_id END WHERE id=?",
-        (status, 1 if status == "delivered" else 0, delivery_error, status, message_id),
+        (status, delivery_error, status, message_id),
     )
     conn.commit()
 
@@ -1633,10 +1638,6 @@ def _messages(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
 def _message(row: sqlite3.Row) -> dict:
     msg = dict(row)
     msg["attachments"] = json.loads(msg["attachments"]) if msg.get("attachments") else []
-    if msg.get("status") is None:
-        # Written by a server from before statuses, which recorded a message
-        # only after delivery: the flag is the whole story.
-        msg["status"] = "delivered" if msg["delivered"] else "failed"
     return msg
 
 
@@ -1916,12 +1917,11 @@ def apply_import(
 
         for message in plan["messages"]:
             cur = conn.execute(
-                "INSERT INTO messages(sender, recipient, context, content, ts, delivered, "
-                "delivery_error, attachments, status) VALUES(?,?,?,?,?,?,?,NULL,?)",
+                "INSERT INTO messages(sender, recipient, context, content, ts, "
+                "delivery_error, attachments, status) VALUES(?,?,?,?,?,?,NULL,?)",
                 (
                     message["sender"], message["recipient"], message["context"],
                     message["content"], message["ts"],
-                    1 if message["status"] == "delivered" else 0,
                     message["delivery_error"], message["status"],
                 ),
             )
