@@ -473,6 +473,16 @@ test('on a phone, every task list opens the task detail and links to the agent',
     await page.goto(base + '#/');
     const card = page.locator('.board .tcard', { hasText: task.title }).first();
     await card.waitFor();
+    // At rest the title is underlined, and its label sits at the top of the
+    // 44px tap target instead of being centred in it.
+    const look = await card.locator('.task-open').evaluate(button => {
+      const label = button.querySelector('.task-open-label');
+      return { line: getComputedStyle(label).textDecorationLine, height: button.getBoundingClientRect().height,
+        gap: label.getBoundingClientRect().top - button.getBoundingClientRect().top };
+    });
+    assert.equal(look.line, 'underline');
+    assert.ok(look.height >= 44);
+    assert.ok(look.gap < 2);
     await openDetail(card);
 
     // An agent's page: the row opens the detail, and a link next to the
@@ -482,8 +492,9 @@ test('on a phone, every task list opens the task detail and links to the agent',
     await row.waitFor();
     assert.equal(await row.getByRole('button', { name: /#73/ }).count(), 1);
     await openDetail(row);
-    const agent = row.getByRole('link', { name: 'stoat', exact: true });
+    const agent = row.getByRole('link', { name: 'open stoat →' });
     assert.match(await agent.getAttribute('href'), /#\/agent\/stoat$/);
+    assert.ok((await agent.boundingBox()).height >= 44);
     assert.equal(await row.getByRole('combobox', { name: 'Assign task #73' }).inputValue(), 'stoat');
     await fit(page);
 

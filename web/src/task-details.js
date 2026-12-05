@@ -68,7 +68,7 @@ export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLab
   const [open, setOpen] = useState(false);
   return html`<${Fragment}>
     <button type="button" class=${`task-open ${className}`} aria-haspopup="dialog" title=${`Open task #${task.id}`}
-      onClick=${e => { e.currentTarget.focus(); setOpen(true); }}>${children}</button>
+      onClick=${e => { e.currentTarget.focus(); setOpen(true); }}><span class="task-open-label">${children}</span></button>
     ${open && html`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} close=${() => setOpen(false)} />`}
   </${Fragment}>`;

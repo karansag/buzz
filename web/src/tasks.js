@@ -272,8 +272,8 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       </optgroup>`}
       ${taskIds.map(a => html`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
     </select>
-    ${t.assignee && html`<a class="agent-link" href=${focusHash(t.assignee)}
-      title=${`Open ${t.assignee}`}>${t.assignee}</a>`}
+    ${t.assignee && html`<a class="trow-agent" href=${focusHash(t.assignee)}
+      title=${`Open ${t.assignee}`}><span>open ${t.assignee} →</span></a>`}
     <${TaskStatusActions} task=${t} refresh=${refresh} />
     ${error && html`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;

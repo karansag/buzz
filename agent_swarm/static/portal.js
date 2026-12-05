@@ -12373,7 +12373,7 @@ function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, cla
       onClick=${(e) => {
 		e.currentTarget.focus();
 		setOpen(true);
-	}}>${children}</button>
+	}}><span class="task-open-label">${children}</span></button>
     ${open && m$1`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} close=${() => setOpen(false)} />`}
   </${S}>`;
@@ -14458,8 +14458,8 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
       </optgroup>`}
       ${taskIds.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
     </select>
-    ${t.assignee && m$1`<a class="agent-link" href=${focusHash(t.assignee)}
-      title=${`Open ${t.assignee}`}>${t.assignee}</a>`}
+    ${t.assignee && m$1`<a class="trow-agent" href=${focusHash(t.assignee)}
+      title=${`Open ${t.assignee}`}><span>open ${t.assignee} →</span></a>`}
     <${TaskStatusActions} task=${t} refresh=${refresh} />
     ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;
