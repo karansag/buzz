@@ -69,7 +69,9 @@ test('desktop baseline and rotation remount the canvas without errors', async ()
     await page.getByRole('button',{name:'Hide agents'}).click();
     await page.setViewportSize({width:390,height:844});
     await page.waitForSelector('.agents-panel');
-    assert.equal(await page.locator('#agent-sidebar').isVisible(),false);
+    // The sidebar is still sliding shut from the click above.
+    await page.locator('#agent-sidebar').waitFor({state:'hidden'});
+    assert.equal(await page.locator('.roster-toggle').count(),0);
     assert.equal(await page.locator('canvas').count(),0);
     await page.setViewportSize({width:1440,height:900});
     await page.waitForSelector('canvas');
@@ -231,6 +233,85 @@ test('desktop: the header sidebar toggle does not overlap conversation controls'
     // The header button is in flow, not fixed, so it stays left of the sidebar.
     const header = await page.locator('header.top').boundingBox();
     assert.ok(toggleBox.x >= header.x && toggleBox.x + toggleBox.width <= header.x + header.width);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+test('phone: the sidebar slides over the page and closes by tap, swipe, link and Escape', async () => {
+  const { page, errors } = await setup(390, 844);
+  // The desktop choice to keep the sidebar open must not open it on a phone.
+  await page.addInitScript(() => localStorage.setItem('swarm-roster-open', 'true'));
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const toggle = page.locator('.roster-toggle');
+    const drawer = page.locator('#agent-sidebar');
+    await toggle.waitFor();
+    const open = () => page.waitForFunction(() => {
+      const d = document.querySelector('#agent-sidebar.is-open');
+      return d && Math.round(d.getBoundingClientRect().right) === innerWidth;
+    });
+    const closed = () => page.waitForFunction(() =>
+      document.querySelector('#agent-sidebar').getBoundingClientRect().left >= innerWidth);
+    assert.equal(await drawer.isVisible(), false);
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await toggle.locator('kbd').count(), 0);
+    assert.ok((await toggle.boundingBox()).height >= 44);
+
+    await toggle.tap();
+    await open();
+    // It lies over the page: the page keeps its width and cannot be used.
+    const box = await drawer.boundingBox();
+    assert.ok(box.x > 0 && box.width <= 400 && box.y === 0 && box.height === 844);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    assert.equal(await page.locator('.main-col').evaluate(e => e.inert), true);
+    assert.equal(await drawer.evaluate(e => e.inert), false);
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Hide agents');
+    const hide = await page.getByRole('button', { name: 'Hide agents' }).boundingBox();
+    assert.ok(hide.x + hide.width <= 390 && hide.height >= 44);
+
+    // A tap beside the drawer closes it and returns to the button.
+    await page.touchscreen.tap(box.x / 2, 400);
+    await closed();
+    assert.equal(await page.locator('.main-col').evaluate(e => e.inert), false);
+    assert.equal(await drawer.evaluate(e => e.inert), true);
+    assert.equal(await page.locator('.roster-backdrop').count(), 0);
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.roster-toggle'));
+
+    // A swipe to the right closes it; a swipe down only scrolls.
+    const swipe = (dx, dy) => drawer.evaluate((el, [dx, dy]) => {
+      const at = (type, x, y) => {
+        const touch = new Touch({ identifier: 1, target: el, clientX: x, clientY: y });
+        el.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true,
+          touches: type === 'touchend' ? [] : [touch], changedTouches: [touch] }));
+      };
+      at('touchstart', 150, 300); at('touchend', 150 + dx, 300 + dy);
+    }, [dx, dy]);
+    await toggle.tap();
+    await open();
+    await swipe(10, 200);
+    await page.waitForTimeout(300);
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    await swipe(120, 10);
+    await closed();
+
+    // A link in the drawer opens that page and closes the drawer.
+    await toggle.tap();
+    await open();
+    await drawer.locator('.team-mate[href="#/agent/ferret"]').tap();
+    await page.waitForFunction(() => location.hash === '#/agent/ferret');
+    await closed();
+
+    // Escape closes it, and it stays closed after a reload.
+    await toggle.tap();
+    await open();
+    await page.keyboard.press('Escape');
+    await closed();
+    await toggle.tap();
+    await open();
+    await page.reload();
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    assert.equal(await page.evaluate(() => localStorage.getItem('swarm-roster-open')), 'true');
+    await fit(page);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

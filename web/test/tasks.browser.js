@@ -51,9 +51,9 @@ test('touch navigation, filtering, agent chips, task details and assignment', as
     await page.waitForFunction(() => document.querySelector('.hive-task-detail p').textContent.includes('ferret'));
     assert.deepEqual(patches, [{team_id:1,assignee:null}, {assignee:'ferret'}]);
     await fit(page);
-    // Phones have no sidebar: the agents panel at the top holds the agents,
-    // and its teams view has the management controls.
-    assert.equal(await page.locator('#agent-sidebar').count(), 0);
+    // The sidebar stays closed until asked for: the agents panel at the top
+    // holds the agents, and its teams view has the management controls.
+    assert.equal(await page.locator('#agent-sidebar').isVisible(), false);
     assert.deepEqual(await page.locator('.agents-view-switch > button').allTextContents(), ['teams', 'tiles']);
     await page.locator('.agents-view-switch button', { hasText: 'teams' }).tap();
     await page.locator('.agents-panel .team-mate', { hasText: names[1] }).first().tap();

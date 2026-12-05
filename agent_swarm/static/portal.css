@@ -809,7 +809,7 @@ h2 .task-popup-setting { order:3; display:inline-flex; align-items:center; gap:5
 .task-trash { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .task-trash .danger { color: #ff9c91; }
 
-/* Slide the desktop roster; keep the mobile roster stacked below the page. */
+/* The roster slides in beside the page on a desktop and over it on a phone. */
 .main-col { min-width: 0; }
 main.dashboard-layout { grid-template-columns: minmax(0,1fr) 0px; transition: grid-template-columns .22s ease; overflow: clip; }
 /* The roster grows with the window: 340px on small desktops, up to 420px. */
@@ -826,8 +826,16 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
 .roster-toggle[aria-pressed=true] { border-color: var(--honey-dim); background: rgba(242,169,59,.07); color: var(--cream); }
 .roster-toggle kbd { font-size: inherit; font: inherit; opacity: .75; margin-left: 4px; }
 @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) {
-  /* No roster drawer here: the overview's agents panel holds the roster. */
+  /* The roster slides over the page from the right; a tap beside it closes it. */
   main.dashboard-layout, main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr); }
+  .roster-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: clamp(260px, 68vw, 400px); z-index: 60; box-shadow: -12px 0 32px rgba(0,0,0,.45); }
+  .roster-drawer:not(.is-open) { box-shadow: none; }
+  .roster-drawer aside.roster { height: 100%; max-height: none; padding: 14px; overscroll-behavior: contain;
+    padding-bottom: calc(14px + env(safe-area-inset-bottom)); }
+  /* The heading wraps: title and hide button first, the harness filter under them. */
+  .roster-heading { flex-wrap: wrap; align-items: center; gap: 8px; }
+  .roster-heading .harness-filter { order: 3; width: 100%; margin: 0; }
+  .roster-backdrop { position: fixed; inset: 0; z-index: 59; background: rgba(0,0,0,.55); touch-action: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   main.dashboard-layout, .roster-drawer { transition: none; }

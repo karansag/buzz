@@ -109,23 +109,50 @@ function App() {
   const [machine, setMachine] = useState(null);
   const [harness, setHarness] = useState(null);
   const viewsRef = useRef([]);
-  const [rosterOpen, setRosterOpen] = useState(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
+  // On a desktop the sidebar sits beside the page and its state is kept. On
+  // a phone it slides over the page, so it starts closed on every load.
+  const [rosterPinned, setRosterPinned] = useState(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
+  const [rosterOver, setRosterOver] = useState(false);
+  const rosterOpen = compact ? rosterOver : rosterPinned;
   const rosterOpenRef = useRef(rosterOpen);
   rosterOpenRef.current = rosterOpen;
+  const compactRef = useRef(compact);
+  compactRef.current = compact;
   const toggleRef = useRef(null);
+  const drawerRef = useRef(null);
   const updateRoster = open => {
     rosterOpenRef.current = open;
-    setRosterOpen(open);
+    if (compactRef.current) return setRosterOver(open);
+    setRosterPinned(open);
     writeStored(ROSTER_OPEN_KEY, String(open));
   };
-  // Desktop only: the compact layout has no drawer (the overview's agents
-  // panel holds the roster).
   const toggleRoster = () => updateRoster(!rosterOpen);
+  // The phone drawer covers the page: put the cursor in it when it opens,
+  // and close it when a link in it changes the page.
+  useEffect(() => {
+    if (compact && rosterOver) drawerRef.current?.querySelector("[aria-label=\"Hide agents\"]")?.focus();
+  }, [compact, rosterOver]);
+  useEffect(() => { setRosterOver(false); }, [location.hash, compact]);
+  // A swipe to the right on the phone drawer closes it. A swipe that starts
+  // on something that scrolls sideways belongs to that element.
+  const swipeRef = useRef(null);
+  const swipeStart = e => {
+    const t = e.touches[0];
+    let el = e.target, sideways = false;
+    for (; el && el !== e.currentTarget; el = el.parentElement)
+      if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) sideways = true;
+    swipeRef.current = !compact || sideways || e.touches.length !== 1 ? null : { x: t.clientX, y: t.clientY };
+  };
+  const swipeEnd = e => {
+    const from = swipeRef.current, t = e.changedTouches[0];
+    swipeRef.current = null;
+    if (from && t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
+  };
   const closeRoster = () => { updateRoster(false); requestAnimationFrame(() => toggleRef.current?.focus()); };
   const rosterShortcut = IS_MAC ? "⌘B" : "Ctrl+B";
   useLayoutEffect(() => {
     const onKey = e => {
-      if (compact || !platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey
+      if (!platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey
           || e.isComposing || e.defaultPrevented || document.activeElement?.isContentEditable
           || document.querySelector("dialog[open], .thread.focused")) return;
       e.preventDefault();
@@ -137,7 +164,7 @@ function App() {
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [compact]);
+  }, []);
   const [connected, setConnected] = useState(true);
   const [route, setRoute] = useState(location.hash);
   // Alt+[ / Alt+] belong to the app, not to the agent page (see the hook).
@@ -396,10 +423,10 @@ function App() {
       setMachine(null);
       location.hash = focusHash(user);
     }} />
-    ${!compact && html`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
+    ${!(compact && onOverview) && html`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
       aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
       title=${`Toggle agent sidebar (${rosterShortcut})`} aria-keyshortcuts=${IS_MAC ? "Meta+b" : "Control+b"}>
-      sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0} <kbd>${rosterShortcut}</kbd>
+      sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0} ${!compact && html`<kbd>${rosterShortcut}</kbd>`}
     </button>`}
     <div class="right">
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
@@ -417,7 +444,7 @@ function App() {
   // The header and machine bar sit in the left column, so the roster can run
   // the full height of the window beside them.
   return html`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
-    <div class="main-col">
+    <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     ${onOverview && html`<${MachineBar} state=${state} machine=${machine} selectMachine=${setMachine} />`}
     <div class="stage">
@@ -440,12 +467,14 @@ function App() {
                 : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
     </div>
     </div>
-    ${!compact && html`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>
+    ${compact && rosterOpen && html`<div class="roster-backdrop" onClick=${closeRoster}></div>`}
+    <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
+      onTouchStart=${swipeStart} onTouchEnd=${swipeEnd}>
       <aside class="roster">
-        <${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />
+        ${(!compact || rosterOpen) && html`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
       </aside>
-    </div>`}
+    </div>
     ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}

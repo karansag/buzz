@@ -15698,16 +15698,43 @@ function App() {
 	const [machine, setMachine] = d(null);
 	const [harness, setHarness] = d(null);
 	const viewsRef = A([]);
-	const [rosterOpen, setRosterOpen] = d(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
+	const [rosterPinned, setRosterPinned] = d(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
+	const [rosterOver, setRosterOver] = d(false);
+	const rosterOpen = compact ? rosterOver : rosterPinned;
 	const rosterOpenRef = A(rosterOpen);
 	rosterOpenRef.current = rosterOpen;
+	const compactRef = A(compact);
+	compactRef.current = compact;
 	const toggleRef = A(null);
+	const drawerRef = A(null);
 	const updateRoster = (open) => {
 		rosterOpenRef.current = open;
-		setRosterOpen(open);
+		if (compactRef.current) return setRosterOver(open);
+		setRosterPinned(open);
 		writeStored(ROSTER_OPEN_KEY, String(open));
 	};
 	const toggleRoster = () => updateRoster(!rosterOpen);
+	h(() => {
+		if (compact && rosterOver) drawerRef.current?.querySelector("[aria-label=\"Hide agents\"]")?.focus();
+	}, [compact, rosterOver]);
+	h(() => {
+		setRosterOver(false);
+	}, [location.hash, compact]);
+	const swipeRef = A(null);
+	const swipeStart = (e) => {
+		const t = e.touches[0];
+		let el = e.target, sideways = false;
+		for (; el && el !== e.currentTarget; el = el.parentElement) if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) sideways = true;
+		swipeRef.current = !compact || sideways || e.touches.length !== 1 ? null : {
+			x: t.clientX,
+			y: t.clientY
+		};
+	};
+	const swipeEnd = (e) => {
+		const from = swipeRef.current, t = e.changedTouches[0];
+		swipeRef.current = null;
+		if (from && t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
+	};
 	const closeRoster = () => {
 		updateRoster(false);
 		requestAnimationFrame(() => toggleRef.current?.focus());
@@ -15715,7 +15742,7 @@ function App() {
 	const rosterShortcut = IS_MAC ? "⌘B" : "Ctrl+B";
 	_(() => {
 		const onKey = (e) => {
-			if (compact || !platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey || e.isComposing || e.defaultPrevented || document.activeElement?.isContentEditable || document.querySelector("dialog[open], .thread.focused")) return;
+			if (!platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey || e.isComposing || e.defaultPrevented || document.activeElement?.isContentEditable || document.querySelector("dialog[open], .thread.focused")) return;
 			e.preventDefault();
 			if (e.repeat) return;
 			if (rosterOpenRef.current && document.activeElement?.closest?.("#agent-sidebar")) closeRoster();
@@ -15723,7 +15750,7 @@ function App() {
 		};
 		addEventListener("keydown", onKey);
 		return () => removeEventListener("keydown", onKey);
-	}, [compact]);
+	}, []);
 	const [connected, setConnected] = d(true);
 	const [route, setRoute] = d(location.hash);
 	const routeUser = parseAgentRoute(route)?.user ?? null;
@@ -15978,10 +16005,10 @@ function App() {
 		setMachine(null);
 		location.hash = focusHash(user);
 	}} />
-    ${!compact && m$1`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
+    ${!(compact && onOverview) && m$1`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
       aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
       title=${`Toggle agent sidebar (${rosterShortcut})`} aria-keyshortcuts=${IS_MAC ? "Meta+b" : "Control+b"}>
-      sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0} <kbd>${rosterShortcut}</kbd>
+      sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0} ${!compact && m$1`<kbd>${rosterShortcut}</kbd>`}
     </button>`}
     <div class="right">
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
@@ -15998,7 +16025,7 @@ function App() {
 		messages: [...state.messages, ...pending]
 	} : state;
 	return m$1`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
-    <div class="main-col">
+    <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     ${onOverview && m$1`<${MachineBar} state=${state} machine=${machine} selectMachine=${setMachine} />`}
     <div class="stage">
@@ -16011,12 +16038,14 @@ function App() {
                   onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
     </div>
     </div>
-    ${!compact && m$1`<div id="agent-sidebar" class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}>
+    ${compact && rosterOpen && m$1`<div class="roster-backdrop" onClick=${closeRoster}></div>`}
+    <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
+      onTouchStart=${swipeStart} onTouchEnd=${swipeEnd}>
       <aside class="roster">
-        <${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${"agent-swarm:sidebar-agents-view"} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />
+        ${(!compact || rosterOpen) && m$1`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+          storageKey=${"agent-swarm:sidebar-agents-view"} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
       </aside>
-    </div>`}
+    </div>
     ${taskTarget && m$1`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}

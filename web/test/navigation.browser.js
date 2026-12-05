@@ -395,8 +395,10 @@ for (const platform of ['MacIntel', 'Linux x86_64']) {
       await page.waitForSelector('.roster-toggle');
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
       await page.setViewportSize({width:390,height:844});
-      await page.waitForSelector('.roster-toggle', {state:'detached'});
+      // At phone width the shortcut opens the slide-over and leaves the desktop choice alone.
+      await page.waitForSelector('.roster-toggle kbd', {state:'detached'});
       await page.keyboard.press(`${modifier}+b`);
+      await page.waitForSelector('.roster-toggle[aria-expanded="true"]');
       assert.equal(await page.evaluate(() => localStorage.getItem('swarm-roster-open')), 'false');
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
