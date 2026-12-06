@@ -115,12 +115,14 @@ test('the + task button opens the popup, also in focused reading mode', async ()
   } finally { await page.close(); }
 });
 
-test('right-click on an agent in the sidebar opens its popup and creates a task', async () => {
+test('right-click on an agent in the sidebar opens its menu, whose new task creates a task', async () => {
   const { page, errors, submitted } = await setup(1500);
+  const newTask = () => page.locator('dialog.agent-menu[open]').getByRole('button', { name: '+ new task' }).click();
   try {
     await page.goto(base + '#/');
     const chip = page.locator('#agent-sidebar .team-mate', { hasText: 'ferret' });
     await chip.click({ button: 'right' });
+    await newTask();
     await popup(page, 'ferret').waitFor();
     assert.equal(await page.evaluate(() => location.hash), '#/');
     await create(page, 'ferret', 'Task from the sidebar', 101);
@@ -132,6 +134,7 @@ test('right-click on an agent in the sidebar opens its popup and creates a task'
     // So does right-click in the tile view.
     await page.locator('#agent-sidebar .agents-view-switch button', { hasText: 'tiles' }).click();
     await page.locator('#agent-sidebar .bee-tile', { hasText: 'hedgehog' }).click({ button: 'right' });
+    await newTask();
     await popup(page, 'hedgehog').waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -152,7 +155,7 @@ async function hold(page, locator, ms, moveBy = 0) {
   await cdp.detach();
 }
 
-test('a long press on an agent at phone width opens its popup without opening its page', async () => {
+test('a long press on an agent at phone width opens its menu without opening its page', async () => {
   const { page, errors, submitted } = await setup(390, true);
   try {
     await page.goto(base + '#/');
@@ -161,7 +164,7 @@ test('a long press on an agent at phone width opens its popup without opening it
     // Moved: no popup, and no tap.
     await hold(page, chip, 700, 30);
     await page.waitForTimeout(300);
-    assert.equal(await page.locator('dialog.task-dialog').count(), 0);
+    assert.equal(await page.locator('dialog.task-dialog, dialog.agent-menu').count(), 0);
     assert.equal(await page.evaluate(() => location.hash), '#/');
     // Lifted early: an ordinary tap, which opens the agent's page.
     await hold(page, chip, 200);
@@ -172,6 +175,7 @@ test('a long press on an agent at phone width opens its popup without opening it
     await chip.scrollIntoViewIfNeeded();
 
     await hold(page, chip, 700);
+    await page.locator('dialog.agent-menu[open]').getByRole('button', { name: '+ new task' }).tap();
     await popup(page, 'ferret').waitFor();
     await page.waitForTimeout(300);
     assert.equal(await page.evaluate(() => location.hash), '#/');
@@ -198,9 +202,13 @@ test("Alt+T and right-click start a queen's popup on her team and a member's on 
     await create(page, 'stoat', 'Queen task from Alt+T', 101, 't:1');
 
     const chip = name => page.locator('#agent-sidebar .team-mate', { hasText: name }).first();
+    // Right-click opens the agent menu; its new task opens the popup.
+    const newTask = () => page.locator('dialog.agent-menu[open]').getByRole('button', { name: '+ new task' }).click();
     await chip('stoat').click({ button: 'right' });
+    await newTask();
     await create(page, 'stoat', 'Queen task from the sidebar', 102, 't:1');
     await chip(member).click({ button: 'right' });
+    await newTask();
     await create(page, member, 'Member task from the sidebar', 103);
     assert.deepEqual(submitted.map(t => [t.title, t.assignee, t.team_id]), [
       ['Queen task from Alt+T', undefined, 1],

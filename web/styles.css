@@ -1350,3 +1350,20 @@ a.usage-summary:hover, a.usage-summary:focus-visible { border-color: var(--honey
   .usage-provider { flex: 1 0 84px; }
 }
 @media (pointer: coarse) { a.usage-summary { min-height: 44px; } }
+
+/* The agent menu: a long press or right-click on an agent. */
+dialog.page-dialog.agent-menu { width: min(340px, calc(100vw - 32px)); }
+.agent-menu h2 { margin: 0 0 12px; overflow-wrap: anywhere; }
+.agent-menu h3 { margin: 16px 0 6px; color: var(--cream-dim); font-family: var(--mono); font-size: 11px; font-weight: 400; letter-spacing: .14em; text-transform: uppercase; }
+.agent-menu-actions, .agent-menu-end { display: flex; align-items: center; gap: 8px; }
+.agent-menu-actions a { display: inline-flex; align-items: center; min-height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--cream); font-size: 12px; text-decoration: none; }
+.agent-menu-actions a:hover, .agent-menu-actions a:focus-visible { border-color: var(--honey-dim); }
+.agent-menu-end { justify-content: space-between; margin-top: 16px; }
+.agent-menu-teams { display: grid; gap: 4px; max-height: 40vh; overflow-y: auto; }
+.agent-menu-teams button { min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: none; color: var(--cream); font: inherit; text-align: left; cursor: pointer; }
+.agent-menu-teams button:hover:not(:disabled), .agent-menu-teams button:focus-visible { border-color: var(--honey-dim); }
+.agent-menu-teams button[aria-checked=true] { color: var(--honey); border-color: var(--honey-dim); background: rgba(242,169,59,.08); cursor: default; }
+.agent-menu-teams button[aria-checked=true]::after { content: " · now"; color: var(--cream-dim); }
+@media (pointer: coarse) {
+  .agent-menu-teams button, .agent-menu-actions a { min-height: 44px; }
+}

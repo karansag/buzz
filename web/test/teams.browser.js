@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names } from './fixtures/mobile-state.js';
-import { openMocked, answer } from './fixtures/page.js';
+import { openMocked, answer, fit } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -563,6 +563,107 @@ test('team view: drag an agent chip to another team or to no team', async () => 
     await page.mouse.up();
     await page.waitForFunction(() => document.querySelector('#agent-sidebar a[href="#/agent/smew"]')?.closest('details')?.querySelector('.team-bees-name')?.textContent === 'spare');
     assert.deepEqual(moves, [['stoat', null], ['ferret', 1], ['smew', 2]]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+test('agent menu: right-click or a long press moves an agent to a team, opens a task, or opens its page', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  state.teams.push({ id: 2, name: 'spare', queen: null, members: [] });
+  const moves = [];
+  await page.route('**/agents/*/team', async route => {
+    const user = decodeURIComponent(route.request().url().split('/agents/')[1].split('/')[0]);
+    const { team_id } = route.request().postDataJSON();
+    moves.push([user, team_id]);
+    state.recipients.find(r => r.user_id === user).team_id = team_id;
+    await route.fulfill({ json: { ok: true } });
+  });
+  try {
+    await page.goto(base + '#/');
+    const chip = user => page.locator(`#agent-sidebar .team-mate[href="#/agent/${user}"]`);
+    const group = name => page.locator('#agent-sidebar .team-bees-group', { has: page.locator('.team-bees-name', { hasText: new RegExp(`^${name}$`) }) });
+    const menu = page.locator('dialog.agent-menu[open]');
+    await chip('ferret').click({ button: 'right' });
+    await menu.waitFor();
+    assert.equal(await menu.getAttribute('aria-label'), 'Actions for ferret');
+    // Every team is offered; the one the agent is in now is marked and cannot be picked.
+    const teams = menu.getByRole('menuitemradio');
+    assert.deepEqual(await teams.allTextContents(), ['agent-swarm', 'spare', 'no team']);
+    assert.equal(await menu.getByRole('menuitemradio', { name: 'no team' }).isDisabled(), true);
+    assert.equal(await menu.getByRole('menuitemradio', { name: 'no team' }).getAttribute('aria-checked'), 'true');
+    await menu.getByRole('menuitemradio', { name: 'spare' }).click();
+    await menu.waitFor({ state: 'detached' });
+    await group('spare').locator('.team-mate[href="#/agent/ferret"]').waitFor();
+    assert.deepEqual(moves, [['ferret', 2]]);
+    // Back to no team.
+    await chip('ferret').click({ button: 'right' });
+    assert.equal(await menu.getByRole('menuitemradio', { name: 'spare' }).getAttribute('aria-checked'), 'true');
+    await menu.getByRole('menuitemradio', { name: 'no team' }).click();
+    await menu.waitFor({ state: 'detached' });
+    assert.deepEqual(moves, [['ferret', 2], ['ferret', null]]);
+    // A click outside closes it with no change.
+    await chip('tapir').click({ button: 'right' });
+    await menu.waitFor();
+    await page.mouse.click(20, 20);
+    await menu.waitFor({ state: 'detached' });
+    assert.equal(moves.length, 2);
+    // New task opens the task popup for that agent.
+    await chip('tapir').click({ button: 'right' });
+    await menu.getByRole('button', { name: '+ new task' }).click();
+    await page.locator('dialog.task-dialog[open]').waitFor();
+    assert.equal(await menu.count(), 0);
+    assert.match(await page.locator('dialog.task-dialog[open] h2').innerText(), /tapir/i);
+    await page.keyboard.press('Escape');
+    // Open page goes to the agent.
+    await chip('tapir').click({ button: 'right' });
+    await menu.getByRole('link', { name: 'open page' }).click();
+    await page.waitForFunction(() => location.hash === '#/agent/tapir');
+    assert.equal(await menu.count(), 0);
+    // The tile view opens the same menu.
+    await page.locator('#agent-sidebar .agents-view-switch button', { hasText: 'tiles' }).click();
+    await page.locator('#agent-sidebar .bee-tile', { hasText: 'hedgehog' }).click({ button: 'right' });
+    assert.equal(await menu.getAttribute('aria-label'), 'Actions for hedgehog');
+    await menu.getByRole('button', { name: 'close' }).click();
+    await menu.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+test('phone: a long press on an agent opens the menu, which moves it to a team', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  state.teams.push({ id: 2, name: 'spare', queen: null, members: [] });
+  const moves = [];
+  await page.route('**/agents/*/team', async route => {
+    const user = decodeURIComponent(route.request().url().split('/agents/')[1].split('/')[0]);
+    const { team_id } = route.request().postDataJSON();
+    moves.push([user, team_id]);
+    state.recipients.find(r => r.user_id === user).team_id = team_id;
+    await route.fulfill({ json: { ok: true } });
+  });
+  try {
+    await page.goto(base + '#/');
+    await page.locator('.agents-view-switch button', { hasText: 'teams' }).tap();
+    const panel = page.locator('.hive-panel');
+    const chip = panel.locator('.team-mate[href="#/agent/ferret"]');
+    await chip.scrollIntoViewIfNeeded();
+    const box = await chip.boundingBox();
+    const cdp = await page.context().newCDPSession(page);
+    const point = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await page.waitForTimeout(700);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await cdp.detach();
+    const menu = page.locator('dialog.agent-menu[open]');
+    await menu.waitFor();
+    const spare = menu.getByRole('menuitemradio', { name: 'spare' });
+    assert.ok((await spare.boundingBox()).height >= 44);
+    await spare.tap();
+    await menu.waitFor({ state: 'detached' });
+    await panel.locator('.team-bees-group', { has: page.locator('.team-bees-name', { hasText: /^spare$/ }) })
+      .locator('.team-mate[href="#/agent/ferret"]').waitFor();
+    assert.deepEqual(moves, [['ferret', 2]]);
+    assert.equal(await page.evaluate(() => location.hash), '#/');
+    // No hold setting and no grip.
+    assert.equal(await page.locator('.agent-hold-setting, .team-mate-grip').count(), 0);
+    await fit(page);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

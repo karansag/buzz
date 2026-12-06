@@ -57,6 +57,47 @@ function RetireButton({ ids, refresh, label, onDone = () => {} }) {
 
 const AGENT_DRAG_TYPE = "application/x-agent-swarm-agent";
 
+async function moveAgent(user, teamId, refresh) {
+  if (!await setAgentTeam(user, teamId)) await showNotice(`Could not move ${user}. Check the hub and try again.`);
+  refresh();
+}
+
+// The menu a long press or right-click on an agent opens: a new task, a move
+// to another team, its page, stop. A touch screen has no other way to move an
+// agent between teams.
+function AgentMenu({ user, state, refresh, focusUser, onCreateTask, onDone }) {
+  const dialog = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const r = state.recipients.find(x => x.user_id === user);
+  const teams = state.teams || [];
+  const current = teams.some(t => t.id === r?.team_id) ? r.team_id : null;
+  const close = () => dialog.current?.close();
+  const move = async teamId => {
+    setBusy(true);
+    await moveAgent(user, teamId, refresh);
+    close();
+  };
+  const choice = (teamId, label) => html`<button key=${teamId ?? "none"} type="button" role="menuitemradio"
+    aria-checked=${current === teamId} disabled=${busy || current === teamId} onClick=${() => move(teamId)}>${label}</button>`;
+  return html`<${Dialog} dialogRef=${dialog} className="agent-menu" label=${`Actions for ${user}`} onClose=${onDone} locked=${busy} closeOnBackdrop>
+    <h2>${user}</h2>
+    <div class="agent-menu-actions">
+      <button type="button" class="act" disabled=${busy} onClick=${() => { onDone(); onCreateTask({ user }); }}>+ new task</button>
+      <a href=${agentHash(user)} onClick=${close}>open page</a>
+    </div>
+    <h3 id="agent-menu-teams">move to team</h3>
+    <div class="agent-menu-teams" role="menu" aria-labelledby="agent-menu-teams">
+      ${teams.map(t => choice(t.id, t.name))}
+      ${choice(null, "no team")}
+    </div>
+    <div class="agent-menu-end">
+      ${r?.pane_alive && html`<button type="button" class="mini danger" disabled=${busy}
+        onClick=${() => { onDone(); stopAgent(r, state, focusUser, refresh); }}>stop agent</button>`}
+      <button type="button" class="mini" disabled=${busy} onClick=${close}>close</button>
+    </div>
+  </${Dialog}>`;
+}
+
 async function persistTeamOrder(teamIds, refresh) {
   const res = await api("/teams/reorder", { json: { order: teamIds } });
   if (res.ok) await refresh();
@@ -207,7 +248,7 @@ export function TeamMate({ r, team, unread, supervisor = false }) {
 // team, or onto the stop zone that shows during a drag. The header names the
 // team's queen, each team's edit button opens its settings. Offline agents can be retired.
 // New teams and spawning sit at the bottom.
-function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask }) {
+function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
   const [dragging, setDragging] = useState(null);
   const [over, setOver] = useState(null);
   const [managing, setManaging] = useState(null);
@@ -302,13 +343,17 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     setReorderBusy(false);
   };
   const stopOver = over === "stop";
+  // Drop an agent on a group ("t:<id>" or "none") or on the stop zone ("stop").
+  const dropAgent = (user, target) => {
+    const from = live.find(r => r.user_id === user);
+    if (!from) return;
+    if (target === "stop") return stopAgent(from, state, focusUser, refresh);
+    const teamId = target === "none" ? null : Number(target.slice(2));
+    if ((teams.some(t => t.id === from.team_id) ? from.team_id : null) !== teamId) moveAgent(user, teamId, refresh);
+  };
   const stopDrop = agentDropProps(
     on => setOver(cur => on ? "stop" : cur === "stop" ? null : cur),
-    user => {
-      setDragging(null);
-      const r = live.find(x => x.user_id === user);
-      if (r) stopAgent(r, state, focusUser, refresh);
-    });
+    user => { setDragging(null); dropAgent(user, "stop"); });
   return html`<div class="team-bees">
     ${!live.length && html`<p class="compact-hive-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents${machine ? ` on ${machine}` : ""}.</p>`}
     ${orderedGroups.map(g => {
@@ -316,12 +361,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     const attention = g.members.filter(r => agentStatus(r) === "needs_attention").length;
     const drop = agentDropProps(
       on => setOver(cur => on ? g.key : cur === g.key ? null : cur),
-      user => {
-        setDragging(null);
-        const from = live.find(r => r.user_id === user);
-        if (from && (teams.some(t => t.id === from.team_id) ? from.team_id : null) !== g.teamId)
-          setAgentTeam(user, g.teamId).then(refresh);
-      });
+      user => { setDragging(null); dropAgent(user, g.key); });
     const edit = (e, focusQueen) => {
       e.preventDefault();
       e.stopPropagation();
@@ -367,7 +407,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
         return html`<a key=${r.user_id} class=${`team-mate ${focusUser === r.user_id ? "here" : ""}`}
           aria-current=${focusUser === r.user_id ? "page" : null} href=${agentHash(r.user_id)}
           style=${`--machine:${machineColor(r.node)}`} title=${[r.user_id, machineName(r.node), st.word, agentPreview(r)].filter(Boolean).join(" · ")}
-          ...${longPressProps(() => onCreateTask({ user: r.user_id }))}
+          ...${longPressProps(() => onHold(r.user_id))}
           draggable="true" onDragStart=${e => {
             e.dataTransfer.effectAllowed = "move";
             e.dataTransfer.setData(AGENT_DRAG_TYPE, r.user_id);
@@ -396,6 +436,7 @@ export function AgentsPanel({ state, refresh, machine, harness, setHarness, unre
     setView(v);
     writeStored(storageKey, v);
   };
+  const [menuFor, setMenuFor] = useState(null);
   const live = state.recipients.filter(r => r.pane_alive && agentShown(r, machine, harness)).length;
   // The desktop sidebar has room in its heading row; elsewhere the filter
   // ends the view row.
@@ -410,7 +451,10 @@ export function AgentsPanel({ state, refresh, machine, harness, setHarness, unre
       ${!onClose && filter}
     </div>
     ${view === "tiles"
-      ? html`<${CompactBees} state=${state} machine=${machine} harness=${harness} onCreateTask=${onCreateTask} />`
-      : html`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser} onCreateTask=${onCreateTask} />`}
+      ? html`<${CompactBees} state=${state} machine=${machine} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />`
+      : html`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
+          onCreateTask=${onCreateTask} onHold=${setMenuFor} />`}
+    ${menuFor && state.recipients.some(r => r.user_id === menuFor) && html`<${AgentMenu} key=${menuFor} user=${menuFor} state=${state} refresh=${refresh}
+      focusUser=${focusUser} onCreateTask=${onCreateTask} onDone=${() => setMenuFor(null)} />`}
   </div>`;
 }
