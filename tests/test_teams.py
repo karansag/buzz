@@ -487,7 +487,9 @@ def test_assignment_message_stays_short(client):
     assert len(delivered) == 1
     message = delivered[0]
     assert len(message) < 600, message
-    assert "worktree" in message and "--status picked_up" in message
+    # A worktree is not always relevant, so the start command works without one.
+    assert "Where relevant, work on branch task/" in message
+    assert "--status picked_up (add --worktree" in message
     assert "--status done --note" in message and "the note is required" in message
     # Status is asked for as the work moves, not once at the start.
     assert 'buzz status' in message and '"done: #' in message

@@ -690,7 +690,7 @@ def test_protocol_brief_mentions_owner_and_tasks(client):
     assert "'owner' is the human operator" in brief
     assert "Terminal output does not reach the sender" in brief
     assert "as Markdown" in brief
-    assert "task-update" in brief
+    assert "`buzz task-update N --status picked_up`, adding `--worktree <path>` where relevant" in brief
     assert "task-create" in brief
 
 

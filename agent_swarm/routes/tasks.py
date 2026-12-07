@@ -63,8 +63,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
         tid = task["id"]
         hint = (
-            f"Work on branch task/{tid} in its own git worktree. Start: buzz "
-            f"task-update {tid} --worktree /absolute/path --status picked_up. "
+            f"Where relevant, work on branch task/{tid} in its own git worktree. "
+            f"Start: buzz task-update {tid} --status picked_up (add --worktree "
+            f"/absolute/path if you use one). "
             f"Keep `buzz status` current (\"testing #{tid}\", \"waiting on "
             f"review\"); end with \"done: #{tid}\". Close: buzz task-update {tid} "
             f"--status done --note \"...\" (the note is required)."
