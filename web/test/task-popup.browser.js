@@ -27,15 +27,17 @@ async function setup(width, touch = false) {
 const popup = (page, user) => page.getByRole('dialog', { name: `New task for ${user}` });
 
 // Fills and sends the popup, then checks it closed with a confirmation.
-async function create(page, user, title, id) {
+// `target` is where "Assign to" starts: the agent, or "t:<id>" for a team.
+async function create(page, user, title, id, target = user) {
   const dialog = popup(page, user);
   const titleBox = dialog.getByRole('textbox', { name: 'Task title' });
   assert.equal(await titleBox.evaluate(el => el === document.activeElement), true);
-  assert.equal(await dialog.getByRole('combobox', { name: 'Task assignee' }).inputValue(), user);
+  assert.equal(await dialog.getByRole('combobox', { name: 'Task assignee' }).inputValue(), target);
   await titleBox.fill(title);
   await dialog.getByRole('button', { name: 'create task' }).click();
   await dialog.waitFor({ state: 'detached' });
-  await page.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${user}.` }).waitFor();
+  const to = target.startsWith('t:') ? 'team' : user;
+  await page.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${to}.` }).waitFor();
 }
 
 test('the popup setting hides the inline form and Alt+T opens the popup for that agent', async () => {
@@ -88,9 +90,9 @@ test('the + task button opens the popup, also in focused reading mode', async ()
     await page.locator('details.task-compose-fold').waitFor();
     const top = page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' });
     await top.click();
-    // A queen's popup still starts on the queen herself.
+    // A queen's popup starts on her team, like the form on her page.
     await popup(page, 'stoat').waitFor();
-    await create(page, 'stoat', 'Task from the top button', 101);
+    await create(page, 'stoat', 'Task from the top button', 101, 't:1');
     assert.equal(await top.evaluate(el => el === document.activeElement), true);
 
     await page.keyboard.press('Control+Shift+KeyL');
@@ -103,11 +105,11 @@ test('the + task button opens the popup, also in focused reading mode', async ()
     await popup(page, 'stoat').waitFor({ state: 'detached' });
     assert.equal(await page.locator('.thread.focused').count(), 1);
     await focusedButton.click();
-    await create(page, 'stoat', 'Task from focus mode', 102);
+    await create(page, 'stoat', 'Task from focus mode', 102, 't:1');
     assert.equal(await page.locator('.thread.focused').count(), 1);
     assert.deepEqual(submitted.map(t => [t.title, t.assignee, t.team_id]), [
-      ['Task from the top button', 'stoat', undefined],
-      ['Task from focus mode', 'stoat', undefined],
+      ['Task from the top button', undefined, 1],
+      ['Task from focus mode', undefined, 1],
     ]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -179,6 +181,32 @@ test('a long press on an agent at phone width opens its popup without opening it
     // A tap still opens the page.
     await chip.tap();
     await page.waitForFunction(() => location.hash === '#/agent/ferret');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// The hub files a member's task on the member's team itself
+// (tests/test_teams.py), so only a queen's popup starts on the team.
+test("Alt+T and right-click start a queen's popup on her team and a member's on the member", async () => {
+  const { page, errors, submitted } = await setup(1500);
+  const member = 'numbat-claude-opus-karansmbp';
+  try {
+    await page.addInitScript(() => localStorage.setItem('agent-swarm:task-popup', 'true'));
+    await page.goto(base + '#/agent/stoat');
+    await page.getByRole('checkbox', { name: 'task form as a popup' }).waitFor();
+    await page.keyboard.press('Alt+KeyT');
+    await create(page, 'stoat', 'Queen task from Alt+T', 101, 't:1');
+
+    const chip = name => page.locator('#agent-sidebar .team-mate', { hasText: name }).first();
+    await chip('stoat').click({ button: 'right' });
+    await create(page, 'stoat', 'Queen task from the sidebar', 102, 't:1');
+    await chip(member).click({ button: 'right' });
+    await create(page, member, 'Member task from the sidebar', 103);
+    assert.deepEqual(submitted.map(t => [t.title, t.assignee, t.team_id]), [
+      ['Queen task from Alt+T', undefined, 1],
+      ['Queen task from the sidebar', undefined, 1],
+      ['Member task from the sidebar', member, undefined],
+    ]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

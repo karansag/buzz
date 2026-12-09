@@ -14289,7 +14289,7 @@ function TaskComposer({ state, refresh, user = "", folded = false, team = null, 
 	const [draft] = d(() => readJSON(draftKey) || {});
 	const [title, setTitle] = d(draft.title || "");
 	const [description, setDescription] = d(draft.description || "");
-	const ownTeam = team || (modal ? null : queenTeam(state.teams || [], user));
+	const ownTeam = team || queenTeam(state.teams || [], user);
 	const forWhom = ownTeam ? `team ${ownTeam.name}` : user;
 	const [assignee, setAssignee] = d(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
 	const [files, setFiles] = d(Array.isArray(draft.files) ? draft.files.filter((f) => typeof f === "string") : []);

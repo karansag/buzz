@@ -106,9 +106,9 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
   const [draft] = useState(() => readJSON(draftKey) || {});
   const [title, setTitle] = useState(draft.title || "");
   const [description, setDescription] = useState(draft.description || "");
-  // On a queen's page a new task goes to the team, which the queen parcels
-  // out. A popup opened for one agent starts on that agent.
-  const ownTeam = team || (modal ? null : queenTeam(state.teams || [], user));
+  // A new task for a queen, from her page or her popup, goes to the team,
+  // which the queen parcels out. For anyone else it starts on that agent.
+  const ownTeam = team || queenTeam(state.teams || [], user);
   const forWhom = ownTeam ? `team ${ownTeam.name}` : user;
   const [assignee, setAssignee] = useState(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
   const [files, setFiles] = useState(Array.isArray(draft.files) ? draft.files.filter(f => typeof f === "string") : []);
