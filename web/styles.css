@@ -816,7 +816,8 @@ main.dashboard-layout { grid-template-columns: minmax(0,1fr) 0px; transition: gr
 main.dashboard-layout { --roster-width: clamp(340px, 26vw, 420px); }
 main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--roster-width); }
 .roster-drawer { width: var(--roster-width); min-width: 0; position: sticky; top: 0; transform: translateX(100%); visibility: hidden; transition: transform .22s ease, visibility .22s; background: var(--ink); z-index: 20; }
-.roster-drawer.is-open { transform: translateX(0); visibility: visible; }
+/* Opening shows it at once: a hidden drawer cannot take the focus. */
+.roster-drawer.is-open { transform: translateX(0); visibility: visible; transition: transform .22s ease; }
 .roster-drawer aside.roster { position: static; max-height: 100dvh; overflow-y: auto; border-left: 1px solid var(--line); border-top: 0; }
 .roster-heading { display: flex; align-items: baseline; gap: 12px; }
 .roster-heading h2 { flex: 1; }
@@ -842,7 +843,7 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
   .roster-backdrop { position: fixed; inset: 0; z-index: 59; background: rgba(0,0,0,.55); touch-action: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  main.dashboard-layout, .roster-drawer { transition: none; }
+  main.dashboard-layout, .roster-drawer, .roster-drawer.is-open { transition: none; }
 }
 
 /* One persistent, bright activity halo in both the hive and roster bees. */
