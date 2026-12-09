@@ -25,3 +25,24 @@ test("highlighted code cannot inject markup", () => {
   assert.doesNotMatch(out, /<img/);
   assert.match(out, /&lt;img/);
 });
+
+test("a code span holding one http(s) URL renders as a link in code style", () => {
+  const url = "https://applets.marina.oa.dev/a/a44709fe-6c3c-4b29-4bbf-b9602d5c2cf8/";
+  assert.equal(renderMarkdown(`Viewer: \`${url}\``),
+    `<p>Viewer: <a href="${url}" target="_blank" rel="noopener noreferrer"><code>${url}</code></a></p>\n`);
+  assert.match(renderMarkdown("`http://x.test/a?b=1&c=<2>`"),
+    /<a href="http:\/\/x\.test\/a\?b=1&amp;c=%3C2%3E"[^>]*><code>http:\/\/x\.test\/a\?b=1&amp;c=&lt;2&gt;<\/code><\/a>/);
+});
+
+test("code spans with more than a URL, or a non-web scheme, stay plain code", () => {
+  assert.equal(renderMarkdown("`curl https://x.test/a`"), "<p><code>curl https://x.test/a</code></p>\n");
+  assert.equal(renderMarkdown("`javascript:alert(1)`"), "<p><code>javascript:alert(1)</code></p>\n");
+  assert.equal(renderMarkdown("`ftp://x.test/a`"), "<p><code>ftp://x.test/a</code></p>\n");
+});
+
+test("URLs in fenced code and code inside a link do not become extra links", () => {
+  assert.equal(renderMarkdown("```\nhttps://x.test/a\n```"), "<pre><code>https://x.test/a\n</code></pre>\n");
+  const out = renderMarkdown("[`https://x.test/a`](https://y.test/b)");
+  assert.equal(out.match(/<a /g).length, 1);
+  assert.match(out, /href="https:\/\/y\.test\/b"/);
+});

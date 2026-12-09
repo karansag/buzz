@@ -9503,6 +9503,24 @@ md.renderer.rules.link_open = (tokens, i, options, env, self) => {
 	tokens[i].attrSet("rel", "noopener noreferrer");
 	return renderLinkOpen(tokens, i, options, env, self);
 };
+var renderCodeInline = md.renderer.rules.code_inline;
+var insideLink = (tokens, i) => {
+	let depth = 0;
+	for (let j = 0; j < i; j++) if (tokens[j].type === "link_open") depth++;
+	else if (tokens[j].type === "link_close") depth--;
+	return depth > 0;
+};
+md.renderer.rules.code_inline = (tokens, i, options, env, self) => {
+	const url = tokens[i].content.trim();
+	if (/^https?:\/\/\S+$/i.test(url) && !insideLink(tokens, i)) {
+		const href = md.normalizeLink(url);
+		if (md.validateLink(href)) {
+			const { escapeHtml } = md.utils;
+			return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(tokens[i].content)}</code></a>`;
+		}
+	}
+	return renderCodeInline(tokens, i, options, env, self);
+};
 var cache = /* @__PURE__ */ new Map();
 var CACHE_LIMIT = 5e3;
 function renderMarkdown(text) {

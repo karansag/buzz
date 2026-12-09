@@ -54,6 +54,30 @@ md.renderer.rules.link_open = (tokens, i, options, env, self) => {
   return renderLinkOpen(tokens, i, options, env, self);
 };
 
+// Agents often put a URL in backticks, and linkify skips code spans. A code
+// span that is one http(s) URL and nothing else becomes a link that keeps the
+// code look. A code span already inside a link stays plain code: links do not nest.
+const renderCodeInline = md.renderer.rules.code_inline;
+const insideLink = (tokens, i) => {
+  let depth = 0;
+  for (let j = 0; j < i; j++) {
+    if (tokens[j].type === "link_open") depth++;
+    else if (tokens[j].type === "link_close") depth--;
+  }
+  return depth > 0;
+};
+md.renderer.rules.code_inline = (tokens, i, options, env, self) => {
+  const url = tokens[i].content.trim();
+  if (/^https?:\/\/\S+$/i.test(url) && !insideLink(tokens, i)) {
+    const href = md.normalizeLink(url);
+    if (md.validateLink(href)) {
+      const { escapeHtml } = md.utils;
+      return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer"><code>${escapeHtml(tokens[i].content)}</code></a>`;
+    }
+  }
+  return renderCodeInline(tokens, i, options, env, self);
+};
+
 // The dashboard re-renders every poll; each message body only needs rendering once.
 const cache = new Map();
 // Larger than any conversation the page loads: a cache smaller than the set of
