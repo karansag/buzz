@@ -347,6 +347,12 @@ class Executor:
         if kind == "rename_window":
             r = self.local.rename_window(op_id, a["pane"], a.get("tmux_server"), a["name"])
             return protocol.result(op_id, r.status, r.error)
+        if kind == "grow_pane":
+            g = self.local.grow_pane(op_id, a["pane"], a.get("tmux_server"), int(a["rows"]))
+            return protocol.result(op_id, g.status, g.error, rows=g.rows, layout=g.layout)
+        if kind == "restore_layout":
+            r = self.local.restore_layout(op_id, a["pane"], a.get("tmux_server"), a["layout"])
+            return protocol.result(op_id, r.status, r.error)
         if kind == "capture":
             text, err = self.local.capture(a["pane"], a.get("tmux_server"), bool(a.get("colors")))
             return protocol.result(op_id, "ok" if err is None else "failed", err, text=text)

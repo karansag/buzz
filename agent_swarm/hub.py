@@ -374,6 +374,22 @@ class Hub:
             except HTTPException as exc:
                 log.warning("supervisor nudge not delivered: %s", exc.detail)
 
+    def _model_seen(self, r: dict, node: nodes.Node, capture: str | None) -> str | None:
+        """The model an agent runs now, from its screen or its session log.
+
+        Claude Code's status line is current. Without one (a short pane, a
+        dialog over it), a local session's log says what it last used or was
+        switched to. The banner comes last: it names the model the session
+        started with.
+        """
+        flavor = r.get("flavor")
+        if flavor != "claude":
+            return model_switch.screen_model(flavor, capture)
+        seen = model_switch.screen_model(flavor, capture, banner=False)
+        if seen is None and node is self.fleet.local:
+            seen = model_switch.claude_session_model(r.get("agent_id"))
+        return seen or model_switch.screen_model(flavor, capture)
+
     async def monitor_tick(self):
         recipients = db.list_recipients(self.conn)
         # One look at each node's tmux per tick, all nodes at once. The node
@@ -410,7 +426,7 @@ class Hub:
                 text, err = None, "capture failed"
             colored = text if err is None else None
             capture = activity.strip_colors(colored) if colored is not None else None
-            seen = model_switch.screen_model(r.get("flavor"), capture)
+            seen = self._model_seen(r, node, capture)
             fallback_context = None
             if node is self.fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
                 fallback_context = context_usage.agy_transcript_context(harnesses.home("agy"), r.get("agent_id"))

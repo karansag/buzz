@@ -520,6 +520,46 @@ def send_key(pane: str, key: str, literal: bool = False) -> tuple[bool, str | No
     return True, None
 
 
+def grow_pane(pane: str, rows: int) -> tuple[str | None, int | None, str | None]:
+    """Make a pane at least `rows` high, taking the rows from its neighbours.
+
+    Returns (layout, height, error). `layout` is the window's layout from
+    before, for restore_layout; it is None when nothing changed (the pane was
+    high enough already, or its window is zoomed). `height` is the pane's
+    height now, which is less than `rows` when the window has no more room.
+    The active pane and the window's size stay as they are.
+    """
+    out = _tmux_out("display-message", "-p", "-t", pane, "#{pane_height} #{window_zoomed_flag} #{window_layout}")
+    try:
+        height, zoomed, layout = (out or "").split()
+        height = int(height)
+    except ValueError:
+        return None, None, "could not read the pane's size"
+    if height >= rows or zoomed == "1":
+        return None, height, None
+    try:
+        subprocess.run(["tmux", "resize-pane", "-t", pane, "-y", str(rows)],
+                       capture_output=True, text=True, check=True, timeout=3)
+    except subprocess.CalledProcessError as e:
+        return None, height, _error_text(e)
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        raise Uncertain(f"resize did not report back: {_error_text(e)}") from e
+    now = (_tmux_out("display-message", "-p", "-t", pane, "#{pane_height}") or "").strip()
+    return layout, int(now) if now.isdigit() else None, None
+
+
+def restore_layout(pane: str, layout: str) -> tuple[bool, str | None]:
+    """Put the pane's window back into a layout grow_pane returned."""
+    try:
+        subprocess.run(["tmux", "select-layout", "-t", pane, layout],
+                       capture_output=True, text=True, check=True, timeout=3)
+    except subprocess.CalledProcessError as e:
+        return False, _error_text(e)
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        raise Uncertain(f"layout did not report back: {_error_text(e)}") from e
+    return True, None
+
+
 def respawn_pane(pane: str, cwd: str | None = None, *, launch: str | None = None) -> tuple[bool, str | None]:
     """Replace what runs in a pane with a fresh login shell, in `cwd`.
 

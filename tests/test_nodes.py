@@ -208,3 +208,14 @@ def test_a_spawned_pane_keeps_the_server_that_created_it_across_a_restart(monkey
     assert looked == []
     # And any later operation on it is refused by the server check.
     assert nodes.LocalNode("here").kill("op", "%1", "srv-1").status == "failed"
+
+
+def test_local_node_grows_a_pane_and_restores_its_layout(monkeypatch):
+    monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
+    monkeypatch.setattr(tmux, "grow_pane", lambda pane, rows: ("layout-before", 14, None))
+    monkeypatch.setattr(tmux, "restore_layout", lambda pane, layout: (True, None))
+    node = nodes.LocalNode("here")
+    assert node.grow_pane("op", "%1", "srv-1", 24) == nodes.Grown("ok", None, 14, "layout-before")
+    assert node.grow_pane("op", "%1", "srv-0", 24).status == "failed"
+    assert node.restore_layout("op", "%1", "srv-1", "layout-before").status == "ok"
+    assert node.restore_layout("op", "%1", "srv-0", "layout-before").status == "failed"

@@ -31,6 +31,59 @@ def test_claude_model_comes_from_status_line_or_banner():
     assert ms.screen_model("claude", banner) == "claude-fable-5-2"
 
 
+def test_claude_status_line_is_read_above_a_long_list_of_background_tasks():
+    # genet's screen: nine lines of background tasks under the status line.
+    tasks = "".join(f"  ◯ general-purpose  Reading trace {i}\n" for i in range(7))
+    screen = ("● done\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  /home/x  [Opus 5.5 | ctx:71% | wk:93%]\n"
+              "  ⏵⏵ auto mode on · 9 background tasks\n  ● main\n" + tasks + "  ↓ 2 more\n")
+    assert ms.screen_model("claude", screen) == "claude-opus-5-5"
+    # Text above the input box is conversation, however close to the bottom.
+    talk = "● the footer said [Haiku 5.5 | wk:1%]\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ⏵⏵ auto mode on\n"
+    assert ms.screen_model("claude", talk) is None
+
+
+def test_the_banner_can_be_left_out():
+    banner = "▝▜██████▀  Fable 5.2 · Claude Ultra\n❯ \n"
+    assert ms.screen_model("claude", banner, banner=False) is None
+
+
+def write_log(home, session, *entries):
+    project = home / "projects" / "-home-x"
+    project.mkdir(parents=True, exist_ok=True)
+    with (project / f"{session}.jsonl").open("a") as log:
+        for entry in entries:
+            log.write(json.dumps(entry) + "\n")
+
+
+def reply(model, sidechain=False):
+    return {"type": "assistant", "isSidechain": sidechain, "message": {"model": model, "content": []}}
+
+
+def command_output(text, kind="user"):
+    text = f"<local-command-stdout>{text}</local-command-stdout>"
+    if kind == "system":
+        return {"type": "system", "subtype": "local_command", "isSidechain": False, "content": text}
+    return {"type": "user", "isSidechain": False, "message": {"role": "user", "content": text}}
+
+
+def test_claude_session_log_names_the_last_model_used_or_switched_to(tmp_path, monkeypatch):
+    monkeypatch.setattr(ms.harnesses, "home", lambda flavor: tmp_path)
+    session = "0f0f0f0f-fake-4000-8000-000000000001"
+    assert ms.claude_session_model(session) is None  # no log yet
+    write_log(tmp_path, session, reply("claude-fable-5-2"), reply("claude-haiku-5-5", sidechain=True),
+              {"type": "api-request-blob", "content": "mentions \"model\": claude-sonnet-5-5"},
+              {"type": "user", "isSidechain": False, "message": {"content": "Set model to `Sonnet 5.5`?"}})
+    assert ms.claude_session_model(session) == "claude-fable-5-2"
+    # A switch shows before the next reply does.
+    write_log(tmp_path, session, command_output("Set model to `Opus 5.5` for this session only · Fast mode ON"))
+    assert ms.claude_session_model(session) == "claude-opus-5-5"
+    write_log(tmp_path, session, command_output("Kept model as `Opus 5.5`", "system"), reply("<synthetic>"))
+    assert ms.claude_session_model(session) == "claude-opus-5-5"
+    write_log(tmp_path, session, reply("claude-sonnet-5-5"))
+    assert ms.claude_session_model(session) == "claude-sonnet-5-5"
+    assert ms.claude_session_model("../../etc/passwd") is None and ms.claude_session_model(None) is None
+
+
 def test_conversation_text_does_not_relabel_an_agent():
     talk = "● I could switch to [Opus 5.5 later, or GPT-6-Luna medium · fine\n" + "x\n" * 10 + "❯ \n"
     assert ms.screen_model("claude", talk) is None
@@ -108,6 +161,20 @@ def test_picker_rows_read_a_scrolled_claude_picker():
     assert not ms.rows_folded_below(bottom, "Select model")
 
 
+def test_picker_rows_read_more_models_alone_in_a_short_pane():
+    # Captured from Claude Code 2.1.341 in a 56x14 pane, cursor on the last row.
+    screen = ("  Select model\n  Your pick is the default for new sessions. For other\n  models, use --model.\n"
+              "    ↑ 5 more\n  ❯ ▸   More models\n\n\n")
+    assert ms.picker_rows(screen, "Select model") == [ms.Row(6, "More models", True, more=True)]
+    assert not ms.rows_folded_below(screen, "Select model")
+    one = ("  Select model\n  models, use --model.\n    ↑ 1 more\n"
+           "  ❯ 2.  Opus 5.5 ✔             For complex work and\n"
+           "                               everyday tasks          ↓\n    ↓ 4 more\n")
+    assert ms.picker_rows(one, "Select model") == [ms.Row(2, "Opus 5.5", True)]
+    assert ms.rows_folded_below(one, "Select model")
+
+
+
 @pytest.mark.parametrize("wanted,label,hit", [
     ("sonnet", "Sonnet 5.5", True),
     ("claude-sonnet-5-5", "Sonnet 5.5", True),
@@ -140,6 +207,8 @@ class FakeHarness:
         self.cursor = 0
         self.keys, self.typed = [], []
         self.saved_default = False
+        # A pane of `height` rows in a window with `spare` rows to give it.
+        self.height, self.spare, self.layouts = 40, 0, []
 
     # The Node calls model_switch makes.
     def capture(self, pane, tmux_server, colors=False):
@@ -154,6 +223,18 @@ class FakeHarness:
                 self.top = max(0, self.cursor - self.window + 1)
         return nodes.Result("ok")
 
+    def grow_pane(self, op_id, pane, tmux_server, rows):
+        if self.height >= rows:
+            return nodes.Grown("ok", None, self.height, None)
+        self.layouts.append(("grown from", self.height))
+        self.height = min(rows, self.height + self.spare)
+        return nodes.Grown("ok", None, self.height, f"layout-{self.layouts[-1][1]}")
+
+    def restore_layout(self, op_id, pane, tmux_server, layout):
+        self.height = int(layout.removeprefix("layout-"))
+        self.layouts.append(("restored to", self.height))
+        return nodes.Result("ok")
+
     def send_key(self, op_id, pane, tmux_server, key):
         self.keys.append(key)
         rows = self.rows()
@@ -161,7 +242,11 @@ class FakeHarness:
             self.cursor = min(self.cursor + 1, len(rows) - 1)
         elif key == "Up":
             self.cursor = max(self.cursor - 1, 0)
+        elif self.screen_name == "confirm" and key == "Escape":
+            # "No, go back": the picker shows again.
+            self.pending, self.screen_name = None, "models"
         elif key == "Escape":
+            self.escaped_at_prompt = self.screen_name == "prompt"
             self.screen_name = "prompt"
         elif (self.flavor == "claude" and self.screen_name == "models" and key == "s"
               and self.ask_cache is not None):
@@ -169,8 +254,6 @@ class FakeHarness:
             self.screen_name = "confirm"
         elif self.screen_name == "confirm" and key == "Enter":
             self.model = self.pending
-            self.pending, self.screen_name = None, "prompt"
-        elif self.screen_name == "confirm" and key == "Escape":
             self.pending, self.screen_name = None, "prompt"
         elif self.flavor == "claude" and self.screen_name == "models" and key in ("s", "Enter"):
             self.model = rows[self.cursor]
@@ -200,15 +283,22 @@ class FakeHarness:
     def render(self):
         lines = ["some conversation"]
         titles = {"claude": "Select model", "codex": "Select Model and Effort"}
+        claude = self.flavor == "claude"
+        if claude and self.screen_name != "prompt":
+            lines.append("▔" * 40)
         if self.screen_name in ("models", "effort"):
             lines.append("  " + (titles[self.flavor] if self.screen_name == "models" else ms.CODEX_EFFORT_TITLE))
-            mark = "❯" if self.flavor == "claude" else "›"
+            if claude:
+                lines.append("  Your pick is the default for new sessions. For other models, use --model.")
+            mark = "❯" if claude else "›"
             rows = self.rows()
             shown = range(len(rows))
             if self.window and self.screen_name == "models":
                 shown = range(self.top, min(self.top + self.window, len(rows)))
+            if shown.start:
+                lines.append(f"    ↑ {shown.start} more")
             for i in shown:
-                lead = mark if i == self.cursor else "↑" if i == self.top and self.top > 0 else " "
+                lead = mark if i == self.cursor else " "
                 if rows[i].startswith("▸"):
                     lines.append(f"  {lead} {rows[i]}")
                 else:
@@ -216,23 +306,29 @@ class FakeHarness:
                 if self.window and i == 0:
                     lines.append("                              that wraps")
             if (hidden := len(rows) - shown.stop) > 0:
-                lines.append(f"     … +{hidden} model{'s' if hidden > 1 else ''}")
+                lines.append(f"    ↓ {hidden} more")
             lines.append("  enter select · esc back")
         elif self.screen_name == "confirm":
             lines += [
                 "  " + ms.CACHE_CONFIRM_TITLE,
                 "  Your next response will be slower and use more tokens",
-                "  This conversation is cached for the current model. Switching to",
-                f"  {self.pending} means the full history gets re-read.",
+                "",
+                "  This conversation is cached for the current model. Switching to"
+                f" {self.pending} means the full history gets re-read.",
+                "",
                 f"  ❯ 1. Yes, switch to {self.pending}",
                 "    2. No, go back",
-                "  Enter to confirm · Esc to cancel",
+                "",
+                "  enter to confirm · esc to cancel",
             ]
-        elif self.flavor == "claude":
-            lines += ["❯ ", f"  /home/x  [{self.model} | wk:95%]"]
+        elif claude:
+            lines += ["─" * 40, "❯ ", "─" * 40, f"  /home/x  [{self.model} | wk:95%]"]
         else:
             lines += ["› Ask Codex", f"  {self.model} {self.effort} · ~/x · Context 0% used"]
-        return "\n".join(lines) + "\n"
+        # A dialog is drawn from its top; a short pane cuts off the rest.
+        # (The real subtitle takes two lines of a 56-column pane.)
+        keep = self.height - 2 if claude and self.screen_name != "prompt" else None
+        return "\n".join(lines[:keep]) + "\n"
 
 
 def _pane(fake):
@@ -256,7 +352,7 @@ def test_claude_switch_scrolls_down_to_a_folded_row():
     # "… +4 models", and Sonnet (row 4) is hidden below.
     fake = FakeHarness("claude", "Opus 5.5", window=2)
     fake.screen_name, fake.cursor = "models", 1
-    assert "… +4 models" in fake.render() and "Sonnet" not in fake.render()
+    assert "↓ 4 more" in fake.render() and "Sonnet" not in fake.render()
     fake.screen_name = "prompt"
     assert ms.switch(_pane(fake), "sonnet", sleep=no_sleep) == "claude-sonnet-5-5"
     assert fake.keys == ["Down", "Down", "s"]
@@ -280,6 +376,86 @@ def test_cache_confirm_names_the_model_it_would_switch_to():
     assert ms.cache_confirm_model("Switch model? I once saw that prompt\n") is None
 
 
+def test_cache_confirm_reads_one_line_and_wrapped_sentences():
+    # Captured from Claude Code 2.1.341. A wide pane keeps the sentence on
+    # one line, full stop included; a 56-column pane wraps inside it.
+    wide = ("  Switch model?\n  Your next response will be slower and use more tokens\n\n"
+            "  This conversation is cached for the current model. Switching to Opus 5.5 means the full"
+            " history gets re-read.\n\n")
+    narrow = ("  Switch model?\n  Your next response will be slower and use more\n  tokens\n\n"
+              "  This conversation is cached for the current model.\n"
+              "  Switching to Opus 5.5 means the full history gets\n  re-read.\n\n")
+    row = "  ❯ 1. Yes, switch to Opus 5.5\n    2. No, go back\n"
+    for screen in (wide, wide + row, narrow, narrow + row):
+        assert ms.cache_confirm_model(screen) == "Opus 5.5"
+    # Cut off above the sentence (a 56x6 pane): the dialog names no model.
+    assert ms.cache_confirm_model("  Switch model?\n  Your next response will be slower and use more\n") is None
+
+
+def test_open_dialog_knows_a_cut_off_dialog_from_a_quoted_one():
+    rule = "▔" * 56 + "\n"
+    # A 56x6 pane shows the picker's first lines and no row.
+    short = "\n  ⎿  Kept model as Opus 5.5\n" + rule + ("  Select model\n  Your pick is the default for new "
+             "sessions. For other\n  models, use --model.                                 ↓\n")
+    assert ms.open_dialog("claude", short) == "Select model"
+    assert ms.open_dialog("claude", "✻ Crunched\n" + rule + "  Switch model?\n  Your next response\n") == "Switch model?"
+    # The same lines in an agent's conversation have its input box under them.
+    quoted = short + "● that was the picker\n" + "─" * 56 + "\n❯ \n" + "─" * 56 + "\n  ⏵⏵ auto mode on\n"
+    assert ms.open_dialog("claude", quoted) is None
+    assert ms.open_dialog("claude", "  Select model\n  ❯ 1. Opus 5.5\n") is None  # no rule above
+    assert ms.open_dialog("claude", "❯ \n  /home/x  [Opus 5.5 | wk:1%]\n") is None
+
+
+def test_claude_switch_grows_a_short_pane_and_puts_it_back():
+    # cormorant's pane: 6 rows, in a window with 10 more to borrow.
+    fake = FakeHarness("claude", "Fable 5.2")
+    fake.height, fake.spare = 6, 10
+    fake.screen_name = "models"
+    assert "1." not in fake.render() and "Select model" in fake.render()  # no row fits in 6 rows
+    fake.screen_name = "prompt"
+    assert ms.switch(_pane(fake), "claude-opus-5-5", sleep=no_sleep) == "claude-opus-5-5"
+    assert fake.layouts == [("grown from", 6), ("restored to", 6)]
+    assert fake.keys == ["Up", "s"] and not fake.saved_default
+
+
+def test_claude_switch_in_a_window_with_no_room_fails_before_it_types():
+    fake = FakeHarness("claude", "Fable 5.2")
+    fake.height, fake.spare = 6, 3
+    with pytest.raises(ms.SwitchFailed, match="9 rows high.*needs 12"):
+        ms.switch(_pane(fake), "opus", sleep=no_sleep)
+    assert fake.typed == [] and fake.keys == []
+    assert fake.layouts == [("grown from", 6), ("restored to", 6)]
+
+
+def test_claude_switch_closes_a_picker_left_open_before_it_types():
+    fake = FakeHarness("claude", "Fable 5.2", ask_cache="Opus 5.5")
+    fake.screen_name, fake.pending = "confirm", "Sonnet 5.5"  # an earlier switch stopped here
+    assert ms.switch(_pane(fake), "opus", sleep=no_sleep) == "claude-opus-5-5"
+    # Escape left the confirmation, Escape closed the picker, then a fresh /model.
+    assert fake.keys[:2] == ["Escape", "Escape"] and fake.typed == [("/model", False)]
+    assert not getattr(fake, "escaped_at_prompt", False)
+
+
+def test_a_switch_that_cannot_close_its_dialog_says_so(monkeypatch):
+    monkeypatch.setattr(ms, "STEP_TIMEOUT", 0.0)
+    fake = FakeHarness("claude", "Sonnet 5.5")
+    press = fake.send_key
+    fake.send_key = lambda op_id, pane, server, key: nodes.Result("ok") if key == "Escape" else press(
+        op_id, pane, server, key)
+    with pytest.raises(ms.SwitchFailed, match="nonsense is not in the picker.*'Select model' is still open"):
+        ms.switch(_pane(fake), "nonsense", sleep=no_sleep)
+
+
+def test_the_switch_reads_its_result_over_a_stale_banner():
+    # The banner names the model the session started with; the last
+    # "Set model to" line names the one it runs now.
+    screen = ("▝▜██████▀  Opus 5.5 · Claude Ultra\n❯ /model\n"
+              "  ⎿  Set model to Fable 5.2 for this session only\n" + "─" * 40 + "\n❯ \n" + "─" * 40 + "\n")
+    assert ms._shows("claude", "fable", screen) == "claude-fable-5-2"
+    assert ms._shows("claude", "opus", screen) == "claude-opus-5-5"  # nothing newer says otherwise
+    assert ms._shows("claude", "sonnet", screen) is None
+
+
 def test_claude_switch_accepts_the_confirmation_for_the_model_it_asked_for():
     fake = FakeHarness("claude", "Opus 5.5", ask_cache="Sonnet 5.5")
     assert ms.switch(_pane(fake), "sonnet", sleep=no_sleep) == "claude-sonnet-5-5"
@@ -294,6 +470,9 @@ def test_claude_switch_never_accepts_a_confirmation_for_another_model():
     with pytest.raises(ms.SwitchFailed, match=r"confirm switching to Fable 5.2, not sonnet"):
         ms.switch(_pane(fake), "sonnet", sleep=no_sleep)
     assert "Enter" not in fake.keys and fake.model == "Opus 5.5"
+    # It backed out: the confirmation, then the picker behind it.
+    assert fake.keys[-2:] == ["Escape", "Escape"] and fake.screen_name == "prompt"
+    assert not getattr(fake, "escaped_at_prompt", False)
 
 
 def test_claude_switch_takes_a_confirmation_for_the_default_model():
@@ -552,6 +731,26 @@ def test_monitor_keeps_the_label_in_step_with_the_screen(client, monkeypatch):
     asyncio.run(client.app.state.hub.monitor_tick())
     row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == user)
     assert row["model"] == "claude-haiku-5-5"
+
+
+def test_monitor_reads_the_session_log_when_the_screen_shows_no_status_line(client, monkeypatch, tmp_path):
+    # cormorant's 56x6 pane: a spinner and the input box, no status line.
+    import asyncio
+    monkeypatch.setattr(ms.harnesses, "home", lambda flavor: tmp_path)
+    session = "0f0f0f0f-fake-4000-8000-000000000002"
+    user = register(client, "0:1.0", flavor="claude", model="claude-fable-5-2", agent_id=session)
+    screen = "▝▜██████▀  Fable 5.2 · Claude Ultra\n✢ Mustering…\n" + "─" * 30 + "\n❯ \n"
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (screen, None))
+
+    def stored():
+        asyncio.run(client.app.state.hub.monitor_tick())
+        return next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == user)["model"]
+
+    assert stored() == "claude-fable-5-2"
+    # The owner switches by hand; the banner still names the old model.
+    write_log(tmp_path, session, reply("claude-fable-5-2"),
+              command_output("Set model to `Opus 5.5` and saved as your default for new sessions"))
+    assert stored() == "claude-opus-5-5"
 
 
 @pytest.fixture()

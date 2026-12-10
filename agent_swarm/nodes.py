@@ -75,6 +75,21 @@ class Spawned:
         return self.status == "ok"
 
 
+@dataclass(frozen=True)
+class Grown:
+    """Outcome of grow_pane: a Result, the pane's height now, and the layout
+    to restore afterwards (None when the pane was not resized)."""
+
+    status: Literal["ok", "failed", "unknown"]
+    error: str | None = None
+    rows: int | None = None
+    layout: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "ok"
+
+
 class Unavailable(Exception):
     """The node could not observe its tmux coherently right now.
 
@@ -162,6 +177,10 @@ class Node(Protocol):
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result: ...
     def tag_pane(self, op_id: str, pane: str, tmux_server: str | None, handle: str) -> Result: ...
     def rename_window(self, op_id: str, pane: str, tmux_server: str | None, name: str) -> Result: ...
+    def grow_pane(self, op_id: str, pane: str, tmux_server: str | None, rows: int) -> Grown:
+        """Make the pane at least `rows` high inside its window; see tmux.grow_pane."""
+        ...
+    def restore_layout(self, op_id: str, pane: str, tmux_server: str | None, layout: str) -> Result: ...
 
 
 def _stale_server(expected: str | None) -> str | None:
@@ -340,6 +359,24 @@ class LocalNode:
         if stale := _stale_server(tmux_server):
             return Result("failed", stale)
         ok, err = tmux.rename_window(pane, name)
+        return Result("ok" if ok else "failed", err)
+
+    def grow_pane(self, op_id: str, pane: str, tmux_server: str | None, rows: int) -> Grown:
+        if stale := _stale_server(tmux_server):
+            return Grown("failed", stale)
+        try:
+            layout, height, err = tmux.grow_pane(pane, rows)
+        except tmux.Uncertain as e:
+            return Grown("unknown", str(e))
+        return Grown("ok" if err is None else "failed", err, height, layout)
+
+    def restore_layout(self, op_id: str, pane: str, tmux_server: str | None, layout: str) -> Result:
+        if stale := _stale_server(tmux_server):
+            return Result("failed", stale)
+        try:
+            ok, err = tmux.restore_layout(pane, layout)
+        except tmux.Uncertain as e:
+            return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
 
 
@@ -627,4 +664,14 @@ class RemoteNode:
 
     def rename_window(self, op_id: str, pane: str, tmux_server: str | None, name: str) -> Result:
         r = self._call("rename_window", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server, name=name)
+        return Result(r.get("status", "unknown"), r.get("error"))
+
+    def grow_pane(self, op_id: str, pane: str, tmux_server: str | None, rows: int) -> Grown:
+        r = self._call("grow_pane", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server, rows=rows)
+        data = r.get("data") or {}
+        return Grown(r.get("status", "unknown"), r.get("error"), data.get("rows"), data.get("layout"))
+
+    def restore_layout(self, op_id: str, pane: str, tmux_server: str | None, layout: str) -> Result:
+        r = self._call("restore_layout", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server,
+                       layout=layout)
         return Result(r.get("status", "unknown"), r.get("error"))

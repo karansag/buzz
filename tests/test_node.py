@@ -66,6 +66,14 @@ class FakeLocal(nodes.LocalNode):
         self.calls.append(("rename_window", op_id, pane, tmux_server, name))
         return nodes.Result("ok")
 
+    def grow_pane(self, op_id, pane, tmux_server, rows):
+        self.calls.append(("grow_pane", op_id, pane, tmux_server, rows))
+        return nodes.Grown("ok", None, 14, "layout-before")
+
+    def restore_layout(self, op_id, pane, tmux_server, layout):
+        self.calls.append(("restore_layout", op_id, pane, tmux_server, layout))
+        return nodes.Result("ok")
+
 
 @pytest.fixture()
 def executor(tmp_path):
@@ -90,6 +98,11 @@ def test_executor_runs_each_kind_and_reports_a_result(executor):
     assert local.calls[-1] == ("send_key", "e1", "%7", "srv-1", "Up")
     assert ex.run(protocol.command("t1", "tag_pane", 30, pane="%7", tmux_server="srv-1", handle="otter"), now)["status"] == "ok"
     assert ex.run(protocol.command("w1", "rename_window", 30, pane="%7", tmux_server="srv-1", name="otter"), now)["status"] == "ok"
+    r = ex.run(protocol.command("g1", "grow_pane", 30, pane="%7", tmux_server="srv-1", rows=24), now)
+    assert r["status"] == "ok" and r["data"] == {"rows": 14, "layout": "layout-before"}
+    assert local.calls[-1] == ("grow_pane", "g1", "%7", "srv-1", 24)
+    r = ex.run(protocol.command("l1", "restore_layout", 30, pane="%7", tmux_server="srv-1", layout="layout-before"), now)
+    assert r["status"] == "ok" and local.calls[-1] == ("restore_layout", "l1", "%7", "srv-1", "layout-before")
     r = ex.run(protocol.command("c1", "capture", 30, pane="%7", tmux_server="srv-1"), now)
     assert r["status"] == "ok" and r["data"] == {"text": "screen"}
     assert local.calls[-1] == ("capture", "%7", "srv-1", False)

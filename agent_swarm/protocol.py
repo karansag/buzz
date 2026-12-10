@@ -12,7 +12,7 @@ hub never needs to reach a node's address, and the node never listens.
                   command   do something; carries an op id and a ttl
 
 Commands with side effects (deliver, spawn, respawn, kill, send_key, tag_pane,
-rename_window) are idempotent by op id on the node: a command the hub
+rename_window, grow_pane, restore_layout) are idempotent by op id on the node: a command the hub
 resends after a reconnect gets the earlier result back rather than running
 twice. The ttl is in seconds from when the node receives the command, not
 an absolute time, so the two clocks never have to agree.
@@ -22,7 +22,9 @@ from __future__ import annotations
 
 PROTOCOL = 1
 
-MUTATING = frozenset({"deliver", "spawn", "respawn", "kill", "send_key", "tag_pane", "rename_window"})
+MUTATING = frozenset({
+    "deliver", "spawn", "respawn", "kill", "send_key", "tag_pane", "rename_window", "grow_pane", "restore_layout",
+})
 READ_ONLY = frozenset({"capture", "resolve"})
 KINDS = MUTATING | READ_ONLY
 

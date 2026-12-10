@@ -4,9 +4,13 @@ Each harness shows its model in its own way, and changes it in its own way:
 
 - Claude Code: `/model` opens a numbered picker ("Select model"). Up/Down
   move the cursor and `s` applies the pick for this session only (Enter would
-  also save it as the default for every new session). In a short pane the
-  list scrolls: it shows a few rows around the cursor, marks a row with
-  hidden rows above it "↑ 3.", and folds the rest below into "… +4 models".
+  also save it as the default for every new session, and so would typing
+  `/model <id>`, so the switch never does either). In a short pane the list
+  scrolls: it shows a few rows around the cursor and says how many are
+  hidden ("↑ 1 more", "↓ 4 more"; older versions mark a row "↑ 3." and fold
+  the rest into "… +4 models"). In a pane under about 9 rows no row fits at
+  all, so the switch first makes a short pane taller inside its window, and
+  puts the window's layout back when it is done.
   A long label can wrap onto a second line. The last row, "▸ More models",
   has no number and opens a submenu; the switch never picks it. Once the
   conversation holds tokens, applying a pick asks for confirmation first
@@ -15,7 +19,8 @@ Each harness shows its model in its own way, and changes it in its own way:
   dialog rather than switching. Installing the PreModelSwitch hook that
   hooks/install writes stops it ever appearing; when it does appear anyway
   (another machine's Claude Code), the switch accepts it, but only when the
-  dialog names the model that was asked for.
+  dialog names the model that was asked for. Escape in that dialog goes
+  back to the picker, and Escape there closes it.
 - Codex: `/model` opens a numbered picker ("Select Model and Effort"). Enter
   picks the model, then a reasoning-level screen opens, where `s` applies it
   for this session only (Enter would save it to config.toml).
@@ -37,7 +42,9 @@ Each harness shows its model in its own way, and changes it in its own way:
 A switch drives that UI through the node (paste, keys, screen captures), so it
 works for agents on any machine, and checks every step on the screen before
 the next key: it never presses a confirm key unless the cursor is on the
-requested model. It ends by reading the model back off the screen.
+requested model. It ends by reading the model back off the screen. When a
+step fails, it closes the picker or dialog it left open and checks on the
+screen that it is closed; it starts by closing one left open earlier.
 """
 from __future__ import annotations
 
@@ -45,6 +52,8 @@ import json
 import re
 import time
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Callable
 
 from . import harnesses, nodes, restore
@@ -60,6 +69,10 @@ PANE_HOLD_SECONDS = 30.0
 FOOTER_LINES = 6
 # Most cursor moves a scrolled picker gets to bring a hidden row into view.
 MAX_SCROLL = 30
+# Claude Code's picker needs room: the height a short pane is grown to for a
+# switch, and the least that shows the cursor row with both "more" lines.
+PICKER_ROWS = 24
+PICKER_MIN_ROWS = 12
 
 # --- reading the model off the screen -------------------------------------
 
@@ -143,8 +156,21 @@ def agy_footer(screen: str) -> tuple[bool, str] | None:
     return None
 
 
-def screen_model(flavor: str | None, screen: str | None) -> str | None:
+def _claude_footer(lines: list[str]) -> list[str]:
+    """The lines under Claude Code's input box: its status line, and under
+    that any list of background tasks, which can be long."""
+    for i in range(len(lines) - 1, -1, -1):
+        bare = lines[i].replace("↯", "").replace(" ", "")
+        if len(bare) >= 10 and set(bare) == {"─"}:
+            return lines[i + 1:]
+    return lines[-FOOTER_LINES:]
+
+
+def screen_model(flavor: str | None, screen: str | None, banner: bool = True) -> str | None:
     """The model the harness on this screen says it runs, or None if it doesn't say.
+
+    Claude Code's banner names the model the session started with, which a
+    later /model leaves on screen; `banner=False` reads only the status line.
 
     Ids come back in the form each harness's --model takes: Claude's API id
     ("claude-sonnet-5-5"), Codex's slug ("gpt-6-astra"), Pi's "provider/id".
@@ -156,10 +182,10 @@ def screen_model(flavor: str | None, screen: str | None) -> str | None:
     lines = [ln for ln in screen.splitlines() if ln.strip()]
     footer = lines[-FOOTER_LINES:]
     if flavor == "claude":
-        for line in reversed(footer):
+        for line in _claude_footer(lines):
             if m := _CLAUDE_STATUS.search(line):
                 return _claude_id(*m.groups())
-        for line in reversed(lines):
+        for line in reversed(lines) if banner else ():
             if m := _CLAUDE_BANNER.search(line):
                 return _claude_id(*m.groups())
         return None
@@ -194,6 +220,68 @@ def _pi_full_id(shown: str) -> str | None:
             return found[0]
         if found:
             return None
+    return None
+
+
+# Claude Code's session log: each reply names its model, and /model records
+# its outcome ("Set model to `Opus 5.5` for this session only", "Kept model
+# as `Opus 5.5`").
+_CLAUDE_LOG_COMMAND = re.compile(
+    rf"<local-command-stdout>(?:Set model to|Kept model as) `?({_CLAUDE_FAMILIES}) (\d+(?:\.\d+)*)")
+_CLAUDE_LOG_TAIL = 1024 * 1024
+
+
+def claude_session_model(session: str | None) -> str | None:
+    """The model a local Claude Code session last used or was switched to,
+    from its session log. For a pane too small to show a status line."""
+    if not session or not re.fullmatch(r"[\w-]+", session):
+        return None
+    try:
+        path = _claude_session_path(harnesses.home("claude"), session)
+        stat = path.stat()
+        return _claude_log_model(path, stat.st_mtime_ns, stat.st_size)
+    except LookupError:
+        return None
+    except OSError:
+        _claude_session_path.cache_clear()
+        return None
+
+
+@lru_cache(maxsize=256)
+def _claude_session_path(home: Path, session: str) -> Path:
+    found = next(iter((home / "projects").glob(f"*/{session}.jsonl")), None)
+    if found is None:
+        # Not cached: the log appears with the session's first message.
+        raise LookupError(session)
+    return found
+
+
+@lru_cache(maxsize=256)
+def _claude_log_model(path: Path, mtime_ns: int, size: int) -> str | None:
+    # Keyed by modification time and size, so an idle session costs one stat.
+    with path.open("rb") as stream:
+        offset = max(0, size - _CLAUDE_LOG_TAIL)
+        stream.seek(offset)
+        lines = stream.read(size - offset).splitlines()
+    for line in reversed(lines[1:] if offset else lines):
+        if b'"model"' not in line and b"local-command-stdout" not in line:
+            continue
+        try:
+            entry = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(entry, dict) or entry.get("isSidechain") or entry.get("type") not in (
+                "assistant", "user", "system"):
+            continue
+        message = entry.get("message")
+        if entry["type"] == "assistant":
+            model = message.get("model") if isinstance(message, dict) else None
+            if isinstance(model, str) and model.startswith("claude-"):
+                return model
+            continue
+        content = message.get("content") if isinstance(message, dict) else entry.get("content")
+        if isinstance(content, str) and (m := _CLAUDE_LOG_COMMAND.match(content)):
+            return _claude_id(*m.groups())
     return None
 
 
@@ -236,17 +324,18 @@ def confirmed_model(flavor: str, screen: str) -> str | None:
 CACHE_CONFIRM_TITLE = "Switch model?"
 _CACHE_CONFIRM_YES = re.compile(r"^\s*(?:[\u276f\u203a>]\s*)?\d*\.?\s*Yes, switch to (.+?)\s*$")
 # "This conversation is cached for the current model. Switching to Sonnet 5.5
-# means the full history gets re-read." wraps, so the sentence and the label
-# can end the line.
-_CACHE_CONFIRM_BODY = re.compile(
-    r"Switching to (.+?)(?:\s+means the full history gets re-read)?\s*$")
+# means the full history gets re-read." wraps anywhere in a narrow pane, so
+# it is read with its lines joined.
+_CACHE_CONFIRM_BODY = re.compile(r"Switching to (.+?) means the full history\b")
+# Claude Code draws this rule above a dialog that replaces the input box.
+_CLAUDE_DIALOG_RULE = "▔"
 
 
 def cache_confirm_model(screen: str) -> str | None:
     """The model Claude Code's switch confirmation would switch to, if it shows.
 
     Reads the label from its "Yes, switch to ..." row, or from the sentence
-    above when a narrow pane wraps that row.
+    above when that row is not on screen.
     """
     lines = screen.splitlines()
     start = next((i for i, line in enumerate(lines) if line.strip() == CACHE_CONFIRM_TITLE), None)
@@ -255,8 +344,32 @@ def cache_confirm_model(screen: str) -> str | None:
     for line in lines[start + 1:]:
         if m := _CACHE_CONFIRM_YES.match(line):
             return _MARKS.sub("", m.group(1)).strip()
-        if m := _CACHE_CONFIRM_BODY.search(line):
-            return _MARKS.sub("", m.group(1)).strip()
+    if m := _CACHE_CONFIRM_BODY.search(" ".join(line.strip() for line in lines[start + 1:])):
+        return _MARKS.sub("", m.group(1)).strip()
+    return None
+
+
+def open_dialog(flavor: str, screen: str) -> str | None:
+    """The title of the model picker or confirmation open on this screen, if one is.
+
+    Claude Code's are known by the rule drawn above the title, so they are
+    found in a pane too short to show a single row. A dialog replaces the
+    input box, so a title with an input box under it is conversation text
+    that quotes one. Codex's are known by a row with the cursor under the
+    title.
+    """
+    if flavor == "claude":
+        lines = [line.strip() for line in screen.splitlines() if line.strip()]
+        for above, line in zip(reversed(lines[:-1]), reversed(lines[1:])):
+            if len(line) >= 10 and set(line.replace("↯", "").replace(" ", "")) == {"─"}:
+                return None
+            if line in (PICKERS["claude"][0], CACHE_CONFIRM_TITLE) and set(above) == {_CLAUDE_DIALOG_RULE}:
+                return line
+        return None
+    if flavor == "codex":
+        for title in (CODEX_EFFORT_TITLE, PICKERS["codex"][0]):
+            if any(r.cursor for r in picker_rows(screen, title) or []):
+                return title
     return None
 
 
@@ -307,8 +420,11 @@ class Row:
 # A scrolled Claude picker puts "↑" or "↓" where the cursor would be.
 _ROW = re.compile(r"^\s*(?:([›❯>])|[↑↓])?\s*(\d+)\.\s+(\S.*?)(?:\s{2,}.*)?$")
 _MORE_ROW = re.compile(r"^\s*([›❯>])?\s*▸\s+(\S.*?)\s*$")
-# "… +4 models": rows below the visible part of a scrolled picker.
-_FOLDED = re.compile(r"^\s*…\s*\+\d+ models?\s*$")
+# "↓ 4 more" (older versions: "… +4 models"): rows below the visible part of
+# a scrolled picker. The right edge can carry a scroll mark of its own.
+_FOLDED = re.compile(r"^\s*(?:…\s*\+\d+ models?|↓\s*\d+ more)\s*[↑↓]?\s*$")
+# "↑ 5 more": rows above the visible part.
+_HIDDEN_ABOVE = re.compile(r"^\s*↑\s*(\d+) more\b")
 _MARKS = re.compile(r"\s*(✔|\((?:current|default|recommended)\))")
 
 
@@ -328,14 +444,19 @@ def picker_rows(screen: str, title: str) -> list[Row] | None:
         return None
     rows: list[Row] = []
     label_column = None
+    above = None
     for line in lines:
         m = _ROW.match(line)
         if m:
             label = _MARKS.sub("", m.group(3)).strip()
             rows.append(Row(int(m.group(2)), label, bool(m.group(1)), "(default)" in m.group(3)))
             label_column = m.start(3)
-        elif rows and (more := _MORE_ROW.match(line)):
-            rows.append(Row(rows[-1].number + 1, more.group(2), bool(more.group(1)), more=True))
+        elif not rows and (hidden := _HIDDEN_ABOVE.match(line)):
+            above = int(hidden.group(1))
+        elif (rows or above is not None) and (more := _MORE_ROW.match(line)):
+            # A short pane can show "▸ More models" alone, under "↑ 5 more".
+            number = rows[-1].number + 1 if rows else above + 1
+            rows.append(Row(number, more.group(2), bool(more.group(1)), more=True))
             label_column = None
         elif label_column is not None and len(line) - len(line.lstrip()) > label_column:
             continue  # the second line of a wrapped label or description
@@ -345,7 +466,7 @@ def picker_rows(screen: str, title: str) -> list[Row] | None:
 
 
 def rows_folded_below(screen: str, title: str) -> bool:
-    """Whether the picker folds rows below the visible ones ("… +4 models")."""
+    """Whether the picker folds rows below the visible ones ("↓ 4 more")."""
     lines = _picker_lines(screen, title) or []
     return any(_FOLDED.match(line) for line in lines)
 
@@ -404,6 +525,12 @@ class Pane:
         if r.status != "ok":
             raise SwitchFailed(f"could not press {key}: {r.error or r.status}")
 
+    def grow(self, rows: int) -> nodes.Grown:
+        return self.node.grow_pane(nodes.new_op_id(), self.pane, self.tmux_server, rows)
+
+    def restore(self, layout: str) -> None:
+        self.node.restore_layout(nodes.new_op_id(), self.pane, self.tmux_server, layout)
+
     def text(self, text: str) -> None:
         """Type `text` without submitting it."""
         r = self.node.send_key(nodes.new_op_id(), self.pane, self.tmux_server, text, literal=True)
@@ -442,8 +569,8 @@ def _select(
 ) -> None:
     """Move the cursor of the picker titled `title` onto the row `choose` picks.
 
-    Closes the picker with Escape if there is no such row or the cursor
-    does not get there.
+    Raises SwitchFailed with the picker still open if there is no such row
+    or the cursor does not get there; `switch` closes it.
     """
     def rows_with_cursor(screen: str) -> list[Row] | None:
         # A screen caught mid-redraw can show the rows without the cursor.
@@ -453,16 +580,12 @@ def _select(
     def move(key: str, rows: list[Row]) -> tuple[list[Row], str]:
         cursor = next(r for r in rows if r.cursor)
         pane.key(key)
-        try:
-            return wait_for(
-                pane,
-                lambda s: (r := rows_with_cursor(s)) and not any(
-                    c.cursor and c.number == cursor.number for c in r) and (r, s),
-                "the picker's cursor to move", sleep=sleep,
-            )
-        except SwitchFailed:
-            pane.key("Escape")
-            raise
+        return wait_for(
+            pane,
+            lambda s: (r := rows_with_cursor(s)) and not any(
+                c.cursor and c.number == cursor.number for c in r) and (r, s),
+            "the picker's cursor to move", sleep=sleep,
+        )
 
     def choose_model(rows: list[Row]) -> Row | None:
         return choose([r for r in rows if not r.more])
@@ -485,7 +608,6 @@ def _select(
             seen.update((r.number, r.label) for r in rows if not r.more)
             target = choose_model(rows)
     if target is None:
-        pane.key("Escape")
         listed = ", ".join(seen[n] for n in sorted(seen))
         raise SwitchFailed(f"{what} is not in the picker (it lists: {listed})")
     for _ in range(len(seen) + 1):
@@ -493,7 +615,6 @@ def _select(
         if cursor.number == target.number:
             return
         rows, screen = move("Down" if target.number > cursor.number else "Up", rows)
-    pane.key("Escape")
     raise SwitchFailed(f"the cursor did not reach {target.label}")
 
 
@@ -672,54 +793,115 @@ def _agy_restart(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str
     return model
 
 
+def close_dialogs(pane: Pane, sleep: Callable[[float], None] = time.sleep) -> str | None:
+    """Close the model picker or confirmation open in `pane`, if one is.
+
+    Presses Escape only while the screen shows one, and waits for the screen
+    to change before it looks again: Escape with nothing open interrupts a
+    turn. Returns None once none is open, else the title of the one that
+    stayed.
+    """
+    showing = open_dialog(pane.flavor, pane.screen())
+    for _ in range(3):  # the confirmation, the reasoning levels, the picker
+        if showing is None:
+            return None
+        pane.key("Escape")
+        try:
+            was = showing
+            showing = wait_for(
+                pane, lambda s: (now := open_dialog(pane.flavor, s)) != was and (now or "closed"),
+                "the dialog to close", sleep=sleep)
+        except SwitchFailed:
+            return showing
+        if showing == "closed":
+            return None
+    return showing
+
+
 def switch(pane: Pane, wanted: str, sleep: Callable[[float], None] = time.sleep) -> str:
     """Switch the agent in `pane` to `wanted`, for its current session only.
 
     Returns the model read back off the screen afterwards. Raises
-    SwitchFailed if any step does not show up on the screen as expected; an
-    open picker is closed again with Escape. Escape is never pressed when no
-    picker is open, because in Claude Code and Codex it interrupts a turn.
+    SwitchFailed if any step does not show up on the screen as expected,
+    after closing any picker or dialog the switch left open. Escape is never
+    pressed when none is open, because in Claude Code and Codex it
+    interrupts a turn.
     """
-    timeout = None
     if pane.flavor == "agy":
         wanted = _agy_restart(pane, wanted, sleep)
-        timeout = 45.0  # agy starts up again first
-    elif pane.flavor == "pi":
+        # agy starts up again first.
+        return wait_for(pane, lambda s: _shows(pane.flavor, wanted, s), f"the screen to show {wanted}",
+                        timeout=45.0, sleep=sleep)
+    if pane.flavor == "pi":
         _pi_select(pane, wanted, sleep)
-    elif pane.flavor in PICKERS:
-        title, apply_key = PICKERS[pane.flavor]
-        effort = codex_effort(pane.screen()) if pane.flavor == "codex" else None
-        # No retried Enter: the picker row under the cursor looks like unsent text.
-        pane.type("/model", retry_submit=False)
-        _select(
-            pane, title,
-            lambda rows: next((r for r in rows if row_matches(pane.flavor, wanted, r.label)), None),
-            wanted, sleep,
-        )
-        pane.key(apply_key)
-        if pane.flavor == "codex":
-            # Enter took the model; the reasoning level comes next. Keep the
-            # agent's level, or the model's default when that level is not
-            # offered; `s` applies it for this session only.
-            try:
-                _select(pane, CODEX_EFFORT_TITLE, lambda rows: _effort_row(effort, rows),
-                        "a reasoning level", sleep)
-            except SwitchFailed:
-                # Escape on the level screen goes back to the model list.
-                if picker_rows(pane.screen(), title):
-                    pane.key("Escape")
-                raise
-            pane.key("s")
-    else:
+        return wait_for(pane, lambda s: _shows(pane.flavor, wanted, s), f"the screen to show {wanted}", sleep=sleep)
+    if pane.flavor not in PICKERS:
         raise SwitchFailed(f"switching models is not supported for {pane.flavor}")
 
-    def shows_wanted(screen: str) -> str | None:
-        seen = screen_model(pane.flavor, screen)
-        if same_model(pane.flavor, wanted, seen):
-            return seen
-        if same_model(pane.flavor, wanted, confirmed_model(pane.flavor, screen)):
-            return seen if seen else wanted
-        return None
+    # Claude Code's picker shows no row in a short pane. Take rows from the
+    # pane's neighbours for the switch; an older node that cannot is left
+    # to try as it is.
+    grown = pane.grow(PICKER_ROWS) if pane.flavor == "claude" else None
+    try:
+        if grown and grown.ok and grown.rows is not None and grown.rows < PICKER_MIN_ROWS:
+            raise SwitchFailed(
+                f"the pane is {grown.rows} rows high and its window has no room for more; Claude Code's "
+                f"model picker needs {PICKER_MIN_ROWS}. Make the window taller, or close a pane in it, "
+                "and switch again.")
+        try:
+            # One left open by an earlier switch would take "/model" as keys.
+            if (stuck := close_dialogs(pane, sleep)) is not None:
+                raise SwitchFailed(f"{stuck!r} is open in the pane and Escape did not close it", pane.screen())
+            return _pick(pane, wanted, sleep)
+        except SwitchFailed as e:
+            try:
+                stuck = close_dialogs(pane, sleep)
+            except SwitchFailed:
+                stuck = "a dialog (the pane could not be read)"
+            if stuck is not None:
+                raise SwitchFailed(f"{e}; {stuck!r} is still open in the pane and blocks its messages",
+                                   e.screen) from e
+            raise
+    finally:
+        if grown and grown.layout:
+            pane.restore(grown.layout)
+
+
+def _shows(flavor: str, wanted: str, screen: str) -> str | None:
+    """The model on screen once it is the one asked for, else None.
+
+    The harness's own "Set model to ..." line counts too, and names the
+    model when the screen has no status line (a short Claude Code pane) or
+    only the banner from the session's start.
+    """
+    seen = screen_model(flavor, screen)
+    if same_model(flavor, wanted, seen):
+        return seen
+    confirmed = confirmed_model(flavor, screen)
+    if same_model(flavor, wanted, confirmed):
+        # Pi's confirmation leaves out the provider.
+        return wanted if flavor == "pi" else confirmed
+    return None
+
+
+def _pick(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
+    """Drive Claude Code's or Codex's picker to `wanted`; returns the model read back."""
+    title, apply_key = PICKERS[pane.flavor]
+    effort = codex_effort(pane.screen()) if pane.flavor == "codex" else None
+    # No retried Enter: the picker row under the cursor looks like unsent text.
+    pane.type("/model", retry_submit=False)
+    _select(
+        pane, title,
+        lambda rows: next((r for r in rows if row_matches(pane.flavor, wanted, r.label)), None),
+        wanted, sleep,
+    )
+    pane.key(apply_key)
+    if pane.flavor == "codex":
+        # Enter took the model; the reasoning level comes next. Keep the
+        # agent's level, or the model's default when that level is not
+        # offered; `s` applies it for this session only.
+        _select(pane, CODEX_EFFORT_TITLE, lambda rows: _effort_row(effort, rows), "a reasoning level", sleep)
+        pane.key("s")
 
     accepted = None
 
@@ -733,7 +915,7 @@ def switch(pane: Pane, wanted: str, sleep: Callable[[float], None] = time.sleep)
         the prompt behind it.
         """
         nonlocal accepted
-        if (seen := shows_wanted(screen)) is not None:
+        if (seen := _shows(pane.flavor, wanted, screen)) is not None:
             return seen
         label = cache_confirm_model(screen) if pane.flavor == "claude" else None
         if label is None:
@@ -747,4 +929,4 @@ def switch(pane: Pane, wanted: str, sleep: Callable[[float], None] = time.sleep)
             accepted = label
         return None
 
-    return wait_for(pane, shows_or_accepts, f"the screen to show {wanted}", timeout=timeout, sleep=sleep)
+    return wait_for(pane, shows_or_accepts, f"the screen to show {wanted}", sleep=sleep)
