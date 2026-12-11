@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db, service_credentials
-from ..db import services
+from ..db import messages as message_store, services
 from ..hub import ActorFields, Hub, OWNER, read_json
 
 
@@ -147,7 +147,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return _notify(sender, req.content, req.context)
         if not req.content.strip() or "\0" in req.content:
             raise HTTPException(status_code=422, detail="message text must be nonempty and contain no NUL characters")
-        mid = db.record_message(hub.conn, sender, OWNER, req.context, req.content, status="delivered")
+        try:
+            mid = message_store.record_service_message(hub.conn, sender, req.content, req.context)
+        except message_store.ServiceMessageLimit as exc:
+            raise HTTPException(status_code=429, detail=str(exc),
+                                headers={"Retry-After": str(exc.retry_after)}) from exc
         return {"ok": True, "status": "delivered", "message_id": mid}
 
     @app.post("/send")

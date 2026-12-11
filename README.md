@@ -143,22 +143,23 @@ buzz notify --as-service litter-watch "Litter box needs attention"
 ```
 
 Run these as the account that owns the token file. The sender appears as
-`svc:litter-watch` in the owner's Chats. Notifications use the same limits
-as agent notifications. Service credentials can send only to the owner and
+`svc:litter-watch` in the owner's Chats. Each service can send 30 plain
+messages per rolling hour. Notifications have the usual five-minute interval
+per sender and share a six-per-UTC-day budget across services. Service credentials can send only to the owner and
 cannot read messages or act as a node. Use the CLI's exit code to detect a
 delivery failure.
 
-For a systemd service on another machine, copy only the credential file to
-the same path under that service user's home using a trusted channel and set
-mode 0600. Set `hub` to the HTTPS hub URL in that user's
+For a systemd service on another machine, run `buzz service-token wifi-watch
+--prepare` as the service user there and copy the printed SHA-256 digest
+to the owner or queen. They run `buzz service-token wifi-watch --register-hash DIGEST`,
+which enrolls the credential without moving the token file. Set `hub` to the HTTPS hub URL in that user's
 `~/.agent-swarm/node.toml` (an existing Buzz installation can reuse its
 current config). A node token and tmux are unnecessary. If the service
 doesn't have Buzz on its PATH, use the installed executable's absolute path.
 
 The owner can revoke a credential with `buzz service-revoke litter-watch`.
-To replace it, revoke it, remove the old credential file, run
-`buzz service-token litter-watch` again and install the new file wherever
-the service runs.
+To replace it, revoke it, remove the old credential file on the service host,
+then repeat the applicable enrollment steps.
 
 ## Dashboard
 

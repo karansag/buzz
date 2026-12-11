@@ -7,7 +7,7 @@ import math
 import sqlite3
 import time
 
-from .. import message_index, search_query
+from .. import message_index, search_query, service_credentials
 from .connection import _writes
 
 
@@ -52,6 +52,15 @@ LIMIT_MESSAGE = "notification limit reached; send a normal message instead"
 class NotificationLimit(ValueError):
     def __init__(self, retry_after: int):
         super().__init__(LIMIT_MESSAGE)
+        self.retry_after = retry_after
+
+
+SERVICE_MESSAGES_PER_HOUR = 30
+
+
+class ServiceMessageLimit(ValueError):
+    def __init__(self, retry_after: int):
+        super().__init__("service message limit reached")
         self.retry_after = retry_after
 
 
@@ -121,6 +130,20 @@ def record_message(
 
 
 @_writes
+def record_service_message(conn: sqlite3.Connection, sender: str, content: str, context: str | None) -> int:
+    now = time.time()
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        "SELECT ts FROM messages WHERE sender=? AND recipient='owner' AND notify=0 AND ts>? "
+        "ORDER BY ts DESC LIMIT 1 OFFSET ?",
+        (sender, now - 3600, SERVICE_MESSAGES_PER_HOUR - 1),
+    ).fetchone()
+    if row:
+        raise ServiceMessageLimit(max(1, math.ceil(row["ts"] + 3600 - now)))
+    return record_message(conn, sender, "owner", context, content, status="delivered")
+
+
+@_writes
 def record_notification(conn: sqlite3.Connection, sender: str, content: str,
                         context: str | None = None) -> int:
     """Check limits and store together, including across hub connections."""
@@ -135,7 +158,14 @@ def record_notification(conn: sqlite3.Connection, sender: str, content: str,
     waits = []
     if row["latest"] is not None and now - row["latest"] < COOLDOWN_SECONDS:
         waits.append(row["latest"] + COOLDOWN_SECONDS - now)
-    if row["today"] >= DAILY_LIMIT:
+    today = row["today"]
+    if sender.startswith(service_credentials.HANDLE_PREFIX):
+        # Share the daily budget across services, including revoked senders.
+        today = conn.execute(
+            "SELECT COUNT(*) FROM messages WHERE recipient='owner' AND notify=1 AND ts>=? AND sender GLOB ?",
+            (day, service_credentials.HANDLE_PREFIX + "*"),
+        ).fetchone()[0]
+    if today >= DAILY_LIMIT:
         waits.append(day + 86400 - now)
     if waits:
         raise NotificationLimit(max(1, math.ceil(max(waits))))

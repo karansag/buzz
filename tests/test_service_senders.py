@@ -3,7 +3,8 @@ import stat
 
 from fastapi.testclient import TestClient
 
-from agent_swarm import client as buzz, config, service_credentials
+from agent_swarm import client as buzz, config, db, service_credentials
+from agent_swarm.db import messages as message_store
 from tests.test_auth import enrol, owner, remote
 
 
@@ -44,6 +45,7 @@ def test_service_credential_only_sends_to_owner(hub):
         assert peer.get("/api/chats").status_code == 403
         assert peer.post("/send", json=payload).status_code == 403
         assert peer.post("/owner/send", json=payload).status_code == 403
+        assert peer.post("/register", json={"tmux_pane": "%1"}).status_code == 403
         assert peer.post(register, json=registration(token)).status_code == 403
         assert peer.delete(register).status_code == 403
 
@@ -60,6 +62,10 @@ def test_current_queen_can_register_service_on_remote_node(hub):
     node = remote(hub, enrol(hub, "raspberrypi"))
     identity = {"node": "raspberrypi", "tmux_pane": "%1"}
     registered = node.post("/register", json=identity).json()["user_id"]
+    assert node.post("/register", json={**identity, "requested_user": "svc:wifi-watch"}).status_code == 400
+    assert node.post(service_credentials.DELIVERY_PATH, json={
+        "name": "wifi-watch", "recipient": "owner", "content": "no",
+    }).status_code == 403
     path = "/service-senders/wifi-watch/token"
     body = {**identity, **registration(sender_token("c"))}
     assert node.post(path, json=registration(sender_token("c"))).status_code == 403
@@ -70,6 +76,45 @@ def test_current_queen_can_register_service_on_remote_node(hub):
     response = node.post(path, json=body)
     assert response.status_code == 200, response.text
     assert node.delete(path).status_code == 403
+    other_path = "/service-senders/another-team/token"
+    assert admin.post(other_path, json=registration(sender_token("d"))).status_code == 200
+    assert node.delete(other_path, params=identity).status_code == 403
+
+
+def test_service_send_rate_limit(hub, monkeypatch):
+    now = [1_800_000_000]
+    monkeypatch.setattr(message_store.time, "time", lambda: now[0])
+    token = sender_token("e")
+    assert owner(hub).post("/service-senders/litter-watch/token", json=registration(token)).status_code == 200
+    service = remote(hub, token)
+    deliver = service_credentials.DELIVERY_PATH
+    payload = {"name": "litter-watch", "recipient": "owner", "content": "A new event"}
+    for _ in range(message_store.SERVICE_MESSAGES_PER_HOUR):
+        assert service.post(deliver, json=payload).status_code == 200
+    limited = service.post(deliver, json=payload)
+    assert limited.status_code == 429 and limited.headers["Retry-After"] == "3600"
+    now[0] += 3600
+    assert service.post(deliver, json=payload).status_code == 200
+
+
+def test_services_share_daily_notification_budget(hub, monkeypatch):
+    now = [1_800_000_000 // 86400 * 86400]
+    monkeypatch.setattr(message_store.time, "time", lambda: now[0])
+    admin = owner(hub)
+    deliver = service_credentials.DELIVERY_PATH
+    for index in range(db.DAILY_LIMIT + 1):
+        name = f"watcher-{index}"
+        token = sender_token(chr(ord("a") + index))
+        assert admin.post(f"/service-senders/{name}/token", json=registration(token)).status_code == 200
+        service = remote(hub, token)
+        payload = {"name": name, "recipient": "owner", "content": "Attention", "notify": True}
+        response = service.post(deliver, json=payload)
+        if index < db.DAILY_LIMIT:
+            assert response.status_code == 200
+        else:
+            assert response.status_code == 429 and response.headers["Retry-After"] == "86400"
+            now[0] += 86400
+            assert service.post(deliver, json=payload).status_code == 200
 
 
 def test_cli_provision_and_send_without_pane(monkeypatch, tmp_path, fake_hub, capsys):
@@ -106,3 +151,19 @@ def test_cli_provision_and_send_without_pane(monkeypatch, tmp_path, fake_hub, ca
     path.chmod(0o644)
     assert buzz.main(["notify", "--as-service", "wifi-watch", "no"]) != 0
     assert "0600" in capsys.readouterr().err
+
+
+def test_cli_remote_enrollment_prints_only_the_digest(tmp_path, monkeypatch, fake_hub, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("AGENT_SWARM_CONFIG")
+    assert buzz.main(["service-token", "wifi-watch", "--prepare"]) == 0
+    digest = capsys.readouterr().out.strip()
+    path = tmp_path / ".agent-swarm/service-tokens/wifi-watch.token"
+    assert digest == registration(path.read_text().strip())["token_hash"]
+    assert fake_hub.calls == []
+
+    owner_config = tmp_path / "owner" / "node.toml"
+    monkeypatch.setenv("AGENT_SWARM_CONFIG", str(owner_config))
+    assert buzz.main(["service-token", "wifi-watch", "--as-owner", "--register-hash", digest]) == 0
+    assert fake_hub.calls[-1][2]["json"] == {"token_hash": digest}
+    assert not (owner_config.parent / "service-tokens").exists()

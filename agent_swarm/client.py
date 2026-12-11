@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -505,20 +506,32 @@ def cmd_notify(args: argparse.Namespace) -> int:
 
 
 def cmd_service_token(args: argparse.Namespace) -> int:
+    try:
+        service_credentials.validate_name(args.name)
+        if args.register_hash is not None:
+            if not re.fullmatch(r"[a-f0-9]{64}", args.register_hash):
+                raise ValueError("expected a lowercase SHA-256 hex digest from --prepare")
+            token_hash, path = args.register_hash, None
+        else:
+            path = service_credentials.token_path(args.name)
+            token_hash = hashlib.sha256(service_credentials.create_token(path).encode()).hexdigest()
+    except (OSError, ValueError) as exc:
+        raise HubError(f"cannot prepare service credential for {args.name}: {exc}") from exc
+    if args.prepare:
+        print(token_hash)
+        return 0
+
     identity = {}
     if not args.as_owner:
         who = caller()
         if who["agent_id"] or who["pane_verified"]:
             identity = _identity_payload(who)
-    try:
-        path = service_credentials.token_path(args.name)
-        token = service_credentials.create_token(path)
-    except (OSError, ValueError) as exc:
-        raise HubError(f"cannot prepare service credential for {args.name}: {exc}") from exc
     # The bearer stays in the local private file. Only its verifier is registered.
     body = hub_request("POST", f"/service-senders/{args.name}/token",
-                       json={**identity, "token_hash": hashlib.sha256(token.encode()).hexdigest()}).json()
-    print(json.dumps({**body, "token_file": str(path)}))
+                       json={**identity, "token_hash": token_hash}).json()
+    if path is not None:
+        body["token_file"] = str(path)
+    print(json.dumps(body))
     return 0
 
 
@@ -1469,6 +1482,9 @@ def main(argv: list[str] | None = None) -> int:
 
     svc = sub.add_parser("service-token", help="register a send-only service and write its private token file")
     svc.add_argument("name")
+    svc_mode = svc.add_mutually_exclusive_group()
+    svc_mode.add_argument("--prepare", action="store_true", help="write the private file locally and print its SHA-256 digest")
+    svc_mode.add_argument("--register-hash", metavar="DIGEST", help="register a digest prepared on the service host")
     svc.add_argument("--as-owner", action="store_true", help="use owner auth even from inside a tmux pane")
     svc.set_defaults(func=cmd_service_token)
 
