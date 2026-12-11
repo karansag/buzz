@@ -19,7 +19,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
-from . import db
+from . import db, service_credentials
+from .db import services
 from .hub import Hub, SnapshotScopeMiddleware
 
 DB_PATH = Path(os.environ.get("AGENT_SWARM_DB", "~/.agent-swarm/db.sqlite")).expanduser()
@@ -30,8 +31,9 @@ DB_PATH = Path(os.environ.get("AGENT_SWARM_DB", "~/.agent-swarm/db.sqlite")).exp
 # what an agent does, on its own behalf, and nothing the owner does.
 @dataclass(frozen=True)
 class Principal:
-    kind: str  # "owner" or "node"
-    node: str | None = None  # the node's name, or the Tailscale login an owner came in with
+    kind: str  # "owner", "node", or "service"
+    node: str | None = None  # node name or the owner's Tailscale login
+    service: str | None = None
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
@@ -89,7 +91,8 @@ def create_app(
     async def _authenticate(request: Request, call_next):
         """Attach a Principal, or refuse.
 
-        A bearer token names a node, wherever it comes from. Otherwise the
+        A service bearer only authorizes service delivery. Other bearer tokens
+        name nodes, wherever they come from. Otherwise the
         real socket peer decides (the server runs without proxy-header
         rewriting, so it is never a forwarded address):
 
@@ -109,7 +112,17 @@ def create_app(
             return await call_next(request)
         auth = request.headers.get("authorization", "")
         if auth.lower().startswith("bearer "):
-            node = db.node_for_token(hub.conn, auth[7:].strip())
+            token = auth[7:].strip()
+            if token.startswith(service_credentials.TOKEN_PREFIX):
+                if request.method != "POST" or request.url.path != service_credentials.DELIVERY_PATH:
+                    return JSONResponse({"detail": "service credentials only allow delivery to the owner"},
+                                        status_code=403)
+                name = services.name_for_token(hub.conn, token)
+                if name is None:
+                    return JSONResponse({"detail": "invalid or revoked service token"}, status_code=401)
+                request.state.principal = Principal("service", service=name)
+                return await call_next(request)
+            node = db.node_for_token(hub.conn, token)
             if node is None:
                 return JSONResponse(
                     {"detail": {"error": "unknown token; enrol the machine with `buzz node-token`"}},

@@ -10,6 +10,23 @@ let browser, base;
 launch(started => ({ browser, base } = started));
 const setup = (width, height, touch = true) => openMocked(browser, width, height, touch);
 
+test('service messages open a read-only thread from Chats', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  state.messages.push({
+    id: 79, sender: 'svc:litter-watch', recipient: 'owner',
+    content: 'Litter box needs attention', ts: state.now, status: 'delivered',
+  });
+  try {
+    await page.goto(base + '#/chats');
+    await page.locator('.chat-row').filter({ hasText: 'svc:litter-watch' }).click();
+    await page.getByRole('heading', { name: 'svc:litter-watch' }).waitFor();
+    await page.locator('.thread .md').getByText('Litter box needs attention').waitFor();
+    assert.equal(await page.locator('.thread .composer').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Create task for svc:litter-watch' }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 for (const width of [390, 1500]) {
   test(`agent detail at ${width}px reveals peer chats only on request and keeps the owner draft`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);

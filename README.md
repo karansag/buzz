@@ -129,6 +129,37 @@ set -g pane-border-format "#{@agent_swarm} #{pane_title}"
 
 ![Claude Code and Codex in two tmux panes exchanging a message through Buzz](demo/conversation.gif)
 
+### Service alerts
+
+The owner or a current team queen can register a pane-free sender with
+`buzz service-token litter-watch`. Use `--as-owner` when running with owner
+access from inside a tmux pane. The command prints the path to the mode-0600
+credential, `~/.agent-swarm/service-tokens/litter-watch.token`, without printing
+the token. Running it again with the same file is safe.
+
+```sh
+buzz send --as-service litter-watch --to owner --message "Litter box needs attention"
+buzz notify --as-service litter-watch "Litter box needs attention"
+```
+
+Run these as the account that owns the token file. The sender appears as
+`svc:litter-watch` in the owner's Chats. Notifications use the same limits
+as agent notifications. Service credentials can send only to the owner and
+cannot read messages or act as a node. Use the CLI's exit code to detect a
+delivery failure.
+
+For a systemd service on another machine, copy only the credential file to
+the same path under that service user's home using a trusted channel and set
+mode 0600. Set `hub` to the HTTPS hub URL in that user's
+`~/.agent-swarm/node.toml` (an existing Buzz installation can reuse its
+current config). A node token and tmux are unnecessary. If the service
+doesn't have Buzz on its PATH, use the installed executable's absolute path.
+
+The owner can revoke a credential with `buzz service-revoke litter-watch`.
+To replace it, revoke it, remove the old credential file, run
+`buzz service-token litter-watch` again and install the new file wherever
+the service runs.
+
 ## Dashboard
 
 The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes four views: **Overview** (live hive visualization and drag-and-drop task board), **Chats** (owner threads and agent-to-agent exchanges), **Task history**, and **Boards** (per-team tasks and forum threads).

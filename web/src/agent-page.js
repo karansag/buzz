@@ -6,7 +6,7 @@ import { useConversationSearch, ConversationSearchBar } from "./conversation-sea
 import { ModelLabel } from "./model-label.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { STATE, agentStatus, Bee, MachineBadge, rel, SUMMARY_SOURCE, pairKey, disp, harnessStyle, retiredLabel } from "./shared.js";
+import { STATE, agentStatus, Bee, MachineBadge, rel, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
 import { BoardLink } from "./board.js";
 import { historyHash } from "./history.js";
 import { stepTeammate, teammates } from "./teammates.js";
@@ -120,7 +120,9 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const registered = new Set(state.recipients.map(x => x.user_id));
   const r = state.recipients.find(x => x.user_id === user);
   const archived = state.retired_agents?.find(x => x.archive_id === user);
-  if (!r && !archived) return html`<div class="empty">No agent named "${user}".
+  const service = isServiceSender(user);
+  const readOnly = !!archived || service;
+  if (!r && !readOnly) return html`<div class="empty">No agent named "${user}".
     <br /><br /><button class="mini" onClick=${() => { location.hash = "#/"; }}>back to overview</button></div>`;
   const flavor = (r?.flavor || "generic").toLowerCase();
   const status = r ? agentStatus(r) : "unknown";
@@ -157,7 +159,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const jumpIsPeer = !!jumpThread && pairKey(jumpThread[0].sender, jumpThread[0].recipient) !== ownerThread;
   useEffect(() => { if (jumpIsPeer) setShowAgentChats(true); }, [jumpIsPeer]);
   const peerChatsId = `agent-chats-${encodeURIComponent(user)}`;
-  const newTask = archived ? null : () => onCreateTask({ user });
+  const newTask = readOnly ? null : () => onCreateTask({ user });
   const renderThread = msgs => {
     const [a, b] = pairKey(msgs[0].sender, msgs[0].recipient).split(" ");
     return html`<${Thread} key=${pairKey(a, b)} a=${a} b=${b} msgs=${msgs} page=${user} agents=${registered}
@@ -166,7 +168,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       jumpTo=${msgs === jumpThread ? jumpId : null}
       gaps=${history.gaps} loadGap=${history.loadGap}
       older=${{ more: history.more, busy: history.busy, load: history.loadOlder }}
-      pins=${pinsOf(state.pins, a, b)} readOnly=${!!archived}
+      pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
       returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
       newTask=${pairKey(a, b) === ownerThread ? newTask : null} />`;
   };
@@ -177,7 +179,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
         aria-label=${`Create task for ${user}`} title=${taskPopup ? "New task (Alt+T)" : "New task"} onClick=${newTask}>+ task</button>`}
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
     </div>
-    ${archived ? html`<h1>${retiredLabel(archived)}</h1>
+    ${service ? html`<h1>${user}</h1>` : archived ? html`<h1>${retiredLabel(archived)}</h1>
       <${Doing} summaries=${archived.summaries || []} now=${state.now} />` : html`<div class="fhead">
       <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
       <div class="who">
@@ -217,14 +219,14 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       ${threads.length > 0
         ? html`<div class="bar">${disp("owner")} <span class="swap">⇄</span> ${user}</div>`
         : history.loaded && html`<div class="empty">No conversation history.</div>`}
-      ${!archived && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus />`}</div>`}
+      ${!readOnly && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus />`}</div>`}
     ${peerThreads.length > 0 && html`<button type="button" class="mini agent-chats-toggle"
       aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
       aria-expanded=${showAgentChats} aria-controls=${peerChatsId}
       onClick=${() => setShowAgentChats(v => !v)}>${showAgentChats ? "hide agent chats" : "show agent chats"}
       <span class="count"> · ${peerThreads.length}</span></button>
       <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && peerThreads.map(renderThread)}</div>`}
-    <h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
+    ${!service && html`<h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
       ${queened.length > 0 && html`<span class="count team-scope">· whole team</span>`}
       ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}
       ${!archived && html`<label class="task-popup-setting" title="Hide this form; + task and Alt+T open a popup instead">
@@ -233,6 +235,6 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
     ${myTasks.length === 0
       ? html`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>`
       : myTasks.map(t => html`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
-          agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}
+          agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}`}
   </div>`;
 }

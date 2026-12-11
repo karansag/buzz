@@ -8,7 +8,8 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import attachments, db
+from .. import attachments, db, service_credentials
+from ..db import services
 from ..hub import ActorFields, Hub, OWNER, read_json
 
 
@@ -54,6 +55,22 @@ class NotifyReq(ActorFields):
     context: str | None = None
 
 
+class ServiceRegistration(ActorFields):
+    model_config = ConfigDict(extra="forbid")
+
+    token_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ServiceMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=f"^{service_credentials.NAME_PATTERN}$")
+    recipient: str
+    content: str = Field(min_length=1, max_length=64 * 1024)
+    context: str | None = Field(default=None, max_length=db.MAX_TEXT_LENGTH)
+    notify: bool = False
+
+
 def register_routes(app: FastAPI, hub: Hub) -> None:
     def _reply_original(reply_to: int | None) -> dict | None:
         if reply_to is None:
@@ -78,17 +95,59 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 "error": "team has no queen", "team": team["name"], "team_id": team["id"]})
         return team["queen"], {"id": team["id"], "name": team["name"]}
 
+    def _notify(sender: str, content: str, context: str | None):
+        if not content.strip() or "\0" in content:
+            raise HTTPException(status_code=422, detail="notification text must be nonempty and contain no NUL characters")
+        try:
+            mid = db.record_notification(hub.conn, sender, content, context)
+        except db.NotificationLimit as exc:
+            raise HTTPException(status_code=429, detail=str(exc),
+                                headers={"Retry-After": str(exc.retry_after)}) from exc
+        return {"ok": True, "status": "delivered", "message_id": mid}
+
     @app.post("/notify")
     def notify(req: NotifyReq, request: Request):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
-        if not req.content.strip() or "\0" in req.content:
-            raise HTTPException(status_code=422, detail="notification text must be nonempty and contain no NUL characters")
+        return _notify(sender, req.content, req.context)
+
+    @app.post("/service-senders/{name}/token")
+    def register_service(name: str, req: ServiceRegistration, request: Request):
+        actor = hub.actor(request, req)
+        if actor != OWNER:
+            agent = db.get_recipient(hub.conn, actor) or {}
+            team_id = agent.get("team_id")
+            team = db.get_team(hub.conn, team_id) if team_id is not None else None
+            if not team or team["queen"] != actor:
+                raise HTTPException(status_code=403, detail="only the owner or a team queen can register a service")
         try:
-            mid = db.record_notification(hub.conn, sender, req.content, req.context)
-        except db.NotificationLimit as exc:
-            raise HTTPException(status_code=429, detail=str(exc),
-                                headers={"Retry-After": str(exc.retry_after)}) from exc
+            service_credentials.validate_name(name)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if not services.register(hub.conn, name, req.token_hash):
+            raise HTTPException(status_code=409, detail="service name or credential already registered")
+        return {"ok": True, "sender": service_credentials.HANDLE_PREFIX + name}
+
+    @app.delete("/service-senders/{name}/token")
+    def revoke_service(name: str, _: None = Depends(hub.require_owner)):
+        if not services.revoke(hub.conn, name):
+            raise HTTPException(status_code=404, detail="unknown service sender")
+        return {"ok": True}
+
+    @app.post(service_credentials.DELIVERY_PATH)
+    def service_delivery(req: ServiceMessage, request: Request):
+        if request.state.principal.service != req.name:
+            raise HTTPException(status_code=403, detail="a matching service token is required")
+        if req.recipient != OWNER:
+            raise HTTPException(status_code=403, detail="service senders can only message the owner")
+        sender = service_credentials.HANDLE_PREFIX + req.name
+        if req.notify:
+            if len(req.content) > db.MAX_TEXT_LENGTH:
+                raise HTTPException(status_code=422, detail="notification text is too long")
+            return _notify(sender, req.content, req.context)
+        if not req.content.strip() or "\0" in req.content:
+            raise HTTPException(status_code=422, detail="message text must be nonempty and contain no NUL characters")
+        mid = db.record_message(hub.conn, sender, OWNER, req.context, req.content, status="delivered")
         return {"ok": True, "status": "delivered", "message_id": mid}
 
     @app.post("/send")
@@ -97,6 +156,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
         original = _reply_original(req.reply_to)
         target, via_team = _queen_target(req.recipient)
+        if target.startswith(service_credentials.HANDLE_PREFIX):
+            raise HTTPException(status_code=403, detail="service senders cannot receive messages")
         req = req.model_copy(update={"recipient": target})
         if req.recipient == OWNER:
             # Messages to the human are recorded for the dashboard, not
@@ -171,6 +232,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.post("/owner/send")
     def owner_send(req: OwnerSendReq, _: None = Depends(hub.require_owner)):
+        if req.recipient.startswith(service_credentials.HANDLE_PREFIX):
+            raise HTTPException(status_code=403, detail="service senders cannot receive messages")
         content = req.content.strip()
         if not content and not req.attachments:
             raise HTTPException(

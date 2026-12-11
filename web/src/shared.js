@@ -4,6 +4,7 @@ import { agentHash } from "./agent-route.js";
 
 export const POLL_MS = 2000;
 export const PEEK_MS = 2000;
+export const isServiceSender = handle => handle.startsWith("svc:");
 export const TASK_DRAG_TYPE = "application/x-agent-swarm-task";
 // Shortcuts use Cmd on Apple devices and Ctrl elsewhere.
 export const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");

@@ -5,7 +5,7 @@ import { ConversationSearchBar } from "./conversation-search.js";
 import { ChatMessage } from "./chat-message.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { IS_MAC, platformModifier, plural, stamp, pairKey, disp } from "./shared.js";
+import { IS_MAC, platformModifier, plural, stamp, pairKey, disp, isServiceSender } from "./shared.js";
 import { createBottomFollower } from "./scroll-follow.js";
 import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
@@ -96,7 +96,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
   // Only a registered agent has a page; the hub (supervisor nudges) has none.
   const peer = other && agents?.has(other) ? other : null;
-  const [expanded, setExpanded] = useState(() => returnState?.expanded ?? !!recipient);
+  const [expanded, setExpanded] = useState(() => returnState?.expanded ?? (!!recipient || isServiceSender(page || "")));
   // Focus mode: the thread fills the window for reading. The owner's thread
   // also answers to Cmd/Ctrl+Shift+L, including from the reply box; Esc leaves.
   // It opens the way the owner last left this agent's chat; an agent with

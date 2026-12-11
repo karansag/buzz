@@ -9,7 +9,7 @@ import { shellNewlines } from "./newlines.js";
 import { PinnedList } from "./pins.js";
 import { Crown } from "./queen.js";
 import { ReplyPreview } from "./reply-preview.js";
-import { Bee, ErrorMark, STATE, agentStatus, plural, rel, retiredLabel } from "./shared.js";
+import { Bee, ErrorMark, STATE, agentStatus, isServiceSender, plural, rel, retiredLabel } from "./shared.js";
 import { api } from "./api.js";
 
 // "with you": every conversation the owner has had, one row per
@@ -189,6 +189,7 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
       : chats.length === 0 ? html`<div class="empty">${query ? html`No conversation mentions "<b>${query}</b>".` : queensOnly ? "No conversations with current team queens yet." : "No conversations yet."}</div>`
       : html`<div class="chat-list">${chats.map(c => {
           const r = byId.get(c.agent);
+          const service = isServiceSender(c.agent);
           const st = STATE[r ? agentStatus(r) : "unknown"] || STATE.unknown;
           const m = c.match || c.last;
           // A search match opens the conversation at that message; without a
@@ -196,9 +197,9 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
           const matchId = c.match?.id ?? null;
           return html`<a key=${c.agent} class="chat-row" href=${agentHash(c.agent, matchId)}>
             ${r ? html`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />`
-              : html`<span class="chat-gone" aria-hidden="true">◌</span>`}
+              : html`<span class="chat-gone" aria-hidden="true">${service ? "⚙" : "◌"}</span>`}
             <span class="chat-main">
-              <span class="chat-who">${archives.get(c.agent) || c.agent}<${ErrorMark} error=${r?.activity?.error} /><${Crown} teams=${state.teams} user=${c.agent} word=${!queensOnly} /><span class=${`status ${st.cls}`} title=${r ? st.word : "no longer registered"}></span>
+              <span class="chat-who">${archives.get(c.agent) || c.agent}<${ErrorMark} error=${r?.activity?.error} /><${Crown} teams=${state.teams} user=${c.agent} word=${!queensOnly} />${!service && html`<span class=${`status ${st.cls}`} title=${r ? st.word : "no longer registered"}></span>`}
                 ${unreadFor(c.agent) && html`<span class="team-mate-unread" title="new reply">●</span>`}
                 <span class="chat-when">${rel(m.ts, state.now)}${` · ${c.match ? plural(c.matches, "match", "matches") : plural(c.count, "msg")}`}</span></span>
               <span class="chat-line">${!!m.notify && html`<span class="notification-mark" role="img" aria-label="notification" title="Agent notification">🔔</span> `}<b>${m.sender === "owner" ? "you" : m.sender}:</b> ${hl(snippet(m.content, words), wordsRe(words))}</span>

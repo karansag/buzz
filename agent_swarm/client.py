@@ -7,6 +7,7 @@ $AGENT_SWARM_URL, else ~/.agent-swarm/node.toml, else http://127.0.0.1:8765.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -21,7 +22,7 @@ import httpx
 
 from pathlib import Path
 
-from . import bundle, config, handoff, harnesses, restore, tmux
+from . import bundle, config, handoff, harnesses, restore, service_credentials, tmux
 from .tmux import current_pane, local_node
 
 
@@ -63,15 +64,24 @@ def _error_text(r: httpx.Response) -> str:
 
 
 def hub_request(method: str, path: str, *, ok: Container[int] = (), timeout: float = 5,
-                **kwargs) -> httpx.Response:
-    """Send one request to the hub with this machine's token.
+                service_token: str | None = None, **kwargs) -> httpx.Response:
+    """Send one request to the hub with the selected credential.
 
     Returns the response when it succeeds or its status is in `ok`. Otherwise
     raises HubError saying why: the hub could not be reached, or what it refused.
     """
     hub = base_url()
+    if service_token is None:
+        headers = _headers()
+    else:
+        address = urlparse(hub)
+        if address.scheme != "https" and not (
+            address.scheme == "http" and address.hostname in ("127.0.0.1", "::1", "localhost")
+        ):
+            raise HubError("service credentials require HTTPS to reach a remote hub")
+        headers = {"Authorization": f"Bearer {service_token}"}
     try:
-        r = httpx.request(method, f"{hub}{path}", headers=_headers(), timeout=timeout, **kwargs)
+        r = httpx.request(method, f"{hub}{path}", headers=headers, timeout=timeout, **kwargs)
     except httpx.TimeoutException as e:
         raise HubError(f"the hub at {hub} did not answer within {timeout:g}s") from e
     except httpx.HTTPError as e:
@@ -455,7 +465,22 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     return 0
 
 
+def _service_delivery(name: str, content: str, context: str | None, *, notify: bool = False) -> int:
+    try:
+        path = service_credentials.token_path(name)
+        token = service_credentials.read_token(path)
+    except (OSError, ValueError) as exc:
+        raise HubError(f"cannot load service credential for {name}: {exc}") from exc
+    payload = {"name": name, "recipient": "owner", "content": content, "context": context, "notify": notify}
+    return _report(hub_request("POST", service_credentials.DELIVERY_PATH,
+                               json=payload, timeout=10, service_token=token))
+
+
 def cmd_send(args: argparse.Namespace) -> int:
+    if name := getattr(args, "as_service", None):
+        if args.to != "owner" or args.pane or args.reply_to is not None:
+            raise HubError("service sends require --to owner and do not accept --pane or --reply-to")
+        return _service_delivery(name, args.message, args.context)
     who = caller(getattr(args, "pane", None))
     if not _identify_or_explain(who):
         return 2
@@ -468,11 +493,41 @@ def cmd_send(args: argparse.Namespace) -> int:
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
+    if name := getattr(args, "as_service", None):
+        if args.pane:
+            raise HubError("service notifications do not accept --pane")
+        return _service_delivery(name, args.text, args.context, notify=True)
     who = caller(getattr(args, "pane", None))
     if not _identify_or_explain(who):
         return 2
     payload = {**_identity_payload(who), "content": args.text, "context": args.context}
     return _report(hub_request("POST", "/notify", json=payload, timeout=10))
+
+
+def cmd_service_token(args: argparse.Namespace) -> int:
+    identity = {}
+    if not args.as_owner:
+        who = caller()
+        if who["agent_id"] or who["pane_verified"]:
+            identity = _identity_payload(who)
+    try:
+        path = service_credentials.token_path(args.name)
+        token = service_credentials.create_token(path)
+    except (OSError, ValueError) as exc:
+        raise HubError(f"cannot prepare service credential for {args.name}: {exc}") from exc
+    # The bearer stays in the local private file. Only its verifier is registered.
+    body = hub_request("POST", f"/service-senders/{args.name}/token",
+                       json={**identity, "token_hash": hashlib.sha256(token.encode()).hexdigest()}).json()
+    print(json.dumps({**body, "token_file": str(path)}))
+    return 0
+
+
+def cmd_service_revoke(args: argparse.Namespace) -> int:
+    try:
+        service_credentials.validate_name(args.name)
+    except ValueError as exc:
+        raise HubError(str(exc)) from exc
+    return _report(hub_request("DELETE", f"/service-senders/{args.name}/token"))
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -1402,13 +1457,24 @@ def main(argv: list[str] | None = None) -> int:
     snd.add_argument("--context")
     snd.add_argument("--reply-to", type=int, help="id of the message this responds to")
     snd.add_argument("--pane", help="the agent's tmux pane, when this process isn't in it")
+    snd.add_argument("--as-service", metavar="NAME", help="use a service credential (owner only)")
     snd.set_defaults(func=cmd_send)
 
     ntf = sub.add_parser("notify", help="notify the owner about a result or a blocking decision")
     ntf.add_argument("text")
     ntf.add_argument("--context")
     ntf.add_argument("--pane")
+    ntf.add_argument("--as-service", metavar="NAME", help="use a service credential")
     ntf.set_defaults(func=cmd_notify)
+
+    svc = sub.add_parser("service-token", help="register a send-only service and write its private token file")
+    svc.add_argument("name")
+    svc.add_argument("--as-owner", action="store_true", help="use owner auth even from inside a tmux pane")
+    svc.set_defaults(func=cmd_service_token)
+
+    revoke = sub.add_parser("service-revoke", help="revoke a service token on the hub (owner only)")
+    revoke.add_argument("name")
+    revoke.set_defaults(func=cmd_service_revoke)
 
     msg = sub.add_parser("messages", help="recent messages, for history (delivery is push; do not poll)")
     msg.add_argument("--user")

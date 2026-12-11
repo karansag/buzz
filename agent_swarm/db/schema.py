@@ -138,6 +138,11 @@ CREATE TABLE IF NOT EXISTS nodes (
     harnesses   TEXT
 );
 
+CREATE TABLE IF NOT EXISTS service_senders (
+    name       TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE
+);
+
 -- Bundles already taken in, so importing the same export twice does not
 -- duplicate its tasks and history.
 CREATE TABLE IF NOT EXISTS imports (
