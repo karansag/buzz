@@ -58,6 +58,18 @@ buzz restart otter tapir --apply    # restart named agents
 
 Only `idle` agents are eligible unless you pass `--force` (which can interrupt a turn in progress). Panes already at a bare shell are skipped; use `buzz restore <handle>` for those. Background jobs or servers running inside the pane end when it respawns.
 
+## Out-of-memory kills
+
+On Linux with systemd, tmux starts each pane in its own scope (`tmux-spawn-<uuid>.scope`). The default policy stops the whole scope when the kernel's out-of-memory killer takes any one process in it. So one killed script takes the shell and the agent with it. Install the included drop-in once on each machine that runs agents, so that only the killed process dies:
+
+```bash
+mkdir -p ~/.config/systemd/user/tmux-spawn-.scope.d
+cp systemd/tmux-spawn-.scope.d/oom-continue.conf ~/.config/systemd/user/tmux-spawn-.scope.d/
+systemctl --user daemon-reload
+```
+
+It covers every tmux pane of this user that starts after the install, not only the ones Buzz started. Panes that already run: not tested. `systemctl set-property` cannot change `OOMPolicy` on a running scope. If a running agent's scope still shows `OOMPolicy=stop` after the reload, the agent needs a new scope: `buzz restart <handle> --apply` gives it one, because tmux makes a new scope each time it respawns a pane. Check a pane with `systemctl --user show <scope> -p OOMPolicy -p DropInPaths`; the scope name is the last part of `/proc/<pane pid>/cgroup`.
+
 ## Limits
 
 - Only registered agents with a saved session id resume; unregistered panes come back as shells.
