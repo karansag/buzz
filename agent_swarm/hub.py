@@ -27,7 +27,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, digest, harnesses, model_switch, nodes, tmux
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, model_switch, nodes, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -111,8 +111,15 @@ class SnapshotScopeMiddleware:
 # (the name pool contains only animals). Messages sent to it are recorded
 # for the dashboard instead of being injected into a tmux pane.
 OWNER = "owner"
-# The server itself, when it signs a message (the supervisor's digest nudges).
+# The server itself, when it signs a message (the supervisor's digest nudges,
+# a queen's news of a lost pane).
 HUB = "hub"
+
+# How often a running agent's last-seen time is written down.
+SIGHTING_INTERVAL = 30.0
+# How long after a deliberate stop or restart an agent counts as running again.
+# Longer than the oldest look a remote node's snapshot may be.
+END_SETTLE = 30.0
 
 # What a note needs, said where a worker meets it when it matters: the error it
 # gets if it tries to close without one. Task messages only say a note is
@@ -352,6 +359,13 @@ class Hub:
         self.pane_locks: dict[str, threading.Lock] = {}
         self.pane_locks_lock = threading.Lock()
 
+        # Agents whose pane someone is ending or replacing on purpose, and
+        # until when (monotonic) the monitor takes no note of them.
+        self.expected_ends: dict[str, float] = {}
+        self.sightings_lock = threading.Lock()
+        # Agents whose pane was gone at the previous tick.
+        self.gone_before: set[str] = set()
+
     def nudge_supervisor(self, now: float, alive: set[str]) -> None:
         """One short message when enough time has passed and something changed.
 
@@ -373,6 +387,91 @@ class Hub:
                 self.deliver_as(HUB, sup["user_id"], digest.nudge_text(counts, sup["cursor"]), "digest")
             except HTTPException as exc:
                 log.warning("supervisor nudge not delivered: %s", exc.detail)
+
+    def expect_end(self, user_id: str) -> None:
+        """An agent's pane is about to end on purpose: nobody is told about it.
+
+        Forgotten before the pane ends, so a hub restart in between does not
+        report it either. Call end_settled when the operation is over.
+        """
+        with self.sightings_lock:
+            self.expected_ends[user_id] = math.inf
+            db.forget_sighting(self.conn, user_id)
+
+    def end_settled(self, user_id: str) -> None:
+        """The operation is over. A look taken before it may still show the
+        old pane running (a remote node's is some seconds old), so the agent is
+        noted as running again only after END_SETTLE."""
+        self.expected_ends[user_id] = time.monotonic() + END_SETTLE
+
+    def hold_deaths(self, user_ids: list[str], seconds: float) -> None:
+        """A restore of these agents is running: say nothing about them until
+        it is done. One that is still gone after that is reported as usual."""
+        for user_id in user_ids:
+            if self.expected_ends.get(user_id) != math.inf:
+                self.expected_ends[user_id] = time.monotonic() + seconds
+
+    def watch_panes(self, recipients: list[dict], snaps: dict[str, nodes.PaneSnapshot | None],
+                    alive: set[str], now: float) -> None:
+        """Note which agents are running, and tell the owner and the queens
+        about agents that lost their pane while they held an open task.
+
+        Gone means a node that answered does not have the pane. A node that is
+        asleep or cannot read its tmux says nothing, and a pane back at a bare
+        shell still exists.
+        """
+        running, gone = [], []
+        # Locked, so a stop that starts now cannot have its agent noted as
+        # running after expect_end forgot it.
+        with self.sightings_lock:
+            clock = time.monotonic()
+            sightings = db.list_sightings(self.conn)
+            for r in recipients:
+                user_id, snap = r["user_id"], snaps[r["node"]]
+                if self.expected_ends.get(user_id, 0) > clock or snap is None:
+                    continue
+                self.expected_ends.pop(user_id, None)
+                seen = sightings.get(user_id)
+                here = seen and all(seen[k] == r[k] for k in ("node", "tmux_pane", "tmux_server"))
+                if user_id in alive:
+                    if not here or now - seen["seen_at"] >= SIGHTING_INTERVAL:
+                        running.append(r)
+                elif here and (r["tmux_pane"] not in snap.existing or self.stale(r, snap.server)):
+                    gone.append({**r, "seen_at": seen["seen_at"]})
+            if running:
+                db.record_sightings(self.conn, running, now)
+
+        # Panes that end together can end on both sides of one look. Waiting
+        # for a second look puts them in one message.
+        due = any(r["user_id"] in self.gone_before for r in gone)
+        self.gone_before = set() if due else {r["user_id"] for r in gone}
+        if not due:
+            return
+        open_tasks: dict[str, list[dict]] = {}
+        for t in db.list_tasks(self.conn):
+            if t["assignee"] and t["status"] != "done":
+                open_tasks.setdefault(t["assignee"], []).append(t)
+        for r in gone:
+            r["tasks"] = open_tasks.get(r["user_id"], [])
+
+        def to_owner(settled: list[dict]) -> dict | None:
+            held = [r for r in settled if r["tasks"]]
+            if not held:
+                return None
+            # In the agent's own thread, like "needs attention": the dashboard
+            # marks that agent unread, and its page has the resume button.
+            return {"sender": held[0]["user_id"], "recipient": OWNER, "context": deaths.CONTEXT,
+                    "content": deaths.message(held, now), "status": "delivered"}
+
+        held = [r for r in db.settle_deaths(self.conn, gone, to_owner) if r["tasks"]]
+        for team in db.list_teams(self.conn):
+            lost = [r for r in held if r["team_id"] == team["id"]]
+            if not lost or team["queen"] not in alive:
+                continue
+            try:
+                self.deliver_as(HUB, team["queen"], deaths.message(lost, now), deaths.CONTEXT)
+            except HTTPException as exc:
+                log.warning("lost panes not reported to %s: %s", team["queen"], exc.detail)
 
     def _model_seen(self, r: dict, node: nodes.Node, capture: str | None) -> str | None:
         """The model an agent runs now, from its screen or its session log.
@@ -481,9 +580,11 @@ class Hub:
                 content=f"needs attention: {note.detail}",
                 status="delivered",
             )
-        # Off the loop: a nudge pastes into a pane, which blocks (local tmux
+        # Off the loop: these paste into a pane, which blocks (local tmux
         # subprocesses) or waits on this very loop (a remote node's send).
-        await asyncio.to_thread(self.nudge_supervisor, now, {o.user_id for o in observations if o.pane_alive})
+        alive = set(seen_on)
+        await asyncio.to_thread(self.watch_panes, recipients, snaps, alive, now)
+        await asyncio.to_thread(self.nudge_supervisor, now, alive)
 
     def cleanup(self) -> dict:
         """Daily cleanup: old messages first, then images nothing needs."""

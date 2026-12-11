@@ -35,6 +35,13 @@ def _isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [])
 
 
+@pytest.fixture(autouse=True)
+def _fake_tmux_answers(monkeypatch):
+    """An empty pane table in a test means no tmux, not a tmux too slow to
+    answer; the check would otherwise ask this machine's own tmux."""
+    monkeypatch.setattr(tmux, "no_server", lambda: True)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_network: the test may open real HTTP connections")
 

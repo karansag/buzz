@@ -434,6 +434,23 @@ def server_id() -> str | None:
     return val or None
 
 
+def no_server() -> bool:
+    """Whether tmux says that no server is running (or tmux is not installed).
+
+    server_id() and pane_table() also come back empty when tmux is too slow to
+    answer, as on a machine out of memory. That says nothing about the panes.
+    """
+    try:
+        subprocess.run(["tmux", "list-sessions"], capture_output=True, text=True, check=True, timeout=2)
+    except FileNotFoundError:
+        return True
+    except subprocess.CalledProcessError as e:
+        return "no server running" in e.stderr or "error connecting to" in e.stderr
+    except subprocess.SubprocessError:
+        return False
+    return False
+
+
 def resolve_pane(target: str) -> tuple[str, str] | None:
     """(pane id, session:window.pane label) for any tmux target, or None."""
     out = _tmux_out("display-message", "-p", "-t", target, "#{pane_id}\t#S:#I.#P")

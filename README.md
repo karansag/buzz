@@ -123,6 +123,8 @@ Each agent has a dedicated page with its harness/model info, status line, contex
 
 A background monitor classifies each pane as `working`, `idle`, `needs attention`, `unknown`, or `stopped`. `needs attention` flags visible prompts such as permission dialogs; Buzz never answers prompts automatically.
 
+When an agent with an open task loses its pane, the hub tells the owner (in that agent's thread) and the team's queen once, with the open tasks and the `buzz restore` command. Deliberate stops, restarts, switches and restores are not reported, and nothing is restored automatically.
+
 - **Remote access:** expose the dashboard on your tailnet with `tailscale serve --bg --https=8445 http://127.0.0.1:8765` (restrict users on shared tailnets with `AGENT_SWARM_OWNER_LOGINS`).
 - **Mac app:** [mac/README.md](mac/README.md) builds a native Tauri wrapper with a menu-bar icon, Dock badge, and macOS notifications.
 - **Extensions:** mount local web pages as extra tabs via `AGENT_SWARM_TABS="name=url,..."` and show weekly quota bars via `AGENT_SWARM_USAGE_URL` (schema in `agent_swarm/routes/usage.py`).

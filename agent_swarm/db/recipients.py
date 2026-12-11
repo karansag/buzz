@@ -21,6 +21,7 @@ def _drop_recipient(conn: sqlite3.Connection, user_id: str) -> bool:
     cur = conn.execute("DELETE FROM recipients WHERE user_id=?", (user_id,))
     conn.execute("UPDATE teams SET queen=NULL WHERE queen=?", (user_id,))
     conn.execute("DELETE FROM summaries WHERE user_id=?", (user_id,))
+    conn.execute("DELETE FROM pane_sightings WHERE user_id=?", (user_id,))
     if _supervisor_row(conn).get("user_id") == user_id:
         conn.execute("DELETE FROM meta WHERE key=?", (SUPERVISOR_KEY,))
     return cur.rowcount > 0
@@ -133,6 +134,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute("UPDATE tasks SET assignee=? WHERE assignee=?", (new_id, old_id))
     conn.execute("UPDATE teams SET queen=? WHERE queen=?", (new_id, old_id))
     conn.execute("UPDATE summaries SET user_id=? WHERE user_id=?", (new_id, old_id))
+    conn.execute("UPDATE OR REPLACE pane_sightings SET user_id=? WHERE user_id=?", (new_id, old_id))
     supervisor = _supervisor_row(conn)
     if supervisor.get("user_id") == old_id:
         supervisor["user_id"] = new_id
@@ -307,6 +309,7 @@ def retire_recipient(conn: sqlite3.Connection, expected: dict) -> dict | None:
     # Keep message IDs, which are also the keys for pins and replies.
     rename_recipient(conn, user, archive)
     conn.execute("DELETE FROM recipients WHERE user_id=?", (archive,))
+    conn.execute("DELETE FROM pane_sightings WHERE user_id=?", (archive,))
     conn.execute(
         "INSERT INTO retired_agents VALUES (?, ?, ?, ?)",
         (archive, user, expected.get("agent_id"), now),

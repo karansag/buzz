@@ -327,6 +327,8 @@ def _wait_for_harness(pane: str, timeout: float) -> bool:
         time.sleep(0.5)
 
 
+# How long a launched harness may take to start.
+WAIT = 30.0
 # How long a resumed harness is watched for a startup prompt or an early exit.
 SETTLE = 10.0
 
@@ -371,7 +373,7 @@ class Outcome:
         return "done" + (", " + ", ".join(parts) if parts else "")
 
 
-def apply(steps: list[Step], stagger: float, register=None, wait: float = 30.0, log=print,
+def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, log=print,
           settle: float = SETTLE) -> Outcome:
     """Run the plan. Launches are `stagger` seconds apart.
 

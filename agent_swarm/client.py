@@ -609,14 +609,31 @@ def _restore_register(recipients: list[dict]):
     return register
 
 
+def _announce_restore(handles: list[str], seconds: float) -> None:
+    """Keep the hub from reporting these agents' old panes as lost for `seconds`."""
+    if not handles:
+        return
+    try:
+        hub_request("POST", "/recipients/restoring",
+                    json={"user_ids": handles, "seconds": min(seconds, 3600)})
+    except HubError as e:
+        # Only a needless message is at stake, so the restore goes on.
+        print(f"  the hub was not told about this restore: {e}", file=sys.stderr)
+
+
 def _run_restore(steps: list, args: argparse.Namespace, recipients: list[dict]) -> int:
     if not args.apply:
         for step in steps:
             print(f"  {step.describe}" + (f"\n      $ {step.launch}" if step.launch else ""))
         print("dry run: nothing changed. Run again with --apply to do this.")
         return 0
-    outcome = restore.apply(steps, args.stagger, register=_restore_register(recipients),
-                            log=lambda line: print(f"  {line}", flush=True))
+    handles = [step.agent["handle"] for step in steps if step.launch and step.agent]
+    _announce_restore(handles, 60 + len(handles) * (args.stagger + restore.WAIT + restore.SETTLE))
+    try:
+        outcome = restore.apply(steps, args.stagger, register=_restore_register(recipients),
+                                log=lambda line: print(f"  {line}", flush=True))
+    finally:
+        _announce_restore(handles, 0)
     print(outcome.summary())
     return 1 if outcome.failed or outcome.blocked else 0
 

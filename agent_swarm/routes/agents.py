@@ -67,6 +67,13 @@ class RetireReq(BaseModel):
     user_ids: list[str] = Field(min_length=1)
 
 
+class RestoringReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_ids: list[str] = Field(min_length=1)
+    seconds: float = Field(ge=0, le=3600, description="How long the restore may still take; 0 when it is done.")
+
+
 class PruneReq(BaseModel):
     include_shells: bool = Field(
         default=False,
@@ -156,6 +163,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     retirement_lock = threading.Lock()
     restart_lock = threading.Lock()
     restarting: set[str] = set()
+
+    def _restart_begins(user_id: str) -> None:
+        restarting.add(user_id)
+        hub.expect_end(user_id)
+
+    def _restart_over(user_id: str) -> None:
+        with restart_lock:
+            restarting.discard(user_id)
+            hub.end_settled(user_id)
 
     def _own_row_or_403(request: Request, user_id: str) -> dict | None:
         """The recipient row, after checking a node token may touch it.
@@ -433,6 +449,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True, "retired": retired, "kept_live": live, "unknown": unknown,
                 "failures": failures}
 
+    @app.post("/recipients/restoring")
+    def restoring(req: RestoringReq, request: Request):
+        """`buzz restore` says which agents it is bringing back, so the hub
+        does not report their old panes as lost meanwhile."""
+        for user_id in req.user_ids:
+            _own_row_or_403(request, user_id)
+        hub.hold_deaths(req.user_ids, req.seconds)
+        return {"ok": True}
+
     @app.delete("/recipients/{user_id}")
     def unregister(user_id: str, request: Request):
         row = _own_row_or_403(request, user_id)
@@ -555,16 +580,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 return skipped("a restart or switch is already in progress")
             if not _same_agent(current, row) or current["registered_at"] != row["registered_at"]:
                 return skipped("its registration changed while planning; try again")
-            restarting.add(user_id)
+            _restart_begins(user_id)
         try:
             result = node.respawn(nodes.new_op_id(), pane, snap.server, item.cwd, item.command)
         except BaseException:
-            with restart_lock:
-                restarting.discard(user_id)
+            _restart_over(user_id)
             raise
         if not result.ok:
-            with restart_lock:
-                restarting.discard(user_id)
+            _restart_over(user_id)
             return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}, None
         hub.registry.pop(user_id, None)
         return None, (row, node, pane)
@@ -599,8 +622,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return {"ok": False, "status": "blocked" if prompt else "unknown", "user_id": user_id,
                     "reason": prompt or f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s"}
         finally:
-            with restart_lock:
-                restarting.discard(user_id)
+            _restart_over(user_id)
 
     @app.post("/agents/{user_id}/resume")
     def agents_resume(user_id: str, _: None = Depends(hub.require_owner)):
@@ -631,6 +653,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         command = restore.resume_command(recipient)
         if command is None:
             raise HTTPException(status_code=409, detail={"error": f"no resume command for {recipient['flavor']}"})
+        hub.hold_deaths([user_id], RESTART_WAIT)
         spawned = node.spawn(nodes.new_op_id(), command, cwd, resume=True)
         if spawned.pane is None:
             raise _node_failure("could not create tmux window", spawned)
@@ -676,7 +699,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             }
         if not stop_live:
             raise HTTPException(status_code=409, detail={"error": "agent is still running", "live": True})
-        killed = node.kill(nodes.new_op_id(), pane, recipient.get("tmux_server"))
+        hub.expect_end(user_id)
+        try:
+            killed = node.kill(nodes.new_op_id(), pane, recipient.get("tmux_server"))
+        finally:
+            hub.end_settled(user_id)
         if not killed.ok:
             raise _node_failure("could not stop tmux pane", killed)
         return {
@@ -737,13 +764,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if user_id in restarting:
                 raise HTTPException(status_code=409, detail={
                     "error": f"a restart or switch of {user_id} is already in progress"})
-            restarting.add(user_id)
+            _restart_begins(user_id)
         try:
             state, detail = handoff.apply(item, lambda cwd, command: node.respawn(
                 nodes.new_op_id(), row["tmux_pane"], snap.server, cwd, command))
         finally:
-            with restart_lock:
-                restarting.remove(user_id)
+            _restart_over(user_id)
         if state == "failed":
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         db.record_harness_switch(

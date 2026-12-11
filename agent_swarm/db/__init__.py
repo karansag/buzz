@@ -124,6 +124,12 @@ from .nodes import (  # noqa: F401
     set_node_token,
     touch_node,
 )
+from .sightings import (  # noqa: F401
+    forget_sighting,
+    list_sightings,
+    record_sightings,
+    settle_deaths,
+)
 from .bundles import (  # noqa: F401
     AlreadyImported,
     _hub_state,

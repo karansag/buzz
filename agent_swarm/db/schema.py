@@ -158,6 +158,16 @@ CREATE TABLE IF NOT EXISTS summaries (
 );
 CREATE INDEX IF NOT EXISTS idx_summaries_user_ts ON summaries(user_id, ts);
 
+-- Where each agent was last seen running, until that pane's end is settled
+-- (see db/sightings.py).
+CREATE TABLE IF NOT EXISTS pane_sightings (
+    user_id     TEXT PRIMARY KEY,
+    node        TEXT,
+    tmux_pane   TEXT NOT NULL,
+    tmux_server TEXT,
+    seen_at     REAL NOT NULL
+);
+
 -- The newest snapshot each node posted, so a machine that lost its disk, or
 -- never saved one, can still be restored from the hub (#546).
 CREATE TABLE IF NOT EXISTS node_snapshots (

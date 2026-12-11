@@ -225,6 +225,10 @@ class LocalNode:
                 break
         else:
             raise Unavailable("tmux restarted during every attempt to read its panes")
+        # A running tmux has at least one pane, so either of these means tmux
+        # is not running or did not answer. Only the first is an observation.
+        if (server is None or not table) and not tmux.no_server():
+            raise Unavailable("tmux did not answer")
         return PaneSnapshot(
             server=server,
             existing=frozenset(table),
