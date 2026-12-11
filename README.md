@@ -59,7 +59,7 @@ For any other terminal program, register with `--flavor generic`, and pass `--su
 
 ### Spawning and custom launch commands
 
-Launch agents from the dashboard or with `buzz spawn` (`buzz spawn --flavor codex --model gpt-6.2-sol --effort high` also sets the model and the reasoning effort). Set `AGENT_SWARM_SPAWN_DIRS` on each machine to define allowed working directories (comma-separated, first is default). Prefer dedicated folders over `~` for Claude Code: Claude persists folder trust everywhere except `~`, so agents in `~` prompt again on every restart (see [docs/reboot-restore.md](docs/reboot-restore.md#trust-prompts)).
+Launch agents from the dashboard or with `buzz spawn` (`buzz spawn --flavor codex --model gpt-6.2-sol --effort high` also sets the model and the reasoning effort). The dashboard's spawn form has the same choices: its effort menu lists the levels the picked harness and model accept, and "default effort" sends none. Set `AGENT_SWARM_SPAWN_DIRS` on each machine to define allowed working directories (comma-separated, first is default). Prefer dedicated folders over `~` for Claude Code: Claude persists folder trust everywhere except `~`, so agents in `~` prompt again on every restart (see [docs/reboot-restore.md](docs/reboot-restore.md#trust-prompts)).
 
 To override built-in launch commands (for wrapper scripts, custom flags, or separate accounts), add `[harness_commands]` to `~/.agent-swarm/node.toml` or set `AGENT_SWARM_<FLAVOR>_COMMAND`:
 

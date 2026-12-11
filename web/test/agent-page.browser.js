@@ -433,6 +433,67 @@ test('the spawn form offers each machine its own start folders and sends the pic
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('the spawn form offers the reasoning levels of the picked harness and model', async () => {
+  const { page, errors } = await setup(1500, 900, false);
+  await page.route('**/api/spawn-options', r => r.fulfill({ json: { harnesses: [
+    { flavor: 'claude', models: ['opus'], efforts: ['low', 'high', 'max'], model_efforts: {} },
+    { flavor: 'codex', models: ['sol', 'luna'], efforts: ['low', 'high', 'ultra'], model_efforts: { luna: ['low', 'high'] } },
+    { flavor: 'hermes', models: [], efforts: [], model_efforts: {} },
+    // A hub that sends no levels at all.
+    { flavor: 'pi', models: [] }] } }));
+  const sent = [];
+  await page.route('**/agents/spawn', r => { sent.push(r.request().postDataJSON());
+    r.fulfill({ json: { ok: true, user_id: 'newbie', tmux_pane: '%9', launch: 'ok' } }); });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const form = page.locator('#agent-sidebar form.spawn');
+    const harness = form.locator('select[title="harness"]');
+    const model = form.locator('select[title="model"]');
+    const effort = form.locator('select[title="reasoning effort"]');
+    const texts = () => effort.locator('option').allTextContents();
+    const spawn = async () => {
+      const n = sent.length;
+      await form.locator('button[type=submit]').click();
+      for (let i = 0; i < 40 && sent.length === n; i++) await page.waitForTimeout(50);
+      await form.locator('button[type=submit]', { hasText: 'spawn agent' }).waitFor();
+      return sent[n];
+    };
+    await effort.locator('option[value="max"]').waitFor({ state: 'attached' });
+    assert.deepEqual(await texts(), ['default effort', 'low effort', 'high effort', 'max effort']);
+    assert.equal(await effort.inputValue(), '');
+    // No pick sends no level.
+    assert.ok(!('effort' in await spawn()));
+    await effort.selectOption('max');
+    assert.equal((await spawn()).effort, 'max');
+    // A new harness starts on its default again, with its own levels.
+    await harness.selectOption('codex');
+    assert.equal(await effort.inputValue(), '');
+    assert.deepEqual(await texts(), ['default effort', 'low effort', 'high effort', 'ultra effort']);
+    await effort.selectOption('ultra');
+    await model.selectOption('sol');
+    assert.equal(await effort.inputValue(), 'ultra');
+    assert.deepEqual(await spawn(), { flavor: 'codex', model: 'sol', effort: 'ultra' });
+    // A model with fewer levels: the pick it lacks falls back to the default.
+    await model.selectOption('luna');
+    assert.deepEqual(await texts(), ['default effort', 'low effort', 'high effort']);
+    assert.equal(await effort.inputValue(), '');
+    assert.deepEqual(await spawn(), { flavor: 'codex', model: 'luna' });
+    await effort.selectOption('high');
+    await model.selectOption('sol');
+    assert.equal(await effort.inputValue(), 'high');
+    // A harness with no levels has nothing to pick and sends none.
+    for (const flavor of ['hermes', 'pi']) {
+      await harness.selectOption(flavor);
+      assert.ok(await effort.isDisabled());
+      assert.deepEqual(await texts(), ['default effort']);
+      assert.deepEqual(await spawn(), { flavor, model: null });
+    }
+    await harness.selectOption('claude');
+    assert.ok(await effort.isEnabled());
+    assert.equal(await effort.inputValue(), '');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 test('the spawn form reloads its model lists when the tab comes back into view', async () => {
   const { page, errors } = await setup(1500, 900, false);
   let pi = ['openrouter/old/model'];

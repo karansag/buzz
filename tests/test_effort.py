@@ -90,6 +90,40 @@ def test_a_level_the_model_lacks_is_refused_with_the_valid_ones():
         harnesses.check_effort("hermes", "high")
 
 
+def test_spawn_options_list_the_levels_each_harness_and_model_accepts(client, tmp_path):
+    def options():
+        return {o["flavor"]: o for o in harnesses.spawn_options()}
+
+    opts = options()
+    assert opts["claude"]["efforts"] == LEVELS and opts["claude"]["model_efforts"] == {}
+    assert opts["pi"]["efforts"] == list(harnesses.HARNESSES["pi"].efforts)
+    assert opts["hermes"]["efforts"] == [] and opts["hermes"]["model_efforts"] == {}
+    # Codex with no default model in its config: every level it knows, and
+    # each cached model with its own list.
+    assert opts["codex"]["efforts"] == list(harnesses.HARNESSES["codex"].efforts)
+    assert opts["codex"]["model_efforts"] == {"gpt-6-luna": ["low", "medium", "high"]}
+    (tmp_path / "codex-home" / "config.toml").write_text('model = "gpt-6-luna"\n')
+    opts = options()
+    assert opts["codex"]["efforts"] == ["low", "medium", "high"]
+    assert list(opts["codex"]["model_efforts"]) == ["gpt-6.2-sol"]
+    # agy: the family of its default model, and no per-model list that equals it.
+    assert opts["agy"]["efforts"] == ["high", "medium"]
+    assert opts["agy"]["model_efforts"] == {
+        "gemini-4-carbon-medium": ["medium", "high"], "gemini-4-carbon-high": ["medium", "high"]}
+    # Every level the menu offers is one the spawn takes.
+    for flavor, o in opts.items():
+        for model, levels in [(None, o["efforts"]), *o["model_efforts"].items()]:
+            for level in levels:
+                r = client.post("/agents/spawn", json={"flavor": flavor, "model": model, "effort": level})
+                assert r.status_code == 200, (flavor, model, level, r.text)
+    # agy's default model cannot be read: a spawn with no model takes no level, so none is offered.
+    (tmp_path / "agy-home" / "settings.json").unlink()
+    agy = options()["agy"]
+    assert agy["efforts"] == []
+    assert agy["model_efforts"]["gemini-4-neon-medium"] == ["high", "medium"]
+    assert client.post("/agents/spawn", json={"flavor": "agy", "effort": "high"}).status_code == 422
+
+
 def test_agy_takes_the_level_as_the_model_id_of_the_same_family():
     assert harnesses.agy_with_effort("gemini-4-carbon-medium", "high") == "gemini-4-carbon-high"
     # No model named: the family of the model agy's settings start it on.

@@ -498,11 +498,21 @@ def harness_accepts(binary: str, flag: str) -> bool:
 
 
 def spawn_options() -> list[dict]:
-    """The harness/model menu the dashboard offers, as plain data."""
-    return [
-        {"flavor": flavor, "models": spec.models}
-        for flavor, spec in HARNESSES.items()
-    ]
+    """The harness, model and effort menus the dashboard offers, as plain data.
+
+    `efforts` is what a spawn with no model named accepts. `model_efforts`
+    lists each model that accepts something else.
+    """
+    options = []
+    for flavor, spec in HARNESSES.items():
+        models = spec.models
+        # agy's level is part of a model id, so a spawn with no model needs
+        # agy's default model to be readable (see agy_with_effort).
+        base = agy_default_model() if flavor == "agy" else None
+        efforts = [] if flavor == "agy" and base is None else effort_levels(flavor, base)
+        by_model = {m: levels for m in models if (levels := effort_levels(flavor, m)) != efforts}
+        options.append({"flavor": flavor, "models": models, "efforts": efforts, "model_efforts": by_model})
+    return options
 
 
 class EffortRefused(ValueError):

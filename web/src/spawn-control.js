@@ -5,6 +5,7 @@ import { spawnOutcome, spawnTarget, unansweredOutcome } from "./outcome.js";
 import { api } from "./api.js";
 
 const DEFAULT_MODEL = "default";
+const DEFAULT_EFFORT = "";
 
 const machineLabel = (n) => (n.local ? `${n.name} (hub)`
   : n.gone ? `${n.name} (no longer enrolled)`
@@ -15,6 +16,7 @@ export function SpawnControl({ refresh, nodes }) {
   const [node, setNode] = useState("");
   const [flavor, setFlavor] = useState("claude");
   const [model, setModel] = useState(DEFAULT_MODEL);
+  const [effort, setEffort] = useState(DEFAULT_EFFORT);
   const [dir, setDir] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -37,11 +39,17 @@ export function SpawnControl({ refresh, nodes }) {
   // the hub behind the user's back.
   const target = spawnTarget(nodes, node, harnesses);
   const offered = target.harnesses || [];
-  const models = (offered.find(h => h.flavor === flavor) || {}).models || [];
+  const harness = offered.find(h => h.flavor === flavor) || {};
+  const models = harness.models || [];
+  // The reasoning levels a spawn of this harness and model accepts. Some
+  // models offer fewer; a pick the new model lacks falls back to the default.
+  const named = model === DEFAULT_MODEL ? null : (harness.model_efforts || {})[model];
+  const levels = named || harness.efforts || [];
+  const level = levels.includes(effort) ? effort : DEFAULT_EFFORT;
   // A pick that the newly chosen machine does not list falls back to its first.
   const dirs = target.dirs || [];
   const cwd = dirs.includes(dir) ? dir : (dirs[0] || "");
-  const pickFlavor = (f) => { setFlavor(f); setModel(DEFAULT_MODEL); };
+  const pickFlavor = (f) => { setFlavor(f); setModel(DEFAULT_MODEL); setEffort(DEFAULT_EFFORT); };
   const pickNode = (n) => {
     setNode(n);
     const next = spawnTarget(nodes, n, harnesses);
@@ -57,6 +65,8 @@ export function SpawnControl({ refresh, nodes }) {
     setBusy(true);
     setErr("");
     const body = { flavor, model: model === DEFAULT_MODEL ? null : model };
+    // No pick sends no level: the harness starts on its own default.
+    if (level) body.effort = level;
     if (target.remote) body.node = target.node;
     if (cwd) body.cwd = cwd;
     const res = await api("/agents/spawn", { json: body });
@@ -83,6 +93,11 @@ export function SpawnControl({ refresh, nodes }) {
       disabled=${models.length === 0}>
       <option value=${DEFAULT_MODEL}>default model</option>
       ${models.map(m => html`<option key=${m} value=${m}>${m}</option>`)}
+    </select>
+    <select title="reasoning effort" aria-label="reasoning effort" value=${level}
+      onChange=${e => setEffort(e.target.value)} disabled=${levels.length === 0}>
+      <option value=${DEFAULT_EFFORT}>default effort</option>
+      ${levels.map(l => html`<option key=${l} value=${l}>${l} effort</option>`)}
     </select>
     ${dirs.length > 0 && html`<select title="start folder" aria-label="start folder" value=${cwd} onChange=${e => setDir(e.target.value)}>
       ${dirs.map(d => html`<option key=${d} value=${d}>${d}</option>`)}
