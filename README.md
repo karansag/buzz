@@ -24,7 +24,7 @@ buzz-server
 Install the shared registration skill and startup hooks so agents know the protocol and register automatically:
 
 ```bash
-skills/install   # links agent-swarm-register into Claude Code, Codex, Pi, and agy
+skills/install   # links every shared skill into Claude Code, Codex, Pi, and agy
 hooks/install    # installs startup registration hooks (hooks/install --remove undoes it)
 ```
 
