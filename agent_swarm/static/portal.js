@@ -867,8 +867,8 @@ function writeJSON(key, value) {
 //#endregion
 //#region web/src/highlight.js
 var searchWords = (query) => query.toLowerCase().split(/\s+/).filter(Boolean);
-var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-var wordsRe = (words) => words.length ? new RegExp(`(${words.map(escapeRe).join("|")})`, "gi") : null;
+var escapeRe$1 = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var wordsRe = (words) => words.length ? new RegExp(`(${words.map(escapeRe$1).join("|")})`, "gi") : null;
 function hl(text, re) {
 	if (!re || !text) return text;
 	return text.split(re).map((part, i) => i % 2 ? m$1`<mark>${part}</mark>` : part);
@@ -9957,7 +9957,7 @@ function highlightSearch(html, words) {
 	if (!words.length) return html;
 	const key = JSON.stringify([html, words]);
 	if (highlights.has(key)) return highlights.get(key);
-	const expression = new RegExp(words.slice().sort((a, b) => b.length - a.length).map(escapeRe).join("|"), "giu");
+	const expression = new RegExp(words.slice().sort((a, b) => b.length - a.length).map(escapeRe$1).join("|"), "giu");
 	const root = document.createElement("div");
 	root.innerHTML = html;
 	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -12407,11 +12407,109 @@ function agentChips(agentCount, recipients, selected) {
 	return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 //#endregion
+//#region web/src/task-search.js
+var CH = "[\\p{L}\\p{N}]";
+var START = `(?<!${CH})`;
+var END = `(?!${CH})`;
+var GAP = "[^\\p{L}\\p{N}]+";
+var escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+var wordsOf = (s) => s.toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+function wordPattern(w) {
+	return w.length < 3 ? `${START}${escapeRe(w)}s?${END}` : `${START}${escapeRe(w)}${CH}*`;
+}
+function phrasePattern(words) {
+	return `${START}${words.map(escapeRe).join(GAP)}${END}`;
+}
+function textTerm(words) {
+	if (!words.length) return null;
+	const source = words.length === 1 ? wordPattern(words[0]) : phrasePattern(words);
+	return {
+		kind: "text",
+		source,
+		re: new RegExp(source, "iu")
+	};
+}
+function refTerm(source, id = null) {
+	return {
+		kind: "ref",
+		source,
+		id,
+		re: new RegExp(source, "iu")
+	};
+}
+function parseQuery(query) {
+	const terms = [];
+	for (const m of query.matchAll(/"([^"]*)"?|(\S+)/g)) {
+		if (m[1] !== void 0) {
+			const t = textTerm(wordsOf(m[1]));
+			if (t) terms.push(t);
+			continue;
+		}
+		const tok = m[2];
+		const id = /^#(\d+)$/.exec(tok);
+		if (id) {
+			terms.push({
+				kind: "id",
+				id: Number(id[1])
+			});
+			continue;
+		}
+		if (/^\d+$/.test(tok)) {
+			terms.push(refTerm(`(?<!\\p{N})${tok}(?!\\p{N})`, Number(tok)));
+			continue;
+		}
+		if (tok.includes("/")) {
+			terms.push(refTerm(escapeRe(tok)));
+			continue;
+		}
+		const t = textTerm(wordsOf(tok));
+		if (t) terms.push(t);
+	}
+	return terms;
+}
+function pickedTask(terms, tasks) {
+	if (terms.length !== 1) return null;
+	const id = terms[0].id;
+	return id === void 0 || id === null ? null : tasks.find((t) => t.id === id) || null;
+}
+var PRIMARY = [
+	"title",
+	"assignee",
+	"team",
+	"status",
+	"agent"
+];
+function rankRecord(rec, terms, { descriptions = false } = {}) {
+	const f = rec.fields;
+	const hit = (re, names) => names.some((n) => f[n] && re.test(f[n]));
+	const secondary = descriptions ? ["note", "description"] : ["note"];
+	const rest = Object.keys(f).filter((n) => !PRIMARY.includes(n));
+	let rank = 0;
+	for (const t of terms) {
+		if (t.kind === "id") {
+			if (rec.id !== t.id) return null;
+			continue;
+		}
+		if (t.id != null && rec.id === t.id) continue;
+		if (hit(t.re, PRIMARY)) continue;
+		if (!hit(t.re, t.kind === "ref" ? rest : secondary)) return null;
+		rank = 1;
+	}
+	return rank;
+}
+function markPattern(terms) {
+	const parts = terms.filter((t) => t.source).map((t) => t.source);
+	return parts.length ? new RegExp(`((?:${parts.join(")|(?:")}))`, "giu") : null;
+}
+//#endregion
 //#region web/src/history.js
 var HISTORY_ROUTE = "#/tasks";
 var LINES_KEY = "agent-swarm.history.statusLines";
 var readLines = () => readStored(LINES_KEY) === "1";
 var saveLines = (on) => writeStored(LINES_KEY, on ? "1" : "0");
+var DESC_KEY = "agent-swarm.history.descriptions";
+var readDesc = () => readStored(DESC_KEY) === "1";
+var saveDesc = (on) => writeStored(DESC_KEY, on ? "1" : "0");
 var STATUSES = [
 	["", "all"],
 	["open", "open"],
@@ -12469,20 +12567,6 @@ function statusRecords(recipients) {
 		}
 	})));
 }
-function taskNumber(tokens, tasks) {
-	if (tokens.length !== 1) return null;
-	const m = /^#?(\d+)$/.exec(tokens[0]);
-	return m ? tasks.find((t) => String(t.id) === m[1]) || null : null;
-}
-function matches(rec, tokens) {
-	return tokens.every((tok) => {
-		const idTok = /^#(\d+)$/.exec(tok);
-		if (idTok) return rec.id === Number(idTok[1]);
-		if (/^\d+$/.test(tok) && rec.id === Number(tok)) return true;
-		return Object.values(rec.fields).some((v) => v.toLowerCase().includes(tok));
-	});
-}
-var markRe = (tokens) => wordsRe(tokens.filter((t) => !/^#\d+$/.test(t)));
 var CLIP = 220;
 function excerpt(text, re) {
 	if (text.length <= CLIP) return text;
@@ -12595,6 +12679,7 @@ var HISTORY_PAGE_SIZE = 50;
 function HistoryView({ state, refresh }) {
 	const [s, setS] = d(() => parseHash(location.hash));
 	const [showLines, setShowLines] = d(readLines);
+	const [showDesc, setShowDesc] = d(readDesc);
 	const [limit, setLimit] = d(HISTORY_PAGE_SIZE);
 	const inputRef = A(null);
 	h(() => {
@@ -12656,16 +12741,23 @@ function HistoryView({ state, refresh }) {
 		...r,
 		user_id: r.archive_id
 	}))]), [state.recipients, state.retired_agents]);
-	const tokens = searchWords(s.q);
-	const re = markRe(tokens);
-	const picked = taskNumber(tokens, tasks);
-	const linesPossible = s.teamId === null && !picked && !!(tokens.length || s.agent) && !s.status;
+	const terms = parseQuery(s.q);
+	const re = markPattern(terms);
+	const picked = pickedTask(terms, tasks);
+	const linesPossible = s.teamId === null && !picked && !!(terms.length || s.agent) && !s.status;
 	const withLines = linesPossible && showLines;
 	const records = picked ? [picked] : withLines ? tasks.concat(lines) : tasks;
-	const textHits = !tokens.length || picked ? records : records.filter((r) => matches(r, tokens));
+	const rank = /* @__PURE__ */ new Map();
+	const textHits = !terms.length || picked ? records : records.filter((r) => {
+		const n = rankRecord(r, terms, { descriptions: showDesc });
+		if (n !== null) rank.set(r, n);
+		return n !== null;
+	});
+	const hasWords = !picked && terms.some((t) => t.kind === "text");
+	const descOnly = hasWords ? tasks.filter((r) => rankRecord(r, terms, { descriptions: true }) !== null && rankRecord(r, terms) === null).length : 0;
 	const inStatus = (r) => !s.status || r.status === s.status;
 	const hasAgent = (r) => !s.agent || r.agents.includes(s.agent);
-	const lineCount = linesPossible ? lines.filter((r) => (!tokens.length || matches(r, tokens)) && hasAgent(r)).length : 0;
+	const lineCount = linesPossible ? lines.filter((r) => (!terms.length || rankRecord(r, terms) !== null) && hasAgent(r)).length : 0;
 	const statusCount = {};
 	for (const r of textHits) {
 		if (!hasAgent(r)) continue;
@@ -12678,13 +12770,16 @@ function HistoryView({ state, refresh }) {
 		for (const a of r.agents) agentCount.set(a, (agentCount.get(a) || 0) + 1);
 	}
 	const agents = agentChips(agentCount, state.recipients, s.agent);
-	const shown = textHits.filter((r) => inStatus(r) && hasAgent(r)).sort((a, b) => s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts);
+	const shown = textHits.filter((r) => inStatus(r) && hasAgent(r)).sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0) || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
+	const firstNoteHit = shown.findIndex((r) => rank.get(r) === 1);
+	const deeper = showDesc || terms.some((t) => t.kind === "ref") ? "notes or descriptions" : "notes";
 	const teamName = state.teams?.find((t) => t.id === s.teamId)?.name || `Team #${s.teamId}`;
 	return m$1`<div class="history">
     <h2>${s.teamId === null ? "task history" : `${teamName} task history`} <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
     <div class="h-controls">
       <input ref=${inputRef} type="text" class="h-search" value=${s.q} autofocus
-        placeholder="search tasks, notes, status lines, agent, worktree, #id…  ( / to focus )"
+        placeholder='search titles, agent, #id, PR number or link, "exact phrase"…  ( / to focus )'
+        title='Words match task titles, whole words or word starts; all must match. "a phrase" matches exactly. Titles rank first, then "how to verify" notes. A number or link also searches notes and descriptions.'
         aria-label=${s.teamId === null ? "Search all tasks" : "Search team tasks"}
         onInput=${(e) => update({ q: e.target.value })}
         onKeyDown=${(e) => {
@@ -12705,11 +12800,18 @@ function HistoryView({ state, refresh }) {
 		setShowLines(!showLines);
 		setLimit(HISTORY_PAGE_SIZE);
 	}}>status lines <span class="n">${lineCount}</span></button>`}
+      ${hasWords && m$1`<button type="button" class=${`h-chip h-desc ${showDesc ? "on" : ""}`} aria-pressed=${showDesc}
+        title=${showDesc ? "Stop matching words in task descriptions" : "Also match words in task descriptions"}
+        onClick=${() => {
+		saveDesc(!showDesc);
+		setShowDesc(!showDesc);
+		setLimit(HISTORY_PAGE_SIZE);
+	}}>descriptions <span class="n">${showDesc ? `−${descOnly}` : `+${descOnly}`}</span></button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
     <div class="h-agents">
-      <span class="h-label">${tokens.length ? "who worked on this" : "by agent"}</span>
+      <span class="h-label">${terms.length ? "who worked on this" : "by agent"}</span>
       ${agents.length === 0 ? m$1`<span class="h-noagent">nobody</span>` : agents.map(([a, n]) => m$1`<button type="button" key=${a}
             class=${`h-agentchip ${s.agent === a ? "on" : ""}`} aria-pressed=${s.agent === a}
             style=${`--hue: hsl(${hue(a)} 42% 58%)`}
@@ -12722,8 +12824,10 @@ function HistoryView({ state, refresh }) {
 	})}>clear filters</button>`}
     </div>
     ${shown.length === 0 ? m$1`<div class="empty">No tasks match${s.q ? m$1` "<b>${s.q}</b>"` : ""}.</div>` : m$1`<div class="h-grid">
-          ${shown.slice(0, limit).map((r) => {
-		return m$1`<${TILE[r.kind]} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
+          ${shown.slice(0, limit).map((r, i) => {
+		const Tile = TILE[r.kind];
+		return m$1`${i === firstNoteHit && m$1`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
+              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
               filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
 	})}
         </div>`}

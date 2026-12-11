@@ -10,7 +10,8 @@ import { TaskStatusActions } from "./task-status.js";
 import { TaskTrash } from "./task-trash.js";
 import { Crown } from "./queen.js";
 import { readStored, writeStored } from "./storage.js";
-import { hl, searchWords, wordsRe } from "./highlight.js";
+import { hl } from "./highlight.js";
+import { markPattern, parseQuery, pickedTask, rankRecord } from "./task-search.js";
 
 /* The history view: every task as a tile, newest first, with a live text
    search. Its main job is to answer "who was working on X".
@@ -23,7 +24,8 @@ import { hl, searchWords, wordsRe } from "./highlight.js";
 
      { key, kind, id?, status?, ts, agents: [user_id], fields: { name: text }, src }
 
-   - `fields` is what the search matches, and what tiles highlight.
+   - `fields` is what the search matches, and what tiles highlight;
+     task-search.js says which fields each kind of term looks at.
    - `agents` feeds the "who worked on this" line and the agent filter.
    - `id` is matched exactly by a query token like "#42" or "42".
    - `status` is matched by the status chips (records without one always pass).
@@ -36,6 +38,10 @@ export const HISTORY_ROUTE = "#/tasks";
 const LINES_KEY = "agent-swarm.history.statusLines";
 const readLines = () => readStored(LINES_KEY) === "1";
 const saveLines = (on) => writeStored(LINES_KEY, on ? "1" : "0");
+// Same for the "descriptions" chip: words also search task descriptions.
+const DESC_KEY = "agent-swarm.history.descriptions";
+const readDesc = () => readStored(DESC_KEY) === "1";
+const saveDesc = (on) => writeStored(DESC_KEY, on ? "1" : "0");
 
 const STATUSES = [
   ["", "all"],
@@ -93,31 +99,6 @@ function statusRecords(recipients) {
     src: { ...s, user_id: r.user_id, current: !r.archive_id && i === 0 },
   })));
 }
-
-// A whole query that is one task number, "310" or "#310", picks that task on
-// its own: nobody types an id to read the tasks that mention it. A number that
-// names no task is still text, so "310" finds notes about something else when
-// there is no task 310. Several words keep the AND below instead.
-function taskNumber(tokens, tasks) {
-  if (tokens.length !== 1) return null;
-  const m = /^#?(\d+)$/.exec(tokens[0]);
-  return m ? tasks.find(t => String(t.id) === m[1]) || null : null;
-}
-
-// Every token must match somewhere in the record (AND). "#42" matches only
-// task 42; a bare "42" matches task 42 or the text "42" anywhere, unless the
-// whole query is that number and task 42 exists (see taskNumber).
-function matches(rec, tokens) {
-  return tokens.every(tok => {
-    const idTok = /^#(\d+)$/.exec(tok);
-    if (idTok) return rec.id === Number(idTok[1]);
-    if (/^\d+$/.test(tok) && rec.id === Number(tok)) return true;
-    return Object.values(rec.fields).some(v => v.toLowerCase().includes(tok));
-  });
-}
-
-// "#42" picks a task by number, so it is not highlighted as text.
-const markRe = (tokens) => wordsRe(tokens.filter(t => !/^#\d+$/.test(t)));
 
 // Long text shows a window around the first match, so a hit deep inside a
 // long note is still visible without expanding it.
@@ -234,6 +215,7 @@ const HISTORY_PAGE_SIZE = 50;
 export function HistoryView({ state, refresh }) {
   const [s, setS] = useState(() => parseHash(location.hash));
   const [showLines, setShowLines] = useState(readLines);
+  const [showDesc, setShowDesc] = useState(readDesc);
   const [limit, setLimit] = useState(HISTORY_PAGE_SIZE);
   const inputRef = useRef(null);
 
@@ -287,19 +269,32 @@ export function HistoryView({ state, refresh }) {
     ...state.recipients,
     ...(state.retired_agents || []).map(r => ({ ...r, user_id: r.archive_id })),
   ]), [state.recipients, state.retired_agents]);
-  const tokens = searchWords(s.q);
-  const re = markRe(tokens);
-  const picked = taskNumber(tokens, tasks);
+  const terms = parseQuery(s.q);
+  const re = markPattern(terms);
+  const picked = pickedTask(terms, tasks);
   // Lines can appear only while searching or filtering by agent, and never under a status chip.
-  const linesPossible = s.teamId === null && !picked && !!(tokens.length || s.agent) && !s.status;
+  const linesPossible = s.teamId === null && !picked && !!(terms.length || s.agent) && !s.status;
   const withLines = linesPossible && showLines;
   const records = picked ? [picked] : withLines ? tasks.concat(lines) : tasks;
-  const textHits = !tokens.length || picked ? records : records.filter(r => matches(r, tokens));
+  // Each hit carries its rank: 0 matched by title, 1 needed the note or description.
+  const rank = new Map();
+  const textHits = !terms.length || picked ? records : records.filter(r => {
+    const n = rankRecord(r, terms, { descriptions: showDesc });
+    if (n !== null) rank.set(r, n);
+    return n !== null;
+  });
+  // The descriptions chip matters only for words and phrases; numbers and
+  // links search descriptions anyway. Its count is the tasks only it matches.
+  const hasWords = !picked && terms.some(t => t.kind === "text");
+  const descOnly = hasWords
+    ? tasks.filter(r => rankRecord(r, terms, { descriptions: true }) !== null
+        && rankRecord(r, terms) === null).length
+    : 0;
   const inStatus = (r) => !s.status || r.status === s.status;
   const hasAgent = (r) => !s.agent || r.agents.includes(s.agent);
   // What the chip would add: the lines matching the search and agent filter.
   const lineCount = linesPossible
-    ? lines.filter(r => (!tokens.length || matches(r, tokens)) && hasAgent(r)).length : 0;
+    ? lines.filter(r => (!terms.length || rankRecord(r, terms) !== null) && hasAgent(r)).length : 0;
 
   // Each count ignores its own filter, so every chip shows what clicking it gives.
   const statusCount = {};
@@ -317,14 +312,19 @@ export function HistoryView({ state, refresh }) {
 
   const shown = textHits
     .filter(r => inStatus(r) && hasAgent(r))
-    .sort((a, b) => (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
+    .sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0)
+      || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
+  // Where the title matches end and the note matches begin.
+  const firstNoteHit = shown.findIndex(r => rank.get(r) === 1);
+  const deeper = showDesc || terms.some(t => t.kind === "ref") ? "notes or descriptions" : "notes";
 
   const teamName = state.teams?.find(t => t.id === s.teamId)?.name || `Team #${s.teamId}`;
   return html`<div class="history">
     <h2>${s.teamId === null ? "task history" : `${teamName} task history`} <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
     <div class="h-controls">
       <input ref=${inputRef} type="text" class="h-search" value=${s.q} autofocus
-        placeholder="search tasks, notes, status lines, agent, worktree, #id…  ( / to focus )"
+        placeholder='search titles, agent, #id, PR number or link, "exact phrase"…  ( / to focus )'
+        title='Words match task titles, whole words or word starts; all must match. "a phrase" matches exactly. Titles rank first, then "how to verify" notes. A number or link also searches notes and descriptions.'
         aria-label=${s.teamId === null ? "Search all tasks" : "Search team tasks"}
         onInput=${e => update({ q: e.target.value })}
         onKeyDown=${e => { if (e.key === "Escape" && s.q) { e.stopPropagation(); update({ q: "" }); } }} />
@@ -336,11 +336,14 @@ export function HistoryView({ state, refresh }) {
       ${linesPossible && html`<button type="button" class=${`h-chip h-lines ${showLines ? "on" : ""}`} aria-pressed=${showLines}
         title=${showLines ? "Hide agents' status lines" : "Also search agents' status lines"}
         onClick=${() => { saveLines(!showLines); setShowLines(!showLines); setLimit(HISTORY_PAGE_SIZE); }}>status lines <span class="n">${lineCount}</span></button>`}
+      ${hasWords && html`<button type="button" class=${`h-chip h-desc ${showDesc ? "on" : ""}`} aria-pressed=${showDesc}
+        title=${showDesc ? "Stop matching words in task descriptions" : "Also match words in task descriptions"}
+        onClick=${() => { saveDesc(!showDesc); setShowDesc(!showDesc); setLimit(HISTORY_PAGE_SIZE); }}>descriptions <span class="n">${showDesc ? `−${descOnly}` : `+${descOnly}`}</span></button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
     <div class="h-agents">
-      <span class="h-label">${tokens.length ? "who worked on this" : "by agent"}</span>
+      <span class="h-label">${terms.length ? "who worked on this" : "by agent"}</span>
       ${agents.length === 0
         ? html`<span class="h-noagent">nobody</span>`
         : agents.map(([a, n]) => html`<button type="button" key=${a}
@@ -353,9 +356,10 @@ export function HistoryView({ state, refresh }) {
     ${shown.length === 0
       ? html`<div class="empty">No tasks match${s.q ? html` "<b>${s.q}</b>"` : ""}.</div>`
       : html`<div class="h-grid">
-          ${shown.slice(0, limit).map(r => {
+          ${shown.slice(0, limit).map((r, i) => {
             const Tile = TILE[r.kind];
-            return html`<${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
+            return html`${i === firstNoteHit && html`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
+              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
               filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
           })}
         </div>`}

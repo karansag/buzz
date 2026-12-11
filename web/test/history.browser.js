@@ -181,3 +181,54 @@ test('task details show the full text at a readable size and return focus on clo
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+// Titles about PRs, one whose note names them, and one where only the
+// description does, beside words that merely start with "pr".
+function prState() {
+  const state = historyState();
+  const now = state.now;
+  const task = (id, title, extra = {}) => ({
+    id, title, description: '', note: null, status: 'done', created_at: now - id,
+    updated_at: now - id, depends_on: [], attachments: [], ...extra,
+  });
+  state.tasks = [
+    task(401, 'Organize the open PRs by theme'),
+    task(402, 'Recap the work', { note: 'Audited 35 open PRs; opened PR 13210.' }),
+    task(403, 'Freeze prompt progress', { description: 'list the open PRs here' }),
+    task(404, 'Draft principles for prompts'),
+  ];
+  state.recipients[0].summaries = [];
+  return state;
+}
+
+test('words match titles first, then notes, and short words stay whole', async () => {
+  const { page, errors } = await openHistory(prState());
+  const chip = () => page.getByRole('button', { name: /^descriptions/ });
+  try {
+    await page.evaluate(() => localStorage.removeItem('agent-swarm.history.descriptions'));
+    assert.deepEqual(await search(page, 'open PRs', ['#401', '#402']), ['#401', '#402']);
+    // A divider sits between the title match and the note match.
+    assert.deepEqual(await page.locator('.h-grid > *').evaluateAll(els => els.map(e =>
+      e.classList.contains('h-tier') ? e.textContent : e.querySelector('.h-id').textContent)),
+      ['#401', 'also matched in notes', '#402']);
+    assert.deepEqual(await page.locator('.h-grid mark').allTextContents(), ['open', 'PRs', 'open', 'PRs', 'opened']);
+    // The description is searched only with the chip on.
+    assert.equal(await chip().getAttribute('aria-pressed'), 'false');
+    assert.equal((await chip().textContent()).trim(), 'descriptions +1');
+    await chip().click();
+    await page.waitForFunction(() => document.querySelectorAll('.h-grid .htile').length === 3);
+    assert.deepEqual(await shownIds(page), ['#401', '#402', '#403']);
+    assert.equal((await chip().textContent()).trim(), 'descriptions −1');
+    await chip().click();
+    // "pr" is a whole word: no prompt, progress or principles; 402's note
+    // says "opened PR 13210".
+    assert.deepEqual(await search(page, 'pr', ['#401', '#402']), ['#401', '#402']);
+    // A PR number finds the note that names it.
+    assert.deepEqual(await search(page, '13210', ['#402']), ['#402']);
+    assert.deepEqual(await page.locator('.h-grid mark').allTextContents(), ['13210']);
+    // A quoted phrase must appear as written.
+    assert.deepEqual(await search(page, '"themes open"', []), []);
+    assert.deepEqual(await search(page, '"by theme"', ['#401']), ['#401']);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
