@@ -155,6 +155,58 @@ def agy_models() -> list[str]:
     return [model for model, _ in agy_catalog()] or AGY_FALLBACK_MODELS
 
 
+def codex_efforts(model: str | None) -> list[str]:
+    """The reasoning levels Codex's model cache lists for `model`; empty when
+    the model or the cache is not known."""
+    try:
+        models = json.loads((home("codex") / "models_cache.json").read_text())["models"]
+        entry = next(m for m in models if m.get("slug") == model)
+        return [lv["effort"] for lv in entry["supported_reasoning_levels"] if isinstance(lv.get("effort"), str)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return []
+
+
+def codex_default_model() -> str | None:
+    """The model Codex starts when no --model is passed: `model` in its config.toml."""
+    import tomllib
+
+    try:
+        model = tomllib.loads((home("codex") / "config.toml").read_text()).get("model")
+    except (OSError, ValueError):
+        return None
+    return model if isinstance(model, str) and model else None
+
+
+def agy_family(model: str) -> tuple[str, str | None]:
+    """"gemini-4-carbon-medium" -> ("gemini-4-carbon", "medium"). agy's model
+    ids end with their effort; an id with none comes back whole."""
+    family, _, last = model.rpartition("-")
+    if family and last in HARNESSES["agy"].efforts:
+        return family, last
+    return model, None
+
+
+def agy_efforts(model: str | None) -> list[str]:
+    """The efforts agy's catalog offers for the family of `model`."""
+    if not model:
+        return []
+    family = agy_family(model)[0]
+    found = [agy_family(m) for m in agy_models()]
+    return [effort for fam, effort in found if fam == family and effort]
+
+
+def agy_default_model() -> str | None:
+    """The id of the model agy starts when no --model is passed: the one its
+    settings.json names by label ("Gemini 4 Neon (Medium)")."""
+    try:
+        label = json.loads((home("agy") / "settings.json").read_text())["model"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(label, str):
+        return None
+    return next((m for m, shown in agy_catalog() if label.lower() in (shown.lower(), m)), None)
+
+
 # One row per harness. Each has a launch binary, the CLI flag that selects a
 # model, and the models offered in the UI. A fixed model list goes stale as
 # models are released, so each list is either aliases the harness resolves to
@@ -215,6 +267,14 @@ class Harness:
     # "seed" starts a new session that reads the old conversation.
     switches_model: bool = False
     handoff: str | None = None
+    # Reasoning effort. `efforts` is every level the harness knows; one model
+    # may offer fewer (see effort_levels). `effort_flag` sets it at launch,
+    # with {} for the level; None when the level is part of the model id
+    # (agy). `resume_takes_effort`: the session does not keep its level, so a
+    # resume must pass the flag again.
+    efforts: tuple[str, ...] = ()
+    effort_flag: str | None = None
+    resume_takes_effort: bool = False
 
     @property
     def models(self) -> list[str]:
@@ -241,6 +301,10 @@ HARNESSES: dict[str, Harness] = {
         runs_under_node=True,
         switches_model=True,
         handoff="session",
+        efforts=("low", "medium", "high", "xhigh", "max"),
+        effort_flag="--effort {}",
+        # Checked on 2.1.341: a resumed session starts at the default again.
+        resume_takes_effort=True,
     ),
     "codex": Harness(
         "codex",
@@ -272,6 +336,9 @@ HARNESSES: dict[str, Harness] = {
         runs_under_node=True,
         switches_model=True,
         handoff="seed",
+        # A resumed thread keeps its level.
+        efforts=("low", "medium", "high", "xhigh", "max", "ultra"),
+        effort_flag="-c model_reasoning_effort={}",
     ),
     "pi": Harness(
         "pi",
@@ -292,6 +359,9 @@ HARNESSES: dict[str, Harness] = {
         runs_under_node=True,
         switches_model=True,
         handoff="session",
+        # Pi calls it the thinking level; its session file keeps it.
+        efforts=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+        effort_flag="--thinking {}",
     ),
     "agy": Harness(
         "agy",
@@ -312,6 +382,10 @@ HARNESSES: dict[str, Harness] = {
         pane_commands=frozenset({"agy"}),
         switches_model=True,
         handoff="seed",
+        # An agy model id ends with its effort ("gemini-4-carbon-medium"),
+        # and `agy --effort` with an id of another effort drops the model.
+        # So Buzz changes the id and never passes --effort.
+        efforts=("none", "low", "medium", "high", "xhigh", "max"),
     ),
     "hermes": Harness(
         "hermes",
@@ -431,27 +505,92 @@ def spawn_options() -> list[dict]:
     ]
 
 
-def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unlisted: bool = False) -> str | None:
+class EffortRefused(ValueError):
+    """The harness or the model does not offer this level. `levels` is what it does offer."""
+
+    def __init__(self, message: str, levels: list[str]):
+        super().__init__(message)
+        self.levels = levels
+
+
+def effort_levels(flavor: str | None, model: str | None = None) -> list[str]:
+    """The reasoning levels `model` offers on this harness, else every level
+    the harness knows. Empty for a harness with no levels.
+
+    Codex and agy list levels per model. Pi does too, but only inside a
+    running session, so Pi's list here is every level it knows.
+    """
+    spec = get(flavor)
+    if spec is None:
+        return []
+    if flavor == "codex":
+        return codex_efforts(model or codex_default_model()) or list(spec.efforts)
+    if flavor == "agy":
+        return agy_efforts(model) or list(spec.efforts)
+    return list(spec.efforts)
+
+
+def check_effort(flavor: str | None, effort: str, model: str | None = None) -> None:
+    """Raise EffortRefused unless `effort` is a level `model` offers on this harness."""
+    levels = effort_levels(flavor, model)
+    if effort in levels:
+        return
+    if not levels:
+        raise EffortRefused(f"{flavor} has no reasoning levels that Buzz can set", levels)
+    if flavor == "codex":
+        model = model or codex_default_model()
+    what = f"{model} on {flavor}" if model and flavor in ("codex", "agy") else flavor
+    raise EffortRefused(f"{what} has no effort {effort!r} (it offers: {', '.join(levels)})", levels)
+
+
+def agy_with_effort(model: str | None, effort: str) -> str:
+    """The agy model id of `model`'s family at `effort`. `model` None means
+    the model agy starts by default. Raises EffortRefused if agy lists none."""
+    base = model or agy_default_model()
+    if base is None:
+        raise EffortRefused(
+            "Buzz could not read agy's default model, so it cannot pick its id for this effort; "
+            "pass --model too", [])
+    check_effort("agy", effort, base)
+    return f"{agy_family(base)[0]}-{effort}"
+
+
+def effort_args(flavor: str, effort: str | None) -> str | None:
+    """The launch flag that sets `effort`, or None when the harness takes none."""
+    spec = get(flavor)
+    if spec is None or not effort or spec.effort_flag is None:
+        return None
+    return spec.effort_flag.format(shlex.quote(effort))
+
+
+def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unlisted: bool = False,
+                         effort: str | None = None) -> str | None:
     """Build the shell command that launches a harness in a fresh pane.
 
     Returns None for an unspawnable flavor. Dashboard spawns use only catalog
     models. A harness switch can explicitly request an unlisted model. It is shell-quoted so patterns like
     `~anthropic/claude-opus-latest` are passed literally (no tilde expansion).
+    `effort` must have passed check_effort; for agy it is already in `model`.
     """
     spec = HARNESSES.get(flavor)
     if spec is None:
         return None
     use_model = model and (allow_unlisted or model in spec.models)
+    effort_flag = effort_args(flavor, effort)
     command = config.harness_command(flavor)
     if command is not None:
         if use_model:
             command += f" {spec.model_flag} {shlex.quote(model)}"
+        if effort_flag:
+            command += f" {effort_flag}"
         return command
     parts = [spec.binary]
     if spec.startup_args:
         parts.append(spec.startup_args)
     if use_model:
         parts.append(f"{spec.model_flag} {shlex.quote(model)}")
+    if effort_flag:
+        parts.append(effort_flag)
     if spec.launch_args:
         parts.append(spec.launch_args)
     parts.extend(f for f in spec.if_supported if harness_accepts(spec.binary, f))

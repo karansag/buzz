@@ -489,6 +489,20 @@ class Hub:
             seen = model_switch.claude_session_model(r.get("agent_id"))
         return seen or model_switch.screen_model(flavor, capture)
 
+    def _effort_seen(self, r: dict, node: nodes.Node, capture: str | None) -> tuple[str | None, bool | None]:
+        """(level, pinned): the reasoning effort an agent runs at now, and
+        whether it was set for this session only (None: not known).
+
+        Codex, Pi and agy show the level on screen. Claude Code does not
+        keep it on screen, so a local session's log is read first.
+        """
+        flavor = r.get("flavor")
+        if flavor == "claude" and node is self.fleet.local:
+            level, pinned = model_switch.claude_session_effort(r.get("agent_id"))
+            if level is not None:
+                return level, pinned
+        return model_switch.screen_effort(flavor, capture), None
+
     async def monitor_tick(self):
         recipients = db.list_recipients(self.conn)
         # One look at each node's tmux per tick, all nodes at once. The node
@@ -512,7 +526,7 @@ class Hub:
             return snap
 
         snaps = dict(zip(held, await asyncio.gather(*(_observe(n) for n in held.values()))))
-        def _look(r: dict, node: nodes.Node) -> tuple[str | None, str | None, str | None, int | None]:
+        def _look(r: dict, node: nodes.Node) -> tuple:
             """One live pane's screen, and what it says: colored text, plain
             text, the model shown, and agy's context use when the screen has
             none. Runs in a worker thread: the capture is a subprocess, and
@@ -526,10 +540,11 @@ class Hub:
             colored = text if err is None else None
             capture = activity.strip_colors(colored) if colored is not None else None
             seen = self._model_seen(r, node, capture)
+            effort = self._effort_seen(r, node, capture)
             fallback_context = None
             if node is self.fleet.local and r.get("flavor") == "agy" and not context_usage.parse("agy", capture):
                 fallback_context = context_usage.agy_transcript_context(harnesses.home("agy"), r.get("agent_id"))
-            return colored, capture, seen, fallback_context
+            return colored, capture, seen, fallback_context, effort
 
         async def _look_safely(r: dict, node: nodes.Node):
             # One pane's failure must not end the tick for the others.
@@ -537,7 +552,7 @@ class Hub:
                 return await asyncio.to_thread(_look, r, node)
             except Exception:
                 log.exception("reading the screen of %s failed", r["user_id"])
-                return None, None, None, None
+                return None, None, None, None, (None, None)
 
         live = []
         for r in recipients:
@@ -561,11 +576,16 @@ class Hub:
         observations = []
         for r in recipients:
             alive = r["user_id"] in seen_on
-            colored, capture, seen, fallback_context = seen_on.get(r["user_id"], (None, None, None, None))
+            colored, capture, seen, fallback_context, (level, pinned) = seen_on.get(
+                r["user_id"], (None, None, None, None, (None, None)))
             # Keep the model label in step with what the harness shows,
             # whoever changed it (/model typed in the pane, a switch).
             if seen and seen != r.get("model"):
                 db.record_observed_model(self.conn, r, seen)
+            # The same for the reasoning effort. `pinned` None leaves the pin.
+            if level and (level != r.get("effort")
+                          or (pinned is not None and int(pinned) != r.get("effort_pinned"))):
+                db.record_observed_effort(self.conn, r, level, pinned)
             observations.append(
                 activity.Observation(r["user_id"], r.get("flavor"), alive, capture, colored, fallback_context)
             )

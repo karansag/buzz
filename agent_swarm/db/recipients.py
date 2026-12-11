@@ -64,6 +64,13 @@ def register(
         "agent_id=COALESCE(excluded.agent_id, recipients.agent_id), "
         "model=CASE WHEN excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor "
         "THEN excluded.model ELSE COALESCE(excluded.model, recipients.model) END, "
+        # Another harness, or another session of it: the old level is not its level.
+        "effort=CASE WHEN (excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor) "
+        "OR (excluded.agent_id IS NOT NULL AND excluded.agent_id IS NOT recipients.agent_id "
+        "AND recipients.agent_id IS NOT NULL) THEN NULL ELSE recipients.effort END, "
+        "effort_pinned=CASE WHEN (excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor) "
+        "OR (excluded.agent_id IS NOT NULL AND excluded.agent_id IS NOT recipients.agent_id "
+        "AND recipients.agent_id IS NOT NULL) THEN 0 ELSE recipients.effort_pinned END, "
         "flavor=COALESCE(excluded.flavor, recipients.flavor), "
         "instructions=COALESCE(excluded.instructions, recipients.instructions), "
         "message_prefix=COALESCE(excluded.message_prefix, recipients.message_prefix), "
@@ -236,7 +243,7 @@ def adopt_agent_id(
 
 def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
     row = conn.execute(
-        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
+        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
         "FROM recipients WHERE user_id=?",
         (user_id,),
     ).fetchone()
@@ -245,7 +252,7 @@ def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
 
 def list_recipients(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
+        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
         "FROM recipients ORDER BY user_id"
     ).fetchall()
     return [dict(r) for r in rows]
@@ -327,7 +334,7 @@ def record_harness_switch(conn: sqlite3.Connection, source: dict, flavor: str, a
                           model: str | None, submit_key: str) -> None:
     """Replace session-specific fields together unless startup already registered."""
     updated = conn.execute(
-        "UPDATE recipients SET flavor=?, agent_id=?, model=?, submit_key=?, registered_at=? "
+        "UPDATE recipients SET flavor=?, agent_id=?, model=?, effort=NULL, effort_pinned=0, submit_key=?, registered_at=? "
         "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
         (flavor, agent_id, model, submit_key, time.time(), source["user_id"],
          source["flavor"], source["agent_id"]),
@@ -346,6 +353,24 @@ def record_observed_model(conn: sqlite3.Connection, row: dict, model: str) -> No
         "UPDATE recipients SET model=? WHERE user_id=? AND flavor IS ? AND agent_id IS ? AND model IS ?",
         (model, row["user_id"], row["flavor"], row["agent_id"], row["model"]),
     )
+
+
+@_writes
+def record_observed_effort(conn: sqlite3.Connection, row: dict, effort: str, pinned: bool | None = None) -> None:
+    """Store the level an agent's screen or session log shows, while its
+    registration still matches. `pinned` None leaves the pin as it is."""
+    conn.execute(
+        "UPDATE recipients SET effort=?, effort_pinned=COALESCE(?, effort_pinned) "
+        "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
+        (effort, None if pinned is None else int(pinned), row["user_id"], row["flavor"], row["agent_id"]),
+    )
+
+
+@_writes
+def set_recipient_effort(conn: sqlite3.Connection, user_id: str, effort: str | None, pinned: bool) -> None:
+    """Record the level Buzz set for an agent (pinned), or read after a model change."""
+    conn.execute("UPDATE recipients SET effort=?, effort_pinned=? WHERE user_id=?",
+                 (effort, int(pinned and effort is not None), user_id))
 
 
 @_writes

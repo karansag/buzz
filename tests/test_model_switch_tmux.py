@@ -95,7 +95,7 @@ def test_one_visible_row_is_walked_past_more_models_to_a_row_above(server):
 
 def test_a_56x6_pane_alone_in_its_window_fails_clearly_and_types_nothing(server):
     pane = start(server, height=6, neighbour=0)
-    with pytest.raises(ms.SwitchFailed, match="6 rows high.*needs 12.*Make the window taller"):
+    with pytest.raises(ms.SwitchFailed, match="6 rows high.*need 12.*Make the window taller"):
         ms.switch(pane, "claude-opus-5-5")
     screen = server("capture-pane", "-p", "-t", pane.pane)
     assert "Select model" not in screen and "/model" not in screen and "INTERRUPTED" not in screen

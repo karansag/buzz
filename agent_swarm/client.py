@@ -778,7 +778,7 @@ def cmd_task_update(args: argparse.Namespace) -> int:
 
 
 def cmd_model(args: argparse.Namespace) -> int:
-    """Switch agents' models, or show what they run and can switch to."""
+    """Change agents' models or reasoning effort, or show what they run."""
     recipients = hub_request("GET", "/recipients").json()["recipients"]
     by_name = {r["user_id"]: r for r in recipients}
     handles = list(args.handles)
@@ -797,18 +797,26 @@ def cmd_model(args: argparse.Namespace) -> int:
     if unknown:
         print(f"error: unknown agent(s): {', '.join(unknown)}", file=sys.stderr)
         return 2
-    if args.to is None:
+    if args.to is None and args.effort is None:
         for h in handles:
             r = by_name[h]
-            print(f"{h}: {r.get('flavor')} {r.get('model') or '(model unknown)'}")
+            print(f"{h}: {r.get('flavor')} {r.get('model') or '(model unknown)'}, "
+                  f"effort {r.get('effort') or 'unknown'}")
         return 0
+    wanted = {key: value for key, value in (("model", args.to), ("effort", args.effort)) if value is not None}
     fields = _acting_fields()
     failed = 0
     for h in dict.fromkeys(handles):
         r = hub_request("POST", f"/agents/{quote(h)}/switch-model",
-                        json={"model": args.to, **fields}, timeout=90, ok=ANY_STATUS)
+                        json={**wanted, **fields}, timeout=120, ok=ANY_STATUS)
         if r.is_success:
-            print(f"{h}: now {r.json()['model']}")
+            body = r.json()
+            line = f"{h}: now {body['model'] or '(model unknown)'}, effort {body.get('effort') or 'unknown'}"
+            before = body.get("previous_effort")
+            if args.effort is None and before and body.get("effort") and before != body["effort"]:
+                # The new model does not run at the level the agent had.
+                line += f" (was {before})"
+            print(line)
             continue
         failed += 1
         print(f"{h}: failed: {_error_text(r)}", file=sys.stderr)
@@ -1067,6 +1075,8 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     payload: dict = {"flavor": args.flavor}
     if args.model:
         payload["model"] = args.model
+    if args.effort:
+        payload["effort"] = args.effort
     if args.node:
         payload["node"] = args.node
     if args.cwd:
@@ -1121,6 +1131,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
             continue
         session = plan.get("session_id") if plan.get("route") != "seed" else None
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
+        if plan.get("effort_note"):
+            print(f"{h}: {plan['effort_note']}")
         if warning := body.get("warning"):
             print(f"{h}: {warning}", file=sys.stderr)
     return 1 if failed else 0
@@ -1450,14 +1462,21 @@ def main(argv: list[str] | None = None) -> int:
 
     mdl = sub.add_parser(
         "model",
-        help="switch agents' models for their current session (owner, or the agents' queen)",
+        help="change agents' models or reasoning effort for their current session, or show them "
+        "(owner, or the agents' queen)",
     )
     mdl.add_argument("handles", nargs="*", help="agents to switch")
     mdl.add_argument("--team", action="store_true", help="every other member of my team")
     mdl.add_argument(
         "--to",
         help="model as the harness names it: sonnet / claude-opus-5-5, a Codex slug, "
-        "Pi's provider/id. Without it, show each agent's current model.",
+        "Pi's provider/id. Without --to or --effort, show each agent's model and effort.",
+    )
+    mdl.add_argument(
+        "--effort",
+        help="reasoning effort as the harness names it (Claude: low..max; Codex: low..ultra; "
+        "Pi's thinking level: off..max; agy: the levels its model lists). For this session only. "
+        "A level the harness or model lacks is refused, with the valid ones listed.",
     )
     mdl.set_defaults(func=cmd_model)
 
@@ -1581,6 +1600,7 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("spawn", help="launch a new agent in a fresh tmux window and register it")
     sp.add_argument("--flavor", default="claude", choices=list(harnesses.SPAWNABLE_FLAVORS))
     sp.add_argument("--model", help="one of the harness's known models (see the dashboard's spawn menu)")
+    sp.add_argument("--effort", help="reasoning effort for the new session, as the harness names its levels")
     sp.add_argument("--node", help="machine to spawn on (default: the hub)")
     sp.add_argument("--cwd", help="start folder, one of that machine's AGENT_SWARM_SPAWN_DIRS "
                     "written the same way, e.g. ~/agents (default: the first of them)")

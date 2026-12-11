@@ -101,9 +101,13 @@ class Switch:
     route: str = "native"
     max_chars: int = DEFAULT_MAX_CHARS
     skip: str | None = None
+    # Said when the agent has a reasoning effort on record: levels differ
+    # per harness, so the new session starts at its harness's default.
+    effort_note: str | None = None
 
     def describe(self) -> dict:
         return {
+            "effort_note": self.effort_note,
             "handle": self.handle,
             "to": self.to,
             "model": self.model,
@@ -639,6 +643,8 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                   from_flavor=recipient.get("flavor") or "",
                   from_agent_id=recipient.get("agent_id"), cwd=recipient.get("cwd"),
                   pane=recipient.get("tmux_pane"), max_chars=max_chars)
+    if recipient.get("effort"):
+        item.effort_note = f"effort {recipient['effort']} is not carried over"
     if to not in FLAVORS:
         item.skip = f"{to} is not a harness this can switch to ({', '.join(FLAVORS)})"
     elif not item.from_flavor:

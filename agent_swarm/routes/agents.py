@@ -119,6 +119,11 @@ class SpawnReq(BaseModel):
         description="Optional harness model. Only honored when it is one of "
         "the harness's known models; otherwise the harness default is used.",
     )
+    effort: str | None = Field(
+        default=None, max_length=20,
+        description="Optional reasoning effort for the new session, as the harness names its "
+        "levels. Refused when the harness or the model does not offer it.",
+    )
     node: str | None = Field(
         default=None,
         description="Machine to spawn on. Omitted means the server's own.",
@@ -140,11 +145,16 @@ class TerminalReq(BaseModel):
 class SwitchModelReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
-    model: str = Field(
-        min_length=1, max_length=200,
+    model: str | None = Field(
+        default=None, min_length=1, max_length=200,
         description="The model to switch to, as the harness names it: a Claude "
         "alias or id (sonnet, claude-opus-5-5), a Codex slug, Pi's provider/id, an "
-        "agy id or family (gemini-4-argon-medium, argon).",
+        "agy id or family (gemini-4-argon-medium, argon). Omitted keeps the model.",
+    )
+    effort: str | None = Field(
+        default=None, min_length=1, max_length=20,
+        description="The reasoning effort to set, as the harness names its levels "
+        "(Pi: its thinking level). Omitted keeps the level. One of the two is required.",
     )
 
 
@@ -491,10 +501,26 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.post("/agents/spawn")
     def agents_spawn(req: SpawnReq, _: None = Depends(hub.require_owner)):
-        command = harnesses.spawn_launch_command(req.flavor, req.model)
         # Only record the model when it is one that actually launched.
         spec = harnesses.HARNESSES.get(req.flavor)
         model = req.model if (spec and req.model in spec.models) else None
+        effort = (req.effort or "").strip().lower() or None
+        if effort is not None:
+            if req.model and model is None:
+                # The level would be checked against, and applied to, some other model.
+                raise HTTPException(
+                    status_code=422,
+                    detail={"error": f"{req.model} is not a model {req.flavor} lists, so the effort "
+                            "cannot be checked against it", "models": spec.models if spec else []},
+                )
+            try:
+                harnesses.check_effort(req.flavor, effort, model)
+                if req.flavor == "agy":
+                    # agy's level is the end of its model id.
+                    model = harnesses.agy_with_effort(model, effort)
+            except harnesses.EffortRefused as e:
+                raise HTTPException(status_code=422, detail={"error": str(e), "efforts": e.levels}) from e
+        command = harnesses.spawn_launch_command(req.flavor, model, effort=effort)
         node = hub.node_or_422(req.node)
         dirs = node.spawn_dirs
         if req.cwd is not None and req.cwd not in dirs:
@@ -525,6 +551,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             pane_label=label,
             node=node.name,
         )
+        if effort is not None:
+            db.set_recipient_effort(hub.conn, user_id, effort, pinned=True)
         node.tag_pane(nodes.new_op_id(), pane, server, user_id)
         node.rename_window(nodes.new_op_id(), pane, server, user_id)
         hub.refresh_watch(node.name)
@@ -535,7 +563,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # harness launched in it did not report back.
             "launch": "ok" if spawned.ok else spawned.status,
             "launch_error": spawned.error,
-            "flavor": req.flavor, "model": model, "command": command, "cwd": cwd,
+            "flavor": req.flavor, "model": model, "effort": effort, "command": command, "cwd": cwd,
+            # Pi lists a model's levels only inside a session, and at launch
+            # it takes the nearest level the model has without saying so.
+            **({"effort_note": f"Pi takes the nearest level its model offers; `buzz model {user_id}` "
+                               "shows the level it took"} if effort and req.flavor == "pi" else {}),
         }
 
     def _begin_restart(user_id: str, req: RestartReq, request: Request):
@@ -840,8 +872,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # The switch types into the pane, which would land in the caller's own turn.
             raise HTTPException(
                 status_code=403,
-                detail={"error": "an agent cannot switch its own model through the hub",
-                        "detail": "run /model in your own harness instead"},
+                detail={"error": "an agent cannot switch its own model or effort through the hub",
+                        "detail": "use your own harness's commands instead"},
             )
         if actor != OWNER:
             team = db.get_team(hub.conn, recipient["team_id"]) if recipient.get("team_id") else None
@@ -855,17 +887,30 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if flavor not in harnesses.MODEL_SWITCHABLE:
             raise HTTPException(
                 status_code=422,
-                detail={"error": f"switching models is not supported for {flavor} agents",
+                detail={"error": f"switching the model or effort is not supported for {flavor} agents",
                         "supported": list(harnesses.MODEL_SWITCHABLE)},
             )
-        if flavor == "pi" and "/" not in req.model:
+        model = (req.model or "").strip() or None
+        effort = (req.effort or "").strip().lower() or None
+        if model is None and effort is None:
+            raise HTTPException(status_code=422, detail={"error": "name a model, an effort, or both"})
+        if flavor == "pi" and model is not None and "/" not in model:
             # Pi takes "provider/id"; a bare name ("sonnet", sent to a mixed
             # team) must not reach Pi's own matching.
             raise HTTPException(
                 status_code=422,
-                detail={"error": f"Pi needs a provider/id model, not {req.model!r}",
+                detail={"error": f"Pi needs a provider/id model, not {model!r}",
                         "models": harnesses.pi_models()},
             )
+        if effort is not None:
+            # Checked against the model the agent will run, before anything is typed.
+            target = model or recipient.get("model")
+            if flavor == "agy" and model is not None:
+                target = model_switch.agy_model(model, recipient.get("model"))
+            try:
+                harnesses.check_effort(flavor, effort, target)
+            except harnesses.EffortRefused as e:
+                raise HTTPException(status_code=422, detail={"error": str(e), "efforts": e.levels}) from e
         node = hub.node_of(recipient)
         reason = hub.offline(recipient, node, hub.try_snapshot(node))
         if reason is not None:
@@ -888,20 +933,33 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 session=recipient.get("agent_id"),
             )
             try:
-                seen = model_switch.switch(pane, req.model.strip())
+                changed = model_switch.change(pane, model, effort)
             except model_switch.SwitchFailed as e:
                 tail = "\n".join((e.screen or "").rstrip().splitlines()[-12:])
-                raise HTTPException(
-                    status_code=502, detail={"error": str(e), "screen": tail or None},
-                ) from e
+                detail = {"error": str(e), "screen": tail or None}
+                if e.model is not None:
+                    # The model step worked before the effort step failed.
+                    db.set_recipient_model(hub.conn, user_id, e.model)
+                    detail["error"] = f"the model is now {e.model}, but the effort was not changed: {e}"
+                    detail["model"] = e.model
+                raise HTTPException(status_code=502, detail=detail) from e
             finally:
                 pane_lock.release()
         finally:
             with switching_lock:
                 switching.discard(user_id)
-        updated = db.set_recipient_model(hub.conn, user_id, seen)
-        log.info("%s switched %s to %s", actor, user_id, seen)
-        return {"ok": True, "user_id": user_id, "model": seen, "recipient": updated}
+        if changed.model is not None:
+            db.set_recipient_model(hub.conn, user_id, changed.model)
+        if effort is not None:
+            # Set for this agent: a resume passes it again.
+            db.set_recipient_effort(hub.conn, user_id, changed.effort or effort, pinned=True)
+        elif changed.effort is not None:
+            # What the new model left it at; whether it is pinned does not change.
+            db.record_observed_effort(hub.conn, db.get_recipient(hub.conn, user_id), changed.effort)
+        updated = db.get_recipient(hub.conn, user_id)
+        log.info("%s changed %s to model %s, effort %s", actor, user_id, updated["model"], updated["effort"])
+        return {"ok": True, "user_id": user_id, "model": updated["model"], "effort": updated["effort"],
+                "previous_effort": recipient.get("effort"), "recipient": updated}
 
     @app.post("/agents/{user_id}/model")
     def agents_set_model(user_id: str, req: AgentModelReq, _: None = Depends(hub.require_owner)):

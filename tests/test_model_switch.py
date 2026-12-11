@@ -421,7 +421,7 @@ def test_claude_switch_grows_a_short_pane_and_puts_it_back():
 def test_claude_switch_in_a_window_with_no_room_fails_before_it_types():
     fake = FakeHarness("claude", "Fable 5.2")
     fake.height, fake.spare = 6, 3
-    with pytest.raises(ms.SwitchFailed, match="9 rows high.*needs 12"):
+    with pytest.raises(ms.SwitchFailed, match="9 rows high.*need 12"):
         ms.switch(_pane(fake), "opus", sleep=no_sleep)
     assert fake.typed == [] and fake.keys == []
     assert fake.layouts == [("grown from", 6), ("restored to", 6)]
@@ -665,11 +665,11 @@ def test_no_picker_means_no_escape(monkeypatch):
 def switched(monkeypatch):
     calls = []
 
-    def fake_switch(pane, wanted, sleep=None):
-        calls.append((pane.pane, pane.flavor, wanted))
-        return f"seen-{wanted}"
+    def fake_change(pane, wanted, effort=None, sleep=None):
+        calls.append((pane.pane, pane.flavor, wanted) + ((effort,) if effort else ()))
+        return ms.Changed(f"seen-{wanted}" if wanted else None, effort)
 
-    monkeypatch.setattr(ms, "switch", fake_switch)
+    monkeypatch.setattr(ms, "change", fake_change)
     return calls
 
 
@@ -714,10 +714,10 @@ def test_switch_refuses_unsupported_harnesses_dead_panes_and_reports_failures(cl
     assert client.post(f"/agents/{shell}/switch-model", json={"model": "opus"}).status_code == 409
     assert client.post("/agents/ghost/switch-model", json={"model": "opus"}).status_code == 404
 
-    def broken(pane, wanted, sleep=None):
+    def broken(pane, wanted, effort=None, sleep=None):
         raise ms.SwitchFailed("timed out waiting for the /model picker", "line 1\nline 2")
 
-    monkeypatch.setattr(ms, "switch", broken)
+    monkeypatch.setattr(ms, "change", broken)
     claude = register(client, "0:1.0", flavor="claude")
     r = client.post(f"/agents/{claude}/switch-model", json={"model": "opus"})
     assert r.status_code == 502
@@ -760,12 +760,12 @@ def slow_switch(monkeypatch):
 
     opened, finish = threading.Event(), threading.Event()
 
-    def fake_switch(pane, wanted, sleep=None):
+    def fake_change(pane, wanted, effort=None, sleep=None):
         opened.set()
         assert finish.wait(10)
-        return f"seen-{wanted}"
+        return ms.Changed(f"seen-{wanted}", None)
 
-    monkeypatch.setattr(ms, "switch", fake_switch)
+    monkeypatch.setattr(ms, "change", fake_change)
     return opened, finish
 
 

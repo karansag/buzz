@@ -79,6 +79,7 @@ def capture(rows: list[dict], recipients: list[dict], node: str, server: str) ->
             pane["agent"] = {
                 "handle": r["user_id"], "flavor": r.get("flavor"),
                 "agent_id": r["agent_id"], "model": r.get("model"),
+                "effort": r.get("effort"), "effort_pinned": r.get("effort_pinned"),
             }
         window["panes"].append(pane)
     return {
@@ -155,6 +156,10 @@ def resume_command(agent: dict) -> str | None:
         parts.append(spec.startup_args)
     if model and spec.resume_takes_model:
         parts += [spec.model_flag, model]
+    # Only a level set for this agent: one that came from the owner's
+    # default is left to follow that default.
+    if spec.resume_takes_effort and agent.get("effort_pinned") and agent.get("effort") in spec.efforts:
+        parts.append(harnesses.effort_args(flavor, agent["effort"]))
     if command is not None:
         # The owner's own command carries its own flags.
         return " ".join(parts)
@@ -513,7 +518,8 @@ def plan_one(
         return [], f"{handle} runs on {row.get('node')}; run restore there"
     if not row.get("agent_id") or not row.get("flavor"):
         return [], f"{handle} has no saved session to resume"
-    agent = {"handle": handle, "flavor": row["flavor"], "agent_id": row["agent_id"], "model": row.get("model")}
+    agent = {"handle": handle, "flavor": row["flavor"], "agent_id": row["agent_id"], "model": row.get("model"),
+             "effort": row.get("effort"), "effort_pinned": row.get("effort_pinned")}
     command = resume_command(agent)
     if command is None:
         return [], f"no resume command for {row['flavor']}"

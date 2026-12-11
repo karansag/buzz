@@ -39,6 +39,21 @@ Each harness shows its model in its own way, and changes it in its own way:
   shows the model ("Gemini 4 Argon · medium"), the id is agy's own
   ("gemini-4-argon-medium").
 
+Reasoning effort is changed the same way, for the session only:
+
+- Claude Code: `/effort` opens a slider ("Effort"). Left/Right move it, `s`
+  applies it for this session only (Enter would save it as the default, and
+  so would typing `/effort <level>`, so neither is ever used). A resumed
+  session starts at the default again, so Buzz passes --effort on resume.
+- Codex: the level screen that follows the model in `/model`. Max and Ultra
+  sit behind its row "More reasoning…", on a third screen ("Advanced
+  Reasoning"); `s` applies there too.
+- Pi: typing `/thinking <level>` sets it for this session only, and Pi
+  refuses a level the model lacks. Pi's autocomplete takes the first Enter,
+  so a second one is pressed only while the input still holds the command.
+- agy: the effort is the end of the model id, so a change is the same
+  restart as a model change, with the id of the same family.
+
 A switch drives that UI through the node (paste, keys, screen captures), so it
 works for agents on any machine, and checks every step on the screen before
 the next key: it never presses a confirm key unless the cursor is on the
@@ -93,7 +108,7 @@ _CODEX_STATUS = re.compile(rf"^\s*(\S.*?)\s+({_CODEX_EFFORTS})\s+·")
 _AGY_FOOTER = re.compile(r"^\s*(\? for shortcuts|esc to cancel)\s{2,}(\S.*?) · (\w+)\s*$")
 AGY_IDLE = "? for shortcuts"
 _PI_FOOTER = re.compile(
-    r"\d+(?:\.\d+)?%/\S+(?:\s+\(auto\))?\s+(?:\(([\w.-]+)\)\s+)?(\S+)(?:\s+•\s+\S+)?\s*$"
+    r"\d+(?:\.\d+)?%/\S+(?:\s+\(auto\))?\s+(?:\(([\w.-]+)\)\s+)?(\S+)(?:\s+•\s+(\S+))?\s*$"
 )
 
 
@@ -199,12 +214,60 @@ def screen_model(flavor: str | None, screen: str | None, banner: bool = True) ->
     if flavor == "pi":
         for line in reversed(footer):
             if m := _PI_FOOTER.search(line):
-                provider, model = m.groups()
+                provider, model, _level = m.groups()
                 return f"{provider}/{model}" if provider else _pi_full_id(model)
         return None
     if flavor == "agy":
         found = agy_footer(screen)
         return found[1] if found else None
+    return None
+
+
+# Claude Code's banner ("Opus 5.5 with high effort · Claude Ultra") and what
+# /effort prints ("Set effort level to high (this session only): ...").
+_CLAUDE_BANNER_EFFORT = re.compile(rf"\b(?:{_CLAUDE_FAMILIES}) \d+(?:\.\d+)* with (\w+) effort\b")
+_CLAUDE_EFFORT_SET = re.compile(r"Set effort level to (\w+) \((this session only|saved)")
+# On screen a narrow pane wraps that line after the level.
+_CLAUDE_EFFORT_SHOWN = re.compile(r"Set effort level to (\w+)\b")
+
+
+def confirmed_effort(screen: str) -> str | None:
+    """The level named by Claude Code's last "Set effort level to ..." line on screen."""
+    found = None
+    for line in screen.splitlines():
+        if m := _CLAUDE_EFFORT_SHOWN.search(line):
+            found = m.group(1)
+    return found
+
+
+def screen_effort(flavor: str | None, screen: str | None) -> str | None:
+    """The reasoning effort the harness on this screen shows, or None.
+
+    Codex, Pi and agy show it next to the model. Claude Code shows it only
+    in the line /effort printed and in its banner, which a long conversation
+    scrolls away; its session log is the better source (claude_session_effort).
+    """
+    if not screen:
+        return None
+    lines = [ln for ln in screen.splitlines() if ln.strip()]
+    footer = lines[-FOOTER_LINES:]
+    if flavor == "claude":
+        if (level := confirmed_effort(screen)) is not None:
+            return level
+        for line in reversed(lines):
+            if m := _CLAUDE_BANNER_EFFORT.search(line):
+                return m.group(1)
+        return None
+    if flavor == "codex":
+        return codex_effort(screen)
+    if flavor == "pi":
+        for line in reversed(footer):
+            if (m := _PI_FOOTER.search(line)) and m.group(3) in harnesses.HARNESSES["pi"].efforts:
+                return m.group(3)
+        return None
+    if flavor == "agy":
+        found = agy_footer(screen)
+        return harnesses.agy_family(found[1])[1] if found else None
     return None
 
 
@@ -231,20 +294,34 @@ _CLAUDE_LOG_COMMAND = re.compile(
 _CLAUDE_LOG_TAIL = 1024 * 1024
 
 
-def claude_session_model(session: str | None) -> str | None:
-    """The model a local Claude Code session last used or was switched to,
-    from its session log. For a pane too small to show a status line."""
+def _claude_log(session: str | None) -> tuple[str | None, str | None, bool | None]:
     if not session or not re.fullmatch(r"[\w-]+", session):
-        return None
+        return None, None, None
     try:
         path = _claude_session_path(harnesses.home("claude"), session)
         stat = path.stat()
-        return _claude_log_model(path, stat.st_mtime_ns, stat.st_size)
+        return _claude_log_state(path, stat.st_mtime_ns, stat.st_size)
     except LookupError:
-        return None
+        return None, None, None
     except OSError:
         _claude_session_path.cache_clear()
-        return None
+        return None, None, None
+
+
+def claude_session_model(session: str | None) -> str | None:
+    """The model a local Claude Code session last used or was switched to,
+    from its session log. For a pane too small to show a status line."""
+    return _claude_log(session)[0]
+
+
+def claude_session_effort(session: str | None) -> tuple[str | None, bool | None]:
+    """(level, pinned) for a local Claude Code session, from its session log.
+
+    The level is the one its last reply ran at, or the one /effort last set.
+    `pinned` says how /effort last set it: True for "this session only",
+    False for "saved as your default", None when the log shows no /effort.
+    """
+    return _claude_log(session)[1:]
 
 
 @lru_cache(maxsize=256)
@@ -257,14 +334,22 @@ def _claude_session_path(home: Path, session: str) -> Path:
 
 
 @lru_cache(maxsize=256)
-def _claude_log_model(path: Path, mtime_ns: int, size: int) -> str | None:
+def _claude_log_state(path: Path, mtime_ns: int, size: int) -> tuple[str | None, str | None, bool | None]:
+    """(model, effort, pinned) from the end of a session log, newest first."""
     # Keyed by modification time and size, so an idle session costs one stat.
     with path.open("rb") as stream:
         offset = max(0, size - _CLAUDE_LOG_TAIL)
         stream.seek(offset)
         lines = stream.read(size - offset).splitlines()
+    model = effort = pinned = None
     for line in reversed(lines[1:] if offset else lines):
-        if b'"model"' not in line and b"local-command-stdout" not in line:
+        if model is not None and effort is not None and pinned is not None:
+            break
+        command = b"local-command-stdout" in line
+        if model is not None and effort is not None and not (command and b"Set effort level" in line):
+            # Only an /effort line can still say how the level was set.
+            continue
+        if not command and b'"model"' not in line:
             continue
         try:
             entry = json.loads(line)
@@ -275,14 +360,23 @@ def _claude_log_model(path: Path, mtime_ns: int, size: int) -> str | None:
             continue
         message = entry.get("message")
         if entry["type"] == "assistant":
-            model = message.get("model") if isinstance(message, dict) else None
-            if isinstance(model, str) and model.startswith("claude-"):
-                return model
+            said = message.get("model") if isinstance(message, dict) else None
+            if model is None and isinstance(said, str) and said.startswith("claude-"):
+                model = said
+            if effort is None and isinstance(entry.get("effort"), str):
+                effort = entry["effort"]
             continue
         content = message.get("content") if isinstance(message, dict) else entry.get("content")
-        if isinstance(content, str) and (m := _CLAUDE_LOG_COMMAND.match(content)):
-            return _claude_id(*m.groups())
-    return None
+        if not isinstance(content, str):
+            continue
+        if model is None and (m := _CLAUDE_LOG_COMMAND.match(content)):
+            model = _claude_id(*m.groups())
+        if pinned is None and (m := _CLAUDE_EFFORT_SET.search(content[:200])):
+            # The newest /effort; an older one does not change the answer.
+            if effort is None:
+                effort = m.group(1)
+            pinned = m.group(2) == "this session only"
+    return model, effort, pinned
 
 
 # What each harness prints when a switch takes effect.
@@ -363,11 +457,12 @@ def open_dialog(flavor: str, screen: str) -> str | None:
         for above, line in zip(reversed(lines[:-1]), reversed(lines[1:])):
             if len(line) >= 10 and set(line.replace("↯", "").replace(" ", "")) == {"─"}:
                 return None
-            if line in (PICKERS["claude"][0], CACHE_CONFIRM_TITLE) and set(above) == {_CLAUDE_DIALOG_RULE}:
+            if line in (PICKERS["claude"][0], CACHE_CONFIRM_TITLE, CLAUDE_EFFORT_TITLE) and set(
+                    above) == {_CLAUDE_DIALOG_RULE}:
                 return line
         return None
     if flavor == "codex":
-        for title in (CODEX_EFFORT_TITLE, PICKERS["codex"][0]):
+        for title in (CODEX_ADVANCED_TITLE, CODEX_EFFORT_TITLE, PICKERS["codex"][0]):
             if any(r.cursor for r in picker_rows(screen, title) or []):
                 return title
     return None
@@ -493,6 +588,9 @@ class SwitchFailed(Exception):
     def __init__(self, message: str, screen: str | None = None):
         super().__init__(message)
         self.screen = screen
+        # The model the agent now runs, when the change got that far and
+        # then failed on the effort.
+        self.model: str | None = None
 
 
 @dataclass
@@ -561,13 +659,18 @@ PICKERS = {
     "codex": ("Select Model and Effort", "Enter"),
 }
 CODEX_EFFORT_TITLE = "Select Reasoning Level"
+# Opened by the level screen's row "More reasoning…": Max and Ultra.
+CODEX_ADVANCED_TITLE = "Advanced Reasoning"
+CODEX_MORE_ROW = "more reasoning"
+CLAUDE_EFFORT_TITLE = "Effort"
 
 
 def _select(
     pane: Pane, title: str, choose: Callable[[list[Row]], Row | None], what: str,
     sleep: Callable[[float], None],
-) -> None:
-    """Move the cursor of the picker titled `title` onto the row `choose` picks.
+) -> Row:
+    """Move the cursor of the picker titled `title` onto the row `choose` picks,
+    and return that row.
 
     Raises SwitchFailed with the picker still open if there is no such row
     or the cursor does not get there; `switch` closes it.
@@ -613,7 +716,7 @@ def _select(
     for _ in range(len(seen) + 1):
         cursor = next(r for r in rows if r.cursor)
         if cursor.number == target.number:
-            return
+            return target
         rows, screen = move("Down" if target.number > cursor.number else "Up", rows)
     raise SwitchFailed(f"the cursor did not reach {target.label}")
 
@@ -728,18 +831,42 @@ def codex_effort(screen: str) -> str | None:
     lines = [ln for ln in screen.splitlines() if ln.strip()]
     for line in reversed(lines[-FOOTER_LINES:]):
         if m := _CODEX_STATUS.match(line):
-            return m.group(2)
+            return _codex_level(m.group(2))
     return None
 
 
-def _effort_row(effort: str | None, rows: list[Row]) -> Row | None:
-    """The row for the agent's current reasoning level, else the model's default."""
+def _codex_level(label: str) -> str:
+    """"Extra high" -> "xhigh": a level screen label as Codex's config names it."""
+    label = label.strip().lower()
+    return "xhigh" if label == "extra high" else label
+
+
+def _effort_row(effort: str | None, rows: list[Row], keep: bool = True) -> Row | None:
+    """The row for reasoning level `effort`, or the row "More reasoning…" when
+    the level is not on this screen. With `keep` (the agent's own level,
+    carried over a model change) a level the model lacks gives the model's
+    default row; a level that was asked for gives None.
+    """
     if effort is not None:
         for row in rows:
-            label = row.label.lower()
-            if label == effort or (effort == "xhigh" and label == "extra high"):
+            if _codex_level(row.label) == effort:
                 return row
-    return next((r for r in rows if r.default), None)
+        more = next((r for r in rows if r.label.lower().startswith(CODEX_MORE_ROW)), None)
+        if more is not None and (not keep or effort in ("max", "ultra")):
+            return more
+    return next((r for r in rows if r.default), None) if keep else None
+
+
+def _codex_pick_level(pane: Pane, effort: str | None, keep: bool, sleep: Callable[[float], None]) -> None:
+    """On Codex's level screen, put the cursor on `effort` and apply it with
+    `s` (this session only), going through "More reasoning…" for Max and Ultra."""
+    what = f"reasoning level {effort}" if effort else "a reasoning level"
+    row = _select(pane, CODEX_EFFORT_TITLE, lambda rows: _effort_row(effort, rows, keep), what, sleep)
+    if row.label.lower().startswith(CODEX_MORE_ROW):
+        pane.key("Enter")
+        _select(pane, CODEX_ADVANCED_TITLE,
+                lambda rows: next((r for r in rows if _codex_level(r.label) == effort), None), what, sleep)
+    pane.key("s")
 
 
 def agy_model(wanted: str, current: str | None) -> str | None:
@@ -760,8 +887,10 @@ def agy_model(wanted: str, current: str | None) -> str | None:
     return family[0] if family else None
 
 
-def _agy_restart(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
-    """Restart an idle agy agent in its pane on another model; returns the model id."""
+def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
+                 effort: str | None = None) -> str:
+    """Restart an idle agy agent in its pane on another model, or on its own
+    model at another effort; returns the model id."""
     screen = pane.screen()
     footer = agy_footer(screen)
     if footer is None:
@@ -772,10 +901,15 @@ def _agy_restart(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str
         raise SwitchFailed("agy is busy; switching restarts it, so wait until it is idle", screen)
     if not pane.session:
         raise SwitchFailed("no agy conversation id is registered for this agent, so it could not be resumed")
-    model = agy_model(wanted, current)
+    model = agy_model(wanted, current) if wanted else current
     if model is None:
         listed = ", ".join(m for m, _ in harnesses.agy_catalog()) or ", ".join(harnesses.AGY_FALLBACK_MODELS)
         raise SwitchFailed(f"agy has no model {wanted} (it lists: {listed})", screen)
+    if effort:
+        try:
+            model = harnesses.agy_with_effort(model, effort)
+        except harnesses.EffortRefused as e:
+            raise SwitchFailed(str(e), screen) from e
     if model == current:
         return model
     command = restore.resume_command({"flavor": "agy", "agent_id": pane.session, "model": model})
@@ -802,7 +936,7 @@ def close_dialogs(pane: Pane, sleep: Callable[[float], None] = time.sleep) -> st
     stayed.
     """
     showing = open_dialog(pane.flavor, pane.screen())
-    for _ in range(3):  # the confirmation, the reasoning levels, the picker
+    for _ in range(4):  # the confirmation, the two level screens, the picker
         if showing is None:
             return None
         pane.key("Escape")
@@ -818,53 +952,223 @@ def close_dialogs(pane: Pane, sleep: Callable[[float], None] = time.sleep) -> st
     return showing
 
 
+@dataclass
+class Changed:
+    """What a change left the agent running, read back off its screen.
+    `effort` is None when the screen does not show one."""
+    model: str | None
+    effort: str | None
+
+
 def switch(pane: Pane, wanted: str, sleep: Callable[[float], None] = time.sleep) -> str:
-    """Switch the agent in `pane` to `wanted`, for its current session only.
+    """Switch the agent in `pane` to model `wanted`; returns the model read back."""
+    return change(pane, wanted, None, sleep).model
 
-    Returns the model read back off the screen afterwards. Raises
-    SwitchFailed if any step does not show up on the screen as expected,
-    after closing any picker or dialog the switch left open. Escape is never
-    pressed when none is open, because in Claude Code and Codex it
-    interrupts a turn.
+
+def change(pane: Pane, wanted: str | None, effort: str | None = None,
+           sleep: Callable[[float], None] = time.sleep) -> Changed:
+    """Change the model, the reasoning effort, or both, of the agent in
+    `pane`, for its current session only.
+
+    Returns what the screen shows afterwards. Raises SwitchFailed if any
+    step does not show up on the screen as expected, after closing any
+    picker or dialog the change left open. When the model changed and the
+    effort then failed, the error's `model` is the model the agent now runs.
+    Escape is never pressed when no dialog is open, because in Claude Code
+    and Codex it interrupts a turn.
     """
-    if pane.flavor == "agy":
-        wanted = _agy_restart(pane, wanted, sleep)
-        # agy starts up again first.
-        return wait_for(pane, lambda s: _shows(pane.flavor, wanted, s), f"the screen to show {wanted}",
+    if wanted is None and effort is None:
+        raise SwitchFailed("nothing to change: name a model, an effort, or both")
+    flavor = pane.flavor
+    if flavor == "agy":
+        # One restart takes both: the effort is the end of agy's model id.
+        model = _agy_restart(pane, wanted, sleep, effort)
+        seen = wait_for(pane, lambda s: _shows(flavor, model, s), f"the screen to show {model}",
                         timeout=45.0, sleep=sleep)
-    if pane.flavor == "pi":
-        _pi_select(pane, wanted, sleep)
-        return wait_for(pane, lambda s: _shows(pane.flavor, wanted, s), f"the screen to show {wanted}", sleep=sleep)
-    if pane.flavor not in PICKERS:
-        raise SwitchFailed(f"switching models is not supported for {pane.flavor}")
+        return Changed(seen, harnesses.agy_family(seen)[1])
+    if flavor == "pi":
+        seen = None
+        if wanted is not None:
+            _pi_select(pane, wanted, sleep)
+            seen = wait_for(pane, lambda s: _shows(flavor, wanted, s), f"the screen to show {wanted}", sleep=sleep)
+        if effort is not None:
+            _after_model(seen, lambda: _pi_effort(pane, effort, sleep))
+        screen = pane.screen()
+        return Changed(seen or screen_model(flavor, screen), screen_effort(flavor, screen))
+    if flavor not in PICKERS:
+        raise SwitchFailed(f"changing the model or effort is not supported for {flavor}")
 
-    # Claude Code's picker shows no row in a short pane. Take rows from the
-    # pane's neighbours for the switch; an older node that cannot is left
-    # to try as it is.
-    grown = pane.grow(PICKER_ROWS) if pane.flavor == "claude" else None
+    # Claude Code's picker and slider show nothing in a short pane. Take rows
+    # from the pane's neighbours for the change; an older node that cannot
+    # is left to try as it is.
+    grown = pane.grow(PICKER_ROWS) if flavor == "claude" else None
     try:
         if grown and grown.ok and grown.rows is not None and grown.rows < PICKER_MIN_ROWS:
             raise SwitchFailed(
                 f"the pane is {grown.rows} rows high and its window has no room for more; Claude Code's "
-                f"model picker needs {PICKER_MIN_ROWS}. Make the window taller, or close a pane in it, "
-                "and switch again.")
+                f"model picker and effort slider need {PICKER_MIN_ROWS}. Make the window taller, or close "
+                "a pane in it, and try again.")
         try:
-            # One left open by an earlier switch would take "/model" as keys.
+            # One left open by an earlier change would take "/model" as keys.
             if (stuck := close_dialogs(pane, sleep)) is not None:
                 raise SwitchFailed(f"{stuck!r} is open in the pane and Escape did not close it", pane.screen())
-            return _pick(pane, wanted, sleep)
+            if flavor == "codex":
+                return _codex_change(pane, wanted, effort, sleep)
+            seen = _pick(pane, wanted, sleep) if wanted is not None else None
+            level = None
+            if effort is not None:
+                level = _after_model(seen, lambda: _claude_effort(pane, effort, sleep))
+            return Changed(seen, level)
         except SwitchFailed as e:
             try:
                 stuck = close_dialogs(pane, sleep)
             except SwitchFailed:
                 stuck = "a dialog (the pane could not be read)"
             if stuck is not None:
-                raise SwitchFailed(f"{e}; {stuck!r} is still open in the pane and blocks its messages",
-                                   e.screen) from e
+                failed = SwitchFailed(f"{e}; {stuck!r} is still open in the pane and blocks its messages", e.screen)
+                failed.model = e.model
+                raise failed from e
             raise
     finally:
         if grown and grown.layout:
             pane.restore(grown.layout)
+
+
+def _after_model(model: str | None, step: Callable[[], object]):
+    """Run the effort step that follows a model change. If it fails, the
+    error says which model the agent now runs."""
+    try:
+        return step()
+    except SwitchFailed as e:
+        e.model = model
+        raise
+
+
+def _codex_change(pane: Pane, wanted: str | None, effort: str | None,
+                  sleep: Callable[[float], None]) -> Changed:
+    """Codex sets both in one pass of /model: the model, then its level."""
+    screen = pane.screen()
+    current, level = screen_model("codex", screen), codex_effort(screen)
+    if wanted is None:
+        if current is None:
+            raise SwitchFailed("could not read the current model off Codex's status line, and the "
+                               "reasoning level is set in the model picker", screen)
+        if level == effort:
+            return Changed(current, level)
+        wanted = current
+    seen = _pick(pane, wanted, sleep, effort)
+    if effort is None:
+        return Changed(seen, codex_effort(pane.screen()))
+    return Changed(seen, wait_for(pane, lambda s: codex_effort(s) == effort and effort,
+                                  f"the status line to show {effort}", sleep=sleep))
+
+
+# Claude Code's effort slider, under the title "Effort":
+#   Faster                             Smarter
+#   ────────────────────▲─────────────────────      Ultracode  off
+#   low     medium     high     xhigh      max      tab to toggle
+# A narrow pane shows only the level under the marker: "‹ high ›", with no
+# arrow on the side where the slider ends ("low ›", "‹ max").
+_SLIDER_TRACK = re.compile(r"[─▲]{5,}")
+_SLIDER_NARROW = re.compile(r"^\s*(?:‹\s*(\w+)(?:\s*›)?|(\w+)\s*›)\s*$")
+
+
+def claude_effort_slider(screen: str) -> tuple[list[str], str] | None:
+    """(levels, level under the marker) of Claude Code's open effort slider,
+    or None if it is not open or not drawn yet.
+
+    A narrow slider names only the current level; `levels` is then every
+    level Buzz knows for Claude Code.
+    """
+    if open_dialog("claude", screen) != CLAUDE_EFFORT_TITLE:
+        return None
+    lines = screen.splitlines()
+    start = max(i for i, line in enumerate(lines) if line.strip() == CLAUDE_EFFORT_TITLE)
+    known = list(harnesses.HARNESSES["claude"].efforts)
+    for i, line in enumerate(lines[start + 1:], start + 1):
+        if (m := _SLIDER_NARROW.match(line)) and (m.group(1) or m.group(2)) in known:
+            return known, m.group(1) or m.group(2)
+        track = _SLIDER_TRACK.search(line)
+        if track is None or "▲" not in track.group(0):
+            continue
+        marker = line.index("▲")
+        labels = next((ln for ln in lines[i + 1:] if ln.strip()), "")
+        under = [w for w in re.finditer(r"[a-z]+", labels)
+                 if w.start() >= track.start() - 1 and w.end() <= track.end() + 2]
+        if not under:
+            return None
+        nearest = min(under, key=lambda w: abs((w.start() + w.end() - 1) / 2 - marker))
+        return [w.group(0) for w in under], nearest.group(0)
+    return None
+
+
+def _claude_effort(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
+    """Set Claude Code's effort with its slider, for this session only."""
+    # Typing "/effort <level>" would save the level as the owner's default.
+    pane.type("/effort", retry_submit=False)
+    levels, current = wait_for(pane, claude_effort_slider, "Claude Code's effort slider", sleep=sleep)
+    if wanted not in levels:
+        raise SwitchFailed(f"Claude Code's effort slider has no level {wanted} (it shows: {', '.join(levels)})")
+    for _ in range(len(levels)):
+        if current == wanted:
+            break
+        was = current
+        pane.key("Right" if levels.index(wanted) > levels.index(current) else "Left")
+        levels, current = wait_for(
+            pane, lambda s: (found := claude_effort_slider(s)) and found[1] != was and found,
+            "the effort slider to move", sleep=sleep)
+    if current != wanted:
+        raise SwitchFailed(f"the effort slider did not reach {wanted}")
+    # `s`: this session only. Enter would save it as the default.
+    pane.key("s")
+    return wait_for(
+        pane, lambda s: open_dialog("claude", s) is None and confirmed_effort(s) == wanted and wanted,
+        f"Claude Code to confirm effort {wanted}", sleep=sleep)
+
+
+_PI_LEVEL_ERROR = re.compile(r'Unknown thinking level "([^"]*)"\.?\s*(.*)')
+
+
+def _pi_effort(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
+    """Set Pi's thinking level for this session with `/thinking <level>`."""
+    if screen_effort("pi", pane.screen()) == wanted:
+        return wanted
+    command = f"/thinking {wanted}"
+
+    def typed(screen: str) -> bool:
+        return any(line.strip() == command for line in screen.splitlines())
+
+    def refusals(screen: str) -> list[str]:
+        return [f"Pi has no thinking level {wanted} for this model. {m.group(2)}".strip()
+                for line in screen.splitlines()
+                if (m := _PI_LEVEL_ERROR.search(line)) and m.group(1) == wanted]
+
+    # A refusal from an earlier try can still be on screen.
+    old_refusals = len(refusals(pane.screen()))
+
+    def outcome(screen: str):
+        if screen_effort("pi", screen) == wanted:
+            return wanted
+        if len(found := refusals(screen)) > old_refusals:
+            raise SwitchFailed(found[-1], screen)
+        return None
+
+    pane.text(command)
+    try:
+        wait_for(pane, typed, "Pi's input to show the command", sleep=sleep)
+    except SwitchFailed as e:
+        raise SwitchFailed(f"Pi's input does not show {command!r}; nothing was submitted. Clear its "
+                           "input and try again", e.screen) from e
+    # Pi's autocomplete takes the first Enter and leaves the command in the
+    # input. A second Enter is pressed only while the input holds exactly it.
+    pane.key("Enter")
+    try:
+        return wait_for(pane, outcome, f"Pi's footer to show {wanted}", timeout=1.0, sleep=sleep)
+    except SwitchFailed as e:
+        if not typed(e.screen or ""):
+            raise
+    pane.key("Enter")
+    return wait_for(pane, outcome, f"Pi's footer to show {wanted}", sleep=sleep)
 
 
 def _shows(flavor: str, wanted: str, screen: str) -> str | None:
@@ -884,10 +1188,14 @@ def _shows(flavor: str, wanted: str, screen: str) -> str | None:
     return None
 
 
-def _pick(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
-    """Drive Claude Code's or Codex's picker to `wanted`; returns the model read back."""
+def _pick(pane: Pane, wanted: str, sleep: Callable[[float], None], effort: str | None = None) -> str:
+    """Drive Claude Code's or Codex's picker to `wanted`; returns the model
+    read back. `effort` is the Codex reasoning level to apply with it; None
+    keeps the agent's level."""
     title, apply_key = PICKERS[pane.flavor]
-    effort = codex_effort(pane.screen()) if pane.flavor == "codex" else None
+    keep = effort is None
+    if keep and pane.flavor == "codex":
+        effort = codex_effort(pane.screen())
     # No retried Enter: the picker row under the cursor looks like unsent text.
     pane.type("/model", retry_submit=False)
     _select(
@@ -900,8 +1208,7 @@ def _pick(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
         # Enter took the model; the reasoning level comes next. Keep the
         # agent's level, or the model's default when that level is not
         # offered; `s` applies it for this session only.
-        _select(pane, CODEX_EFFORT_TITLE, lambda rows: _effort_row(effort, rows), "a reasoning level", sleep)
-        pane.key("s")
+        _codex_pick_level(pane, effort, keep, sleep)
 
     accepted = None
 

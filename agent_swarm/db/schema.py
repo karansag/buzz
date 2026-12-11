@@ -30,7 +30,13 @@ CREATE TABLE IF NOT EXISTS recipients (
     -- A reservation: a handle imported from another hub, holding its history
     -- until the agent registers here. It has no pane yet, so it is offline,
     -- and prune leaves it alone.
-    reserved    INTEGER NOT NULL DEFAULT 0
+    reserved    INTEGER NOT NULL DEFAULT 0,
+    -- The reasoning effort the harness last showed, as the harness names it.
+    effort      TEXT,
+    -- 1 when that level was set for this agent (by Buzz, or "this session
+    -- only" in its pane) and did not come from the owner's default. Only a
+    -- pinned level is passed again when the session is resumed.
+    effort_pinned INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS retired_agents (
@@ -185,13 +191,33 @@ CREATE TABLE IF NOT EXISTS pins (
 """
 
 
+# Columns added since the migrations up to f424a0b were removed: (table,
+# column, definition). connect() adds each one a database lacks.
+ADDED_COLUMNS = (
+    ("recipients", "effort", "TEXT"),
+    ("recipients", "effort_pinned", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
+def _add_columns(conn: sqlite3.Connection) -> None:
+    """Add the ADDED_COLUMNS an existing table lacks. A table that does not
+    exist yet is left for SCHEMA to create."""
+    for table, column, definition in ADDED_COLUMNS:
+        have = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if have and column not in have:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    conn.commit()
+
+
 def _check_columns(conn: sqlite3.Connection) -> None:
     """Refuse a database that lacks a column SCHEMA names.
 
     `CREATE TABLE IF NOT EXISTS` leaves an existing table as it is, so a
     file from an older Buzz would otherwise fail later, in whichever query
-    first names a missing column. The column migrations were removed once
-    every database had them.
+    first names a missing column. The older column migrations were removed
+    once every database had them; f424a0b is the last commit that has them.
+    Columns newer than that are added by _add_columns, which runs first, so
+    a database upgraded at f424a0b opens here.
     """
     fresh = sqlite3.connect(":memory:")
     try:
@@ -209,5 +235,5 @@ def _check_columns(conn: sqlite3.Connection) -> None:
     if missing:
         raise RuntimeError(
             "this database is from an older Buzz and lacks " + ", ".join(missing)
-            + "; open it once with Buzz at commit f424a0b to upgrade it"
+            + "; open it once with Buzz at commit f424a0b to add them, then open it with this version"
         )

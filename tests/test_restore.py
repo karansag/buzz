@@ -49,7 +49,8 @@ def test_capture_names_only_live_agents_bound_in_this_server():
     assert [w["index"] for w in snap["sessions"][0]["windows"]] == [0, 1]
     assert {a["handle"] for a in restore.agents_in(snap)} == {"otter", "tapir"}
     assert snap["sessions"][0]["windows"][0]["panes"][1]["agent"] == {
-        "handle": "tapir", "flavor": "codex", "agent_id": "s-tapir", "model": None}
+        "handle": "tapir", "flavor": "codex", "agent_id": "s-tapir", "model": None,
+        "effort": None, "effort_pinned": None}
 
 
 def test_save_skips_an_unchanged_snapshot_and_pick_skips_the_running_server(tmp_path):

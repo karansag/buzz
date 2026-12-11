@@ -9,7 +9,7 @@ from functools import wraps
 from pathlib import Path
 
 from .. import message_index
-from .schema import SCHEMA, _check_columns
+from .schema import SCHEMA, _add_columns, _check_columns
 
 
 _UNSET = object()
@@ -138,6 +138,7 @@ def connect(path: str | Path) -> Connections:
         # WAL is a property of the file: set once, every later connection uses it.
         conns.execute("PRAGMA journal_mode=WAL")
         # The old file is checked first: SCHEMA's indexes name its newest columns.
+        _add_columns(conns)
         _check_columns(conns)
         conns.executescript(SCHEMA)
         message_index.ensure(conns, path)

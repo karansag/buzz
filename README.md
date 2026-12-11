@@ -59,7 +59,7 @@ For any other terminal program, register with `--flavor generic`, and pass `--su
 
 ### Spawning and custom launch commands
 
-Launch agents from the dashboard or with `buzz spawn`. Set `AGENT_SWARM_SPAWN_DIRS` on each machine to define allowed working directories (comma-separated, first is default). Prefer dedicated folders over `~` for Claude Code: Claude persists folder trust everywhere except `~`, so agents in `~` prompt again on every restart (see [docs/reboot-restore.md](docs/reboot-restore.md#trust-prompts)).
+Launch agents from the dashboard or with `buzz spawn` (`buzz spawn --flavor codex --model gpt-6.2-sol --effort high` also sets the model and the reasoning effort). Set `AGENT_SWARM_SPAWN_DIRS` on each machine to define allowed working directories (comma-separated, first is default). Prefer dedicated folders over `~` for Claude Code: Claude persists folder trust everywhere except `~`, so agents in `~` prompt again on every restart (see [docs/reboot-restore.md](docs/reboot-restore.md#trust-prompts)).
 
 To override built-in launch commands (for wrapper scripts, custom flags, or separate accounts), add `[harness_commands]` to `~/.agent-swarm/node.toml` or set `AGENT_SWARM_<FLAVOR>_COMMAND`:
 
@@ -69,16 +69,34 @@ claude = 'claude --permission-mode auto'
 codex = 'codex --yolo'
 ```
 
-Custom entries replace the full default launch command; Buzz appends only the selected model flag and resume arguments. Configure spawn/restart overrides on the hub machine (using paths valid on the target node); `buzz restore` reads the config on the machine being restored.
+Custom entries replace the full default launch command; Buzz appends only the selected model and effort flags and resume arguments. Configure spawn/restart overrides on the hub machine (using paths valid on the target node); `buzz restore` reads the config on the machine being restored.
 
-### Switching models and harnesses
+### Switching models, reasoning effort and harnesses
 
-Switch a running agent's model (owner or team queen):
+Change a running agent's model, its reasoning effort, or both (owner or team queen). A change is for that agent's current session only; it never saves a harness default.
 
 ```bash
+buzz model otter                          # show: "otter: claude claude-opus-5-5, effort high"
 buzz model otter --to sonnet
-buzz model --team --to sonnet
+buzz model otter --effort low
+buzz model --team --to sonnet --effort medium
 ```
+
+Levels are the harness's own names, and a level the harness or the model does not offer is refused with the valid ones listed:
+
+| Harness | Levels | At spawn | In a running session |
+|---|---|---|---|
+| Claude Code | `low` `medium` `high` `xhigh` `max` | `--effort` | the `/effort` slider, applied with `s` (this session only) |
+| Codex | per model: `low` … `max`, `ultra` | `-c model_reasoning_effort=` | the level screen of `/model`, applied with `s` |
+| Pi (thinking level) | `off` `minimal` `low` `medium` `high` `xhigh` `max`, fewer on some models | `--thinking` | `/thinking <level>` |
+| agy | per model family, from `agy models` | the model id of that level | a restart into the same conversation, as for a model change |
+
+- The effort shown is read from the agent's screen or, for Claude Code on the hub machine, its session log. It is `unknown` when neither shows it.
+- With `--to` and `--effort` together the level is checked against the new model first. If the model changes and the effort then fails, the error says so.
+- After a model change alone, the line shows the level the agent is left at, and the old one when it differs.
+- Pi lists a model's levels only inside a session. At spawn it takes the nearest level the model has; `buzz model <handle>` shows the level it took.
+- `buzz restart` and `buzz restore` keep the level. Codex, Pi and agy sessions record it themselves. Claude Code does not, so Buzz passes `--effort` again, but only a level that was set for that agent (at spawn, with `buzz model`, or in its pane for "this session only"). Other agents follow your Claude Code default.
+- `buzz switch` to another harness does not carry the level over, because the levels differ; it says so.
 
 Move an agent to another supported harness (`claude`, `codex`, `pi`, `agy`) without losing its conversation, for example when hitting provider quota:
 
@@ -170,6 +188,8 @@ All hub state lives in `~/.agent-swarm/db.sqlite`. Keep `buzz-server` running un
 - **Harness upgrades:** `buzz restart --all --apply` respawns idle panes in place under the upgraded binary.
 
 See [docs/reboot-restore.md](docs/reboot-restore.md) for snapshots, trust prompts, and single-agent restore.
+
+**Upgrading:** the hub adds new database columns itself when it starts (now the two `recipients` columns for the reasoning effort). Stop the hub, copy `~/.agent-swarm/db.sqlite`, and start the new version. An older Buzz still opens the upgraded file. A database from before commit `f424a0b` must be opened once with Buzz at that commit first.
 
 The Python package, `~/.agent-swarm` config directory, `agent-swarm` skill/hook names, and `AGENT_SWARM_*` environment variables use the `agent-swarm` prefix. Run `buzz --help` for all CLI commands, and see `agent_swarm/config.py`, `agent_swarm/server.py`, and `agent_swarm/routes/` for all configuration variables and HTTP endpoints.
 
