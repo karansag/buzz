@@ -1,7 +1,7 @@
 """Reasoning effort: at spawn, read off each harness, and changed in a session.
 
-Screens are trimmed copies of what Claude Code 2.1.341, Codex 0.169.1 and
-Pi 1.6.0 drew in scratch sessions.
+Screens are trimmed copies of what Claude Code 2.1.341, Codex 0.169.1 (and
+0.177.3 for gpt-6.3-astra) and Pi 1.6.0 drew in scratch sessions.
 """
 import json
 import sqlite3
@@ -101,7 +101,10 @@ def test_spawn_options_list_the_levels_each_harness_and_model_accepts(client, tm
     # Codex with no default model in its config: every level it knows, and
     # each cached model with its own list.
     assert opts["codex"]["efforts"] == list(harnesses.HARNESSES["codex"].efforts)
-    assert opts["codex"]["model_efforts"] == {"gpt-6-luna": ["low", "medium", "high"]}
+    # gpt-6.2-sol lacks "persistent" (gpt-6.3-astra's level), so it has its own list.
+    assert opts["codex"]["model_efforts"] == {
+        "gpt-6.2-sol": ["low", "medium", "high", "xhigh", "max", "ultra"],
+        "gpt-6-luna": ["low", "medium", "high"]}
     (tmp_path / "codex-home" / "config.toml").write_text('model = "gpt-6-luna"\n')
     opts = options()
     assert opts["codex"]["efforts"] == ["low", "medium", "high"]
@@ -435,6 +438,43 @@ def test_codex_max_and_ultra_are_behind_more_reasoning():
     assert ms.change(_pane(fake, "codex"), None, "ultra", sleep=no_sleep).effort == "ultra"
     assert fake.keys == ["Enter", "Down", "Down", "Down", "Down", "Enter", "Down", "s"]
     assert fake.saved_default is False
+
+
+class FakeCodex63(FakeCodex):
+    """Codex 0.177.3 on gpt-6.3-astra: Persistent sits on the first level screen."""
+
+    MODELS = ["GPT-6.3-Astra", "GPT-6.2-Sol"]
+    LEVELS = ["Low", "Medium (default)", "High", "Extra high", "Persistent", "More reasoning…"]
+
+
+def test_codex_persistent_is_on_the_first_level_screen():
+    fake = FakeCodex63(model="GPT-6.3-Astra", effort="medium")
+    assert ms.change(_pane(fake, "codex"), None, "persistent", sleep=no_sleep) == ms.Changed("gpt-6.3-astra", "persistent")
+    assert fake.keys == ["Enter", "Down", "Down", "Down", "Down", "s"]
+    assert fake.saved_default is False
+
+
+def test_codex_reads_the_persistent_level_off_its_status_line():
+    # Codex 0.177.3 after picking Persistent for the session.
+    screen = ("• Model changed to gpt-6.3-astra persistent for this session only\n"
+              "› Ask Codex to do anything\n"
+              "  GPT-6.3-Astra persistent · ~/agent-swarm\n"
+              "  ← for agents · ? for shortcuts\n")
+    assert ms.screen_model("codex", screen) == "gpt-6.3-astra"
+    assert ms.screen_effort("codex", screen) == "persistent"
+
+
+def test_codex_persistent_is_offered_only_where_the_cache_lists_it(tmp_path, monkeypatch):
+    models = CODEX_MODELS + [{"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list",
+                              "supported_reasoning_levels": [{"effort": e} for e in (
+                                  "low", "medium", "high", "xhigh", "max", "ultra", "persistent")]}]
+    (tmp_path / "codex-home" / "models_cache.json").write_text(json.dumps({"models": models}))
+    assert harnesses.effort_levels("codex", "gpt-6.3-astra")[-1] == "persistent"
+    harnesses.check_effort("codex", "persistent", "gpt-6.3-astra")
+    with pytest.raises(harnesses.EffortRefused, match="gpt-6.2-sol on codex has no effort 'persistent'"):
+        harnesses.check_effort("codex", "persistent", "gpt-6.2-sol")
+    assert "-c model_reasoning_effort=persistent" in harnesses.spawn_launch_command(
+        "codex", "gpt-6.3-astra", effort="persistent")
 
 
 def test_codex_at_the_level_already_types_nothing():

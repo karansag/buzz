@@ -1556,7 +1556,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     mdl.add_argument(
         "--effort",
-        help="reasoning effort as the harness names it (Claude: low..max; Codex: low..ultra; "
+        help="reasoning effort as the harness names it (Claude: low..max; Codex: low..ultra, and persistent on gpt-6.3-astra; "
         "Pi's thinking level: off..max; agy: the levels its model lists). For this session only. "
         "A level the harness or model lacks is refused, with the valid ones listed.",
     )

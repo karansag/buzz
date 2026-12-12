@@ -96,7 +96,7 @@ _CLAUDE_FAMILIES = "Opus|Sonnet|Haiku|Fable"
 # model in brackets ("[Opus 5.5 | wk:95%]").
 _CLAUDE_BANNER = re.compile(rf"\b({_CLAUDE_FAMILIES}) (\d+(?:\.\d+)*) · Claude\b")
 _CLAUDE_STATUS = re.compile(rf"\[({_CLAUDE_FAMILIES}) (\d+(?:\.\d+)*)\b")
-_CODEX_EFFORTS = "minimal|low|medium|high|xhigh|extra high|max|ultra"
+_CODEX_EFFORTS = "minimal|low|medium|high|xhigh|extra high|max|ultra|persistent"
 # Codex's status line starts with the model and its reasoning level:
 # "GPT-6-Astra medium · ~/agent-swarm · Context 0% used ...".
 _CODEX_STATUS = re.compile(rf"^\s*(\S.*?)\s+({_CODEX_EFFORTS})\s+·")
@@ -859,7 +859,8 @@ def _effort_row(effort: str | None, rows: list[Row], keep: bool = True) -> Row |
 
 def _codex_pick_level(pane: Pane, effort: str | None, keep: bool, sleep: Callable[[float], None]) -> None:
     """On Codex's level screen, put the cursor on `effort` and apply it with
-    `s` (this session only), going through "More reasoning…" for Max and Ultra."""
+    `s` (this session only), going through "More reasoning…" for Max and Ultra.
+    Persistent (gpt-6.3-astra) sits on the first screen."""
     what = f"reasoning level {effort}" if effort else "a reasoning level"
     row = _select(pane, CODEX_EFFORT_TITLE, lambda rows: _effort_row(effort, rows, keep), what, sleep)
     if row.label.lower().startswith(CODEX_MORE_ROW):

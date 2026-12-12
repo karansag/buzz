@@ -337,7 +337,7 @@ HARNESSES: dict[str, Harness] = {
         switches_model=True,
         handoff="seed",
         # A resumed thread keeps its level.
-        efforts=("low", "medium", "high", "xhigh", "max", "ultra"),
+        efforts=("low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
         effort_flag="-c model_reasoning_effort={}",
     ),
     "pi": Harness(
