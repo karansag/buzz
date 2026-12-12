@@ -15807,6 +15807,26 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
   </div>`;
 }
 //#endregion
+//#region web/src/supervisor-pin.js
+function SupervisorPin({ state, focusUser }) {
+	const id = state.supervisor?.user_id;
+	if (!id) return null;
+	const r = (state.recipients || []).find((a) => a.user_id === id);
+	const st = r ? STATE[agentStatus(r)] || STATE.unknown : STATE.stopped;
+	const line = r ? agentPreview(r) : "not registered";
+	const here = focusUser === id;
+	return m$1`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
+    aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
+    title=${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}>
+    ${r ? m$1`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />` : m$1`<span class="crown supervisor" aria-hidden="true">✪</span>`}
+    <span class="supervisor-pin-label"><span aria-hidden="true">✪</span> supervisor</span>
+    <span class="supervisor-pin-name">${id}</span>
+    <span class=${`status ${st.cls}`} title=${st.word}></span>
+    ${line && m$1`<span class="supervisor-pin-line">${line}</span>`}
+    <span class="supervisor-pin-go" aria-hidden="true">→</span>
+  </a>`;
+}
+//#endregion
 //#region web/src/main.js
 function MachineBar({ state, machine, selectMachine }) {
 	const machines = machineList(state.nodes, state.recipients);
@@ -16231,6 +16251,7 @@ function App() {
 	return m$1`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
+    <${SupervisorPin} state=${state} focusUser=${focusUser} />
     ${onOverview && m$1`<${MachineBar} state=${state} machine=${machine} selectMachine=${setMachine} />`}
     <div class="stage">
       ${focusUser ? m$1`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}

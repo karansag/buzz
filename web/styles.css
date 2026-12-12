@@ -713,6 +713,31 @@
 /* Machine identity: a shared key across the fleet, bees and agent cards.
    Activity remains a status dot and text, rather than recoloring the card. */
 .machine-bar { padding: 14px 34px; border-bottom: 1px solid var(--line); background: rgba(22,18,12,.65); }
+/* The swarm supervisor, pinned under the header: one click opens it. */
+.supervisor-pin {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 34px;
+  border-bottom: 1px solid var(--line); background: rgba(143,191,111,.06);
+  color: var(--cream); text-decoration: none; font-size: 12px; min-width: 0;
+}
+.supervisor-pin:hover, .supervisor-pin:focus-visible { background: rgba(143,191,111,.13); }
+.supervisor-pin.on { box-shadow: inset 3px 0 0 var(--moss, var(--honey)); }
+.supervisor-pin .status { margin: 0; flex: none; }
+.supervisor-pin-label {
+  flex: none; font-size: 10px; letter-spacing: .14em; text-transform: uppercase;
+  color: var(--moss, var(--honey)); border: 1px solid currentColor; border-radius: 20px; padding: 1px 8px;
+}
+.supervisor-pin-name { flex: none; font-weight: 600; }
+.supervisor-pin-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cream-dim); }
+.supervisor-pin-go { flex: none; margin-left: auto; color: var(--honey-dim); }
+@media (max-width: 1100px) { .supervisor-pin { padding-left: 16px; padding-right: 16px; } }
+/* On a phone the status line takes its own row below the name. */
+@media (max-width: 600px) {
+  .supervisor-pin { flex-wrap: wrap; row-gap: 4px; }
+  .supervisor-pin-line {
+    order: 1; flex-basis: 100%; white-space: normal;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  }
+}
 .machine-heading { display:flex; align-items:baseline; gap:14px; margin-bottom:10px; }
 .machine-heading > span { font-size:11px; text-transform:uppercase; letter-spacing:.15em; color:var(--cream); }
 .machine-heading small { font-size:10px; color:var(--cream-dim); }

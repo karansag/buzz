@@ -24,6 +24,7 @@ import { setSwitchCarry } from "./thread.js";
 import { pendingSends } from "./composer.js";
 import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
+import { SupervisorPin } from "./supervisor-pin.js";
 
 // The same machine key drives the hive and roster, including disconnected
 // or removed machines whose agents still have history here.
@@ -458,6 +459,7 @@ function App() {
   return html`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
+    <${SupervisorPin} state=${state} focusUser=${focusUser} />
     ${onOverview && html`<${MachineBar} state=${state} machine=${machine} selectMachine=${setMachine} />`}
     <div class="stage">
       ${focusUser
