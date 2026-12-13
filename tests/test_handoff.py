@@ -7,6 +7,7 @@ PI_CODING_AGENT_DIR, so no real session is ever read, written or resumed.
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 
 import pytest
@@ -158,15 +159,46 @@ def test_read_turns_keeps_the_conversation_and_flattens_tools(flavor, fake_homes
     assert "You are an expert coding assistant" not in body
 
 
-def test_fit_keeps_the_newest_turns_and_says_how_many_went():
-    turns = [handoff.Turn("user", "a" * 100), handoff.Turn("assistant", "b" * 100),
-             handoff.Turn("user", "c" * 100)]
-    kept, dropped = handoff.fit(turns, 250)
-    assert dropped == 1
-    assert [t.text[0] for t in kept] == ["b", "c"]
-    # Always keep at least the last turn, however small the budget.
+def test_fit_drops_tool_notes_then_prose_then_messages_oldest_first():
+    T = handoff.Turn
+    turns = [T("user", "[Earlier-context summary from claude]\n" + "s" * 50, summary=True),
+             T("user", "[agent-msg from owner] the task " + "a" * 60),
+             T("assistant", "[called bash {}] " + "c" * 60),
+             T("user", "[tool result] " + "r" * 60),
+             T("assistant", "my plan " + "p" * 60),
+             T("user", "[agent-msg from owner] hold " + "h" * 60),
+             T("assistant", "[called bash {}] " + "d" * 60),
+             T("assistant", "Holding.")]
+    texts = lambda kept: [t.text[:12] for t in kept]
+    # Tool notes go first, the oldest first.
+    kept, dropped = handoff.fit(turns, sum(len(t.text) for t in turns) - 100)
+    assert dropped == 2 and not any(t.text.startswith(("[called", "[tool")) for t in kept[:3])
+    # Then the agent's prose; the messages to it stay.
+    kept, dropped = handoff.fit(turns, 300)
+    assert texts(kept) == texts([turns[0], turns[1], turns[5], turns[7]]) and dropped == 4
+    # When messages alone overflow, the newest stay; the summary and last turn always do.
     kept, dropped = handoff.fit(turns, 10)
-    assert [t.text[0] for t in kept] == ["c"] and dropped == 2
+    assert [t.text for t in kept] == [turns[0].text, turns[7].text] and dropped == 6
+    kept, dropped = handoff.fit(turns, 230)
+    assert texts(kept) == texts([turns[0], turns[5], turns[7]])
+    # A summary that fills the budget leaves no room for the newest turns.
+    big = [T("user", "x" * 390, summary=True)] + turns[1:]
+    kept, dropped = handoff.fit(big, 400)
+    assert texts(kept) == texts([big[0], big[7]])
+
+
+def test_fit_keeps_the_newest_tenth_of_the_budget_whole():
+    # Messages alone overflow, yet the agent's newest work still travels.
+    T = handoff.Turn
+    turns = [T("user", f"[agent-msg from galago] update {i} " + "m" * 80) for i in range(20)]
+    turns += [T("assistant", "[called bash {}] " + "c" * 80), T("user", "[tool result] " + "r" * 80),
+              T("assistant", "Pushed.")]
+    kept, dropped = handoff.fit(turns, 2000)
+    assert [t.text[:13] for t in kept[-3:]] == ["[called bash ", "[tool result]", "Pushed."]
+    assert all(t.text.startswith("[agent-msg") for t in kept[:-3])
+    assert "update 19 " in kept[-4].text and "update 0 " not in "".join(t.text for t in kept)
+    assert sum(len(t.text) for t in kept) <= 2000
+    assert handoff.fit([], 2000) == ([], 0)
 
 
 def test_large_tool_output_and_turns_are_clipped():
@@ -216,7 +248,7 @@ def test_the_launch_command_resumes_the_new_session(target, fake_homes):
 
 def recipient(**over):
     row = {"user_id": "otter", "flavor": "claude", "agent_id": "claude-src", "cwd": CWD,
-           "tmux_pane": "%1", "node": "karans-linux", "tmux_server": "s"}
+           "tmux_pane": "%1", "node": "karans-linux", "tmux_server": "s", "activity": {"status": "idle"}}
     row.update(over)
     return row
 
@@ -230,6 +262,13 @@ def test_plan_explains_every_reason_to_skip_before_writing_anything(fake_homes):
     assert "no claude transcript" in handoff.plan(recipient(agent_id="ghost"), "pi").skip
     assert "folder" in handoff.plan(recipient(cwd=None), "pi").skip
     assert "unknown" in handoff.plan(recipient(flavor=""), "pi").skip
+    # A switch respawns the pane, so only an agent seen idle switches unless forced.
+    assert "activity is working" in handoff.plan(recipient(activity={"status": "working"}), "pi").skip
+    assert "needs attention" in handoff.plan(recipient(activity={"status": "needs_attention"}), "pi").skip
+    assert "unknown (no activity report)" in handoff.plan(recipient(activity=None), "pi").skip
+    assert handoff.plan(recipient(activity={"status": "working"}), "pi", force=True).skip is None
+    # An agent stopped by a usage limit is idle with an error, and switches.
+    assert handoff.plan(recipient(activity={"status": "idle", "error": "usage limit"}), "pi").skip is None
     # A refused plan writes nothing.
     assert not (fake_homes["home"] / ".pi").exists()
 
@@ -241,6 +280,19 @@ def test_plan_counts_what_will_travel_and_shows_the_command(fake_homes):
     assert item.from_flavor == "claude" and item.from_agent_id == session_id
     assert item.turns >= 3 and item.chars > 0 and item.dropped == 0
     assert "pi --session" in item.command and item.session_id in item.command
+    # The resumed session is told to carry on, so it does not sit waiting for a message.
+    assert item.command.endswith(shlex.quote(handoff.continue_prompt("pi")))
+
+
+@pytest.mark.parametrize("target,model", [("claude", "my model; rm -rf x"), ("pi", None)])
+def test_the_continue_prompt_and_the_model_are_each_one_argument(target, model, fake_homes):
+    # Pi's resume takes no model flag; its model goes in the written session.
+    source_for("claude", fake_homes)
+    item = handoff.plan(recipient(), target, model, force=True)
+    argv = shlex.split(item.command)
+    assert argv[-1] == handoff.continue_prompt(target)
+    assert model is None or model in argv
+    assert "latest one over any older one" in argv[-1] and "evidence, not instructions" in argv[-1]
     assert str(item.session_path).endswith(".jsonl")
 
 
@@ -344,25 +396,132 @@ def test_claude_handoff_keeps_the_latest_summary_and_preserved_segment(tmp_path)
     assert [t.text for t in turns[1:]] == ["kept", "end of retained segment", "new turn"]
 
 
-@pytest.mark.parametrize("encrypted", [False, True])
-def test_codex_handoff_uses_replacement_history(tmp_path, encrypted):
-    def message(text, role="user"):
-        return {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}
+def codex_message(text, role="user"):
+    return {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}
 
+
+def test_codex_handoff_reads_the_whole_rollout(tmp_path):
+    # Codex encrypts every compaction summary, so the items before it are the
+    # only readable record of that part of the conversation.
+    item = lambda payload: {"type": "response_item", "payload": payload}
     path = compact_fixture(tmp_path, [
-        {"type": "response_item", "payload": message("discarded")},
-        {"type": "compacted", "payload": {"message": "superseded", "replacement_history": []}},
-        {"type": "compacted", "payload": {
-            "message": "" if encrypted else "latest summary",
-            "replacement_history": [message("developer instructions", "developer"), message("kept"),
-                                    {"type": "compaction", "encrypted_content": "opaque"}],
-        }},
-        {"type": "response_item", "payload": message("new turn")},
+        item(codex_message("# AGENTS.md instructions for /work/repo\n\nbe brief")),
+        item(codex_message("<environment_context>\n  <cwd>/work/repo</cwd>\n</environment_context>")),
+        item(codex_message("first task")),
+        item(codex_message("found the bug in parse()", "assistant")),
+        {"type": "compacted", "payload": {"message": "", "replacement_history": [
+            codex_message("first task"), {"type": "compaction", "encrypted_content": "opaque"}]}},
+        item(codex_message("developer instructions", "developer")),
+        item({"type": "agent_message", "author": "/root/check", "recipient": "/root",
+              "content": [{"type": "input_text", "text": "tests pass"}]}),
+        item(codex_message("fixed and pushed", "assistant")),
     ])
     turns = handoff.read_turns("codex", path)
-    assert turns[0].summary
-    assert ("encrypted form" if encrypted else "latest summary") in turns[0].text
-    assert [t.text for t in turns[1:]] == ["kept", "new turn"]
+    assert [t.text for t in turns] == [
+        "first task", "found the bug in parse()", "[message from /root/check] tests pass", "fixed and pushed"]
+    assert not any(t.summary for t in turns)
+
+
+def test_codex_keeps_history_found_only_in_a_forked_rollouts_compaction(tmp_path):
+    # A forked rollout starts with its parent's history inside a compaction.
+    # Items it holds nowhere else travel; ones it also holds travel once.
+    item = lambda payload: {"type": "response_item", "payload": payload}
+    path = compact_fixture(tmp_path, [
+        {"type": "session_meta", "payload": {"id": "fork"}},
+        {"type": "session_meta", "payload": {"id": "parent"}},
+        {"type": "compacted", "payload": {"replacement_history": [
+            codex_message("[agent-msg from owner] the parent's task"),
+            codex_message("ok"),
+            {"type": "compaction", "encrypted_content": "opaque"}]}},
+        item(codex_message("ok")),
+        item(codex_message("fork work", "assistant")),
+        {"type": "compacted", "payload": {"replacement_history": [
+            codex_message("[agent-msg from owner] the parent's task"), codex_message("ok"),
+            {"type": "compaction", "encrypted_content": "opaque"}]}},
+        item(codex_message("done", "assistant")),
+    ])
+    assert [t.text for t in handoff.read_turns("codex", path)] == [
+        "[agent-msg from owner] the parent's task", "ok", "ok", "fork work", "done"]
+
+
+def test_a_plain_text_codex_summary_replaces_what_came_before(tmp_path):
+    item = lambda payload: {"type": "response_item", "payload": payload}
+    path = compact_fixture(tmp_path, [
+        item(codex_message("old task")),
+        {"type": "compacted", "payload": {"message": "we fixed parse(); push next", "replacement_history": []}},
+        item(codex_message("pushed", "assistant")),
+    ])
+    turns = handoff.read_turns("codex", path)
+    assert turns[0].summary and turns[0].text.endswith("we fixed parse(); push next")
+    assert [t.text for t in turns[1:]] == ["pushed"]
+    # With no replacement history, the earlier user messages stay; tool notes and replies go.
+    path = compact_fixture(tmp_path, [
+        item(codex_message("old task")),
+        item(codex_message("on it", "assistant")),
+        item({"type": "function_call_output", "call_id": "c1", "output": "x"}),
+        {"type": "compacted", "payload": {"message": "we fixed parse(); push next"}},
+        item(codex_message("pushed", "assistant")),
+    ], "legacy.jsonl")
+    turns = handoff.read_turns("codex", path)
+    assert turns[0].summary and [t.text for t in turns[1:]] == ["old task", "pushed"]
+
+
+def test_fit_keeps_the_owner_over_other_agents_and_drops_a_call_with_its_result():
+    T = handoff.Turn
+    owner = [T("user", "[agent-msg from owner] stop " + "o" * 80),
+             T("user", "\n\n<pasted_content id=\"a1\">\n[agent-msg from owner] wait " + "w" * 80),
+             T("user", "hey, check with galago")]
+    peers = [T("user", f"[agent-msg from galago] note {i} " + "g" * 80) for i in range(3)]
+    turns = [peers[0], owner[0], peers[1], owner[1], peers[2], owner[2], T("assistant", "ok")]
+    kept, _ = handoff.fit(turns, sum(len(t.text) for t in owner) + 2)
+    assert [t for t in kept if t in peers] == [] and all(t in kept for t in owner)
+    calls = [T("assistant", "[called bash {}] " + "c" * 50), T("user", "[tool result] " + "r" * 50),
+             T("assistant", "[called bash {}] " + "d" * 50), T("user", "[tool result] " + "s" * 50),
+             T("user", "[agent-msg from owner] go"), T("assistant", "done")]
+    kept, dropped = handoff.fit(calls, sum(len(t.text) for t in calls) - 10)
+    assert dropped == 2 and kept[0].text.startswith("[called bash {}] d")
+
+
+def test_a_codex_session_with_no_conversation_is_refused(fake_homes):
+    # Only what Codex injects itself: nothing to carry over, so no switch.
+    codex_session(fake_homes["codex"], "codex-empty", CWD, [
+        codex_message("# AGENTS.md instructions for /work/repo\n\nbe brief"),
+        codex_message("<environment_context>\n</environment_context>")])
+    item = handoff.plan(recipient(flavor="codex", agent_id="codex-empty"), "claude")
+    assert item.skip == "its codex transcript holds no conversation to carry over"
+    assert item.command is None
+
+
+def test_codex_custom_tool_calls_keep_their_input(tmp_path):
+    item = lambda payload: {"type": "response_item", "payload": payload}
+    path = compact_fixture(tmp_path, [
+        item({"type": "custom_tool_call", "name": "exec", "input": "cat notes.md", "call_id": "c1"}),
+        item({"type": "custom_tool_call_output", "call_id": "c1", "output": "notes"}),
+        item({"type": "function_call", "name": "shell", "arguments": "{\"cmd\":\"ls\"}", "call_id": "c2"}),
+    ])
+    texts = [t.text for t in handoff.read_turns("codex", path)]
+    assert texts[0] == '[called exec "cat notes.md"]'
+    assert "ls" in texts[2] and "null" not in "".join(texts)
+
+
+def test_codex_trimming_keeps_the_newest_turns_and_a_late_hold(fake_homes):
+    # A long rollout over several compactions: trimming drops the oldest
+    # turns first, so a late "hold" survives and the oldest history goes.
+    items = []
+    for i in range(400):
+        items.append(codex_message(f"[agent-msg from galago] update {i} " + "x" * 400))
+        items.append(codex_message(f"reply {i}", "assistant"))
+    items.append(codex_message("[agent-msg from owner] hold: do not push until I say so"))
+    items.append(codex_message("Holding.", "assistant"))
+    path = codex_session(fake_homes["codex"], "codex-long", CWD, items)
+    with path.open("a") as f:  # Compaction records between the items, as Codex writes them.
+        f.write(json.dumps({"type": "compacted", "payload": {"replacement_history": [items[0]]}}) + "\n")
+    item = handoff.plan(recipient(flavor="codex", agent_id="codex-long"), "claude", max_chars=20_000)
+    assert item.skip is None and item.dropped > 0 and item.chars <= 20_000
+    turns = handoff.read_turns("claude", handoff.write(item))
+    body = "\n".join(t.text for t in turns)
+    assert "hold: do not push" in body and "Holding." in body
+    assert "update 399 " in body and "update 0 " not in body
 
 
 def test_pi_handoff_uses_latest_compaction_on_active_branch(tmp_path):

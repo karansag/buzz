@@ -106,7 +106,7 @@ class SwitchReq(BaseModel):
     model: str | None = Field(default=None, description="Optional model for the new harness.")
     max_chars: int = Field(default=handoff.DEFAULT_MAX_CHARS, ge=2000, le=2_000_000,
                            description="How much conversation to carry over, in characters.")
-    force: bool = Field(default=False, description="Switch even when the agent is already on that harness.")
+    force: bool = Field(default=False, description="Switch even when the agent is busy or already on that harness.")
     dry_run: bool = Field(default=False, description="Report the plan without writing or launching.")
 
 
@@ -782,11 +782,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if hub.stale(row, snap.server) or row["tmux_pane"] not in snap.live:
             raise HTTPException(status_code=409, detail={
                 "error": f"{user_id} is not running; `buzz restore {user_id}` starts it again"})
+        # Messages after this one reach the old harness, not the handoff.
+        mark = db.newest_message_id(hub.conn)
         cwd = row.get("cwd")
         if not cwd:
             place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
             cwd = place[2]["cwd"] if place else None
-        item = handoff.plan({**row, "cwd": cwd}, req.to, req.model,
+        item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
                             max_chars=req.max_chars, force=req.force)
         if item.skip:
             raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
@@ -797,9 +799,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 raise HTTPException(status_code=409, detail={
                     "error": f"a restart or switch of {user_id} is already in progress"})
             _restart_begins(user_id)
+        def respawn(cwd: str, command: str) -> nodes.Result:
+            # Reading and writing a long transcript takes seconds; check the
+            # agent again right before its pane is replaced.
+            if reason := _switch_changed(user_id, row, mark, req.force):
+                return nodes.Result("failed", f"{reason}; nothing was switched, try again")
+            return node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.server, cwd, command)
+
         try:
-            state, detail = handoff.apply(item, lambda cwd, command: node.respawn(
-                nodes.new_op_id(), row["tmux_pane"], snap.server, cwd, command))
+            state, detail = handoff.apply(item, respawn)
         finally:
             _restart_over(user_id)
         if state == "failed":
@@ -814,6 +822,19 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if state == "blocked":
             result["warning"] = detail
         return result
+
+    def _switch_changed(user_id: str, row: dict, mark: int, force: bool) -> str | None:
+        """Why the agent is no longer the one the switch planned for, or None."""
+        current = db.get_recipient(hub.conn, user_id)
+        if not _same_agent(current, row) or current["registered_at"] != row["registered_at"] \
+                or current["flavor"] != row["flavor"]:
+            return f"{user_id}'s registration changed while the switch was prepared"
+        if db.count_agent_messages_between(hub.conn, user_id, mark, 2**62):
+            return f"{user_id} sent or got a message while the switch was prepared"
+        status = (hub.registry.get(user_id) or {}).get("status")
+        if not force and status not in restart.RESTARTABLE_ACTIVITY:
+            return f"{user_id} became {(status or 'unknown').replace('_', ' ')} while the switch was prepared"
+        return None
 
     @app.post("/agents/{user_id}/terminal")
     def agents_terminal(user_id: str, req: TerminalReq, _: None = Depends(hub.require_owner)):

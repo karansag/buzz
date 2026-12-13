@@ -1699,7 +1699,8 @@ def main(argv: list[str] | None = None) -> int:
     swt.add_argument("--model", help="model for the new harness, if it takes one of that harness's models")
     swt.add_argument("--max-chars", type=int, default=handoff.DEFAULT_MAX_CHARS,
                      help=f"how much transcript to carry over (default {handoff.DEFAULT_MAX_CHARS} characters)")
-    swt.add_argument("--force", action="store_true", help="switch even when it is already on that harness")
+    swt.add_argument("--force", action="store_true",
+                     help="switch even when it is busy (its turn in progress is lost) or already on that harness")
     swt.add_argument("--apply", action="store_true", help="do it; without this, only print the plan")
     swt.set_defaults(func=cmd_switch)
 

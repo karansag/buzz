@@ -288,7 +288,8 @@ def test_agy_strips_timestamp_headers_and_keeps_message_system_results(tmp_path,
 def test_switching_to_agy_seeds_a_new_session_with_the_handoff(tmp_path, monkeypatch):
     _transcript(tmp_path, monkeypatch)
     monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
-    row = {"user_id": "wren", "flavor": "agy", "agent_id": "81ff1259", "tmux_pane": "%9", "cwd": "/home/k/proj"}
+    row = {"user_id": "wren", "flavor": "agy", "agent_id": "81ff1259", "tmux_pane": "%9", "cwd": "/home/k/proj",
+           "activity": {"status": "idle"}}
     item = handoff.plan(row, "claude")
     assert item.skip is None and item.turns == 6
     into = handoff.plan({**row, "flavor": "claude", "agent_id": "x"}, "agy")

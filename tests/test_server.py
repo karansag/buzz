@@ -900,6 +900,7 @@ def test_switch_rejects_unknown_agent_and_non_owner(client):
 
 def test_switch_says_why_it_cannot_before_touching_the_pane(client):
     user = register(client, "0:0.0", agent_id="no-session", flavor="claude")
+    client.app.state.hub.registry[user] = {"status": "idle"}
     r = client.post(f"/agents/{user}/switch", json={"to": "pi", "dry_run": True})
     assert r.status_code == 409
     detail = r.json()["detail"]
@@ -923,6 +924,7 @@ def test_switch_dry_run_reports_the_plan_and_writes_nothing(client, monkeypatch,
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    client.app.state.hub.registry[user] = {"status": "idle"}
     r = client.post(f"/agents/{user}/switch", json={"to": "pi", "dry_run": True})
     assert r.status_code == 200, r.text
     body = r.json()
@@ -951,7 +953,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(handoff, "apply", lambda item, respawn: ("ok", None))
     old = db.get_recipient(conn, user)
-    client.app.state.hub.registry[user] = {"context": {"percent": 90}}
+    client.app.state.hub.registry[user] = {"status": "idle", "context": {"percent": 90}}
     r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
     assert r.status_code == 200, r.text
     row = db.get_recipient(conn, user)
@@ -985,6 +987,7 @@ def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, 
     screen = "Trust this folder?\n1. Trust and continue\n2. Open restricted"
     monkeypatch.setattr(tmux, "_tmux_out", lambda *args: command if args[0] == "display-message" else screen)
     before = db.get_recipient(conn, user)
+    client.app.state.hub.registry[user] = {"status": "idle"}
     response = client.post(f"/agents/{user}/switch", json={"to": "codex"})
     if reason:
         assert response.status_code == 502
@@ -1008,7 +1011,52 @@ def _switchable(client, monkeypatch, tmp_path):
     source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
+    client.app.state.hub.registry[user] = {"status": "idle"}
     return user, conn
+
+
+def _switch_while(client, monkeypatch, user, change, **body):
+    """Switch `user`, running `change` after the plan and before the respawn."""
+    respawned = []
+    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: respawned.append(launch) or (True, None))
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    real = handoff.apply
+    monkeypatch.setattr(handoff, "apply", lambda item, respawn: (change(), real(item, respawn))[1])
+    return client.post(f"/agents/{user}/switch", json={"to": "pi", **body}), respawned
+
+
+def test_switch_refuses_when_a_message_arrives_while_it_is_prepared(client, monkeypatch, tmp_path):
+    # The message went to the old harness's input, not into the handoff.
+    user, conn = _switchable(client, monkeypatch, tmp_path)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    before = db.get_recipient(conn, user)
+    r, respawned = _switch_while(client, monkeypatch, user,
+                                 lambda: db.record_message(conn, "owner", user, None, "hold", "delivered"))
+    assert r.status_code == 502 and respawned == []
+    assert "got a message while the switch was prepared" in r.json()["detail"]["error"]
+    assert db.get_recipient(conn, user) == before
+
+
+def test_switch_refuses_when_the_agent_becomes_busy_unless_forced(client, monkeypatch, tmp_path):
+    user, conn = _switchable(client, monkeypatch, tmp_path)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    busy = lambda: client.app.state.hub.registry.__setitem__(user, {"status": "working"})
+    r, respawned = _switch_while(client, monkeypatch, user, busy)
+    assert r.status_code == 502 and respawned == []
+    assert "became working" in r.json()["detail"]["error"]
+    r, respawned = _switch_while(client, monkeypatch, user, busy, force=True)
+    assert r.status_code == 200, r.text
+    assert len(respawned) == 1 and "&& pi --session" in respawned[0]
+
+
+def test_switch_refuses_when_another_switch_finished_first(client, monkeypatch, tmp_path):
+    user, conn = _switchable(client, monkeypatch, tmp_path)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    other = lambda: db.record_harness_switch(conn, db.get_recipient(conn, user), "codex", None, None, "Enter")
+    r, respawned = _switch_while(client, monkeypatch, user, other)
+    assert r.status_code == 502 and respawned == []
+    assert "registration changed" in r.json()["detail"]["error"]
+    assert db.get_recipient(conn, user)["flavor"] == "codex"
 
 
 def test_switch_reports_a_tmux_timeout_and_keeps_the_registration(client, monkeypatch, tmp_path):
