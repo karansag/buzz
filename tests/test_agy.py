@@ -235,10 +235,54 @@ def test_agy_transcript_reads_as_plain_turns(tmp_path, monkeypatch):
     assert handoff.find_source("agy", "81ff1259") == path
     assert handoff.find_source("agy", "../81ff1259") is None
     turns = handoff.read_turns("agy", path)
-    assert [t.role for t in turns] == ["user", "assistant", "user", "assistant", "assistant", "assistant"]
+    assert [t.role for t in turns] == ["user", "assistant", "user", "assistant", "user", "assistant"]
     assert turns[0].text == "Reply with exactly the word PONG."
     assert turns[3].text.startswith("[called run_command")
     assert "README.md" in turns[4].text and turns[4].text.startswith("[tool result]")
+
+
+def test_agy_find_source_prefers_full_transcript_and_falls_back_to_compact(tmp_path, monkeypatch):
+    compact = _transcript(tmp_path, monkeypatch)
+    assert handoff.find_source("agy", "81ff1259") == compact
+    full = compact.with_name("transcript_full.jsonl")
+    full.write_text(compact.read_text())
+    assert handoff.find_source("agy", "81ff1259") == full
+
+
+def test_agy_strips_timestamp_headers_and_keeps_message_system_results(tmp_path, monkeypatch):
+    home = tmp_path / "agy"
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home))
+    logs = home / "brain" / "conv-1" / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    records = [
+        {"step_index": 0, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "content": "Created At: 2026-12-05T23:46:37-05:00\nCompleted At: 2026-12-05T23:46:38-05:00\n"
+                    "Created At: 2026-12-05T23:46:37-05:00\nCompleted At: 2026-12-05T23:46:38-05:00\n"
+                    "Command exited with code 0.\n\nCommand output:\nok"},
+        {"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "content": "Created At: 2026-12-05T23:46:37-05:00\nCompleted At: 2026-12-05T23:46:38-05:00\n"},
+        {"step_index": 2, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                    "<SYSTEM_MESSAGE>\nReminder: work efficiently.\n</SYSTEM_MESSAGE>"},
+        {"step_index": 3, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                    "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T21:46:48Z sender=research-subagent "
+                    "priority=MESSAGE_PRIORITY_HIGH content=Found the failing query.\n</SYSTEM_MESSAGE>"},
+        {"step_index": 4, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "content": "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n"
+                    "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T21:46:49Z "
+                    "priority=MESSAGE_PRIORITY_HIGH content=Task id \"conv-1/task-5\" finished with result:\n"
+                    "pytest passed\n</SYSTEM_MESSAGE>"},
+    ]
+    full = logs / "transcript_full.jsonl"
+    full.write_text("".join(json.dumps(r) + "\n" for r in records))
+    turns = handoff.read_turns("agy", handoff.find_source("agy", "conv-1"))
+    assert [t.role for t in turns] == ["user", "user", "user"]
+    assert turns[0].text == "[tool result] Command exited with code 0.\n\nCommand output:\nok"
+    assert "Created At:" not in turns[0].text
+    assert turns[1].text == "[message from research-subagent] Found the failing query."
+    assert turns[2].text == "[tool result] Task id \"conv-1/task-5\" finished with result:\npytest passed"
+    assert "timestamp=" not in turns[1].text and "timestamp=" not in turns[2].text
 
 
 def test_switching_to_agy_seeds_a_new_session_with_the_handoff(tmp_path, monkeypatch):

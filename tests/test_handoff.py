@@ -151,6 +151,8 @@ def test_read_turns_keeps_the_conversation_and_flattens_tools(flavor, fake_homes
     body = "\n".join(turn.text for turn in turns)
     assert "[called bash" in body or "[called shell" in body
     assert "[tool result]" in body
+    assert all(turn.role == "assistant" for turn in turns if "[called " in turn.text)
+    assert all(turn.role == "user" for turn in turns if turn.text.startswith("[tool result]"))
     assert "thinking" not in body.lower() or "I should look" not in body
     # Developer/system instructions are not the conversation.
     assert "You are an expert coding assistant" not in body

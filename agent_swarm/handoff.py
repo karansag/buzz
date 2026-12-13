@@ -175,12 +175,18 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
             return candidate
         return None
     if flavor == "agy":
-        # agy keeps the conversation in conversations/<id>.db and writes a
-        # readable copy, step by step, under brain/<id>/.
+        # agy keeps the conversation in conversations/<id>.db and writes
+        # step-by-step logs under brain/<id>/. Prefer the full log so turns
+        # and tool calls are not pre-truncated or double-escaped; fall back
+        # to the compact log when only it exists.
         if "/" in agent_id or agent_id.startswith("."):
             return None
-        candidate = harnesses.home("agy") / "brain" / agent_id / ".system_generated" / "logs" / "transcript.jsonl"
-        return candidate if candidate.is_file() else None
+        logs = harnesses.home("agy") / "brain" / agent_id / ".system_generated" / "logs"
+        for name in ("transcript_full.jsonl", "transcript.jsonl"):
+            candidate = logs / name
+            if candidate.is_file():
+                return candidate
+        return None
     return None
 
 
@@ -291,15 +297,42 @@ def _pi_text(content) -> str:
 
 
 _AGY_REQUEST = re.compile(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", re.DOTALL)
+_AGY_SYSTEM_MESSAGE = re.compile(r"<SYSTEM_MESSAGE>\n(.*?)\n?</SYSTEM_MESSAGE>", re.DOTALL)
+_AGY_MESSAGE_PREFIX = re.compile(r"^\[Message\]((?:\s+(?:timestamp|sender|priority)=\S+)*)(?:\s+content=|\s+|$)")
+_AGY_MESSAGE_SENDER = re.compile(r"(?:^|\s)sender=(\S+)")
+_AGY_TIMESTAMP_HEADER = re.compile(r"^(?:(?:Created|Completed) At:[^\n]*\n)+")
+
+
+def _agy_system_message(content: str) -> str | None:
+    """Keep `[Message]` deliveries (agent messages, background task results); drop other system text."""
+    blocks = _AGY_SYSTEM_MESSAGE.findall(content)
+    candidates = [block.strip() for block in blocks] if blocks else [content.strip()]
+    kept = []
+    for block in candidates:
+        if not block.startswith("[Message]"):
+            continue
+        match = _AGY_MESSAGE_PREFIX.match(block)
+        if not match:
+            continue
+        body = block[match.end():].strip()
+        if not body:
+            continue
+        sender = _AGY_MESSAGE_SENDER.search(match.group(1))
+        if sender:
+            kept.append(_clip(f"[message from {sender.group(1)}] {body}", NOTE_CLIP))
+        else:
+            kept.append(_result_note(body))
+    return "\n".join(kept) if kept else None
 
 
 def _agy_turn(record: dict) -> Turn | None:
-    """One step of an Antigravity transcript.jsonl.
+    """One step of an Antigravity transcript log.
 
     USER_INPUT wraps the typed text in <USER_REQUEST> next to metadata the
     harness adds (time, settings changes); PLANNER_RESPONSE is the model's
-    reply and its tool calls; GENERIC steps from the model are tool results.
-    System messages are dropped.
+    reply and its tool calls (assistant); GENERIC steps from the model and
+    `[Message]` SYSTEM_MESSAGE deliveries are tool/task results (user). Other
+    system messages are dropped.
     """
     kind, content = record.get("type"), record.get("content")
     if kind == "USER_INPUT" and record.get("source") == "USER_EXPLICIT":
@@ -313,8 +346,12 @@ def _agy_turn(record: dict) -> Turn | None:
                 parts.append(_tool_note(call.get("name") or "?", call.get("args")))
         text = "\n".join(part for part in parts if part and part.strip())
         return Turn("assistant", _clip(text, TURN_CLIP)) if text.strip() else None
-    if kind == "GENERIC" and record.get("source") == "MODEL" and isinstance(content, str) and content.strip():
-        return Turn("assistant", _result_note(content))
+    if kind == "GENERIC" and record.get("source") == "MODEL" and isinstance(content, str):
+        body = _AGY_TIMESTAMP_HEADER.sub("", content).strip()
+        return Turn("user", _result_note(body)) if body else None
+    if kind == "SYSTEM_MESSAGE" and isinstance(content, str):
+        note = _agy_system_message(content)
+        return Turn("user", _clip(note, TURN_CLIP)) if note else None
     return None
 
 
