@@ -106,7 +106,7 @@ buzz switch otter --to pi --apply         # respawns the pane on the new harness
 buzz switch --team --to claude --apply    # switch every member of your team
 ```
 
-`buzz switch` reads the source transcript (read-only), preserves the latest compaction summary if present, and launches the target harness in the same pane under the same handle.
+`buzz switch` reads the source transcript (read-only), preserves the latest compaction summary if present, and launches the target harness in the same pane under the same handle. Claude, Pi and Codex (0.177.3 or later) resume a session Buzz writes for them. agy, and an older Codex, start fresh and read the conversation from handoff files in `~/.agent-swarm/handoffs`, in parts small enough for one read each.
 
 ## Messaging
 

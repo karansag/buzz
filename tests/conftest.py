@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import client as buzz, harnesses, server, tmux
+from agent_swarm import client as buzz, handoff, harnesses, server, tmux
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +101,12 @@ def fake_hub(monkeypatch):
 def _no_optional_harness_flags(monkeypatch):
     """Tests that care about optional harness flags opt in by patching harness_accepts."""
     monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: False)
+
+
+@pytest.fixture(autouse=True)
+def _codex_release(monkeypatch):
+    """The Codex release `buzz switch` sees; never this machine's own binary."""
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.177.3\n")
 
 
 @pytest.fixture

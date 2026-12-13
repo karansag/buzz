@@ -335,7 +335,9 @@ HARNESSES: dict[str, Harness] = {
         executable_hint="/codex/",
         runs_under_node=True,
         switches_model=True,
-        handoff="seed",
+        # A hand-written rollout resumes from Codex 0.177.3 on; below it, see
+        # handoff.CODEX_NATIVE_FROM.
+        handoff="session",
         # A resumed thread keeps its level.
         efforts=("low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
         effort_flag="-c model_reasoning_effort={}",

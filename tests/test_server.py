@@ -945,10 +945,14 @@ def test_switch_dry_run_reports_the_plan_and_writes_nothing(client, monkeypatch,
     assert client._kills == []
 
 
-@pytest.mark.parametrize("to,seeded,model", [("agy", True, None), ("codex", True, "custom-codex"), ("pi", False, None)])
-def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatch, tmp_path, to, seeded, model):
+@pytest.mark.parametrize("to,seeded,model,codex", [
+    ("agy", True, None, "0.177.3"), ("codex", False, "custom-codex", "0.177.3"),
+    ("codex", True, "custom-codex", "0.170.0"), ("pi", False, None, "0.177.3")])
+def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatch, tmp_path, to, seeded, model, codex):
     # A seeded harness names its own session when it starts; the made-up id
     # in the plan, or the old harness's id, would resume the wrong conversation.
+    # Codex is seeded only below the release that resumes a written rollout.
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: f"codex-cli {codex}\n")
     folder = tmp_path / "work"
     folder.mkdir()
     user = register(client, "0:0.0", agent_id="switch-src", flavor="claude", model="old-claude")
@@ -1008,7 +1012,7 @@ def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, 
         assert "Codex's workspace trust prompt" in response.json()["warning"]
         assert "Answer it in that pane" in response.json()["warning"]
         row = db.get_recipient(conn, user)
-        assert row["flavor"] == "codex" and row["agent_id"] is None
+        assert row["flavor"] == "codex" and row["agent_id"] == response.json()["plan"]["session_id"]
 
 
 def _switchable(client, monkeypatch, tmp_path):

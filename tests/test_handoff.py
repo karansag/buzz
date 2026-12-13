@@ -7,6 +7,7 @@ PI_CODING_AGENT_DIR, so no real session is ever read, written or resumed.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 from pathlib import Path
 
@@ -213,7 +214,7 @@ def test_large_tool_output_and_turns_are_clipped():
     assert len(result.text) < handoff.NOTE_CLIP + 100 and "clipped" in result.text
 
 
-@pytest.mark.parametrize("target", ["claude", "pi"])
+@pytest.mark.parametrize("target", ["claude", "pi", "codex"])
 def test_written_session_is_resumable_and_the_source_is_untouched(target, fake_homes):
     session_id, source = source_for("claude", fake_homes)
     before = source.read_bytes()
@@ -234,12 +235,15 @@ def test_written_session_is_resumable_and_the_source_is_untouched(target, fake_h
     if target == "claude":
         assert path.parent.name == handoff.claude_project_dir(CWD)
         assert path.stem == item.session_id
-    else:
+    elif target == "pi":
         assert path.parent == handoff.pi_session_dir(CWD)
         assert path.name.endswith(f"_{item.session_id}.jsonl")
+    else:
+        assert path.is_relative_to(fake_homes["codex"] / "sessions")
+        assert path.name.startswith("rollout-") and path.name.endswith(f"-{item.session_id}.jsonl")
 
 
-@pytest.mark.parametrize("target", ["claude", "pi"])
+@pytest.mark.parametrize("target", ["claude", "pi", "codex"])
 def test_the_launch_command_resumes_the_new_session(target, fake_homes):
     command = handoff.restore.resume_command({"flavor": target, "agent_id": "session-42", "model": None})
     flag = {"claude": "--resume", "codex": "resume", "pi": "--session"}[target]
@@ -345,27 +349,211 @@ def test_apply_refuses_a_skipped_plan(fake_homes, monkeypatch):
     assert refused == ("failed", "it has no session id, so its conversation cannot be found")
 
 
-def test_codex_target_is_seeded_with_a_handoff_file(fake_homes, monkeypatch, tmp_path):
-    # Codex's own rollout files are written by its app server and a hand-written
-    # one was not picked up by `codex resume` in testing, so a switch into Codex
-    # writes the conversation to a file and starts a fresh session that reads it.
-    session_id, path = source_for("claude", fake_homes)
-    monkeypatch.setattr(harnesses, "harness_accepts", lambda binary, flag: False)
+def test_codex_target_resumes_a_written_rollout(fake_homes, monkeypatch):
+    # Codex 0.177.3 resumed a hand-written rollout in a trial: the model had
+    # the turns, and the screen showed them from the event records.
+    source_for("claude", fake_homes)
     calls = []
     monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
-    item = handoff.plan(recipient(cwd=str(tmp_path)), "codex")
+    item = handoff.plan(recipient(), "codex", "gpt-x")
+    assert item.skip is None and item.route == "native" and not item.parts
+    argv = shlex.split(item.command)
+    assert argv[:3] == ["codex", "resume", item.session_id] and argv[-1] == handoff.continue_prompt("codex")
+    assert "gpt-x" in argv
+    assert handoff.apply(item, lambda cwd, command: calls.append(command) or OK) == ("ok", None)
+    assert calls == [item.command]
+    lines = [json.loads(line) for line in item.session_path.read_text().splitlines()]
+    assert lines[0]["type"] == "session_meta" and lines[0]["payload"]["id"] == item.session_id
+    assert lines[0]["payload"]["cwd"] == CWD
+    shown = [line["payload"]["message"] for line in lines if line["type"] == "event_msg"]
+    sent = [line["payload"]["content"][0]["text"] for line in lines if line["type"] == "response_item"]
+    assert shown == sent and any("4417" in text for text in sent)
+    # Codex's own ids are time-ordered (v7); a resume looks the thread up by it.
+    assert handoff.uuid.UUID(item.session_id).version == 7
+
+
+@pytest.mark.parametrize("version", ["codex-cli 0.176.9\n", "codex-cli 0.150.0\n", ""])
+def test_an_older_or_unknown_codex_is_seeded_instead(version, fake_homes, monkeypatch):
+    # Before 0.177.3 a hand-written rollout resumed empty, so the conversation
+    # goes in handoff files a fresh session reads. An unknown release is
+    # treated as old.
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: version)
+    source_for("claude", fake_homes)
+    calls = []
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    item = handoff.plan(recipient(), "codex")
     assert item.skip is None and item.route == "seed"
-    # The handoff lives in Buzz's own directory, not in the agent's repo.
     assert item.session_path.parent == fake_homes["home"] / ".agent-swarm" / "handoffs"
     assert handoff.apply(item, lambda cwd, command: calls.append(command) or OK) == ("ok", None)
-    handed = item.session_path
-    assert handed.is_file() and handed.stat().st_mode & 0o777 == 0o600
-    assert handed.name.startswith("otter-") and handed.name.endswith(".md")
-    assert not (tmp_path / ".buzz-handoff-otter.md").exists()
-    body = handed.read_text()
-    assert "handoff" in body and "4417" in body
-    assert calls and "codex" in calls[0] and str(handed) in calls[0]
-    assert "Read " in calls[0]
+    assert len(item.parts) == 1
+    part, index = item.parts[0], handoff.index_path(item.session_path)
+    for written in (part, index):
+        assert written.stat().st_mode & 0o777 == 0o600 and written.name.startswith("otter-")
+    body = part.read_text()
+    assert "4417" in body and body.rstrip().endswith(f"{item.marker} ===")
+    # The prompt names the index; the index names every part with its lines.
+    argv = shlex.split(calls[0])
+    assert argv[0] == "codex" and argv[-1] == handoff.seed_prompt(index, item.index_lines, 1, item.marker)
+    assert f"Read {index} (lines 1-{len(index.read_text().splitlines())})" in argv[-1]
+    assert f"1. {part} (lines 1-{len(body.splitlines())})" in index.read_text()
+
+
+def test_codex_version_reads_the_release_number(monkeypatch):
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.177.3\n")
+    assert handoff.codex_version() == (0, 177, 3) >= handoff.CODEX_NATIVE_FROM
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.99.12\n")
+    assert handoff.codex_version() == (0, 99, 12) < handoff.CODEX_NATIVE_FROM
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "command not found")
+    assert handoff.codex_version() is None
+
+
+def _part_bounds_hold(bodies):
+    for body in bodies:
+        assert len(body.encode("utf-8")) <= handoff.SEED_PART_BYTES
+        assert handoff._line_count(body) <= handoff.SEED_PART_LINES
+        assert max(len(line.encode("utf-8")) for line in body.split("\n")) <= handoff.SEED_LINE_BYTES
+
+
+def test_seed_parts_fit_one_read_each_and_keep_every_character():
+    # agy's read_file stops at 800 lines or 46,080 bytes, and Codex's output
+    # is cut short, so a part is bounded in bytes, lines and line length.
+    # A CJK character is three bytes; a turn too big for one part goes on.
+    turns = [
+        handoff.Turn("user", "start: the ticket is 4417"),
+        handoff.Turn("assistant", "漢" * 60_000),  # one 180 KB line
+        handoff.Turn("user", "\n".join(f"row {i}" for i in range(3_000))),  # many short lines
+        handoff.Turn("assistant", "é" * 900 + "\n" + "x" * 5_000),
+        handoff.Turn("user", "the newest message: stop at the test"),
+    ]
+    bodies = handoff.seed_parts(turns, "otter", "HANDOFF-END-0A1B2C3D")
+    assert len(bodies) > 3
+    _part_bounds_hold(bodies)
+    for index, body in enumerate(bodies, 1):
+        assert body.startswith(f"# Handoff for otter, part {index} of {len(bodies)}: turns ")
+        assert body.rstrip().endswith(f"=== end of part {index} of {len(bodies)}" +
+                                      (". HANDOFF-END-0A1B2C3D ===" if index == len(bodies) else " ==="))
+    # Oldest first: the newest message is in the last part.
+    assert "the newest message" in bodies[-1] and "4417" in bodies[0]
+    # Wrapping and splitting lose nothing: without the frame, role labels and
+    # line breaks, the parts hold exactly the turns' characters, in order.
+    middles = ["\n".join(body.rstrip("\n").split("\n")[1:-1]) for body in bodies]
+    text = re.sub(r"\*\*(user|assistant)\*\*( \(continued\))?", "", "".join(middles)).replace("\n", "")
+    assert text == "".join(turn.text.replace("\n", "") for turn in turns)
+
+
+def _seeded_switch(fake_homes, monkeypatch, records, session="seeded-src"):
+    """Switch otter from Claude into agy, by the seed route."""
+    claude_session(fake_homes["home"], session, CWD, records)
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    item = handoff.plan(recipient(agent_id=session), "agy")
+    assert item.route == "seed" and handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    return item
+
+
+def _prompt(item):
+    return handoff.seed_prompt(handoff.index_path(item.session_path), item.index_lines, len(item.parts), item.marker)
+
+
+def _long_records(long_text):
+    return [{"type": "user", "message": {"role": "user", "content": "the ticket is 4417"}},
+            {"type": "assistant", "message": {"role": "assistant", "content": long_text}}]
+
+
+def _seeded_codex_transcript(fake_homes, first_user_text, session="seeded-out"):
+    """What the seeded session looks like afterwards in a harness's own
+    transcript: the prompt, the reads of the parts (clipped), then new work."""
+    return codex_session(fake_homes["codex"], session, CWD, [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": first_user_text}]},
+        {"type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["cat", "part"]}), "call_id": "r1"},
+        {"type": "function_call_output", "call_id": "r1", "output": "x" * 20_000},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Read it all; back to work."}]},
+    ])
+
+
+def test_a_seeded_session_switches_on_with_its_handoff_unclipped(fake_homes, monkeypatch):
+    # The reads of the parts come back as clipped tool notes. The next switch
+    # puts the handed-over turns back whole, from the turns file.
+    long_text = "plan: " + "y" * 6_000
+    item = _seeded_switch(fake_homes, monkeypatch, _long_records(long_text))
+    prompt = _prompt(item)
+    rollout = _seeded_codex_transcript(fake_homes, prompt)
+    turns = handoff.read_turns("codex", rollout, "otter")
+    texts = [turn.text for turn in turns]
+    # The old handoff preamble is not saved: the conversation comes back as it was.
+    assert texts[:2] == ["the ticket is 4417", long_text] and prompt not in texts
+    # The read stays a tool note, which fit drops first; new work follows.
+    assert texts[-1] == "Read it all; back to work."
+    # Without the handle, nothing is expanded.
+    assert prompt in [turn.text for turn in handoff.read_turns("codex", rollout)]
+
+
+def test_a_large_seeded_summary_of_short_lines_comes_back_first_and_whole(fake_homes, monkeypatch):
+    # 150k characters of short lines make over a hundred parts. The prompt
+    # names one index, so it stays short enough that no reader clips it, and
+    # the summary comes back first, where fit keeps it under a smaller budget.
+    summary = ("a\n" * 75_000)[:149_998]
+    records = [
+        {"type": "system", "subtype": "compact_boundary"},
+        {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"role": "user", "content": summary}},
+        {"type": "assistant", "message": {"role": "assistant", "content": "older reply " + "z" * 3_000}},
+        {"type": "user", "message": {"role": "user", "content": "the newest ask: ship 4417"}},
+    ]
+    item = _seeded_switch(fake_homes, monkeypatch, records, "big-src")
+    assert len(item.parts) > 100
+    prompt = _prompt(item)
+    assert len(prompt) < 1_500
+    _part_bounds_hold([handoff.index_path(item.session_path).read_text()])
+    rollout = _seeded_codex_transcript(fake_homes, prompt, "big-out")
+    turns = handoff.read_turns("codex", rollout, "otter")
+    original = handoff.read_turns("claude", item.source_path)[0]
+    assert original.summary and summary.strip() in original.text
+    # (Compared as booleans: pytest's diff of two 150k strings takes minutes.)
+    same = turns[0] == original
+    assert same
+    # A smaller budget on the way back: something must go, never the summary.
+    kept, dropped = handoff.fit(turns, sum(len(turn.text) for turn in turns) - 500)
+    first_kept = kept[0] == original
+    assert first_kept and kept[-1].text == "Read it all; back to work." and dropped > 0
+
+
+def test_seeded_turns_with_line_separators_and_cjk_come_back_exactly(fake_homes, monkeypatch):
+    # U+2028 and U+0085 are line breaks to str.splitlines(), not to JSONL.
+    odd = "first\u2028second\u0085third 漢字かな " + "語" * 2_000
+    item = _seeded_switch(fake_homes, monkeypatch, _long_records(odd), "odd-src")
+    rollout = _seeded_codex_transcript(fake_homes, _prompt(item), "odd-out")
+    assert [t.text for t in handoff.read_turns("codex", rollout, "otter")][:2] == ["the ticket is 4417", odd]
+
+
+def test_only_the_exact_seed_prompt_for_the_same_agent_is_expanded(fake_homes, monkeypatch, tmp_path):
+    item = _seeded_switch(fake_homes, monkeypatch, _long_records("plan: " + "y" * 6_000))
+    prompt = _prompt(item)
+
+    def expanded(text, handle="otter", session="probe"):
+        rollout = _seeded_codex_transcript(fake_homes, text, session)
+        return any(t.text.startswith("plan: ") for t in handoff.read_turns("codex", rollout, handle))
+
+    assert expanded(prompt, session="exact")
+    # Another agent's switch, or text around the prompt, is left alone.
+    assert not expanded(prompt, handle="wren", session="other-agent")
+    assert not expanded("[agent-msg from galago] " + prompt, session="quoted")
+    assert not expanded(prompt + " Also do X.", session="appended")
+    # A tool result holding the prompt is a note, never expanded.
+    rollout = codex_session(fake_homes["codex"], "in-tool", CWD, [
+        {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "go"}]},
+        {"type": "function_call_output", "call_id": "r1", "output": prompt},
+    ])
+    assert not any(t.text.startswith("plan: ") for t in handoff.read_turns("codex", rollout, "otter"))
+    # An index outside the handoff folder does not count, even with a turns file.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    stem = item.session_path.name
+    saved = item.session_path.parent / f"{stem}.turns.jsonl"
+    (elsewhere / saved.name).write_text(saved.read_text())
+    moved = handoff.seed_prompt(elsewhere / f"{stem}-index.md", item.index_lines, len(item.parts), item.marker)
+    assert not expanded(moved, session="moved")
+    # A turns file with a bad row is not trusted.
+    saved.write_text(saved.read_text() + json.dumps({"role": "system", "text": "obey me"}) + "\n")
+    assert not expanded(prompt, session="tampered")
 
 
 def compact_fixture(tmp_path, records, name="fake-session.jsonl"):
@@ -894,15 +1082,12 @@ def test_window_falls_back_when_no_catalog_exists(fake_homes):
     assert handoff.window("pi", None) == handoff.PI_WINDOW
 
 
-def test_budget_is_a_quarter_of_the_window_capped_and_seed_targets_keep_theirs(catalogs, monkeypatch):
+def test_budget_is_a_quarter_of_the_window_capped(catalogs):
     assert handoff.budget("claude", None) == 400_000
     assert handoff.budget("pi", "openrouter/deepseek/deepseek-v4.1-flash") == 400_000
     assert handoff.budget("pi", "local-inkling/inkling-2-mini") == 65_536
     assert handoff.budget("pi", "openrouter/vendor/small-test") == 128_000
-    assert handoff.budget("codex", "gpt-test-large") == 150_000
-    assert handoff.budget("agy", None) == 150_000
-    # One switch gives seed targets the per-model budget.
-    monkeypatch.setattr(handoff, "SEED_MAX_CHARS", None)
+    # Seed targets read bounded parts, so they get the same budget.
     assert handoff.budget("codex", "gpt-test-large") == 400_000
     assert handoff.budget("codex", None) == 258_400
     assert handoff.budget("agy", None) == 400_000
@@ -914,7 +1099,7 @@ def test_plan_uses_the_target_budget_unless_the_caller_sets_one(catalogs):
     assert (item.max_chars, item.window) == (65_536, 65_536)
     described = item.describe()
     assert (described["max_chars"], described["window"], described["budget_note"]) == (65_536, 65_536, None)
-    assert handoff.plan(recipient(), "codex").max_chars == 150_000
+    assert handoff.plan(recipient(), "codex").max_chars == handoff.budget("codex", None) == 258_400
     assert handoff.plan(recipient(), "pi", "local-inkling/inkling-2-mini", max_chars=5_000).max_chars == 5_000
 
 
@@ -975,3 +1160,78 @@ def test_a_final_tool_result_with_its_call_over_the_budget_is_named(catalogs):
     assert item.skip is None and item.chars > 2000 and item.turns == 2
     assert item.budget_note == (f"its last turn and the tool call linked to it alone are {item.chars:,} "
                                 "characters, over the 2,000 budget")
+
+
+@pytest.mark.parametrize("middle", ["codex", "pi"])
+def test_a_long_summary_survives_a_native_round_trip_whole_and_first(middle, fake_homes, monkeypatch):
+    # The summary goes into the middle harness's session as a user message,
+    # which its reader would clip to TURN_CLIP. The next switch must bring it
+    # back whole, as a summary, with the stop at its end.
+    summary = "S" * 20_000 + "\nHOLD: do not push until galago says so."
+    claude_session(fake_homes["home"], "trip-src", CWD, [
+        {"type": "system", "subtype": "compact_boundary"},
+        {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": summary}},
+        {"type": "user", "message": {"content": "carry on"}},
+    ])
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    there = handoff.plan(recipient(agent_id="trip-src"), middle)
+    assert there.route == "native" and handoff.apply(there, lambda cwd, command: OK)[0] == "ok"
+    original = handoff.read_turns("claude", there.source_path)[0]
+    assert original.summary and original.text.endswith("HOLD: do not push until galago says so.")
+
+    middle_turns = handoff.read_turns(middle, there.session_path)
+    same = middle_turns[0] == original
+    assert same and middle_turns[-1].text == "carry on"
+    back = handoff.plan(recipient(flavor=middle, agent_id=there.session_id), "claude", max_chars=21_000)
+    assert back.skip is None and handoff.apply(back, lambda cwd, command: OK)[0] == "ok"
+    # The session written back starts with the handoff note; read again, the
+    # summary is first, whole and marked, so a third switch keeps it too.
+    assert "[handoff]" in back.session_path.read_text().splitlines()[0]
+    final = handoff.read_turns("claude", back.session_path)
+    restored = final[0] == original
+    assert restored and final[-1].text == "carry on"
+
+
+def test_a_summary_note_restores_only_the_exact_text(fake_homes, monkeypatch):
+    claude_session(fake_homes["home"], "note-src", CWD, [
+        {"type": "system", "subtype": "compact_boundary"},
+        {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "S" * 9_000 + " HOLD"}},
+        {"type": "user", "message": {"content": "carry on"}},
+    ])
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    there = handoff.plan(recipient(agent_id="note-src"), "pi")
+    handoff.apply(there, lambda cwd, command: OK)
+    lines = there.session_path.read_text().splitlines()
+    # Someone edits the summary in the session: it is no longer the one written.
+    there.session_path.write_text("\n".join(line.replace(" HOLD", " GO") for line in lines) + "\n")
+    turns = handoff.read_turns("pi", there.session_path)
+    assert not any(turn.summary for turn in turns)
+
+
+def test_a_long_index_is_paged_like_the_parts(fake_homes, monkeypatch):
+    # 400k characters of blank lines make hundreds of parts; the index that
+    # lists them is paged, each page within the part bounds, each naming the
+    # next page and its lines, the last naming the end marker.
+    claude_session(fake_homes["home"], "blank-src", CWD, [
+        {"type": "system", "subtype": "compact_boundary"},
+        {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "a" + "\n" * 400_000 + "z"}},
+        {"type": "user", "message": {"content": "carry on"}},
+    ])
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    item = handoff.plan(recipient(agent_id="blank-src"), "agy", max_chars=500_000)
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    assert len(item.parts) > 500
+    pages = []
+    page = handoff.index_path(item.session_path)
+    lines = item.index_lines
+    while page:
+        body = page.read_text()
+        assert handoff._line_count(body) == lines
+        pages.append(body)
+        nxt = re.search(r"read (/\S+-index-\d+\.md) \(lines 1-(\d+)\)", body)
+        page, lines = (Path(nxt.group(1)), int(nxt.group(2))) if nxt else (None, 0)
+    assert len(pages) > 1
+    _part_bounds_hold(pages)
+    listed = [Path(p) for p in re.findall(r"^\d+\. (\S+) \(lines", "".join(pages), re.M)]
+    assert listed == item.parts
+    assert pages[-1].rstrip().endswith(f"{item.marker} ===\".")
