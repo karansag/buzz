@@ -1183,8 +1183,12 @@ def cmd_switch(args: argparse.Namespace) -> int:
         ordered.append(me)
         print(f"{me}: switching last, so this command is not cut off by its own pane", file=sys.stderr)
 
-    payload = {"to": args.to, "model": args.model, "max_chars": args.max_chars,
-               "force": args.force, "dry_run": not args.apply}
+    payload = {"to": args.to, "model": args.model, "force": args.force, "dry_run": not args.apply}
+    # Sent only when set: a hub from before these fields rejects them.
+    if args.max_chars is not None:
+        payload["max_chars"] = args.max_chars
+    if args.over_window:
+        payload["over_window"] = True
     failed = 0
     for h in ordered:
         r = hub_request("POST", f"/agents/{quote(h, safe='')}/switch", json=payload, timeout=120, ok=ANY_STATUS)
@@ -1199,8 +1203,9 @@ def cmd_switch(args: argparse.Namespace) -> int:
             continue
         session = plan.get("session_id") if plan.get("route") != "seed" else None
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
-        if plan.get("effort_note"):
-            print(f"{h}: {plan['effort_note']}")
+        for note in ("budget_note", "effort_note"):
+            if plan.get(note):
+                print(f"{h}: {plan[note]}")
         if warning := body.get("warning"):
             print(f"{h}: {warning}", file=sys.stderr)
     return 1 if failed else 0
@@ -1697,10 +1702,15 @@ def main(argv: list[str] | None = None) -> int:
                      help="also switch every member of your team")
     swt.add_argument("--to", required=True, help="the harness to move it to")
     swt.add_argument("--model", help="model for the new harness, if it takes one of that harness's models")
-    swt.add_argument("--max-chars", type=int, default=handoff.DEFAULT_MAX_CHARS,
-                     help=f"how much transcript to carry over (default {handoff.DEFAULT_MAX_CHARS} characters)")
+    seed_note = (f"; {handoff.SEED_MAX_CHARS:,} for {' and '.join(sorted(handoff.SEED_TARGETS))}"
+                 if handoff.SEED_MAX_CHARS else "")
+    swt.add_argument("--max-chars", type=int, default=None,
+                     help="how much transcript to carry over, in characters (default: about a quarter of "
+                          f"the target model's window, at most {handoff.MAX_BUDGET_CHARS:,}{seed_note})")
     swt.add_argument("--force", action="store_true",
                      help="switch even when it is busy (its turn in progress is lost) or already on that harness")
+    swt.add_argument("--over-window", action="store_true",
+                     help="switch even when the conversation would fill more than half of the target model's window")
     swt.add_argument("--apply", action="store_true", help="do it; without this, only print the plan")
     swt.set_defaults(func=cmd_switch)
 

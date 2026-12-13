@@ -13516,8 +13516,10 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     ${plan && m$1`<p class="switch-harness-plan" aria-live="polite">
       Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
       ${plan.cwd && m$1` in <code>${plan.cwd}</code>`}.${" "}
-      <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped.</span>
+      <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped</span>
+      ${" "}to fit ${plan.max_chars} chars.
     </p>`}
+    ${plan?.budget_note && m$1`<p class="switch-harness-warning">${plan.budget_note}.</p>`}
     ${plan && r.activity?.status === "working" && m$1`<p class="switch-harness-warning">
       This agent is working. Switching will interrupt its active turn.
     </p>`}

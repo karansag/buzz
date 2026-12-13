@@ -104,9 +104,12 @@ class SwitchReq(BaseModel):
 
     to: Literal[*harnesses.HANDOFF_TARGETS] = Field(description="The harness to move the agent to.")
     model: str | None = Field(default=None, description="Optional model for the new harness.")
-    max_chars: int = Field(default=handoff.DEFAULT_MAX_CHARS, ge=2000, le=2_000_000,
-                           description="How much conversation to carry over, in characters.")
+    max_chars: int | None = Field(default=None, ge=2000, le=2_000_000,
+                                  description="How much conversation to carry over, in characters. "
+                                              "Default: about a quarter of the target model's window.")
     force: bool = Field(default=False, description="Switch even when the agent is busy or already on that harness.")
+    over_window: bool = Field(default=False, description="Switch even when the conversation would fill more "
+                                                         "than half of the target model's window.")
     dry_run: bool = Field(default=False, description="Report the plan without writing or launching.")
 
 
@@ -789,7 +792,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
             cwd = place[2]["cwd"] if place else None
         item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
-                            max_chars=req.max_chars, force=req.force)
+                            max_chars=req.max_chars, force=req.force, over_window=req.over_window)
         if item.skip:
             raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
         if req.dry_run:

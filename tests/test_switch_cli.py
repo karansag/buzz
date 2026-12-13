@@ -106,3 +106,15 @@ def test_the_model_and_budget_reach_every_agent(switch_hub):
     assert {(p["model"], p["max_chars"], p["force"]) for _, p in switch_hub.posts} == {
         ("gpt-6.1-sol", 5000, True),
     }
+
+
+def test_unset_budget_options_are_left_out_for_older_hubs(switch_hub):
+    # A hub from before per-target budgets takes max_chars only as an int
+    # and forbids unknown fields.
+    assert client.main(["switch", "stoat", "--to", "pi"]) == 0
+    assert all("max_chars" not in p and "over_window" not in p for _, p in switch_hub.posts)
+
+
+def test_over_window_is_sent_apart_from_force(switch_hub):
+    assert client.main(["switch", "stoat", "--to", "pi", "--over-window"]) == 0
+    assert [(p["over_window"], p["force"]) for _, p in switch_hub.posts] == [(True, False)]

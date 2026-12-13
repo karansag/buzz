@@ -933,6 +933,15 @@ def test_switch_dry_run_reports_the_plan_and_writes_nothing(client, monkeypatch,
     assert (plan["from_flavor"], plan["to"], plan["turns"]) == ("claude", "pi", 1)
     assert "pi --session" in plan["command"]
     assert not (tmp_path / "pi").exists()
+    # The default budget is the target's; an explicit one and over_window reach the plan.
+    assert (plan["max_chars"], plan["window"]) == (400_000, handoff.PI_WINDOW)
+    seen = []
+    real_plan = handoff.plan
+    monkeypatch.setattr(handoff, "plan", lambda *a, **k: seen.append(k) or real_plan(*a, **k))
+    r = client.post(f"/agents/{user}/switch", json={"to": "pi", "dry_run": True, "max_chars": 5000, "over_window": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["plan"]["max_chars"] == 5000
+    assert (seen[-1]["max_chars"], seen[-1]["force"], seen[-1]["over_window"]) == (5000, False, True)
     assert client._kills == []
 
 

@@ -27,7 +27,8 @@ for (const width of [390, 1280]) {
       requests.push(request);
       const plan = {
         from_flavor: agent.flavor, to: request.to, model: request.model || null,
-        turns: 14, chars: 3200, cwd: "/tmp/fictional-project", dropped: 3,
+        turns: 14, chars: 3200, cwd: "/tmp/fictional-project", dropped: 3, max_chars: 150000,
+        budget_note: request.model ? "its summary and last turn alone are 3,200 characters, over the 2,000 budget" : null,
       };
       if (!request.dry_run) {
         await new Promise(resolve => { release = resolve; });
@@ -52,10 +53,12 @@ for (const width of [390, 1280]) {
       assert.equal(await target.evaluate(el => document.activeElement === el), true);
       assert.equal(await apply.isDisabled(), true);
       await target.selectOption("codex");
-      await dialog.getByText("Moves 14 turns (3200 chars) from claude to codex in /tmp/fictional-project. 3 older turns dropped.", { exact: true }).waitFor();
+      await dialog.getByText("Moves 14 turns (3200 chars) from claude to codex in /tmp/fictional-project. 3 older turns dropped to fit 150000 chars.", { exact: true }).waitFor();
+      assert.equal(await dialog.getByText(/over the .* budget/).count(), 0);
       await dialog.getByText("This agent is working. Switching will interrupt its active turn.").waitFor();
       assert.equal(await model.inputValue(), "");
       await model.selectOption("codex-test-model");
+      await dialog.getByText("its summary and last turn alone are 3,200 characters, over the 2,000 budget.", { exact: true }).waitFor();
       await apply.click();
       await dialog.getByText("Switching to codex…").waitFor();
       for (const control of [apply, cancel, target, model]) assert.equal(await control.isDisabled(), true);

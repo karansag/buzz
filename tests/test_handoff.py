@@ -843,3 +843,135 @@ def test_claude_queued_messages_without_an_id_are_never_merged(tmp_path):
     ])
     assert [t.text for t in handoff.read_turns("claude", path)] == [
         "[agent-msg from galago] Retry the upload.", "Retried.", "[agent-msg from galago] Retry the upload."]
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+@pytest.fixture
+def catalogs(fake_homes):
+    """Codex's and Pi's model catalogs, in the shapes the real files have."""
+    write_json(fake_homes["codex"] / "models_cache.json", {"models": [
+        {"slug": "gpt-test-small", "context_window": 272_000, "effective_context_window_percent": 95},
+        {"slug": "gpt-test-large", "context_window": 500_000, "effective_context_window_percent": 95},
+    ]})
+    (fake_homes["codex"] / "config.toml").write_text('model = "gpt-test-small"\n')
+    write_json(fake_homes["pi"] / "models.json", {"providers": {
+        "local-inkling": {"baseUrl": "http://127.0.0.1:1", "models": [{"id": "inkling-2-mini", "contextWindow": 65_536}]},
+        "qwen-steer": {"models": [{"id": "qwen-test", "contextWindow": 32_768}]},
+    }})
+    write_json(fake_homes["pi"] / "models-store.json", {
+        "openrouter": {"models": [{"id": "deepseek/deepseek-v4.1-flash", "contextWindow": 1_048_576},
+                                  {"id": "vendor/small-test", "contextWindow": 128_000}]},
+    })
+    write_json(fake_homes["pi"] / "settings.json", {
+        "defaultProvider": "local-inkling", "defaultModel": "inkling-2-mini",
+        "enabledModels": ["openrouter/vendor/small-test"]})
+    return fake_homes
+
+
+@pytest.mark.parametrize("to,model,window", [
+    ("claude", None, 1_000_000),
+    ("claude", "claude-opus-5-5", 1_000_000),
+    ("agy", None, 1_000_000),
+    ("codex", None, 258_400),  # config.toml's default: 95% of 272k
+    ("codex", "gpt-test-large", 475_000),
+    ("codex", "gpt-not-in-catalog", handoff.CODEX_WINDOW),
+    ("pi", None, 65_536),  # Pi's default model, from models.json
+    ("pi", "local-inkling/inkling-2-mini", 65_536),
+    ("pi", "openrouter/deepseek/deepseek-v4.1-flash", 1_048_576),
+    ("pi", "vendor/small-test", 128_000),  # a bare id, found through the shortlist
+    ("pi", "openrouter/vendor/unknown", handoff.PI_WINDOW),
+])
+def test_window_comes_from_the_targets_own_catalog(catalogs, to, model, window):
+    assert handoff.window(to, model) == window
+
+
+def test_window_falls_back_when_no_catalog_exists(fake_homes):
+    assert handoff.window("codex", "gpt-6.3-astra") == handoff.CODEX_WINDOW
+    assert handoff.window("pi", None) == handoff.PI_WINDOW
+
+
+def test_budget_is_a_quarter_of_the_window_capped_and_seed_targets_keep_theirs(catalogs, monkeypatch):
+    assert handoff.budget("claude", None) == 400_000
+    assert handoff.budget("pi", "openrouter/deepseek/deepseek-v4.1-flash") == 400_000
+    assert handoff.budget("pi", "local-inkling/inkling-2-mini") == 65_536
+    assert handoff.budget("pi", "openrouter/vendor/small-test") == 128_000
+    assert handoff.budget("codex", "gpt-test-large") == 150_000
+    assert handoff.budget("agy", None) == 150_000
+    # One switch gives seed targets the per-model budget.
+    monkeypatch.setattr(handoff, "SEED_MAX_CHARS", None)
+    assert handoff.budget("codex", "gpt-test-large") == 400_000
+    assert handoff.budget("codex", None) == 258_400
+    assert handoff.budget("agy", None) == 400_000
+
+
+def test_plan_uses_the_target_budget_unless_the_caller_sets_one(catalogs):
+    source_for("claude", catalogs)
+    item = handoff.plan(recipient(), "pi", "local-inkling/inkling-2-mini")
+    assert (item.max_chars, item.window) == (65_536, 65_536)
+    described = item.describe()
+    assert (described["max_chars"], described["window"], described["budget_note"]) == (65_536, 65_536, None)
+    assert handoff.plan(recipient(), "codex").max_chars == 150_000
+    assert handoff.plan(recipient(), "pi", "local-inkling/inkling-2-mini", max_chars=5_000).max_chars == 5_000
+
+
+def summary_session(home: Path, summary_chars: int) -> None:
+    claude_session(home, "big", CWD, [
+        {"type": "user", "message": {"content": "old order"}},
+        {"type": "system", "subtype": "compact_boundary"},
+        {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "S" * summary_chars}},
+        {"type": "assistant", "parentUuid": "s", "message": {"content": [{"type": "text", "text": "Working on it."}]}},
+    ])
+
+
+def test_a_summary_over_the_budget_travels_with_a_warning(catalogs):
+    summary_session(catalogs["home"], 30_000)
+    item = handoff.plan(recipient(agent_id="big"), "pi", "local-inkling/inkling-2-mini", max_chars=20_000)
+    assert item.skip is None and item.chars > 20_000
+    assert item.budget_note == f"its summary and last turn alone are {item.chars:,} characters, over the 20,000 budget"
+    within = handoff.plan(recipient(agent_id="big"), "pi", "local-inkling/inkling-2-mini")
+    assert within.skip is None and within.budget_note is None
+
+
+def test_a_summary_over_half_the_window_is_refused_and_force_does_not_override(catalogs):
+    # qwen-test has a 32,768-token window: half of it is about 65k characters.
+    summary_session(catalogs["home"], 70_000)
+    item = handoff.plan(recipient(agent_id="big"), "pi", "qwen-steer/qwen-test")
+    assert "over half of pi's 32,768-token window (--max-chars lowers it; --over-window allows it)" in item.skip
+    assert item.budget_note is not None
+    # --force is permission to interrupt a busy agent, not to overfill a window.
+    busy = recipient(agent_id="big", activity={"status": "working"})
+    assert "over half" in handoff.plan(busy, "pi", "qwen-steer/qwen-test", force=True).skip
+    assert "activity is working" in handoff.plan(busy, "pi", "qwen-steer/qwen-test", over_window=True).skip
+    allowed = handoff.plan(busy, "pi", "qwen-steer/qwen-test", force=True, over_window=True)
+    assert allowed.skip is None and allowed.budget_note is not None
+
+
+def test_a_large_override_is_refused_without_blaming_the_summary(catalogs):
+    # Many ordinary turns, no summary: the override, not the summary, overfills the window.
+    records = []
+    for i in range(40):
+        role = "user" if i % 2 == 0 else "assistant"
+        records.append({"type": role, "message": {"role": role, "content": f"turn {i} " + "x" * 3000}})
+    claude_session(catalogs["home"], "many", CWD, records)
+    item = handoff.plan(recipient(agent_id="many"), "pi", "qwen-steer/qwen-test", max_chars=2_000_000)
+    assert item.budget_note is None
+    assert item.skip.startswith(f"the {item.chars:,} characters it would carry")
+    assert "summary" not in item.skip
+
+
+def test_a_final_tool_result_with_its_call_over_the_budget_is_named(catalogs):
+    # fit() keeps the last turn's linked call too: both are over the budget.
+    claude_session(catalogs["home"], "pair", CWD, [
+        {"type": "user", "message": {"content": "Read the log."}},
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "tu1", "name": "bash", "input": {"command": "c" * 1300}}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "r" * 1300}]}},
+    ])
+    item = handoff.plan(recipient(agent_id="pair"), "pi", "local-inkling/inkling-2-mini", max_chars=2000)
+    assert item.skip is None and item.chars > 2000 and item.turns == 2
+    assert item.budget_note == (f"its last turn and the tool call linked to it alone are {item.chars:,} "
+                                "characters, over the 2,000 budget")

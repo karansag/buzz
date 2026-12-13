@@ -47,9 +47,23 @@ FLAVORS = harnesses.HANDOFF_TARGETS
 # The Antigravity CLI keeps conversations in its own SQLite databases.
 SEED_TARGETS = frozenset(name for name in FLAVORS if harnesses.HARNESSES[name].handoff == "seed")
 
-# Roughly 4 characters per token, so this is about 37k tokens of conversation
-# plus the target's own system prompt and instructions.
-DEFAULT_MAX_CHARS = 150_000
+# How much conversation a switch carries, in characters. The default is about
+# a quarter of the target model's window: at roughly 4 characters per token,
+# that is one character per token of window (see budget()).
+CHARS_PER_TOKEN = 4
+# The most any switch carries by default: about 100k tokens. Claude Code here
+# compacts at 250k-370k tokens, and at 400k characters every sampled
+# transcript travelled whole.
+MAX_BUDGET_CHARS = 400_000
+# Seed targets (Codex, agy) read the conversation from one markdown file, and
+# a file this size is the most they were tested with. Set to None to give
+# them the same per-model budget as the others.
+SEED_MAX_CHARS: int | None = 150_000
+# Windows, in tokens, when the target's own catalog does not say.
+CLAUDE_WINDOW = 1_000_000  # every current Claude model
+AGY_WINDOW = 1_000_000  # what agy's own context meter shows
+CODEX_WINDOW = 272_000  # the smallest window in Codex's catalog
+PI_WINDOW = 1_000_000  # what Pi shows for OpenRouter models
 # One turn of prose: keep it long enough to hold a plan or a diff summary.
 TURN_CLIP = 8_000
 # One tool call or result: these are the bulk of a transcript and the least
@@ -108,8 +122,13 @@ class Switch:
     dropped: int = 0
     chars: int = 0
     route: str = "native"
-    max_chars: int = DEFAULT_MAX_CHARS
+    max_chars: int = MAX_BUDGET_CHARS
+    # The target model's window in tokens, when known.
+    window: int | None = None
     skip: str | None = None
+    # Said when the turns that always travel (the summary and the last turn)
+    # are over the budget on their own.
+    budget_note: str | None = None
     # Said when the agent has a reasoning effort on record: levels differ
     # per harness, so the new session starts at its harness's default.
     effort_note: str | None = None
@@ -131,6 +150,9 @@ class Switch:
             "turns": self.turns,
             "dropped": self.dropped,
             "chars": self.chars,
+            "max_chars": self.max_chars,
+            "window": self.window,
+            "budget_note": self.budget_note,
             "route": self.route,
             "skip": self.skip,
         }
@@ -675,6 +697,15 @@ def _tool_units(turns: list[Turn]) -> list[frozenset[int]]:
     return [frozen[find(index)] for index in range(len(turns))]
 
 
+def always_kept(turns: list[Turn], units: list[frozenset[int]] | None = None) -> set[int]:
+    """Indexes fit() keeps at any budget: the summary, and the last turn
+    with its linked call if it is a tool result."""
+    if not turns:
+        return set()
+    units = units if units is not None else _tool_units(turns)
+    return set(units[-1]) | ({0} if turns[0].summary else set())
+
+
 def fit(turns: list[Turn], max_chars: int) -> tuple[list[Turn], int]:
     """Drop turns until the rest fits `max_chars`; returns (kept, dropped count).
 
@@ -691,9 +722,7 @@ def fit(turns: list[Turn], max_chars: int) -> tuple[list[Turn], int]:
     total = sum(len(turn.text) for turn in turns)
     keep = [True] * len(turns)
     units = _tool_units(turns)
-    last = len(turns) - 1
-    mandatory = set(units[last]) | ({0} if turns[0].summary else set())
-    kept_always = set(mandatory)
+    kept_always = always_kept(turns, units)
     # The tail gets only the room the summary and the last turn leave.
     room = min(max_chars // 10, max_chars - sum(len(turns[i].text) for i in kept_always))
     tail = 0
@@ -904,20 +933,86 @@ def continue_prompt(to: str) -> str:
             "If you were waiting for a message, say so in one line and wait.")
 
 
+def _read_json(path: Path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _codex_window(model: str | None) -> int | None:
+    """Codex's usable window for `model` (its config default when None), from
+    its catalog: the context window less the share Codex holds back."""
+    model = model or harnesses.codex_default_model()
+    catalog = _read_json(harnesses.home("codex") / "models_cache.json")
+    try:
+        entry = next(m for m in catalog["models"] if m.get("slug") == model)
+        window = int(entry["context_window"])
+        return window * int(entry.get("effective_context_window_percent") or 100) // 100
+    except (TypeError, KeyError, ValueError, StopIteration):
+        return None
+
+
+def _pi_window(model: str | None) -> int | None:
+    """Pi's window for `model`: its own models.json (local providers) first,
+    then the catalogs Pi caches (OpenRouter, openai-codex)."""
+    pair = _pi_model(model)
+    if pair is None:
+        return None
+    provider, model_id = pair
+    home = harnesses.home("pi")
+    for path, providers in ((home / "models.json", "providers"), (home / "models-store.json", None)):
+        data = _read_json(path)
+        try:
+            listed = (data[providers] if providers else data)[provider]["models"]
+            entry = next(m for m in listed if m.get("id") == model_id)
+            return int(entry["contextWindow"])
+        except (TypeError, KeyError, ValueError, StopIteration):
+            continue
+    return None
+
+
+def window(to: str, model: str | None) -> int:
+    """The target model's context window in tokens; a stated default when
+    the target's catalog does not know the model."""
+    if to == "codex":
+        return _codex_window(model) or CODEX_WINDOW
+    if to == "pi":
+        return _pi_window(model) or PI_WINDOW
+    if to == "agy":
+        return AGY_WINDOW
+    return CLAUDE_WINDOW
+
+
+def budget(to: str, model: str | None) -> int:
+    """How many characters of conversation a switch to `to` carries by
+    default: about a quarter of the window (one character per token of
+    window, at 4 characters per token), at most MAX_BUDGET_CHARS. Seed
+    targets keep SEED_MAX_CHARS while it is set."""
+    if to in SEED_TARGETS and SEED_MAX_CHARS is not None:
+        return SEED_MAX_CHARS
+    return min(window(to, model), MAX_BUDGET_CHARS)
+
+
 def plan(recipient: dict, to: str, model: str | None = None, *,
-         max_chars: int = DEFAULT_MAX_CHARS, force: bool = False) -> Switch:
+         max_chars: int | None = None, force: bool = False, over_window: bool = False) -> Switch:
     """What a switch would do, without writing anything.
 
     `recipient` is a hub row: user_id, flavor, agent_id, tmux_pane, node,
     tmux_server, cwd, and `activity` as the hub observes it. A switch is
     refused with `skip` set, never by raising, so a dry run can explain every
     case. `force` switches an agent that is busy or already on `to`.
+    `max_chars` overrides the per-target budget(); `over_window` allows a
+    handoff that would fill more than half of the target's window.
     """
     status = (recipient.get("activity") or {}).get("status")
     item = Switch(handle=recipient.get("user_id") or "?", to=to, model=model,
                   from_flavor=recipient.get("flavor") or "",
                   from_agent_id=recipient.get("agent_id"), cwd=recipient.get("cwd"),
-                  pane=recipient.get("tmux_pane"), max_chars=max_chars)
+                  pane=recipient.get("tmux_pane"))
+    if to in FLAVORS:
+        item.window = window(to, model)
+        item.max_chars = max_chars or budget(to, model)
     if recipient.get("effort"):
         item.effort_note = f"effort {recipient['effort']} is not carried over"
     if to not in FLAVORS:
@@ -940,11 +1035,26 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
             item.skip = f"no {item.from_flavor} transcript for session {item.from_agent_id}"
         else:
             item.source_path = source
-            kept, dropped = fit(read_turns(item.from_flavor, source), max_chars)
+            source_turns = read_turns(item.from_flavor, source)
+            kept, dropped = fit(source_turns, item.max_chars)
             item.dropped, item.turns = dropped, len(kept)
             item.chars = sum(len(turn.text) for turn in kept)
+            # Over budget only when what fit() keeps at any budget is: the
+            # summary, the last turn and the tool call linked to it.
+            if item.chars > item.max_chars:
+                summary = source_turns[0].summary
+                parts = (["summary"] if summary else []) + ["last turn"]
+                if len(always_kept(source_turns) - ({0} if summary else set())) > 1:
+                    parts.append("the tool call linked to it")
+                what = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+                item.budget_note = (f"its {what} alone are {item.chars:,} characters, "
+                                    f"over the {item.max_chars:,} budget")
             if not kept:
                 item.skip = f"its {item.from_flavor} transcript holds no conversation to carry over"
+            elif item.chars > item.window * CHARS_PER_TOKEN // 2 and not over_window:
+                item.skip = (f"the {item.chars:,} characters it would carry, about "
+                             f"{item.chars // CHARS_PER_TOKEN:,} tokens, are over half of {to}'s "
+                             f"{item.window:,}-token window (--max-chars lowers it; --over-window allows it)")
             elif to in SEED_TARGETS:
                 item.route = "seed"
                 item.session_path = handoff_path(item.handle, _stamp(_now()))
