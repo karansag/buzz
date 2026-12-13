@@ -285,6 +285,42 @@ def test_agy_strips_timestamp_headers_and_keeps_message_system_results(tmp_path,
     assert "timestamp=" not in turns[1].text and "timestamp=" not in turns[2].text
 
 
+def test_agy_message_with_sender_uses_turn_clip_and_parallel_calls_drop_all_results(tmp_path, monkeypatch):
+    home = tmp_path / "agy"
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(home))
+    logs = home / "brain" / "conv-2" / ".system_generated" / "logs"
+    logs.mkdir(parents=True)
+    long_body = "x" * (handoff.NOTE_CLIP + 1500)
+    records = [
+        {"step_index": 0, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE",
+         "tool_calls": [{"name": "read_file", "args": {"Path": "a.py"}},
+                        {"name": "read_file", "args": {"Path": "b.py"}}]},
+        {"step_index": 1, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "content": "a-content " + "a" * 300},
+        {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+         "content": "b-content " + "b" * 300},
+        {"step_index": 3, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T21:46:48Z sender=peer-agent "
+                    f"priority=MESSAGE_PRIORITY_HIGH content={long_body}\n</SYSTEM_MESSAGE>"},
+        {"step_index": 4, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE",
+         "content": "<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-11T21:46:49Z "
+                    f"priority=MESSAGE_PRIORITY_HIGH content={long_body}\n</SYSTEM_MESSAGE>"},
+        {"step_index": 5, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE",
+         "content": "<USER_REQUEST>\n[agent-msg from owner] finish up\n</USER_REQUEST>"},
+        {"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "content": "done"},
+    ]
+    full = logs / "transcript_full.jsonl"
+    full.write_text("".join(json.dumps(r) + "\n" for r in records))
+    turns = handoff.read_turns("agy", handoff.find_source("agy", "conv-2"))
+    # With sender: uses TURN_CLIP (not clipped at 1,200); without sender: uses NOTE_CLIP.
+    assert turns[3].text.startswith("[message from peer-agent] ") and long_body in turns[3].text
+    assert turns[4].text.startswith("[tool result] ") and "clipped" in turns[4].text
+    # Dropping the 2-call PLANNER_RESPONSE drops BOTH following GENERIC results.
+    kept, dropped = handoff.fit(turns, sum(len(t.text) for t in turns) - 50)
+    assert dropped == 3
+    assert not any("a-content" in t.text or "b-content" in t.text for t in kept)
+
+
 def test_switching_to_agy_seeds_a_new_session_with_the_handoff(tmp_path, monkeypatch):
     _transcript(tmp_path, monkeypatch)
     monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))

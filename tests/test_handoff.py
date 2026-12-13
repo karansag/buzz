@@ -482,6 +482,145 @@ def test_fit_keeps_the_owner_over_other_agents_and_drops_a_call_with_its_result(
     assert dropped == 2 and kept[0].text.startswith("[called bash {}] d")
 
 
+def test_fit_pairs_parallel_tool_calls_by_id_and_across_tail(tmp_path):
+    # Codex parallel calls whose results arrive out of order: dropping c1 drops
+    # c1's result (at index 3) and keeps c2 paired with its result (at index 2).
+    item = lambda payload: {"type": "response_item", "payload": payload}
+    path = compact_fixture(tmp_path, [
+        item({"type": "function_call", "name": "shell", "arguments": '{"cmd":"cmd-a"}', "call_id": "c1"}),
+        item({"type": "function_call", "name": "shell", "arguments": '{"cmd":"cmd-b"}', "call_id": "c2"}),
+        item({"type": "function_call_output", "call_id": "c2", "output": "res-b " + "b" * 200}),
+        item({"type": "function_call_output", "call_id": "c1", "output": "res-a " + "a" * 200}),
+        item(codex_message("[agent-msg from owner] continue " + "o" * 400)),
+        item(codex_message("ok", "assistant")),
+    ], "codex-parallel.jsonl")
+    turns = handoff.read_turns("codex", path)
+    kept, dropped = handoff.fit(turns, sum(len(t.text) for t in turns) - 50)
+    texts = [t.text for t in kept]
+    assert dropped == 2
+    assert any("cmd-b" in x for x in texts) and any("res-b" in x for x in texts)
+    assert not any("cmd-a" in x for x in texts) and not any("res-a" in x for x in texts)
+
+    # Claude parallel tool_use with an interleaved queued message: dropping the
+    # call turn drops both results while keeping the queued message.
+    claude_path = compact_fixture(tmp_path, [
+        {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "tu1", "name": "read", "input": {"p": "a"}},
+            {"type": "tool_use", "id": "tu2", "name": "read", "input": {"p": "b"}},
+        ]}},
+        queued("[agent-msg from owner] hold on", "d1"),
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "a" * 200}]}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu2", "content": "b" * 200}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "waiting"}]}},
+    ], "claude-parallel.jsonl")
+    cturns = handoff.read_turns("claude", claude_path)
+    ckept, cdropped = handoff.fit(cturns, 200)
+    assert cdropped == 3 and [t.text for t in ckept] == ["[agent-msg from owner] hold on", "waiting"]
+
+    # Pi multi-toolCall assistant turn followed by separate toolResult entries.
+    pi_path = compact_fixture(tmp_path, [
+        {"type": "session", "version": 3, "id": "pi-p", "cwd": CWD},
+        {"type": "message", "id": "m1", "parentId": None, "message": {"role": "assistant", "content": [
+            {"type": "toolCall", "id": "pc1", "name": "bash", "arguments": {"cmd": "ls"}},
+            {"type": "toolCall", "id": "pc2", "name": "bash", "arguments": {"cmd": "pwd"}},
+        ]}},
+        {"type": "message", "id": "m2", "parentId": "m1", "message": {
+            "role": "toolResult", "toolCallId": "pc1", "content": [{"type": "text", "text": "a" * 200}]}},
+        {"type": "message", "id": "m3", "parentId": "m2", "message": {
+            "role": "toolResult", "toolCallId": "pc2", "content": [{"type": "text", "text": "b" * 200}]}},
+        {"type": "message", "id": "m4", "parentId": "m3", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": "done"}]}},
+    ], "pi-parallel.jsonl")
+    pturns = handoff.read_turns("pi", pi_path)
+    pkept, pdropped = handoff.fit(pturns, 50)
+    assert pdropped == 3 and [t.text for t in pkept] == ["done"]
+
+    # Pair spanning the protected tail: call sits just before the 10% tail while
+    # its result sits inside it. Dropping the call must drop its tail result too.
+    T = handoff.Turn
+    span = [
+        T("user", "[agent-msg from owner] " + "o" * 4500),
+        T("assistant", "[called read a] " + "a" * 200, call_ids=("p1",)),
+        T("user", "[tool result] a " + "r" * 300, result_ids=("p1",)),
+        T("assistant", "[called read b]", call_ids=("p2",)),
+        T("user", "[tool result] b", result_ids=("p2",)),
+        T("assistant", "done"),
+    ]
+    skept, sdropped = handoff.fit(span, 5000)
+    assert sdropped == 2
+    assert not any("p1" in t.call_ids or "p1" in t.result_ids for t in skept)
+    assert any("p2" in t.call_ids for t in skept) and any("p2" in t.result_ids for t in skept)
+
+    # When the mandatory final turn is itself a tool result, its call stays with it.
+    end_res = [
+        T("user", "[agent-msg from owner] " + "o" * 400),
+        T("assistant", "[called old] " + "x" * 200, call_ids=("old",)),
+        T("user", "[tool result] old " + "y" * 200, result_ids=("old",)),
+        T("assistant", "[called last] " + "z" * 150, call_ids=("last",)),
+        T("user", "[tool result] last " + "w" * 150, result_ids=("last",)),
+    ]
+    ekept, edropped = handoff.fit(end_res, 800)
+    assert edropped == 2
+    assert any("last" in t.call_ids for t in ekept) and any("last" in t.result_ids for t in ekept)
+    assert any("owner" in t.text for t in ekept)
+
+    # Mixed prose + call (rank 1) and its result (rank 0) stay or drop as one unit.
+    mixed = [
+        T("assistant", "Checking the file.\n[called read a]", call_ids=("m1",)),
+        T("user", "[tool result] file-a " + "a" * 200, result_ids=("m1",)),
+        T("assistant", "[called bash ls] " + "b" * 100, call_ids=("m2",)),
+        T("user", "[tool result] ls-out " + "c" * 200, result_ids=("m2",)),
+        T("user", "[agent-msg from owner] " + "o" * 400),
+        T("assistant", "done"),
+    ]
+    # Shedding rank-0 drops m2 + its result, keeping BOTH the mixed call and its result.
+    mkept, mdropped = handoff.fit(mixed, sum(len(t.text) for t in mixed) - 100)
+    assert mdropped == 2
+    assert any("m1" in t.call_ids for t in mkept) and any("m1" in t.result_ids for t in mkept)
+    assert not any("m2" in t.call_ids or "m2" in t.result_ids for t in mkept)
+    # Tighter budget drops the mixed call and its result together in rank 1.
+    mkept2, mdropped2 = handoff.fit(mixed, 450)
+    assert mdropped2 == 4
+    assert not any("m1" in t.call_ids or "m1" in t.result_ids for t in mkept2)
+
+    # Several calls sharing one result turn drop/keep as one atomic unit.
+    shared = [
+        T("assistant", "[called read a] " + "a" * 100, call_ids=("s1",)),
+        T("assistant", "[called read b] " + "b" * 100, call_ids=("s2",)),
+        T("user", "[tool result] a\n[tool result] b " + "r" * 200, result_ids=("s1", "s2")),
+        T("user", "[agent-msg from owner] go"),
+        T("assistant", "done"),
+    ]
+    shkept, shdropped = handoff.fit(shared, 100)
+    assert shdropped == 3 and [t.text for t in shkept] == ["[agent-msg from owner] go", "done"]
+
+    # An unfinished call (no matching result) drops on its own without stealing
+    # the next call's result.
+    unfinished = [
+        T("assistant", "[called hung] " + "h" * 150, call_ids=("u1",)),
+        T("assistant", "[called ok] " + "k" * 100, call_ids=("u2",)),
+        T("user", "[tool result] ok " + "v" * 100, result_ids=("u2",)),
+        T("user", "[agent-msg from owner] " + "o" * 300),
+        T("assistant", "done"),
+    ]
+    ukept, udropped = handoff.fit(unfinished, sum(len(t.text) for t in unfinished) - 50)
+    assert udropped == 1
+    assert not any("u1" in t.call_ids for t in ukept)
+    assert any("u2" in t.call_ids for t in ukept) and any("u2" in t.result_ids for t in ukept)
+
+
+def test_agent_messages_use_turn_clip_not_note_clip(tmp_path):
+    body = "m" * (handoff.NOTE_CLIP + 1000)
+    path = compact_fixture(tmp_path, [
+        {"type": "response_item", "payload": {
+            "type": "agent_message", "author": "/root/worker",
+            "content": [{"type": "input_text", "text": body}],
+        }},
+    ], "codex-agent-msg.jsonl")
+    turns = handoff.read_turns("codex", path)
+    assert len(turns) == 1 and body in turns[0].text and "clipped" not in turns[0].text
+
+
 def test_a_codex_session_with_no_conversation_is_refused(fake_homes):
     # Only what Codex injects itself: nothing to carry over, so no switch.
     codex_session(fake_homes["codex"], "codex-empty", CWD, [

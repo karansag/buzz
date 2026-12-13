@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from collections import Counter
+from collections import Counter, deque
 import shlex
 import time
 import uuid
@@ -85,6 +85,8 @@ class Turn:
     role: str  # "user" or "assistant"
     text: str
     summary: bool = False
+    call_ids: tuple[str, ...] = ()
+    result_ids: tuple[str, ...] = ()
 
 
 @dataclass
@@ -264,6 +266,8 @@ def _claude_turn(record: dict, *, summary: bool = False) -> Turn | None:
     message = record.get("message") or {}
     content = message.get("content")
     parts: list[str] = []
+    call_ids: list[str] = []
+    result_ids: list[str] = []
     if isinstance(content, str):
         parts.append(content)
     elif isinstance(content, list):
@@ -274,13 +278,19 @@ def _claude_turn(record: dict, *, summary: bool = False) -> Turn | None:
                 parts.append(block.get("text") or "")
             elif block.get("type") == "tool_use":
                 parts.append(_tool_note(block.get("name") or "?", block.get("input")))
+                if isinstance(cid := block.get("id"), str) and cid:
+                    call_ids.append(cid)
             elif block.get("type") == "tool_result":
                 parts.append(_result_note(block.get("content")))
+                if isinstance(rid := block.get("tool_use_id"), str) and rid:
+                    result_ids.append(rid)
             # thinking, redacted_thinking and images are dropped.
     text = "\n".join(part for part in parts if part and part.strip())
     if summary:
         return _summary("claude", text)
-    return Turn(kind, _clip(text, TURN_CLIP)) if text.strip() else None
+    if not text.strip():
+        return None
+    return Turn(kind, _clip(text, TURN_CLIP), call_ids=tuple(call_ids), result_ids=tuple(result_ids))
 
 
 # User messages Codex adds itself at the start of a session: the folder's
@@ -311,14 +321,18 @@ def _codex_turn(record: dict) -> Turn | None:
     if kind in ("function_call", "custom_tool_call"):
         # A function call carries `arguments`; a custom tool call, `input`.
         arguments = payload.get("arguments") if kind == "function_call" else payload.get("input")
-        return Turn("assistant", _tool_note(payload.get("name") or "?", arguments))
+        cid = payload.get("call_id")
+        call_ids = (cid,) if isinstance(cid, str) and cid else ()
+        return Turn("assistant", _tool_note(payload.get("name") or "?", arguments), call_ids=call_ids)
     if kind in ("function_call_output", "custom_tool_call_output"):
-        return Turn("user", _result_note(payload.get("output")))
+        cid = payload.get("call_id")
+        result_ids = (cid,) if isinstance(cid, str) and cid else ()
+        return Turn("user", _result_note(payload.get("output")), result_ids=result_ids)
     if kind == "agent_message":
         # A subagent's answer, delivered to this agent.
         text = _codex_text(payload.get("content"))
         if text.strip():
-            return Turn("user", _clip(f"[message from {payload.get('author') or '?'}] {text}", NOTE_CLIP))
+            return Turn("user", _clip(f"[message from {payload.get('author') or '?'}] {text}", TURN_CLIP))
     return None
 
 
@@ -330,11 +344,19 @@ def _pi_turn(record: dict) -> Turn | None:
     # Pi's tool output is its own role, not a user message.
     if role == "toolResult":
         text = _pi_text(message.get("content"))
-        return Turn("user", _result_note(text)) if text.strip() else None
+        cid = message.get("toolCallId")
+        result_ids = (cid,) if isinstance(cid, str) and cid else ()
+        return Turn("user", _result_note(text), result_ids=result_ids) if text.strip() else None
     if role not in ("user", "assistant"):
         return None
-    text = _pi_text(message.get("content"))
-    return Turn(role, _clip(text, TURN_CLIP)) if text.strip() else None
+    content = message.get("content")
+    text = _pi_text(content)
+    call_ids = tuple(
+        block["id"] for block in (content if isinstance(content, list) else ())
+        if isinstance(block, dict) and block.get("type") == "toolCall"
+        and isinstance(block.get("id"), str) and block["id"]
+    ) if role == "assistant" else ()
+    return Turn(role, _clip(text, TURN_CLIP), call_ids=call_ids) if text.strip() else None
 
 
 def _pi_text(content) -> str:
@@ -374,7 +396,7 @@ def _agy_system_message(content: str) -> str | None:
             continue
         sender = _AGY_MESSAGE_SENDER.search(match.group(1))
         if sender:
-            kept.append(_clip(f"[message from {sender.group(1)}] {body}", NOTE_CLIP))
+            kept.append(_clip(f"[message from {sender.group(1)}] {body}", TURN_CLIP))
         else:
             kept.append(_result_note(body))
     return "\n".join(kept) if kept else None
@@ -607,42 +629,98 @@ def _drop_rank(turn: Turn) -> int:
     return 2 if turn.text.lstrip().startswith("<") else 3
 
 
+def _tool_units(turns: list[Turn]) -> list[frozenset[int]]:
+    """Group linked tool-call and tool-result turns into atomic units.
+
+    Pairs by call id when turns carry them (Claude, Codex, Pi), and falls
+    back to FIFO order for formats without call ids (agy, plain Turn lists).
+    """
+    parent = list(range(len(turns)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    call_by_id: dict[str, int] = {}
+    pending_calls: deque[int] = deque()
+    for index, turn in enumerate(turns):
+        if turn.call_ids:
+            for cid in turn.call_ids:
+                call_by_id[cid] = index
+        elif turn.role == "assistant":
+            for line in turn.text.splitlines():
+                if line.startswith("[called "):
+                    pending_calls.append(index)
+        if turn.result_ids:
+            for rid in turn.result_ids:
+                if (call_idx := call_by_id.get(rid)) is not None:
+                    union(call_idx, index)
+        elif turn.role == "user" and turn.text.startswith("[tool result]"):
+            if pending_calls:
+                union(pending_calls.popleft(), index)
+        elif turn.role == "user" and not turn.text.startswith(_NOTE_PREFIXES):
+            pending_calls.clear()
+
+    groups: dict[int, list[int]] = {}
+    for index in range(len(turns)):
+        groups.setdefault(find(index), []).append(index)
+    frozen = {root: frozenset(members) for root, members in groups.items()}
+    return [frozen[find(index)] for index in range(len(turns))]
+
+
 def fit(turns: list[Turn], max_chars: int) -> tuple[list[Turn], int]:
     """Drop turns until the rest fits `max_chars`; returns (kept, dropped count).
 
     The newest turns, up to a tenth of the budget, stay whole: they are
     what the agent was doing. Older ones go by rank: tool notes first, oldest
-    first, a call with its result, then the agent's own prose, then other
-    agents' messages, then the owner's (see _drop_rank), so the newest
-    messages survive when messages alone overflow. The summary and the last
-    turn always stay, even over budget.
+    first, each linked call/result group as one unit, then the agent's own
+    prose, then other agents' messages, then the owner's (see _drop_rank),
+    so the newest messages survive when messages alone overflow. The summary
+    and the last turn (with its linked call, if it is a tool result) always
+    stay, even over budget.
     """
     if not turns:
         return [], 0
     total = sum(len(turn.text) for turn in turns)
     keep = [True] * len(turns)
-    kept_always = {len(turns) - 1} | ({0} if turns and turns[0].summary else set())
+    units = _tool_units(turns)
+    last = len(turns) - 1
+    mandatory = set(units[last]) | ({0} if turns[0].summary else set())
+    kept_always = set(mandatory)
     # The tail gets only the room the summary and the last turn leave.
     room = min(max_chars // 10, max_chars - sum(len(turns[i].text) for i in kept_always))
     tail = 0
     for index in range(len(turns) - 2, -1, -1):
-        tail += len(turns[index].text)
-        if tail > room or index in kept_always:
+        if index in kept_always:
+            continue
+        group = units[index] - kept_always
+        cost = sum(len(turns[i].text) for i in group)
+        if tail + cost > room:
             break
-        kept_always.add(index)
+        tail += cost
+        kept_always.update(group)
     for rank in (0, 1, 2, 3):
-        for index, turn in enumerate(turns):
+        for index in range(len(turns)):
             if total <= max_chars:
                 break
-            if index not in kept_always and keep[index] and _drop_rank(turn) == rank:
-                keep[index] = False
-                total -= len(turn.text)
-                after = index + 1
-                # A result left without its call reads as noise.
-                if (turn.text.startswith("[called ") and after < len(turns) and after not in kept_always
-                        and turns[after].text.startswith("[tool result]")):
-                    keep[after] = False
-                    total -= len(turns[after].text)
+            if index in kept_always or not keep[index]:
+                continue
+            group = units[index]
+            if any(i in kept_always for i in group):
+                continue
+            if max(_drop_rank(turns[i]) for i in group) != rank:
+                continue
+            for i in group:
+                if keep[i]:
+                    keep[i] = False
+                    total -= len(turns[i].text)
     kept = [turn for turn, k in zip(turns, keep) if k]
     return kept, len(turns) - len(kept)
 
