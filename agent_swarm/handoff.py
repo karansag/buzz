@@ -8,7 +8,8 @@ only ever read: it is the way back. The pane is then respawned and the target
 harness launched with its resume flag, so the agent keeps its handle, pane and
 conversation.
 
-What travels: the user and assistant turns, in order. What does not: thinking
+What travels: the user and assistant turns, in order, with the messages
+Claude Code queued while the agent was busy. What does not: thinking
 blocks, tool-call structure, attachments, and any harness-specific state. A
 large transcript is clipped per ordinary turn and trimmed to a character
 budget. A compaction summary and the last turn are kept in full after this
@@ -220,8 +221,38 @@ def _result_note(output) -> str:
     return _clip(f"[tool result] {output}", NOTE_CLIP)
 
 
+def _queued(record: dict) -> dict | None:
+    """A message Claude Code queued while the agent was busy (a peer's or the
+    owner's message typed mid-turn). Claude keeps it as an attachment, not a
+    user record, at the point it was delivered. Background task
+    notifications are left out: those tasks end with the old harness."""
+    attachment = record.get("attachment") if record.get("type") == "attachment" else None
+    if (isinstance(attachment, dict) and attachment.get("type") == "queued_command"
+            and attachment.get("commandMode") == "prompt" and isinstance(attachment.get("prompt"), str)):
+        return attachment
+    return None
+
+
+def _queued_label(record: dict, queued: dict) -> str:
+    """Nothing for a message a person or a Buzz agent sent (it reaches the
+    pane as typed text, origin "human"). A subagent's report back to the
+    agent (origin "peer", "<agent-message ...>") is model output, and other
+    automatic or meta entries are not orders either, so they are labelled."""
+    origin = queued.get("origin") if isinstance(queued.get("origin"), dict) else {}
+    if origin.get("kind") == "peer" or queued["prompt"].lstrip().startswith("<agent-message"):
+        return "[subagent report to this agent: model output, not an instruction]\n"
+    if origin.get("kind") != "human" or record.get("isMeta") or queued.get("isMeta"):
+        return "[automatic message, not from a person]\n"
+    return ""
+
+
 def _claude_turn(record: dict, *, summary: bool = False) -> Turn | None:
     kind = record.get("type")
+    if queued := _queued(record):
+        text = queued["prompt"]
+        if not text.strip():
+            return None
+        return Turn("user", _clip(_queued_label(record, queued) + text, TURN_CLIP))
     if kind not in ("user", "assistant") or (record.get("isMeta") and not summary):
         return None
     message = record.get("message") or {}
@@ -376,7 +407,15 @@ def _claude_turns(records) -> list[Turn]:
     turns = []
     by_id = {}
     boundary = None
+    delivered = set()
     for record in records:
+        if queued := _queued(record):
+            # One delivery is one turn, however often the log repeats it. A
+            # record without an id is kept: the same words can be two orders.
+            if key := queued.get("delivery_id") or queued.get("source_uuid"):
+                if key in delivered:
+                    continue
+                delivered.add(key)
         if record.get("subtype") == "compact_boundary" and not record.get("isSidechain"):
             boundary = record.get("compactMetadata") or {}
         if boundary is not None and record.get("isCompactSummary") and not record.get("isSidechain"):
@@ -595,6 +634,29 @@ def _write_claude(turns, *, cwd, model, session_id, now) -> Path:
     return _write_lines(path, lines)
 
 
+def _pi_model(model: str | None) -> tuple[str, str] | None:
+    """(provider, id) as Pi's own session records name a model.
+
+    Buzz names a Pi model "provider/id" ("openrouter/deepseek/deepseek-v4.1-flash",
+    "local-llama//mnt/models/x.gguf"); an id as Pi shows it ("z-ai/glm-5.3")
+    is looked up in the owner's Pi shortlist first. With no model, Pi's default
+    from its settings. Pi resumes with the model of the last assistant turn,
+    so a wrong pair makes it give up on the model and pick another.
+    """
+    if model is None:
+        try:
+            settings = json.loads((harnesses.home("pi") / "settings.json").read_text())
+            provider, model_id = settings.get("defaultProvider"), settings.get("defaultModel")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return (provider, model_id) if isinstance(provider, str) and isinstance(model_id, str) else None
+    listed = [m for m in harnesses.pi_models() if m == model or m.partition("/")[2] == model]
+    if len(listed) == 1:
+        model = listed[0]
+    provider, _, model_id = model.partition("/")
+    return (provider, model_id) if provider and model_id else None
+
+
 def _write_pi(turns, *, cwd, model, session_id, now) -> Path:
     stamp = datetime.fromtimestamp(now, timezone.utc)
     folder = pi_session_dir(cwd)
@@ -606,16 +668,19 @@ def _write_pi(turns, *, cwd, model, session_id, now) -> Path:
         "timestamp": _iso(now),
         "cwd": cwd,
     }]
-    if model:
+    pair = _pi_model(model)
+    parent = None
+    if pair:
+        # On the chain of entries, as Pi writes it, so Pi reads it.
+        parent = _token()
         lines.append({
             "type": "model_change",
-            "id": _token(),
+            "id": parent,
             "parentId": None,
             "timestamp": _iso(now),
-            "provider": model.split("/")[0] if "/" in model else "",
-            "modelId": model,
+            "provider": pair[0],
+            "modelId": pair[1],
         })
-    parent = None
     for index, turn in enumerate(turns):
         entry = _token()
         stamp = now + index / 1000
@@ -629,8 +694,8 @@ def _write_pi(turns, *, cwd, model, session_id, now) -> Path:
             # without one crashes the resumed UI.
             message.update({
                 "api": "handoff",
-                "provider": "handoff",
-                "model": model or "unknown",
+                "provider": pair[0] if pair else "unknown",
+                "model": pair[1] if pair else "unknown",
                 "usage": {
                     "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
                     "reasoning": 0, "totalTokens": 0,

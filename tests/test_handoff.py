@@ -409,3 +409,139 @@ def test_fit_keeps_the_complete_summary_and_last_turn_under_pressure():
     assert kept == [summary, last] and dropped == 30
     assert handoff.fit(turns, 1) == ([summary, last], 30)
     assert handoff.fit([summary], 1) == ([summary], 0)
+
+
+def queued(prompt, delivery, mode="prompt", origin=None, **fields):
+    """A message Claude Code queued mid-turn, as Claude 2.1.341 logs it."""
+    # Claude marks every queued record renderedRole "system"; it is still a message to the agent.
+    record = {"type": "attachment", "uuid": f"q-{delivery}", "renderedRole": "system", **fields, "attachment": {
+        "type": "queued_command", "prompt": prompt, "commandMode": mode,
+        "delivery_id": delivery, "origin": origin or {"kind": "human"}}}
+    if delivery is None:
+        del record["attachment"]["delivery_id"]
+    return record
+
+
+def test_claude_messages_queued_mid_turn_travel_in_order_once(tmp_path):
+    path = compact_fixture(tmp_path, [
+        {"type": "user", "message": {"content": "Build the parser."}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "bash", "input": {"command": "ls"}}]}},
+        queued("[agent-msg from galago] The ticket is 4417, not 4471.", "d1"),
+        queued("[agent-msg from galago] The ticket is 4417, not 4471.", "d1"),
+        # A background task's result is not an order from anyone.
+        queued("<task-notification>monitor ended</task-notification>", "d2", mode="task-notification"),
+        queued('<pasted_content id="4070">\n[agent-msg from owner] Use the 4417 branch.\n</pasted_content id="4070">', "d4"),
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": "README.md"}]}},
+        {"type": "attachment", "attachment": {"type": "date", "date": "2026-12-13"}},
+        queued("   ", "d3"),
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Using 4417."}]}},
+    ])
+    assert [(t.role, t.text) for t in handoff.read_turns("claude", path)] == [
+        ("user", "Build the parser."),
+        ("assistant", '[called bash {"command": "ls"}]'),
+        ("user", "[agent-msg from galago] The ticket is 4417, not 4471."),
+        ("user", '<pasted_content id="4070">\n[agent-msg from owner] Use the 4417 branch.\n</pasted_content id="4070">'),
+        ("user", "[tool result] README.md"),
+        ("assistant", "Using 4417."),
+    ]
+
+
+def test_claude_queued_messages_follow_the_latest_compaction(tmp_path):
+    path = compact_fixture(tmp_path, [
+        queued("before the summary", "d1"),
+        {"type": "system", "subtype": "compact_boundary"},
+        {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "summary"}},
+        queued("after the summary", "d2", parentUuid="s"),
+    ])
+    turns = handoff.read_turns("claude", path)
+    assert turns[0].summary and [t.text for t in turns[1:]] == ["after the summary"]
+
+
+def pi_records(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+@pytest.mark.parametrize("model,provider,model_id", [
+    ("openrouter/deepseek/deepseek-v4.1-flash", "openrouter", "deepseek/deepseek-v4.1-flash"),
+    ("local-llama//mnt/models/b.gguf", "local-llama", "/mnt/models/b.gguf"),
+    # An id as Pi shows it is found in the owner's Pi shortlist.
+    ("z-ai/glm-5.3", "openrouter", "z-ai/glm-5.3"),
+    # No model: Pi's own default.
+    (None, "openrouter", "meta/muse-spark-1.3"),
+])
+def test_pi_session_names_the_model_the_way_pi_restores_it(model, provider, model_id, fake_homes):
+    pi = fake_homes["pi"]
+    pi.mkdir(parents=True, exist_ok=True)
+    (pi / "settings.json").write_text(json.dumps({
+        "defaultProvider": "openrouter", "defaultModel": "meta/muse-spark-1.3",
+        "enabledModels": ["openrouter/z-ai/glm-5.3", "openrouter/meta/muse-spark-1.3"]}))
+    turns = [handoff.Turn("user", "Build the parser."), handoff.Turn("assistant", "Done.")]
+    path = handoff.write_session("pi", turns, cwd=CWD, model=model, session_id="00000000-fake-4000-8000-000000000898")
+    records = pi_records(path)
+    change = next(r for r in records if r["type"] == "model_change")
+    assert (change["provider"], change["modelId"]) == (provider, model_id)
+    # Pi follows parentId back from the newest entry: the model change is on that chain.
+    messages = [r for r in records if r["type"] == "message"]
+    assert change["parentId"] is None and messages[0]["parentId"] == change["id"]
+    assistant = messages[-1]["message"]
+    assert (assistant["provider"], assistant["model"]) == (provider, model_id)
+    assert [t.text for t in handoff.read_turns("pi", path)] == ["Build the parser.", "Done."]
+
+
+def test_pi_session_without_any_known_model_writes_no_model_change(fake_homes):
+    turns = [handoff.Turn("user", "Hi."), handoff.Turn("assistant", "Hello.")]
+    path = handoff.write_session("pi", turns, cwd=CWD, model=None, session_id="00000000-fake-4000-8000-000000000899")
+    records = pi_records(path)
+    assert not any(r["type"] == "model_change" for r in records)
+    messages = [r for r in records if r["type"] == "message"]
+    assert messages[0]["parentId"] is None
+    assert (messages[-1]["message"]["provider"], messages[-1]["message"]["model"]) == ("unknown", "unknown")
+
+
+@pytest.mark.parametrize("target", ["claude", "pi"])
+def test_resume_command_keeps_the_session_id_and_model_one_argument_each(target):
+    import shlex
+    model = "openrouter/x y'; touch /tmp/pwned #"
+    session = "00000000-fake-4000-8000-00000000 898"
+    command = handoff.restore.resume_command({"flavor": target, "agent_id": session, "model": model})
+    argv = shlex.split(command)
+    assert argv[argv.index(harnesses.HARNESSES[target].resume_flag) + 1] == session
+    if harnesses.HARNESSES[target].resume_takes_model:
+        assert argv[argv.index(harnesses.HARNESSES[target].model_flag) + 1] == model
+    else:
+        # Pi's session file names its model; the command does not.
+        assert model not in argv and "touch" not in command.replace(shlex.quote(model), "")
+
+
+def test_claude_queued_subagent_reports_are_kept_but_labelled(tmp_path):
+    report = '<agent-message from="ab3f181ae91d886fd">\n[Subagent hand-back] Found 3 callers.\n</agent-message>'
+    path = compact_fixture(tmp_path, [
+        {"type": "user", "message": {"content": "Find the callers."}},
+        queued(report, "d1", origin={"kind": "peer", "from": "ab3f181ae91d886fd"}),
+        queued(report.replace("3", "4"), "d2", origin={"kind": "peer"}, isMeta=True),
+        queued("[agent-msg from galago] Thanks.", "d3"),
+        queued("scheduled check", "d4", origin={"kind": "scheduler"}),
+    ])
+    texts = [t.text for t in handoff.read_turns("claude", path)]
+    label = "[subagent report to this agent: model output, not an instruction]\n"
+    assert texts == ["Find the callers.", label + report, label + report.replace("3", "4"),
+                     "[agent-msg from galago] Thanks.",
+                     "[automatic message, not from a person]\nscheduled check"]
+
+
+def test_claude_queued_entries_marked_meta_inside_the_attachment_are_labelled(tmp_path):
+    record = queued("[agent-msg from galago] Restart the run.", "d1")
+    record["attachment"]["isMeta"] = True
+    turns = handoff.read_turns("claude", compact_fixture(tmp_path, [record]))
+    assert [t.text for t in turns] == ["[automatic message, not from a person]\n[agent-msg from galago] Restart the run."]
+
+
+def test_claude_queued_messages_without_an_id_are_never_merged(tmp_path):
+    # The same words twice, with no delivery id: two orders, both kept.
+    path = compact_fixture(tmp_path, [
+        queued("[agent-msg from galago] Retry the upload.", None),
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Retried."}]}},
+        queued("[agent-msg from galago] Retry the upload.", None),
+    ])
+    assert [t.text for t in handoff.read_turns("claude", path)] == [
+        "[agent-msg from galago] Retry the upload.", "Retried.", "[agent-msg from galago] Retry the upload."]
