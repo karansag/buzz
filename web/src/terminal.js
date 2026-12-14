@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PEEK_MS, IS_MAC, platformModifier } from "./shared.js";
 import { api, controlRequest } from "./api.js";
 import { usePoll } from "./use-poll.js";
+import { onFullTerminal, takeFullTerminal } from "./full-terminal.js";
 import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
 
 // The pane's text with its terminal colors, as text nodes: nothing from the
@@ -20,10 +21,40 @@ function terminalRuns(text) {
 
 export function Scope({ user }) {
   const [open, setOpen] = useState(false);
+  // Full: the terminal fills the window, for the supervisor shortcut
+  // (full-terminal.js) or the bar's expand button. Escape returns it.
+  const [full, setFull] = useState(false);
+  const fullRef = useRef(false);
+  fullRef.current = full;
   const scopeRef = useRef(null);
   const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
+  const showFull = (next) => {
+    const scope = scopeRef.current;
+    if (!scope) return;
+    if (next) {
+      scope.open = true;
+      setOpen(true);
+      // Ready to type into the pane, as in a terminal window.
+      requestAnimationFrame(() => scope.querySelector(".terminal-input input")?.focus({ preventScroll: true }));
+    } else if (scope.contains(document.activeElement)) {
+      scope.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    setFull(next);
+  };
   useLayoutEffect(() => {
+    if (takeFullTerminal(user)) showFull(true);
+    const stop = onFullTerminal(e => {
+      if (e.detail.user !== user) return;
+      takeFullTerminal(user);
+      showFull(!(e.detail.toggle && fullRef.current));
+    });
     const onKey = e => {
+      if (e.key === "Escape" && fullRef.current && !e.isComposing && !document.querySelector("dialog[open]")) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        showFull(false);
+        return;
+      }
       if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing
           || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
       e.preventDefault();
@@ -34,11 +65,17 @@ export function Scope({ user }) {
       if (!next && scope.contains(document.activeElement)) scope.querySelector("summary")?.focus();
       scope.open = next;
       setOpen(next);
+      if (!next) setFull(false);
       if (next) scope.scrollIntoView({ block: "nearest" });
     };
     addEventListener("keydown", onKey, true);
-    return () => removeEventListener("keydown", onKey, true);
+    return () => { stop(); removeEventListener("keydown", onKey, true); };
   }, []);
+  // The page under a full terminal does not scroll.
+  useLayoutEffect(() => {
+    document.documentElement.classList.toggle("terminal-full", full);
+    return () => document.documentElement.classList.remove("terminal-full");
+  }, [full]);
   const [data, setData] = useState(null);
   const preRef = useRef(null);
   const pinned = useRef(true);
@@ -58,11 +95,15 @@ export function Scope({ user }) {
     const el = e.target;
     pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
   };
-  return html`<details class="scope" ref=${scopeRef} onToggle=${e => setOpen(e.currentTarget.open)}>
+  const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
+  return html`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef}
+    onToggle=${e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) setFull(false); }}>
     <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
       <span class="t">terminal</span><kbd>${shortcut}</kbd>
       <span>${data ? data.pane_label : ""}</span>
       <span style="margin-left:auto">${open ? "live capture · 2s" : "show terminal"}</span>
+      <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
+        onClick=${e => { e.preventDefault(); e.stopPropagation(); showFull(!full); }}>${full ? "⤡ exit" : "⤢ full"}</button>
     </summary>
     ${data && data.error
       ? html`<div class="err">could not capture pane: ${data.error}</div>`

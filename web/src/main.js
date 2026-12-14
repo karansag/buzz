@@ -24,7 +24,7 @@ import { setSwitchCarry } from "./thread.js";
 import { pendingSends } from "./composer.js";
 import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
-import { SupervisorPin } from "./supervisor-pin.js";
+import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 
 // The same machine key drives the hive and roster, including disconnected
 // or removed machines whose agents still have history here.
@@ -187,6 +187,7 @@ function App() {
     [state?.recipients, state?.teams, routeUser],
   );
   useTeammateKeys(routeCrew && routeCrew.members);
+  useSupervisorShortcut(state, route);
   const [freshIds, setFreshIds] = useState(new Set());
   const seen = useRef({ maxId: 0, first: true, byAgent: {}, archives: new Set() });
   // Snapshot ownership is independent of message read cursors.

@@ -57,3 +57,96 @@ test('a supervisor that is no longer registered still shows, marked stopped', as
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+// The terminal fills the window: it covers the viewport and the page under it.
+const fillsWindow = (page, width, height) => page.evaluate(([w, h]) => {
+  const box = document.querySelector('.scope.full')?.getBoundingClientRect();
+  const pre = document.querySelector('.scope.full pre')?.getBoundingClientRect();
+  return !!box && box.left <= 0 && box.top <= 0 && box.right >= w - 1 && box.bottom >= h - 1 && pre.height > h / 2;
+}, [width, height]);
+
+for (const [platform, modifier] of [['MacIntel', 'Meta'], ['Linux x86_64', 'Control']]) {
+  test(`${platform}: ${modifier}+Shift+S opens the supervisor's terminal full-window from any view`, async () => {
+    const { page, state, errors } = await openMocked(browser, 1280, 900, false);
+    await page.addInitScript(p => Object.defineProperty(navigator, 'platform', { value: p }), platform);
+    try {
+      state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
+      await page.goto(base + '#/tasks');
+      await pin(page).waitFor();
+      assert.match(await pin(page).getAttribute('title'), /S opens its terminal full-window/);
+      await page.keyboard.press(`${modifier}+Shift+s`);
+      await page.waitForFunction(() => location.hash === '#/agent/stoat');
+      await page.locator('.scope.full[open] pre', { hasText: 'Reviewing mobile layouts' }).waitFor();
+      assert.ok(await fillsWindow(page, 1280, 900));
+      assert.equal(await page.evaluate(() => document.activeElement?.closest('.terminal-input') !== null), true);
+      assert.equal(await page.evaluate(() => document.documentElement.classList.contains('terminal-full')), true);
+
+      // Escape returns it to the page, still open; the key there toggles it.
+      await page.keyboard.press('Escape');
+      await page.locator('.scope[open]:not(.full)').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.classList.contains('terminal-full')), false);
+      await page.keyboard.press(`${modifier}+Shift+s`);
+      await page.locator('.scope.full').waitFor();
+      await page.keyboard.press(`${modifier}+Shift+s`);
+      await page.locator('.scope[open]:not(.full)').waitFor();
+
+      // The bar's button does the same, and closing the terminal leaves full.
+      await page.locator('.scope .scope-full').click();
+      await page.locator('.scope.full').waitFor();
+      await page.keyboard.press(`${modifier}+Shift+y`);
+      await page.waitForFunction(() => !document.querySelector('.scope').open && !document.querySelector('.scope.full'));
+
+      // From another agent's page it moves to the supervisor's.
+      await page.goto(base + '#/agent/hedgehog');
+      await page.locator('.scope').waitFor();
+      await page.keyboard.press(`${modifier}+Shift+s`);
+      await page.waitForFunction(() => location.hash === '#/agent/stoat');
+      await page.locator('.scope.full').waitFor();
+
+      // With nobody in the role, the key does nothing.
+      await page.keyboard.press('Escape');
+      state.supervisor = null;
+      await pin(page).waitFor({ state: 'detached' });
+      await page.goto(base + '#/tasks');
+      await page.keyboard.press(`${modifier}+Shift+s`);
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => location.hash), '#/tasks');
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test('#/supervisor (the Mac hotkey) resolves to the supervisor with its terminal full, or the overview', async () => {
+  const { page, state, errors } = await openMocked(browser, 1280, 900, false);
+  try {
+    state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
+    await page.goto(base + '#/supervisor');
+    await page.waitForFunction(() => location.hash === '#/agent/stoat');
+    await page.locator('.scope.full').waitFor();
+    assert.ok(await fillsWindow(page, 1280, 900));
+    // Again while it is already full: it stays full rather than toggling.
+    await page.evaluate(() => { location.hash = '#/supervisor'; });
+    await page.waitForFunction(() => location.hash === '#/agent/stoat');
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('.scope.full').count(), 1);
+    // With nobody in the role it falls back to the overview.
+    state.supervisor = null;
+    await pin(page).waitFor({ state: 'detached' });
+    await page.evaluate(() => { location.hash = '#/supervisor'; });
+    await page.waitForFunction(() => location.hash === '#/');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('phone: the full terminal fits the screen', async () => {
+  const { page, state, errors } = await openMocked(browser, 390, 844, true);
+  try {
+    state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
+    await page.goto(base + '#/supervisor');
+    await page.locator('.scope.full').waitFor();
+    assert.ok(await fillsWindow(page, 390, 844));
+    const box = await page.locator('.scope .scope-full').boundingBox();
+    assert.ok(box.x + box.width <= 391, JSON.stringify(box));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

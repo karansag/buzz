@@ -88,6 +88,13 @@ impl HubUrl {
         url.set_fragment(Some(&format!("/agent/{encoded}")));
         url
     }
+    /// The dashboard resolves this route to the swarm supervisor's page with
+    /// its terminal filling the window (web/src/full-terminal.js).
+    pub fn supervisor_url(&self) -> Url {
+        let mut url = self.0.clone();
+        url.set_fragment(Some("/supervisor"));
+        url
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -279,6 +286,8 @@ mod tests {
         }
         assert_eq!(hub.agent_url("otter").as_str(), route);
         assert_eq!(hub.agent_url("a/b").fragment(), Some("/agent/a%2Fb"));
+        assert_eq!(hub.supervisor_url().fragment(), Some("/supervisor"));
+        assert!(hub.allows(&hub.supervisor_url()));
         assert_eq!(
             hub.agent_url("an agent").fragment(),
             Some("/agent/an%20agent")

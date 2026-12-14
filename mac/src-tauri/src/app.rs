@@ -211,9 +211,34 @@ pub(crate) fn show_agent(app: &AppHandle, name: &str) {
     }
 }
 
+// The swarm supervisor's page with its terminal filling the window, from the
+// system-wide hotkey or the menu. The dashboard resolves #/supervisor to
+// whoever holds the role, or to the overview when nobody does.
+fn show_supervisor(app: &AppHandle) {
+    show_dashboard(app);
+    let state = app.state::<AppState>();
+    if let (Some(hub), Some(window)) = (&state.hub, app.get_webview_window("main")) {
+        if let Err(error) = window.navigate(hub.supervisor_url()) {
+            eprintln!("Could not open the supervisor: {error}");
+        }
+    }
+}
+
+// Control+Option+Command+S, from any app.
+const SUPERVISOR_ACCELERATOR: &str = "Ctrl+Alt+Cmd+S";
+
+fn supervisor_shortcut() -> tauri_plugin_global_shortcut::Shortcut {
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+    Shortcut::new(
+        Some(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SUPER),
+        Code::KeyS,
+    )
+}
+
 fn menu_action(app: &AppHandle, id: &str) {
     match id {
         "dashboard" => show_dashboard(app),
+        "supervisor" => show_supervisor(app),
         "change-hub" => show_setup(app),
         "enable-notifications" => crate::notifications::enable(),
         "test-notification" => crate::notifications::test(),
@@ -245,6 +270,17 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_dashboard(app)
         }))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    use tauri_plugin_global_shortcut::ShortcutState;
+                    if *shortcut == supervisor_shortcut() && event.state() == ShortcutState::Pressed
+                    {
+                        show_supervisor(app);
+                    }
+                })
+                .build(),
+        )
         .invoke_handler(tauri::generate_handler![
             attention,
             agent_notification,
@@ -342,6 +378,20 @@ pub fn run() {
                 true,
                 Some("CmdOrCtrl+1"),
             )?;
+            // Another app may already hold the hotkey; the menu item still works.
+            {
+                use tauri_plugin_global_shortcut::GlobalShortcutExt;
+                if let Err(error) = app.global_shortcut().register(supervisor_shortcut()) {
+                    eprintln!("Could not register {SUPERVISOR_ACCELERATOR}: {error}");
+                }
+            }
+            let supervisor = MenuItem::with_id(
+                app,
+                "supervisor",
+                "Open supervisor",
+                true,
+                Some(SUPERVISOR_ACCELERATOR),
+            )?;
             let change_hub = MenuItem::with_id(
                 app,
                 "change-hub",
@@ -368,6 +418,7 @@ pub fn run() {
                 app,
                 &[
                     &dashboard,
+                    &supervisor,
                     &change_hub,
                     &PredefinedMenuItem::separator(app)?,
                     &enable_notifications,
@@ -391,6 +442,7 @@ pub fn run() {
                     &PredefinedMenuItem::about(app, Some("About Buzz"), None)?,
                     &PredefinedMenuItem::separator(app)?,
                     &dashboard,
+                    &supervisor,
                     &change_hub,
                     &PredefinedMenuItem::separator(app)?,
                     &enable_notifications,

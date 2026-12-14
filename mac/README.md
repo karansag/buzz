@@ -25,6 +25,7 @@ Use `ditto` so the code signature stays intact.
 On first launch, enter your hub URL (HTTPS, or HTTP on `localhost`). It is saved in `~/Library/Application Support/com.karansag.agent-swarm/settings.json`.
 
 - Closing the window hides it; reopen from the Dock or menu bar, and press `Cmd+Q` to quit. The app reopens on the last page you visited.
+- `Ctrl+Option+Cmd+S`, from any app, brings Buzz forward on the swarm supervisor's page with its terminal filling the window (also **Open supervisor** in the menu-bar and Buzz menus). If another app already holds that hotkey, Buzz logs it and the menu item still works. Inside the dashboard, `Cmd+Shift+S` does the same from any view and toggles the full terminal when you are already there; `Esc` returns the terminal to the page.
 - The Dock badge counts agents needing attention, and transitions into `needs attention` or explicit `buzz notify` alerts send native notifications. Clicking a notification opens that agent's page.
 - On macOS 14+, the page keeps polling while hidden; notifications require the app to stay running and the hub to stay reachable.
 - Only the exact saved hub origin (scheme, host, port) can call the native notification bridge; setup commands are restricted to the bundled setup page, and external links open in your default browser.

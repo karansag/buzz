@@ -7,7 +7,7 @@ rust-version = "1.94"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:tauri", "dep:tauri-build", "dep:cc", "dep:tauri-plugin-single-instance"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:cc", "dep:tauri-plugin-single-instance", "dep:tauri-plugin-global-shortcut"]
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true, features = [] }
@@ -21,3 +21,4 @@ percent-encoding = "2"
 tempfile = "3"
 tauri = { version = "2", optional = true, features = ["tray-icon", "image-png", "dynamic-acl"] }
 tauri-plugin-single-instance = { version = "2", optional = true }
+tauri-plugin-global-shortcut = { version = "2", optional = true }
