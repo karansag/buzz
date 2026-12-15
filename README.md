@@ -70,7 +70,7 @@ claude = 'claude --permission-mode auto'
 codex = 'codex --yolo'
 ```
 
-Custom entries replace the full default launch command; Buzz appends only the selected model and effort flags and resume arguments. Configure spawn/restart overrides on the hub machine (using paths valid on the target node); `buzz restore` reads the config on the machine being restored.
+Custom entries replace the full default launch command; Buzz appends only the startup flags that keep a fresh pane from stopping at a menu (for Codex, `-c check_for_update_on_startup=false`), the selected model and effort flags, and resume arguments. A wrapper must pass its arguments on to the harness. Configure spawn/restart overrides on the hub machine (using paths valid on the target node); `buzz restore` reads the config on the machine being restored.
 
 ### Switching models, reasoning effort and harnesses
 

@@ -1,5 +1,7 @@
 """Pure step() tests with fabricated observations; no loop, no tmux."""
 
+from pathlib import Path
+
 from agent_swarm import activity
 from agent_swarm.activity import Observation
 
@@ -279,6 +281,29 @@ def test_downgrade_prompts_are_recognized_and_prose_is_ignored():
     assert activity.downgrade_prompt("It showed Switch to gpt-6-luna for lower credit usage? and I chose Keep current model.") is None
     assert activity.downgrade_prompt("Switch to gpt-6-luna for lower credit usage?\n") is None
     assert activity.downgrade_prompt("") is None
+
+
+CODEX_UPDATE = (Path(__file__).parent / "fixtures" / "screens" / "codex-update-available.txt").read_text()
+
+
+def test_codex_update_prompt_is_recognized_and_prose_is_ignored():
+    # Captured from Codex 0.177.4 with a cached newer version; no key was sent.
+    assert activity.update_prompt(CODEX_UPDATE) == "Codex's update prompt"
+    assert activity.update_prompt("✨ Update available! 0.150.0 -> 0.151.0\n› 1. Update now (runs `npm i`)\n") == (
+        "Codex's update prompt")
+    # Talking about it, or the title without the menu, must not match.
+    assert activity.update_prompt("I saw Update available and picked 1. Update now earlier.") is None
+    assert activity.update_prompt("Update available · 0.177.4 → 0.177.9\n") is None
+    assert activity.update_prompt("") is None
+
+
+def test_a_codex_update_prompt_shows_as_needing_attention():
+    registry = {}
+    observations = [activity.Observation("genet", "codex", True, CODEX_UPDATE)]
+    for now in (0.0, 2.0, 4.0, 6.0):
+        activity.step(registry, observations, now, interval=2.0, grace=0.0)
+    assert registry["genet"]["status"] == "needs_attention"
+    assert registry["genet"]["detail"] == "waiting at Codex's update prompt: answer it in the pane (choose Skip)"
 
 
 def test_a_downgrade_prompt_shows_as_needing_attention():

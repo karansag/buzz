@@ -219,7 +219,8 @@ def agy_default_model() -> str | None:
 # `binary [model_flag model] launch_args`, and no model flag at all when the
 # harness default is wanted. startup_args remove interactive startup blockers
 # that would leave a fresh pane stuck before the agent is usable (codex's
-# update prompt). Every flag verified against the installed harness.
+# update prompt); an owner override gets them too. Every flag verified
+# against the installed harness.
 @dataclass(frozen=True)
 class Harness:
     binary: str
@@ -591,6 +592,11 @@ def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unliste
     effort_flag = effort_args(flavor, effort)
     command = config.harness_command(flavor)
     if command is not None:
+        # An override still gets the startup args: it already has to pass the
+        # model and effort flags on, and without them Codex opens its update
+        # menu, where a delivered message's Enter picks "Update now".
+        if spec.startup_args:
+            command += f" {spec.startup_args}"
         if use_model:
             command += f" {spec.model_flag} {shlex.quote(model)}"
         if effort_flag:

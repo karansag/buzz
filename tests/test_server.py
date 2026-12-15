@@ -549,6 +549,19 @@ def test_a_message_is_never_pasted_into_a_codex_downgrade_prompt(client, monkeyp
     assert len(client._calls) == before
 
 
+def test_a_message_is_never_pasted_into_codex_update_prompt(client, monkeypatch):
+    # "Update now" is selected: a pasted message's Enter would reinstall the global Codex.
+    screen = (Path(__file__).parent / "fixtures" / "screens" / "codex-update-available.txt").read_text()
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (screen, None))
+    user = register(client, "0:1.0")
+    before = len(client._calls)
+    body = client.post("/owner/send", json={"recipient": user, "content": "hello"}).json()
+    assert body["ok"] is False and body["status"] == "failed"
+    assert "waiting at Codex's update prompt" in body["delivery_error"]
+    assert "Choose Skip" in body["delivery_error"]
+    assert len(client._calls) == before
+
+
 def test_owner_send_delivers_to_pane_and_records(client):
     user = register(client, "0:1.0")
     r = client.post("/owner/send", json={"recipient": user, "content": "status update please"})

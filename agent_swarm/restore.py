@@ -152,7 +152,7 @@ def resume_command(agent: dict) -> str | None:
         return None
     command = config.harness_command(flavor)
     parts = [command or spec.binary, spec.resume_flag, sid]
-    if command is None and spec.startup_args:
+    if spec.startup_args:
         parts.append(spec.startup_args)
     if model and spec.resume_takes_model:
         parts += [spec.model_flag, model]

@@ -147,6 +147,29 @@ def downgrade_prompt(capture: str) -> str | None:
     return None
 
 
+# Codex's start-up update menu (0.177.4):
+#   Update available · 0.177.4 → 0.177.9
+#   Release notes: https://github.com/openai/codex/releases/latest
+#   › 1. Update now (runs `npm install -g @openai/codex`)
+#     2. Skip
+#     3. Skip until next version
+#   enter continue · esc skip
+# "Update now" is selected, so a pasted message's Enter would install a new
+# global Codex for every agent on the machine. Older releases title it
+# "✨ Update available!". The title counts only with the menu option below it.
+UPDATE_TITLE = re.compile(r"^\W*Update available\b")
+UPDATE_ANSWER = re.compile(r"^\W*\d\. Update now\b")
+
+
+def update_prompt(capture: str) -> str | None:
+    """What a harness update prompt on screen asks, or None."""
+    lines = capture.splitlines()
+    at = next((i for i, line in enumerate(lines) if UPDATE_TITLE.search(line)), None)
+    if at is not None and any(UPDATE_ANSWER.search(line) for line in lines[at + 1:]):
+        return "Codex's update prompt"
+    return None
+
+
 def _attention_detail(flavor: str | None, capture: str) -> str | None:
     """If the screen shows a live prompt awaiting the operator, return the line
     to display (its question when visible, else the first marker line)."""
@@ -154,6 +177,8 @@ def _attention_detail(flavor: str | None, capture: str) -> str | None:
         return f"waiting at {trust}: answer it in the pane"
     if downgrade := downgrade_prompt(capture):
         return f"waiting at {downgrade}: answer it in the pane"
+    if update := update_prompt(capture):
+        return f"waiting at {update}: answer it in the pane (choose Skip)"
     patterns = ATTENTION_PATTERNS.get(
         (flavor or "generic").lower(), ATTENTION_PATTERNS["generic"]
     )

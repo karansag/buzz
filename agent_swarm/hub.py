@@ -1144,7 +1144,8 @@ class Hub:
 
         The Enter that submits a message would accept the prompt's default
         (No, exit on Claude's trust prompt; a model downgrade on Codex's
-        rate-limit / Luna Reserve modals). Unknown screens count as no prompt:
+        rate-limit / Luna Reserve modals; Update now on Codex's start-up
+        update menu). Unknown screens count as no prompt:
         delivery then reports its own errors. A remote agent's screen is the
         node's latest observation, a few seconds old.
         """
@@ -1160,6 +1161,10 @@ class Hub:
         if downgrade := activity.downgrade_prompt(screen):
             return (f"not delivered: {recipient['user_id']} is waiting at {downgrade}. Answer it in its "
                     "pane first; a pasted message would accept the model downgrade.")
+        if update := activity.update_prompt(screen):
+            return (f"not delivered: {recipient['user_id']} is waiting at {update}. Choose Skip in its "
+                    "pane first; a pasted message would choose Update now and reinstall the machine's "
+                    "global Codex.")
         return None
 
     def recipients_with_activity(self, summaries: dict | None = None) -> list[dict]:

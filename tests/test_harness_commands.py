@@ -16,14 +16,16 @@ def write_commands(text):
 
 @pytest.mark.parametrize("flavor", harnesses.SPAWNABLE_FLAVORS)
 def test_env_overrides_file_and_defaults_for_every_harness(monkeypatch, flavor):
+    startup = harnesses.HARNESSES[flavor].startup_args
+    expect = lambda command: f"{command} {startup}" if startup else command
     write_commands(f'[harness_commands]\n{flavor} = "/file/wrapper --flag"\n')
-    assert harnesses.spawn_launch_command(flavor) == "/file/wrapper --flag"
+    assert harnesses.spawn_launch_command(flavor) == expect("/file/wrapper --flag")
     monkeypatch.setenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", " /env/wrapper --other ")
-    assert harnesses.spawn_launch_command(flavor) == "/env/wrapper --other"
+    assert harnesses.spawn_launch_command(flavor) == expect("/env/wrapper --other")
     monkeypatch.setenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", "  ")
-    assert harnesses.spawn_launch_command(flavor) == "/file/wrapper --flag"
+    assert harnesses.spawn_launch_command(flavor) == expect("/file/wrapper --flag")
     write_commands(f'[harness_commands]\n{flavor} = "/edited/wrapper"\n')
-    assert harnesses.spawn_launch_command(flavor) == "/edited/wrapper"
+    assert harnesses.spawn_launch_command(flavor) == expect("/edited/wrapper")
 
 
 @pytest.mark.parametrize("text", [
@@ -68,12 +70,24 @@ def test_custom_command_only_appends_model_and_never_probes(monkeypatch, flavor,
     def unexpected_probe(*args):
         pytest.fail("custom commands must not be probed or get optional flags")
     monkeypatch.setattr(harnesses, "harness_accepts", unexpected_probe)
-    assert harnesses.spawn_launch_command(flavor, "test-model") == f"/custom/wrapper --own-flag {flag} test-model"
+    startup = f" {harnesses.HARNESSES[flavor].startup_args}" if harnesses.HARNESSES[flavor].startup_args else ""
+    assert harnesses.spawn_launch_command(flavor, "test-model") == (
+        f"/custom/wrapper --own-flag{startup} {flag} test-model")
+
+
+def test_custom_codex_command_still_turns_off_the_update_menu(monkeypatch):
+    # Without the flag Codex opens its update menu, where a delivered
+    # message's Enter picks "Update now" (task #936).
+    monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "env CODEX_HOME=/scratch/codex-home codex")
+    for command in (harnesses.spawn_launch_command("codex"),
+                    restore.resume_command({"flavor": "codex", "agent_id": "sid"})):
+        assert "check_for_update_on_startup=false" in shlex.split(command)
 
 
 @pytest.mark.parametrize("flavor, args", [
     ("claude", ["--resume", "session; id", "--model", "model; name"]),
-    ("codex", ["resume", "session; id", "--model", "model; name"]),
+    ("codex", ["resume", "session; id", "-c", "check_for_update_on_startup=false",
+               "-c", "notice.hide_rate_limit_model_nudge=true", "--model", "model; name"]),
     ("pi", ["--session", "session; id"]),
     ("hermes", ["--resume", "session; id", "-m", "model; name"]),
 ])
