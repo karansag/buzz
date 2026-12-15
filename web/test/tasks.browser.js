@@ -431,13 +431,17 @@ test('task history searches done tasks the polled state leaves out', async () =>
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('a task card links to its assignee and shows the note on request', async () => {
+test('a task card shows its number as a chip, links to its assignee and shows the note on request', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   state.tasks[0].note = 'Open the page at 390px and check the task list.';
   try {
     await page.goto(base + '#/');
     const card = page.locator('.tcard', { hasText: 'Make the dashboard mobile friendly' }).first();
     await card.waitFor();
+    // The task number is a honey chip, not dim meta text.
+    const number = card.locator('.meta .tid');
+    assert.equal(await number.innerText(), '#73');
+    assert.equal(await number.evaluate(el => getComputedStyle(el).color), 'rgb(242, 169, 59)');
     const owner = card.locator('.meta', { hasText: 'picked up by' });
     assert.equal(await owner.locator('a').innerText(), 'stoat');
     assert.match(await owner.locator('a').getAttribute('href'), /#\/agent\/stoat$/);

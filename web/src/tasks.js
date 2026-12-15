@@ -43,7 +43,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
       title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
     <div class="t"><${TaskOpener} task=${t} teams=${teams}>${t.title}</${TaskOpener}></div>
-    <div class="meta">#${t.id} · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map(d => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
+    <div class="meta"><span class="tid">#${t.id}</span> · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map(d => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && html`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map(d => `#${d}`).join(" ")}</div>`}
     <${AttachmentList} files=${t.attachments} />
     ${t.assignee && html`<div class="meta">${t.status === "open" ? "assigned to" : t.status === "done" ? "done by" : "picked up by"} <a class="agent-link" href=${focusHash(t.assignee)}

@@ -248,6 +248,11 @@
   .tcard .blocked-tag { color: var(--honey); }
   .tcard .t { font-size: 12.5px; }
   .tcard .meta { font-size: 10px; color: var(--cream-dim); margin-top: 3px; }
+  /* The task number: a honey chip, so it reads at a glance in dim meta text. */
+  .tid {
+    display: inline-block; padding: 0 6px; border: 1px solid var(--honey-dim); border-radius: 6px;
+    background: rgba(242,169,59,.1); color: var(--honey); font-size: 11px; font-weight: 700; line-height: 1.5;
+  }
   .tcard .foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .tcard .foot select { padding: 3px 6px; font-size: 11px; border-radius: 6px; }
   .tcard .foot .task-status-actions { margin-left: auto; }
@@ -652,7 +657,6 @@
     margin-bottom: 8px; background: var(--ink-2); font-size: 12.5px;
   }
   .trow.done { opacity: .55; }
-  .trow .tid { color: var(--cream-dim); font-size: 11px; }
   .trow .t { flex: 1; min-width: 160px; }
   .pill {
     font-size: 10px; letter-spacing: .1em; text-transform: uppercase;
@@ -1056,7 +1060,6 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .tcard .foot .task-status-actions { margin-left: 0; }
   .task-status-actions { justify-content: flex-start; }
   .trow { align-items: flex-start; }
-  .trow .tid { line-height: 1.5; }
   form.spawn select { flex-basis: 100%; }
 
   .fhead { align-items: flex-start; gap: 12px; }
