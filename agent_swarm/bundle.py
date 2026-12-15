@@ -18,6 +18,7 @@ and tagged so that task numbers inside their text read as the old board's.
 
 from __future__ import annotations
 
+import json
 import random
 import sqlite3
 import time
@@ -59,6 +60,14 @@ def open_readonly(path: str | Path) -> sqlite3.Connection:
 
 def _pick(row: sqlite3.Row, *fields: str) -> dict:
     return {f: row[f] for f in fields if f in row.keys()}
+
+
+def _attachment_count(raw: str | None) -> int:
+    """How many files a stored attachment list names. Files are not moved."""
+    try:
+        return len(json.loads(raw) or []) if raw else 0
+    except ValueError:
+        return 0
 
 
 def read(conn: sqlite3.Connection, with_messages: bool = False, source: str | None = None) -> dict:
@@ -111,6 +120,16 @@ def read(conn: sqlite3.Connection, with_messages: bool = False, source: str | No
             if "task_deps" in tables:
                 for row in conn.execute("SELECT task_id, depends_on FROM task_deps"):
                     deps.setdefault(row["task_id"], []).append(row["depends_on"])
+            comments: dict[int, list[dict]] = {}
+            if "task_comments" in tables:
+                for row in conn.execute(
+                    "SELECT * FROM task_comments ORDER BY id LIMIT ?", (MAX_ROWS,)
+                ):
+                    comments.setdefault(row["task_id"], []).append({
+                        "author": row["author"], "body": row["body"],
+                        "created_at": row["created_at"], "kind": row["kind"],
+                        "attachments": _attachment_count(row["attachments"]),
+                    })
             fields = ("title", "description", "assignee", "status", "worktree",
                       "worktree_node", "note", "created_at", "updated_at")
             for row in conn.execute("SELECT * FROM tasks ORDER BY id LIMIT ?", (MAX_ROWS,)):
@@ -118,6 +137,7 @@ def read(conn: sqlite3.Connection, with_messages: bool = False, source: str | No
                 task["id"] = row["id"]
                 task["team"] = teams_by_id.get(row["team_id"]) if "team_id" in row.keys() else None
                 task["depends_on"] = sorted(deps.get(row["id"], []))
+                task["comments"] = comments.get(row["id"], [])
                 tasks.append(task)
 
         messages = []
@@ -128,15 +148,9 @@ def read(conn: sqlite3.Connection, with_messages: bool = False, source: str | No
             for row in reversed(rows):
                 message = _pick(row, "id", "sender", "recipient", "context", "content",
                                 "ts", "delivered", "delivery_error", "status")
-                raw = row["attachments"] if "attachments" in row.keys() else None
-                message["attachments"] = 0
-                if raw:
-                    try:
-                        import json
-
-                        message["attachments"] = len(json.loads(raw) or [])
-                    except ValueError:
-                        message["attachments"] = 0
+                message["attachments"] = _attachment_count(
+                    row["attachments"] if "attachments" in row.keys() else None
+                )
                 messages.append(message)
     finally:
         conn.rollback()
@@ -184,6 +198,13 @@ def _number(value, what: str):
     return value
 
 
+def _count(value, what: str) -> None:
+    _require(
+        isinstance(value or 0, int) and not isinstance(value, bool),
+        f"{what}'s attachment count is a whole number",
+    )
+
+
 def validate(bundle: dict) -> None:
     """Check the shape of a bundle before anything is decided about it.
 
@@ -229,7 +250,7 @@ def validate(bundle: dict) -> None:
             )
             members_seen[member] = name
 
-    task_ids = set()
+    task_ids, comment_count = set(), 0
     for raw in bundle.get("tasks", []):
         title = _text(raw.get("title"), "a task's title", required=True)
         task_id = raw.get("id")
@@ -244,6 +265,17 @@ def validate(bundle: dict) -> None:
             _text(raw.get(field), f"task {title!r} {field}")
         for field in ("created_at", "updated_at"):
             _number(raw.get(field), f"task {title!r} {field}")
+        comments = raw.get("comments", []) or []
+        _require(isinstance(comments, list), f"task {title!r} comments must be a list")
+        comment_count += len(comments)
+        _require(comment_count <= MAX_ROWS, "too many task comments in one bundle")
+        for comment in comments:
+            _require(isinstance(comment, dict), f"each comment on task {title!r} is an object")
+            _text(comment.get("author"), f"a comment author on task {title!r}", required=True)
+            _text(comment.get("body"), f"a comment on task {title!r}", required=True)
+            _text(comment.get("kind"), f"a comment kind on task {title!r}")
+            _number(comment.get("created_at"), f"a comment time on task {title!r}")
+            _count(comment.get("attachments"), f"a comment on task {title!r}")
         deps = raw.get("depends_on", []) or []
         _require(isinstance(deps, list), f"task {title!r} depends_on must be a list")
         for dep in deps:
@@ -258,11 +290,7 @@ def validate(bundle: dict) -> None:
         _text(raw.get("content"), "a message's text")
         _text(raw.get("context"), "a message's context")
         _number(raw.get("ts"), "a message's time")
-        count = raw.get("attachments", 0) or 0
-        _require(
-            isinstance(count, int) and not isinstance(count, bool),
-            "an attachment count is a whole number",
-        )
+        _count(raw.get("attachments"), "a message")
 
 
 def _unique_team_name(name: str, node: str, taken: set[str]) -> str:
@@ -462,6 +490,18 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
                 f"task {title!r} depends on {', '.join(f'#{d}' for d in dropped)}, "
                 "which the bundle does not carry; those dependencies are dropped"
             )
+        # A thread comes across with each author mapped like a message's
+        # sender; a post whose author did not come across is left behind.
+        comments = []
+        for c in raw.get("comments", []) or []:
+            author = resolve(c["author"], f"a comment on task {title!r}")
+            if author is None:
+                continue
+            body = c["body"]
+            if c.get("attachments"):
+                body += f"\n\n[{c['attachments']} attachment(s) not migrated]"
+            comments.append({"author": author, "body": body, "kind": c.get("kind") or "comment",
+                             "created_at": c.get("created_at") or time.time()})
         # A path belongs to the machine that holds it, which the source may
         # already have recorded; otherwise it is the machine being imported.
         where = raw.get("worktree_node") or (node if raw.get("worktree") else None)
@@ -480,6 +520,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
             "created_at": raw.get("created_at") or time.time(),
             "updated_at": raw.get("updated_at") or time.time(),
             "depends_on": kept,
+            "comments": comments,
         })
     _check_cycles(tasks)
 
@@ -554,6 +595,7 @@ def summary(plan_result: dict) -> dict:
         "agents": len(plan_result["agents"]),
         "teams": len(plan_result["teams"]),
         "tasks": len(plan_result["tasks"]),
+        "comments": sum(len(t["comments"]) for t in plan_result["tasks"]),
         "messages": len(plan_result["messages"]),
         "renamed": plan_result["renamed"],
         "merged": plan_result["merged"],

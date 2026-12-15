@@ -181,6 +181,7 @@ def test_export_reads_an_older_database_without_writing_to_it(tmp_path):
     conn.execute("ALTER TABLE tasks DROP COLUMN worktree_node")
     conn.execute("ALTER TABLE messages DROP COLUMN status")
     conn.execute("DROP TABLE meta")
+    conn.execute("DROP TABLE task_comments")
     conn.commit()
     conn.close()
 
@@ -193,6 +194,7 @@ def test_export_reads_an_older_database_without_writing_to_it(tmp_path):
     assert [t["title"] for t in data["tasks"]] == ["first", "second"]
     assert data["tasks"][1]["depends_on"] == [first["id"]]
     assert "worktree_node" not in data["tasks"][1]
+    assert [t["comments"] for t in data["tasks"]] == [[], []]  # no threads before #945
     assert [m["content"] for m in data["messages"]] == ["hello"]
     # No hub id to borrow, so the export identifies itself.
     assert data["source"]["id"]
@@ -479,3 +481,82 @@ def test_export_carries_optional_pane_provenance(tmp_path):
     data = bundle.read(conn)
     assert data['agents'][0]['tmux_pane'] == '%12'
     assert data['agents'][0]['tmux_server'] == '123:456'
+
+
+def test_task_threads_arrive_with_their_authors_mapped():
+    data = make(tasks=[{"id": 1, "title": "first", "assignee": "otter", "comments": [
+        {"author": "owner", "body": "news?", "created_at": 5.0, "kind": "comment", "attachments": 0},
+        {"author": "otter", "body": "half done", "created_at": 6.0, "kind": "comment", "attachments": 2},
+        {"author": "stranger", "body": "?", "created_at": 7.0, "kind": "comment"},
+        {"author": "tapir", "body": "pinged", "created_at": 8.0, "kind": "ping"},
+    ]}])
+    # otter clashes here, so it is renamed, and its posts follow it.
+    plan = bundle.plan(data, "laptop", hub_view(handles={"otter"}))
+    otter = plan["renamed"]["otter"]
+    comments = plan["tasks"][0]["comments"]
+    assert [(c["author"], c["created_at"], c["kind"]) for c in comments] == [
+        ("owner", 5.0, "comment"), (otter, 6.0, "comment"), ("tapir", 8.0, "ping")]
+    assert "2 attachment(s) not migrated" in comments[1]["body"]
+    # A post by someone the bundle does not carry is left behind, and said so.
+    assert any("'stranger'" in w for w in plan["warnings"])
+    assert bundle.summary(plan)["comments"] == 3
+
+
+@pytest.mark.parametrize("comments, error", [
+    ("lots", "comments must be a list"),
+    (["x"], "is an object"),
+    ([{"body": "x"}], "comment author"),
+    ([{"author": "otter"}], "a comment on task"),
+    ([{"author": "otter", "body": "x", "created_at": "noon"}], "comment time"),
+    ([{"author": "otter", "body": "x", "attachments": True}], "attachment count"),
+    ([{"author": "otter", "body": "x", "kind": 3}], "comment kind"),
+])
+def test_a_malformed_thread_is_refused(comments, error):
+    data = make(tasks=[{"id": 1, "title": "first", "comments": comments}])
+    with pytest.raises(bundle.Invalid, match=error):
+        bundle.plan(data, "laptop", hub_view())
+
+
+def test_threads_round_trip_from_export_to_import(tmp_path, live):
+    path = tmp_path / "source.sqlite"
+    conn = db.connect(path)
+    db.register(conn, "otter", "%1", agent_id="conv-otter", flavor="claude", node="mac")
+    task = db.create_task(conn, "threaded", assignee="otter")
+    db.create_task(conn, "quiet")
+    db.add_task_comment(conn, task["id"], "owner", "how is it **going**?")
+    db.add_task_comment(conn, task["id"], "otter", "done soon", attachments=["shot.png"], kind="ping")
+    conn.close()
+    data = bundle.read(bundle.open_readonly(path))
+    assert [len(t["comments"]) for t in data["tasks"]] == [2, 0]
+
+    app, owner, _ = live
+    r = owner.post("/import", json={"node": "macbook", "bundle": data})
+    assert r.status_code == 200, r.text
+    assert r.json()["report"]["comments"] == 2
+    tasks = {t["title"]: t for t in owner.get("/tasks").json()["tasks"]}
+    assert tasks["threaded"]["comment_count"] == 2 and tasks["quiet"]["comment_count"] == 0
+    thread = owner.get(f"/tasks/{tasks['threaded']['id']}/comments").json()["comments"]
+    assert [(c["author"], c["kind"]) for c in thread] == [("owner", "comment"), ("otter", "ping")]
+    assert thread[0]["body"] == "how is it **going**?"
+    assert thread[1]["body"].startswith("done soon") and "1 attachment(s) not migrated" in thread[1]["body"]
+    assert thread[1]["attachments"] == []
+    # Times come across as they were.
+    source = db.task_comments(db.connect(path), task["id"])
+    assert [c["created_at"] for c in thread] == [c["created_at"] for c in source]
+
+
+def test_export_cli_counts_comments(tmp_path, capsys):
+    import argparse
+
+    from agent_swarm import client
+
+    path = tmp_path / "source.sqlite"
+    conn = db.connect(path)
+    task = db.create_task(conn, "threaded")
+    db.add_task_comment(conn, task["id"], "owner", "x")
+    conn.close()
+    out = tmp_path / "b.json"
+    args = argparse.Namespace(db=str(path), with_messages=False, out=str(out))
+    assert client.cmd_export(args) == 0
+    assert json.loads(capsys.readouterr().out)["comments"] == 1
+    assert json.loads(out.read_text())["tasks"][0]["comments"][0]["body"] == "x"

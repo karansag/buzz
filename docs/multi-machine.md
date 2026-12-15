@@ -61,4 +61,4 @@ buzz import swarm-bundle.json --node laptop --dry-run  # on the main hub
 buzz import swarm-bundle.json --node laptop
 ```
 
-Import is transactional: matching live panes reconnect, offline agents reserve their handles, clashing names are remapped (`--merge-teams` merges teams instead), and re-importing the same bundle requires `--again`. Message attachments stay on the original machine.
+Import is transactional: matching live panes reconnect, offline agents reserve their handles, clashing names are remapped (`--merge-teams` merges teams instead), and re-importing the same bundle requires `--again`. Task comment threads come along with their tasks, with authors renamed like message senders; a comment by an agent the bundle does not carry is left behind. Message and comment attachments stay on the original machine.

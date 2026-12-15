@@ -156,6 +156,11 @@ def apply_import(
                 task["created_at"], task["updated_at"],
             ),
         )
+        conn.executemany(
+            "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind) "
+            "VALUES(?,?,?,?,NULL,?)",
+            [(cur.lastrowid, c["author"], c["body"], c["created_at"], c["kind"]) for c in task["comments"]],
+        )
         if task["old_id"] is not None:
             task_ids[task["old_id"]] = int(cur.lastrowid)
     for task in plan["tasks"]:

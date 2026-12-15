@@ -1378,6 +1378,7 @@ def cmd_export(args: argparse.Namespace) -> int:
         return 2
     text = json.dumps(data, indent=1)
     counts = {k: len(data[k]) for k in ("agents", "teams", "tasks", "messages")}
+    counts["comments"] = sum(len(t["comments"]) for t in data["tasks"])
     if args.out and args.out != "-":
         out = Path(args.out).expanduser()
         out.write_text(text)
