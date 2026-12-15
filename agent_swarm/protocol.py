@@ -80,6 +80,7 @@ def observe(
     table: dict[str, dict[str, str]] | None,
     screens: dict[str, str],
     unavailable: str | None = None,
+    rex_unavailable: str | None = None,
 ) -> dict:
     """One tick of what the node sees. `table` is None, with `unavailable`
     saying why, when the node could not read its tmux coherently; that is
@@ -90,4 +91,5 @@ def observe(
         "table": table,
         "screens": screens,
         "unavailable": unavailable,
+        "rex_unavailable": rex_unavailable,
     }

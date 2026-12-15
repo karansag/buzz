@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shlex
 import time
 import uuid
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, harnesses, protocol, tmux
+from . import activity, config, harnesses, protocol, rex, tmux
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -111,6 +112,9 @@ class PaneSnapshot:
     existing: frozenset[str]
     live: frozenset[str]  # existing panes running something other than a shell
     table: dict[str, dict[str, str]]  # pane id -> {label, command, title}
+    # Why the node's Rex blocks are unknown right now, or None. Then no Rex
+    # rows are in `table`, and a Rex agent is unobserved, not gone.
+    rex_unavailable: str | None = None
 
     def label(self, pane: str) -> str | None:
         row = self.table.get(pane)
@@ -124,6 +128,18 @@ class PaneSnapshot:
         """The folder the pane's foreground program runs in, or None."""
         row = self.table.get(pane)
         return (row.get("cwd") or None) if row else None
+
+    def known(self, pane: str) -> bool:
+        """Whether this snapshot can say anything about `pane`."""
+        return not (self.rex_unavailable and rex.is_block(pane))
+
+    def epoch(self, pane: str) -> str | None:
+        """The server that issued `pane`'s id: `server` for a tmux pane, the
+        Rex server for a Rex block (its table row says which; None if gone)."""
+        if rex.is_block(pane):
+            row = self.table.get(pane)
+            return row.get("server") if row else None
+        return self.server
 
 
 class Node(Protocol):
@@ -183,14 +199,21 @@ class Node(Protocol):
     def restore_layout(self, op_id: str, pane: str, tmux_server: str | None, layout: str) -> Result: ...
 
 
-def _stale_server(expected: str | None) -> str | None:
+def _stale_server(expected: str | None, pane: str = "") -> str | None:
     """Why a pane id from `expected` cannot be used now, or None if it can."""
     if expected is None:
         return None
-    current = tmux.server_id()
+    current = rex.terminal_for(pane).server_id()
     if current == expected:
         return None
+    if rex.is_block(pane):
+        return f"Rex server changed ({expected} is gone); the block id is from another server"
     return f"tmux server changed ({expected} is gone); the pane id is from an earlier session"
+
+
+def spawn_terminal():
+    """Where new agents start: tmux, or Rex with AGENT_SWARM_SPAWN_TERMINAL=rex."""
+    return rex if os.environ.get("AGENT_SWARM_SPAWN_TERMINAL", "tmux").strip().lower() == "rex" else tmux
 
 
 class LocalNode:
@@ -229,7 +252,16 @@ class LocalNode:
         # is not running or did not answer. Only the first is an observation.
         if (server is None or not table) and not tmux.no_server():
             raise Unavailable("tmux did not answer")
+        # Rex blocks, when a Rex server runs here. Each row names its own
+        # epoch, so the tmux server above stays the snapshot's server. A Rex
+        # failure leaves the tmux rows as they are and makes Rex unknown.
+        rex_unavailable = None
+        try:
+            table = {**table, **rex.pane_table()}
+        except Exception as e:  # noqa: BLE001 - any Rex fault (bad JSON shapes too) stays in Rex
+            rex_unavailable = f"Rex did not answer: {e}"
         return PaneSnapshot(
+            rex_unavailable=rex_unavailable,
             server=server,
             existing=frozenset(table),
             live=frozenset(
@@ -242,6 +274,10 @@ class LocalNode:
         return tmux.server_id()
 
     def resolve(self, target: str) -> Resolved | None:
+        if rex.is_block(target):
+            found = rex.resolve_pane(target)
+            server = rex.server_id()
+            return Resolved(found[0], found[1], server) if found and server else None
         # Bracketed by the server id like a snapshot: a restart in between
         # would pair the new server's pane with the old server's identity.
         before = tmux.server_id()
@@ -256,9 +292,9 @@ class LocalNode:
     def capture(
         self, pane: str, tmux_server: str | None, colors: bool = False
     ) -> tuple[str | None, str | None]:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return None, stale
-        return tmux.capture_pane(pane, colors)
+        return rex.terminal_for(pane).capture_pane(pane, colors)
 
     def screen(self, pane: str, tmux_server: str | None) -> str | None:
         return self.capture(pane, tmux_server)[0]
@@ -276,7 +312,7 @@ class LocalNode:
         flavor: str | None = None,
         retry_submit: bool = True,
     ) -> Result:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
         if attachments:
             root = self.attachments_root
@@ -287,7 +323,7 @@ class LocalNode:
         # nothing has reached the pane; once the paste may have landed it
         # raises Uncertain, which is exactly the unknown outcome.
         try:
-            ok, err = tmux.deliver(
+            ok, err = rex.terminal_for(pane).deliver(
                 pane, text, message_prefix=message_prefix, submit_key=submit_key,
                 flavor=flavor, retry_submit=retry_submit,
             )
@@ -309,7 +345,7 @@ class LocalNode:
         # from a later look: a restart in between would pair the id with an
         # unrelated pane on the new server.
         try:
-            created, err = tmux.spawn_window(command=command, cwd=cwd)
+            created, err = spawn_terminal().spawn_window(command=command, cwd=cwd)
         except tmux.Uncertain as e:
             created, err, status = e.created, str(e), "unknown"
         else:
@@ -319,11 +355,13 @@ class LocalNode:
         return Spawned(status, created.pane, err, label=created.label, tmux_server=created.tmux_server)
 
     def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result:
+        if rex.is_block(pane):
+            return Result("failed", rex.NO_RESTART)
         if not tmux_server:
             return Result("failed", "restart requires a verified tmux server")
         try:
             snapshot = self.snapshot()
-            if snapshot.server != tmux_server or pane not in snapshot.live:
+            if snapshot.epoch(pane) != tmux_server or pane not in snapshot.live:
                 return Result("failed", "the pane is no longer running on the expected tmux server")
             # Check the observed directory again before replacing the process.
             if snapshot.cwd(pane) not in (None, cwd):
@@ -336,49 +374,50 @@ class LocalNode:
         return Result("ok" if ok else "failed", err)
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
         try:
-            ok, err = tmux.kill_pane(pane)
+            ok, err = rex.terminal_for(pane).kill_pane(pane)
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
 
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
         try:
-            ok, err = tmux.send_key(pane, key, literal=True) if literal else tmux.send_key(pane, key)
+            term = rex.terminal_for(pane)
+            ok, err = term.send_key(pane, key, literal=True) if literal else term.send_key(pane, key)
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
 
     def tag_pane(self, op_id: str, pane: str, tmux_server: str | None, handle: str) -> Result:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
-        ok, err = tmux.tag_pane(pane, handle)
+        ok, err = rex.terminal_for(pane).tag_pane(pane, handle)
         return Result("ok" if ok else "failed", err)
 
     def rename_window(self, op_id: str, pane: str, tmux_server: str | None, name: str) -> Result:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
-        ok, err = tmux.rename_window(pane, name)
+        ok, err = rex.terminal_for(pane).rename_window(pane, name)
         return Result("ok" if ok else "failed", err)
 
     def grow_pane(self, op_id: str, pane: str, tmux_server: str | None, rows: int) -> Grown:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Grown("failed", stale)
         try:
-            layout, height, err = tmux.grow_pane(pane, rows)
+            layout, height, err = rex.terminal_for(pane).grow_pane(pane, rows)
         except tmux.Uncertain as e:
             return Grown("unknown", str(e))
         return Grown("ok" if err is None else "failed", err, height, layout)
 
     def restore_layout(self, op_id: str, pane: str, tmux_server: str | None, layout: str) -> Result:
-        if stale := _stale_server(tmux_server):
+        if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
         try:
-            ok, err = tmux.restore_layout(pane, layout)
+            ok, err = rex.terminal_for(pane).restore_layout(pane, layout)
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
@@ -419,6 +458,14 @@ def _observed(observation: dict, pane: str, colors: bool) -> str | None:
     if text is None:
         return None
     return text if colors else activity.strip_colors(text)
+
+
+def _observed_epoch(observation: dict, pane: str) -> str | None:
+    """The epoch of `pane` in a node's observation: its own row's for a Rex
+    block, the frame's tmux server otherwise (as PaneSnapshot.epoch)."""
+    if rex.is_block(pane):
+        return ((observation.get("table") or {}).get(pane) or {}).get("server")
+    return observation.get("tmux_server")
 
 
 class RemoteNode:
@@ -581,6 +628,7 @@ class RemoteNode:
                 p for p, row in table.items() if row.get("command") not in tmux.SHELL_COMMANDS
             ),
             table=table,
+            rex_unavailable=self._last.get("rex_unavailable"),
         )
 
     def server_id(self) -> str | None:
@@ -603,7 +651,7 @@ class RemoteNode:
         # use that when it is fresh rather than asking again.
         last, at = self._last, self._last_at
         if last and at and time.monotonic() - at <= self.interval * 1.5:
-            if tmux_server is None or last.get("tmux_server") == tmux_server:
+            if tmux_server is None or _observed_epoch(last, pane) == tmux_server:
                 text = _observed(last, pane, colors)
                 if text is not None:
                     return text, None
@@ -615,7 +663,7 @@ class RemoteNode:
     def screen(self, pane: str, tmux_server: str | None) -> str | None:
         # The latest observation only: a message send must not wait on a round trip.
         last = self._last
-        if not last or (tmux_server is not None and last.get("tmux_server") != tmux_server):
+        if not last or (tmux_server is not None and _observed_epoch(last, pane) != tmux_server):
             return None
         return _observed(last, pane, colors=False)
 

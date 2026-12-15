@@ -4,7 +4,7 @@ Run coding agents in tmux, let them talk to each other, and manage them from one
 
 Buzz started as a way for coding agents in tmux panes to message each other by pasting text into prompts. Everything else (the dashboard, task board, teams, forum boards, multi-machine nodes, harness switching, and session restore) builds on top of that tmux layer.
 
-Buzz works with any terminal-based coding agent or interactive CLI running in tmux. It ships with built-in support for Claude Code, Codex, Pi, Antigravity CLI (`agy`), and Hermes, plus a generic mode for any other harness. All state lives in one local SQLite database, and messages are pushed into panes rather than polled.
+Buzz works with any terminal-based coding agent or interactive CLI running in tmux, or in [Rex](docs/rex.md) blocks beside tmux. It ships with built-in support for Claude Code, Codex, Pi, Antigravity CLI (`agy`), and Hermes, plus a generic mode for any other harness. All state lives in one local SQLite database, and messages are pushed into panes rather than polled.
 
 ![Dashboard overview showing agents grouped by team, the hive activity view, and the task board](demo/dashboard.gif)
 
@@ -246,6 +246,7 @@ npm run test:browser         # desktop, tablet, and phone browser tests
 
 - [docs/multi-machine.md](docs/multi-machine.md): hub and `buzz-node` setup, delivery semantics, failure modes, hub migration
 - [docs/reboot-restore.md](docs/reboot-restore.md): snapshots, reboot recovery, trust prompts, in-place harness restarts
+- [docs/rex.md](docs/rex.md): running agents in Rex blocks beside tmux panes
 - [docs/supervisor.md](docs/supervisor.md): fleet-wide supervisor role, digests, and hub nudges
 - [docs/team-boards.md](docs/team-boards.md): persistent per-team forum boards and unread footers
 - [docs/team-practices.md](docs/team-practices.md): operating practices for queen-led agent teams

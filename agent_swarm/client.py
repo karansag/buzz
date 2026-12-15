@@ -23,8 +23,8 @@ import httpx
 
 from pathlib import Path
 
-from . import bundle, config, handoff, harnesses, restore, service_credentials, tmux
-from .tmux import current_pane, local_node
+from . import bundle, config, handoff, harnesses, restore, rex, service_credentials, tmux
+from .tmux import local_node
 
 
 def base_url() -> str:
@@ -104,6 +104,19 @@ class AmbiguousSession(RuntimeError):
     """Both harnesses' session ids are set and the caller can't be told apart."""
 
 
+def current_pane() -> str | None:
+    """This shell's pane: $TMUX_PANE in tmux, $REX_BLOCK in Rex, else tmux's
+    active pane (a guess that process_in_pane then checks)."""
+    if not os.environ.get("TMUX_PANE") and rex.current_pane():
+        return rex.current_pane()
+    return tmux.current_pane()
+
+
+def own_pane_env() -> str | None:
+    """The pane the terminal told this shell it runs in, or None."""
+    return os.environ.get("TMUX_PANE") or rex.current_pane()
+
+
 def nearest_harness() -> str | None:
     """The harness this command runs under: the nearest one in its ancestry."""
     for _, command in tmux.ancestors():
@@ -172,7 +185,7 @@ def caller(pane_arg: str | None = None, agent_id_arg: str | None = None) -> dict
     pane = pane_arg or current_pane()
     # in_tree is only ever the process-tree check, never an explicit --pane:
     # it is what lets the hub move a registration to a new session id.
-    in_tree = tmux.process_in_pane(pane) if pane else None
+    in_tree = rex.terminal_for(pane).process_in_pane(pane) if pane else None
     verified: bool | None = True if pane_arg else in_tree
     harness, session = (None, agent_id_arg) if agent_id_arg else harness_session()
     return {
@@ -209,10 +222,12 @@ def whoami_lookup(who: dict) -> dict:
 def _not_in_pane_message(who: dict) -> str:
     source = (
         "TMUX_PANE names it" if os.environ.get("TMUX_PANE")
+        else "REX_BLOCK names it" if rex.is_block(who["pane"])
         else "TMUX_PANE is unset, so this is tmux's active pane"
     )
+    kind = "Rex block" if rex.is_block(who["pane"]) else "tmux pane"
     return (
-        f"this process is not running inside tmux pane {who['pane']} ({source}). Acting\n"
+        f"this process is not running inside {kind} {who['pane']} ({source}). Acting\n"
         "  from here would act as whatever agent is in that pane. This happens when a harness\n"
         "  runs commands in a background host: Codex's app-server (start it with --no-daemon)\n"
         "  or a Claude Code background session. Run this from the agent's own pane, or pass\n"
@@ -350,9 +365,9 @@ def own_pane_harness(pane: str) -> tuple[str | None, str]:
             break
     else:
         return None, "no claude, codex, pi or agy process above this command"
-    pane_pid = tmux.pane_process(pane)
+    pane_pid = rex.terminal_for(pane).pane_process(pane)
     if pane_pid is None:
-        return None, f"tmux does not know pane {pane}"
+        return None, f"{'Rex' if rex.is_block(pane) else 'tmux'} does not know pane {pane}"
     own = True
     for pid, command in chain[i:]:
         if own and harnesses.of_command(command) == harness:
@@ -414,9 +429,9 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     if os.environ.get("AGENT_SWARM_AUTOREGISTER", "1") == "0":
         return skip("AGENT_SWARM_AUTOREGISTER=0")
     hook = _hook_input() if args.hook else {}
-    pane = os.environ.get("TMUX_PANE")
+    pane = own_pane_env()
     if not pane:
-        return skip("not inside tmux")
+        return skip("not inside tmux or Rex")
     harness, why = own_pane_harness(pane)
     if harness is None:
         return skip(why)
@@ -639,8 +654,8 @@ def cmd_restart(args: argparse.Namespace) -> int:
         print("no agents to restart")
         return 0
 
-    own_pane = os.environ.get("TMUX_PANE")
-    own_server = tmux.server_id() if own_pane else None
+    own_pane = own_pane_env()
+    own_server = rex.terminal_for(own_pane).server_id() if own_pane else None
     own_node = local_node()
 
     def is_own(row):

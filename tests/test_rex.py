@@ -1,0 +1,522 @@
+"""Rex blocks as panes, beside tmux.
+
+`FakeRex` answers the `rex` CLI calls rex.py makes, so these tests never
+need Rex installed and never reach a real Rex server.
+"""
+
+import json
+import subprocess
+
+import pytest
+
+from agent_swarm import client as buzz, handoff, nodes, rex, tmux
+
+HOST = "8f89052d-0000-0000-0000-000000000001"
+B1 = "block:01a27a90-0000-7000-8000-000000000001"
+B2 = "block:01a27a90-0000-7000-8000-000000000002"
+B3 = "block:01a27a90-0000-7000-8000-000000000003"
+B4 = "block:01a27a90-0000-7000-8000-000000000004"  # never existed
+NEW = "block:01a27a90-0000-7000-8000-0000000000ff"
+
+
+class FakeRex:
+    """Sessions and blocks of one Rex server, and every call made to it."""
+
+    def __init__(self):
+        self.calls = []
+        self.writes = []
+        self.keys = []
+        self.closed = []
+        self.renamed = []
+        self.bracketed = True
+        self.fail_write = None
+        self.sessions = [{"session_id": "session:s1", "label": "agents"}]
+        self.blocks = {
+            B1: {"session": "session:s1", "label": "otter", "flavor": "com.superlogical.terminal.shell",
+                 "child": "bash", "fg": "claude", "exit": None, "cwd": "/work"},
+            B2: {"session": "session:s1", "label": "shell", "flavor": "com.superlogical.terminal.shell",
+                 "child": "bash", "fg": "bash", "exit": None, "cwd": "/home"},
+            # A block kept open after its program ended: no agent can be in it.
+            B3: {"session": "session:s1", "label": "done", "flavor": "com.superlogical.terminal.shell",
+                 "child": None, "fg": None, "exit": {"exit_code": 0}, "cwd": ""},
+        }
+        self.screen = ["line one", "› hello", "", ""]
+        self.cursor_row = 2
+
+    def run(self, *args, input=None, timeout=5):
+        self.calls.append((args, input))
+        if args[:3] == ("api", "call", "server.status"):
+            return json.dumps({"host_id": HOST})
+        if args == ("ls", "--json"):
+            return json.dumps({"sessions": self.sessions})
+        if args[:2] == ("block", "ls"):
+            sid = args[3]
+            return json.dumps({"blocks": [
+                {"block_id": b, "label": v["label"], "flavor": v["flavor"]}
+                for b, v in self.blocks.items() if v["session"] == sid
+            ]})
+        if args[:2] == ("block", "inspect"):
+            b = self.blocks.get(args[2])
+            if b is None:
+                raise rex._Failed(f'block target "{args[2]}" not found')
+            return json.dumps({"session_id": b["session"],
+                               "block": {"block_id": args[2], "label": b["label"], "window_id": "window:w1"}})
+        if args[:2] == ("block", "call"):
+            return json.dumps(self.method(args[3], args[4], json.loads(input or "{}")))
+        if args[0] == "send-key":
+            self.keys.append((args[2], args[3]))
+            return ""
+        if args[:2] == ("block", "close"):
+            self.closed.append(args[2])
+            self.blocks.pop(args[2], None)
+            return ""
+        if args[:2] == ("block", "rename"):
+            self.renamed.append((args[2], args[3]))
+            self.blocks[args[2]]["label"] = args[3]
+            return ""
+        if args[:2] == ("window", "rename"):
+            return ""
+        raise AssertionError(f"unexpected rex call {args}")
+
+    def method(self, block, name, data):
+        b = self.blocks.get(block)
+        if b is None:
+            raise rex._Failed(f'block target "{block}" not found')
+        if name == "process":
+            proc = {"last_exit": b["exit"]}
+            if b["child"]:
+                proc["child"] = {"pid": 100, "name": b["child"], "cwd": b["cwd"]}
+                proc["foreground"] = {"pid": 101, "name": b["fg"], "cwd": b["cwd"]}
+            return proc
+        if name == "title":
+            return {"title": "✳ Rex trial"}
+        if name == "size":
+            return {"columns": 80, "rows": len(self.screen)}
+        if name == "modes":
+            return {"modes": [{"name": "bracketed_paste", "set": self.bracketed}]}
+        if name == "format":
+            if data.get("format") == "vt":
+                return {"content": "\r\n".join(self.screen) + f"\x1b[{self.cursor_row + 1};1H"}
+            return {"content": "scrollback\n" + "\n".join(self.screen) + "\n"}
+        if name == "write":
+            if self.fail_write:
+                raise self.fail_write
+            self.writes.append((block, data["data"]))
+            return {"bytes_written": len(data["data"].encode())}
+        if name == "resize":
+            return {}
+        raise AssertionError(f"unexpected method {name}")
+
+
+@pytest.fixture
+def fake_rex(monkeypatch):
+    fake = FakeRex()
+    monkeypatch.setattr(rex, "installed", lambda: True)
+    monkeypatch.setattr(rex, "_run", fake.run)
+    monkeypatch.setattr(rex.time, "sleep", lambda s: None)
+    return fake
+
+
+def test_tmux_key_names_become_rex_keys():
+    assert [rex.rex_key(k) for k in ("Enter", "C-m", "Escape", "Up", "C-c", "C-b", "M-x", "BTab")] == [
+        "enter", "enter", "escape", "up", "ctrl+c", "ctrl+b", "alt+x", "shift+tab"]
+
+
+def test_terminal_is_picked_by_the_address():
+    assert rex.terminal_for("%12") is tmux
+    assert rex.terminal_for("0:1.0") is tmux
+    # A tmux target in a session named "block" is not a Rex block id.
+    assert rex.terminal_for("block:0.0") is tmux
+    assert rex.terminal_for("block:1") is tmux
+    assert rex.terminal_for(B1) is rex
+
+
+def test_without_rex_installed_nothing_calls_it(monkeypatch):
+    monkeypatch.setattr(rex, "_run", lambda *a, **k: pytest.fail("rex was called"))
+    assert rex.pane_table() == {}
+    assert rex.server_id() is None
+
+
+def test_pane_table_lists_live_terminal_blocks(fake_rex):
+    table = rex.pane_table()
+    assert set(table) == {B1, B2}  # B3's program exited
+    assert table[B1] == {
+        "label": "agents:00000001", "command": "claude", "title": "✳ Rex trial",
+        "cwd": "/work", "agent_swarm": "otter", "server": f"rex:{HOST}",
+    }
+
+
+def test_no_rex_server_is_an_empty_table(fake_rex, monkeypatch):
+    def down(*args, **kwargs):
+        raise rex._Failed("Error: no Rex server is running at /run/rex/server.sock, and autostart is disabled")
+
+    monkeypatch.setattr(rex, "_run", down)
+    assert rex.pane_table() == {}
+
+
+def test_snapshot_merges_tmux_panes_and_rex_blocks(fake_rex, monkeypatch):
+    monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
+    monkeypatch.setattr(tmux, "pane_table", lambda: {"%1": {"label": "a:0.0", "command": "codex", "title": ""}})
+    snap = nodes.LocalNode("here").snapshot()
+    assert snap.server == "srv-1"
+    assert snap.existing == {"%1", B1, B2}
+    assert snap.live == {"%1", B1}  # B2 runs a bare shell
+    assert snap.epoch("%1") == "srv-1"
+    assert snap.epoch(B1) == f"rex:{HOST}"
+    assert snap.epoch(B3) is None  # gone: nothing to compare against
+
+
+@pytest.mark.parametrize("broken", [("block", "ls"), ("block", "call")])
+def test_a_rex_that_answers_badly_leaves_tmux_alone(fake_rex, monkeypatch, broken):
+    monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
+    monkeypatch.setattr(tmux, "pane_table", lambda: {"%1": {"label": "a:0.0", "command": "codex", "title": ""}})
+    real = fake_rex.run
+
+    def slow(*args, **kwargs):
+        if args[:2] == broken:
+            raise subprocess.TimeoutExpired("rex", 5)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rex, "_run", slow)
+    snap = nodes.LocalNode("here").snapshot()
+    # tmux is observed as usual; Rex blocks are unknown, never "gone".
+    assert snap.existing == {"%1"} and snap.live == {"%1"}
+    assert "Rex did not answer" in snap.rex_unavailable
+    assert snap.known("%1") and not snap.known(B1)
+
+
+def test_a_block_that_closed_after_the_listing_is_absent(fake_rex):
+    real = fake_rex.method
+
+    def method(block, name, data):
+        if block == B2 and name == "process":
+            raise rex._Failed(f'block target "{block}" not found')
+        return real(block, name, data)
+
+    fake_rex.method = method
+    assert set(rex.pane_table()) == {B1}
+
+
+def test_hub_reads_rex_agents_as_unobserved_when_rex_fails(client, fake_rex, monkeypatch):
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    assert client.post("/register", json={"tmux_pane": B1, "requested_user": "otter"}).status_code == 200
+    assert client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "ibis"}).status_code == 200
+
+    def down(*args, **kwargs):
+        raise subprocess.TimeoutExpired("rex", 5)
+
+    monkeypatch.setattr(rex, "_run", down)
+    rows = {row["user_id"]: row for row in client.get("/recipients").json()["recipients"]}
+    assert "cannot observe Rex" in rows["otter"]["offline_reason"]
+    assert rows["ibis"]["alive"]
+
+
+def test_deliver_pastes_with_markers_and_presses_enter(fake_rex):
+    fake_rex.screen[2] = "› "  # the composer is empty after the submit
+    ok, err = rex.deliver(B1, "two\nlines", message_prefix="[agent-msg] ", submit_key="Enter", flavor="claude")
+    assert (ok, err) == (True, None)
+    assert fake_rex.writes == [(B1, "\x1b[200~[agent-msg] two\nlines\x1b[201~")]
+    assert fake_rex.keys == [(B1, "enter")]
+    # The text goes on stdin, never on a command line that ps shows.
+    assert all("two" not in " ".join(args) for args, _ in fake_rex.calls)
+
+
+def test_deliver_without_bracketed_paste_types_returns(fake_rex):
+    fake_rex.bracketed = False
+    fake_rex.screen[2] = "$"
+    rex.deliver(B1, "a\nb", flavor="claude")
+    assert fake_rex.writes == [(B1, "a\rb")]
+
+
+def test_deliver_refuses_a_block_whose_harness_has_exited(fake_rex):
+    fake_rex.blocks[B1]["fg"] = "bash"  # the harness exited back to its shell
+    ok, err = rex.deliver(B1, "rm -rf ~", flavor="claude")
+    assert ok is False and "not the agent's harness" in err
+    assert fake_rex.writes == [] and fake_rex.keys == []
+
+
+def test_deliver_refuses_when_the_paste_mode_is_unknown(fake_rex):
+    real = fake_rex.method
+
+    def method(block, name, data):
+        if name == "modes":
+            raise rex._Failed("timeout")
+        return real(block, name, data)
+
+    fake_rex.method = method
+    ok, err = rex.deliver(B1, "a\nb", flavor="claude")
+    assert ok is False and "paste mode" in err
+    assert fake_rex.writes == []
+
+
+def test_deliver_presses_submit_again_when_the_composer_keeps_the_text(fake_rex):
+    fake_rex.cursor_row = 1  # the row "› hello" stays under the cursor
+    rex.deliver(B1, "hello", flavor="claude")
+    assert fake_rex.keys == [(B1, "enter"), (B1, "enter")]
+
+
+def test_deliver_outcomes_follow_the_tmux_contract(fake_rex):
+    fake_rex.fail_write = rex._Failed("block is closing")
+    assert rex.deliver(B1, "x", flavor="claude") == (False, "block is closing")
+    fake_rex.fail_write = subprocess.TimeoutExpired("rex", 10)
+    with pytest.raises(tmux.Uncertain):
+        rex.deliver(B1, "x", flavor="claude")
+    assert rex.deliver(B4, "x", flavor="claude")[0] is False  # no such block: nothing sent
+
+
+def test_capture_is_the_visible_screen_only(fake_rex):
+    text, err = rex.capture_pane(B1)
+    assert err is None
+    assert text == "line one\n› hello\n\n\n"
+
+
+def test_node_routes_each_pane_to_its_terminal(fake_rex, monkeypatch):
+    monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
+    monkeypatch.setattr(tmux, "send_key", lambda pane, key, literal=False: pytest.fail("tmux was used"))
+    node = nodes.LocalNode("here")
+    assert node.send_key("op", B1, f"rex:{HOST}", "C-c").ok
+    assert fake_rex.keys == [(B1, "ctrl+c")]
+    # A block id from another Rex server is never acted on.
+    stale = node.send_key("op", B1, "rex:other-host", "C-c")
+    assert stale.status == "failed" and "Rex server changed" in stale.error
+    assert node.kill("op", B1, f"rex:{HOST}").ok and fake_rex.closed == [B1]
+
+
+def test_node_resolves_a_block_with_its_epoch(fake_rex):
+    assert nodes.LocalNode("here").resolve(B1) == nodes.Resolved(B1, "agents:00000001", f"rex:{HOST}")
+    assert nodes.LocalNode("here").resolve(B4) is None
+
+
+def test_spawn_goes_to_tmux_unless_rex_is_asked_for(monkeypatch):
+    assert nodes.spawn_terminal() is tmux
+    monkeypatch.setenv("AGENT_SWARM_SPAWN_TERMINAL", "rex")
+    assert nodes.spawn_terminal() is rex
+
+
+def test_spawn_window_makes_a_block_and_types_the_command(fake_rex, tmp_path, monkeypatch):
+    real = fake_rex.run
+
+    def run(*args, **kwargs):
+        if args[0] == "run":
+            assert args[1:5] == ("-s", "session:s1", "--cwd", str(tmp_path))
+            fake_rex.blocks[NEW] = {**fake_rex.blocks[B2], "label": "shell"}
+            return json.dumps({"window_id": "window:w2", "block_ids": [NEW]})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rex, "_run", run)
+    created, err = rex.spawn_window(command="claude", cwd=str(tmp_path))
+    assert err is None
+    assert created == tmux.Created(NEW, "agents:000000ff", f"rex:{HOST}")
+    assert fake_rex.writes == [(NEW, "claude\r")]
+
+
+def test_restart_and_switch_refuse_rex_agents(client, fake_rex, monkeypatch):
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    monkeypatch.setattr(tmux, "respawn_pane", lambda *a, **k: pytest.fail("respawned"))
+    written = []
+    monkeypatch.setattr(handoff, "plan", lambda *a, **k: written.append(a) or pytest.fail("planned"))
+    assert client.post("/register", json={
+        "tmux_pane": B1, "requested_user": "otter", "agent_id": "00000000-0000-4000-8000-000000000001",
+    }).status_code == 200
+    r = client.post("/agents/otter/restart", json={"force": True, "dry_run": False}).json()
+    assert r["status"] == "skipped" and "not supported for agents in Rex blocks" in r["reason"]
+    r = client.post("/agents/otter/switch", json={"to": "codex"})
+    assert r.status_code == 409 and "Rex blocks" in r.json()["detail"]["error"]
+    assert written == []
+    result = nodes.LocalNode("here").respawn("op", B1, f"rex:{HOST}", "/work", "claude --resume x")
+    assert result.status == "failed" and "Rex blocks" in result.error
+
+
+def test_remote_rex_screen_uses_the_blocks_own_epoch():
+    node = nodes.RemoteNode("mac", 1, None, None, None, interval=1.0)
+    node._last = {
+        "tmux_server": "tmux-srv",
+        "table": {B1: {"label": "agents:00000001", "command": "codex", "title": "", "server": f"rex:{HOST}"}},
+        "screens": {B1: "Do you trust the files in this folder?", "%3": "tmux screen"},
+    }
+    node._last_at = __import__("time").monotonic()
+    # The hub's prompt guard reads this; None would let a send past the prompt.
+    assert node.screen(B1, f"rex:{HOST}") == "Do you trust the files in this folder?"
+    assert node.screen(B1, "tmux-srv") is None
+    assert node.screen("%3", "tmux-srv") == "tmux screen"
+    assert node.capture(B1, f"rex:{HOST}") == ("Do you trust the files in this folder?", None)
+
+
+def test_unverified_rex_block_never_identifies_a_caller(monkeypatch, fake_rex):
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("REX_BLOCK", B1)
+    # The block's process is not among ours (a stale REX_BLOCK).
+    monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [(500, "bash"), (1, "init")])
+    who = buzz.caller()
+    assert who["pane"] == B1 and who["pane_verified"] is False
+    # No rex at all, so nothing can be checked: still refused, never "unknown".
+    monkeypatch.setattr(rex, "installed", lambda: False)
+    monkeypatch.setattr(rex, "_run", lambda *a, **k: (_ for _ in ()).throw(FileNotFoundError("rex")))
+    assert buzz.caller()["pane_verified"] is False
+    # Its own block's process among its ancestors: verified.
+    monkeypatch.setattr(rex, "_run", fake_rex.run)
+    monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [(4242, "python"), (100, "bash"), (1, "init")])
+    assert buzz.caller()["pane_verified"] is True
+
+
+def test_hub_refuses_a_rex_block_caller_that_is_not_verified(client, fake_rex, monkeypatch):
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    assert client.post("/register", json={"tmux_pane": B1, "requested_user": "otter"}).status_code == 200
+    for verified in (None, False):
+        body = {"tmux_pane": B1, "text": "taking over"}
+        if verified is not None:
+            body["pane_verified"] = verified
+        r = client.post("/status", json=body)
+        assert r.status_code == 404 and "not verified to run inside Rex block" in r.json()["detail"]["detail"]
+    r = client.post("/status", json={"tmux_pane": B1, "text": "mine", "pane_verified": True})
+    assert r.status_code == 200, r.text
+
+
+def test_client_reads_its_block_from_rex_block(monkeypatch):
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+    monkeypatch.setenv("REX_BLOCK", B1)
+    monkeypatch.setattr(tmux, "current_pane", lambda: pytest.fail("asked tmux"))
+    assert buzz.current_pane() == B1
+    assert buzz.own_pane_env() == B1
+
+
+def test_client_prefers_tmux_pane_inside_tmux(monkeypatch):
+    monkeypatch.setenv("REX_BLOCK", B1)
+    monkeypatch.setenv("TMUX_PANE", "%7")
+    monkeypatch.setattr(tmux, "current_pane", lambda: "%7")
+    assert buzz.current_pane() == "%7"
+    assert buzz.own_pane_env() == "%7"
+
+
+def test_hub_registers_and_delivers_to_a_rex_block(client, fake_rex, monkeypatch):
+    sent = []
+    monkeypatch.setattr(rex, "deliver", lambda pane, text, **kw: sent.append((pane, text)) or (True, None))
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    r = client.post("/register", json={"tmux_pane": B1, "requested_user": "otter"})
+    assert r.status_code == 200, r.text
+    assert client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": "ibis"}).status_code == 200
+    rows = {row["user_id"]: row for row in client.get("/recipients").json()["recipients"]}
+    assert rows["otter"]["alive"] and rows["otter"]["tmux_server"] == f"rex:{HOST}"
+    assert rows["otter"]["pane_label"] == "agents:00000001"
+    assert rows["ibis"]["alive"]
+    r = client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "otter", "content": "hello rex"})
+    assert r.status_code == 200, r.text
+    assert [pane for pane, _ in sent] == [B1]
+    assert "hello rex" in sent[0][1]
+    assert all(pane != B1 for pane, *_ in client._calls)  # tmux delivered nothing to it
+    # The block's program exits: the agent reads offline, the tmux one does not.
+    fake_rex.blocks[B1]["exit"] = {"exit_code": 0}
+    rows = {row["user_id"]: row for row in client.get("/recipients").json()["recipients"]}
+    assert not rows["otter"]["alive"] and "no longer exists" in rows["otter"]["offline_reason"]
+    assert rows["ibis"]["alive"]
+
+
+def test_a_harness_that_hides_its_folder_gets_its_shells(fake_rex):
+    real = fake_rex.method
+
+    def method(block, name, data):
+        out = real(block, name, data)
+        if name == "process" and "foreground" in out:
+            out["foreground"].pop("cwd")  # Codex makes /proc/<pid>/cwd unreadable
+        return out
+
+    fake_rex.method = method
+    assert rex.pane_table()[B1]["cwd"] == "/work"
+
+
+def test_colored_capture_keeps_only_color_codes(fake_rex):
+    fake_rex.screen = ["\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\ \x1b[1mbold\x1b[0m\x1b[2K", "› "]
+    text, err = rex.capture_pane(B1, colors=True)
+    assert err is None
+    assert text == "link \x1b[1mbold\x1b[0m\n› \n"
+
+
+MISSING = object()
+
+
+@pytest.mark.parametrize("sessions", [
+    ["not-an-object"], {"session_id": "x"}, [{"session_id": 5}],
+    MISSING, False, {}, None,  # falsy shapes must not read as "no sessions"
+])
+def test_malformed_rex_answers_leave_tmux_alone(fake_rex, monkeypatch, sessions):
+    monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
+    monkeypatch.setattr(tmux, "pane_table", lambda: {"%1": {"label": "a:0.0", "command": "codex", "title": ""}})
+    real = fake_rex.run
+
+    def run(*args, **kwargs):
+        if args == ("ls", "--json"):
+            return json.dumps({} if sessions is MISSING else {"sessions": sessions})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rex, "_run", run)
+    snap = nodes.LocalNode("here").snapshot()
+    assert snap.live == {"%1"}
+    assert snap.rex_unavailable and not snap.known(B1)
+
+
+def test_resume_stop_and_observed_wait_for_rex(client, fake_rex, monkeypatch):
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    monkeypatch.setattr(rex, "kill_pane", lambda pane: pytest.fail("closed"))
+    assert client.post("/register", json={
+        "tmux_pane": B1, "requested_user": "otter", "agent_id": "00000000-0000-4000-8000-000000000001",
+    }).status_code == 200
+
+    def down(*args, **kwargs):
+        raise subprocess.TimeoutExpired("rex", 5)
+
+    monkeypatch.setattr(rex, "_run", down)
+    spawned_before = list(client._spawns)
+    r = client.post("/agents/otter/resume", json={})
+    assert r.status_code == 409 and "cannot be observed" in r.json()["detail"]["error"]
+    assert client._spawns == spawned_before  # no second copy
+    r = client.post("/agents/otter/stop", json={})
+    assert r.status_code == 409 and "cannot be observed" in r.json()["detail"]["error"]
+    row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == "otter")
+    assert row["observed"] is False and row["alive"] is False
+
+
+
+@pytest.mark.parametrize("blocks", [MISSING, False, {}, None])
+def test_malformed_block_listing_is_unknown(fake_rex, monkeypatch, blocks):
+    real = fake_rex.run
+
+    def run(*args, **kwargs):
+        if args[:2] == ("block", "ls"):
+            return json.dumps({} if blocks is MISSING else {"blocks": blocks})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rex, "_run", run)
+    with pytest.raises(rex._Failed):
+        rex.pane_table()
+
+
+def test_rex_empty_answers_are_lists(fake_rex):
+    fake_rex.sessions = []  # what a Rex 1.0.1 server with no sessions sends
+    assert rex.pane_table() == {}
+
+
+def test_unobserved_rex_agent_keeps_its_session_and_handle(client, fake_rex, monkeypatch):
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    session = "00000000-0000-4000-8000-000000000001"
+    assert client.post("/register", json={
+        "tmux_pane": B1, "requested_user": "otter", "agent_id": session,
+    }).status_code == 200
+
+    def down(*args, **kwargs):
+        raise subprocess.TimeoutExpired("rex", 5)
+
+    monkeypatch.setattr(rex, "_run", down)
+    # A second pane running the same session is a copy, not the agent.
+    r = client.post("/register", json={"tmux_pane": "0:1.0", "agent_id": session})
+    assert r.status_code == 200 and r.json()["user_id"] != "otter"
+    # And the handle is not free while the Rex agent may still run.
+    r = client.post("/register", json={"tmux_pane": "0:2.0", "requested_user": "otter"})
+    assert r.status_code == 409
+    rows = {x["user_id"]: x for x in client.get("/recipients").json()["recipients"]}
+    assert rows["otter"]["tmux_pane"] == B1 and rows["otter"]["agent_id"] == session

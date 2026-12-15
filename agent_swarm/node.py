@@ -440,12 +440,12 @@ class Daemon:
             return protocol.observe(None, None, {}, str(e))
         screens = {}
         for pane, expected in self.watched.items():
-            if pane not in snap.live or (expected and expected != snap.server):
+            if pane not in snap.live or (expected and expected != snap.epoch(pane)):
                 continue
             text, err = self.executor.local.capture(pane, expected, colors=True)
             if err is None and text is not None:
                 screens[pane] = text
-        return protocol.observe(snap.server, snap.table, screens)
+        return protocol.observe(snap.server, snap.table, screens, rex_unavailable=snap.rex_unavailable)
 
     async def session(self, ws) -> None:
         await ws.send(json.dumps(self.hello()))

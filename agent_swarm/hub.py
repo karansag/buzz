@@ -27,7 +27,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, model_switch, nodes, tmux
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, model_switch, nodes, rex, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -437,7 +437,8 @@ class Hub:
                 if user_id in alive:
                     if not here or now - seen["seen_at"] >= SIGHTING_INTERVAL:
                         running.append(r)
-                elif here and (r["tmux_pane"] not in snap.existing or self.stale(r, snap.server)):
+                elif here and snap.known(r["tmux_pane"]) and (
+                        r["tmux_pane"] not in snap.existing or self.stale(r, snap.epoch(r["tmux_pane"]))):
                     gone.append({**r, "seen_at": seen["seen_at"]})
             if running:
                 db.record_sightings(self.conn, running, now)
@@ -559,7 +560,7 @@ class Hub:
         for r in recipients:
             pane, snap = r["tmux_pane"], snaps[r["node"]]
             # An id from an earlier tmux server now names some other pane.
-            if snap is None or pane not in snap.live or self.stale(r, snap.server) is not None:
+            if snap is None or pane not in snap.live or self.stale(r, snap.epoch(r["tmux_pane"])) is not None:
                 continue
             live.append(r)
             # Claude Code and Codex title their pane with the current topic.
@@ -703,6 +704,13 @@ class Hub:
         if not tmux_pane:
             why = "this session is not registered" if agent_id else "no pane and no session id"
             return None, "session" if agent_id else "pane", f"{why}; run `buzz register` from the agent's pane", (None, None)
+        if pane_verified is not True and rex.is_block(tmux_pane):
+            # A Rex block is only an environment variable until the client has
+            # seen the block's process among its own ancestors.
+            return None, "session" if agent_id else "pane", (
+                f"the caller is not verified to run inside Rex block {tmux_pane}; run this from "
+                "the agent's own block"
+            ), (tmux_pane, None)
         if pane_verified is False:
             # Refused before resolving: the pane isn't the caller's to vouch for.
             return None, "session" if agent_id else "pane", (
@@ -912,8 +920,10 @@ class Hub:
             return f"recipient offline: node {r['node']} is not connected"
         if snap is None:
             return f"recipient offline: node {r['node']} cannot observe its tmux right now"
+        if not snap.known(r["tmux_pane"]):
+            return f"recipient offline: node {r['node']} cannot observe Rex right now ({snap.rex_unavailable})"
         return tmux.offline_reason(
-            r["tmux_pane"], snap.existing, snap.live, stale=self.stale(r, snap.server)
+            r["tmux_pane"], snap.existing, snap.live, stale=self.stale(r, snap.epoch(r["tmux_pane"]))
         )
 
     def stale(self, r: dict, server: str | None) -> str | None:
@@ -934,7 +944,7 @@ class Hub:
         for r in rows:
             snap = snaps[r["node"]]
             # Only an observed node can confirm a pane is gone or a shell.
-            r["observed"] = snap is not None
+            r["observed"] = snap is not None and snap.known(r["tmux_pane"])
             r["offline_reason"] = self.offline(r, held[r["node"]], snap)
             r["alive"] = r["offline_reason"] is None
             # Show where the pane is right now; fall back to where it last was.
@@ -944,7 +954,12 @@ class Hub:
         return rows
 
     def is_alive(self, user_id: str) -> bool:
-        return any(r["user_id"] == user_id and r["alive"] for r in self.annotated_recipients())
+        """Whether the agent may be running: alive, or in a Rex block while
+        Rex can't be observed (it may well still run there)."""
+        return any(
+            r["user_id"] == user_id and (r["alive"] or (not r["observed"] and rex.is_block(r["tmux_pane"])))
+            for r in self.annotated_recipients()
+        )
 
     def live_elsewhere(self, user_id: str, node_name: str, pane: str, server: str | None) -> bool:
         """True when `user_id` is registered on another pane that is still live.

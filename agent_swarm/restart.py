@@ -19,7 +19,7 @@ from __future__ import annotations
 import shlex
 from dataclasses import dataclass
 
-from . import restore, tmux
+from . import restore, rex, tmux
 
 # Allow-list: uncertainty or a newly introduced activity state is not idle.
 RESTARTABLE_ACTIVITY = {"idle"}
@@ -49,7 +49,9 @@ def plan(r: dict, pane: dict | None, node: str, server: str, force: bool = False
     if r.get("node") != node or r.get("tmux_server") != server:
         pane = None
     status = (r.get("activity") or {}).get("status")
-    if pane is None:
+    if rex.is_block(item.pane):
+        item.skip = rex.NO_RESTART
+    elif pane is None:
         item.skip = f"its pane is not in this machine's tmux (node {r.get('node')})"
     elif pane["command"] in tmux.SHELL_COMMANDS:
         item.skip = f"no harness is running in its pane; `buzz restore {item.handle}` resumes it there"

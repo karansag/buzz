@@ -11,7 +11,7 @@ import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, tmux
+from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, rex, tmux
 from ..hub import ActorFields, Hub, log, OWNER, protocol_brief
 
 RESTART_WAIT = 30.0
@@ -594,14 +594,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
         if node is None or snap is None:
             return skipped(f"cannot observe tmux on node {row['node']}")
-        if row.get("reserved") or not snap.server or hub.stale(row, snap.server):
+        epoch = snap.epoch(row["tmux_pane"])
+        if row.get("reserved") or not epoch or hub.stale(row, epoch):
             return skipped("its pane is not verified on the current tmux server")
         pane = row["tmux_pane"]
         observed = snap.table.get(pane)
         item = restart.plan(
             {**row, "activity": hub.registry.get(user_id)},
             observed if observed and observed.get("command") else None,
-            node.name, snap.server, force=req.force,
+            node.name, epoch, force=req.force,
         )
         if item.skip:
             return skipped(item.skip, item.forceable_activity)
@@ -617,7 +618,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 return skipped("its registration changed while planning; try again")
             _restart_begins(user_id)
         try:
-            result = node.respawn(nodes.new_op_id(), pane, snap.server, item.cwd, item.command)
+            result = node.respawn(nodes.new_op_id(), pane, epoch, item.cwd, item.command)
         except BaseException:
             _restart_over(user_id)
             raise
@@ -671,11 +672,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if node is None:
             raise HTTPException(status_code=409, detail={"error": f"node {recipient['node']} is not connected"})
         snap = hub.try_snapshot(node)
-        if snap is None:
+        # A Rex agent while Rex is unknown may still be running: never start a copy.
+        if snap is None or not snap.known(recipient["tmux_pane"]):
             raise HTTPException(
                 status_code=409, detail={"error": f"node {recipient['node']} cannot be observed right now"}
             )
-        if hub.stale(recipient, snap.server) is None and recipient["tmux_pane"] in snap.live:
+        if hub.stale(recipient, snap.epoch(recipient["tmux_pane"])) is None and recipient["tmux_pane"] in snap.live:
             raise HTTPException(status_code=409, detail={"error": f"{user_id} is already running"})
         cwd = recipient.get("cwd")
         if not cwd and node is hub.fleet.local:
@@ -720,14 +722,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 detail={"error": f"node {recipient['node']} is not connected"},
             )
         snap = hub.try_snapshot(node)
-        if snap is None:
+        if snap is None or not snap.known(pane):
             raise HTTPException(
                 status_code=409,
                 detail={"error": f"node {recipient['node']} cannot be observed right now"},
             )
         # A pane that is gone, or that only holds a bare shell, has no agent
         # to stop; leave the shell (and the registration) alone.
-        if hub.stale(recipient, snap.server) or pane not in snap.live:
+        if hub.stale(recipient, snap.epoch(recipient["tmux_pane"])) or pane not in snap.live:
             return {
                 "ok": True, "user_id": user_id, "tmux_pane": pane,
                 "already_stopped": True,
@@ -772,6 +774,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         transcripts are.
         """
         row = hub.agent_or_404(user_id)
+        if rex.is_block(row["tmux_pane"]):
+            # Checked before any handoff session is written.
+            raise HTTPException(status_code=409, detail={"error": rex.NO_RESTART})
         node = hub.node_of(row)
         if node is None:
             raise HTTPException(status_code=409, detail={"error": f"node {row['node']} is not connected"})
@@ -782,7 +787,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         snap = hub.try_snapshot(node)
         if snap is None:
             raise HTTPException(status_code=409, detail={"error": f"{node.name} cannot be observed right now"})
-        if hub.stale(row, snap.server) or row["tmux_pane"] not in snap.live:
+        if hub.stale(row, snap.epoch(row["tmux_pane"])) or row["tmux_pane"] not in snap.live:
             raise HTTPException(status_code=409, detail={
                 "error": f"{user_id} is not running; `buzz restore {user_id}` starts it again"})
         # Messages after this one reach the old harness, not the handoff.
@@ -807,7 +812,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # agent again right before its pane is replaced.
             if reason := _switch_changed(user_id, row, mark, req.force):
                 return nodes.Result("failed", f"{reason}; nothing was switched, try again")
-            return node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.server, cwd, command)
+            return node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd, command)
 
         try:
             state, detail = handoff.apply(item, respawn)
