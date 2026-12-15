@@ -200,7 +200,9 @@
     background: none; border: 1px solid var(--line); color: var(--cream-dim);
     border-radius: 6px; padding: 3px 9px; cursor: pointer; font-family: var(--mono); font-size: 11px;
   }
-  button.mini:hover { color: var(--cream); border-color: var(--honey-dim); }
+  button.mini:hover:not(:disabled) { color: var(--cream); border-color: var(--honey-dim); }
+  /* A disabled button must not look clickable; its reason sits beside it. */
+  button.mini:disabled { opacity: .45; cursor: not-allowed; border-style: dashed; }
 
   /* ---------- kanban board ---------- */
   .board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
@@ -318,6 +320,7 @@
   .agent-controls button.stop-agent { color: var(--alert); }
   .agent-controls button.stop-agent:disabled { color: var(--cream-dim); }
   .agent-action-result { overflow-wrap: anywhere; }
+  .agent-action-why { overflow-wrap: anywhere; color: var(--cream-dim); font-size: 11px; font-style: italic; }
   .restart-agent[aria-disabled=true] { opacity: .5; cursor: wait; }
   .fhead .model-label { font: inherit; color: inherit; background: none; border: 0; padding: 0 2px; cursor: pointer; border-radius: 3px; }
   .fhead .model-label:hover, .fhead .model-label:focus-visible { background: var(--panel); }

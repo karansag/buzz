@@ -13534,13 +13534,16 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 function SwitchHarnessButton({ r, hub, refresh }) {
 	const [open, setOpen] = d(false);
 	const [result, setResult] = d("");
-	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `The agent runs on ${r.node}. Switch harnesses on that machine.` : !r.pane_alive ? "The agent is not running." : "";
+	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `Not yet for agents on ${r.node}: switching runs on the hub's machine (${hub}).` : !r.pane_alive ? "The agent is not running." : "";
+	const why = `switch-why-${r.user_id}`;
 	return m$1`
-    <button type="button" class="mini" disabled=${!!reason} title=${reason || null} onClick=${(event) => {
+    <button type="button" class="mini" disabled=${!!reason} title=${reason || null}
+      aria-describedby=${reason ? why : null} onClick=${(event) => {
 		event.currentTarget.focus();
 		setResult("");
 		setOpen(true);
 	}}>switch harness</button>
+    ${reason && m$1`<span class="agent-action-why" id=${why}>${reason}</span>`}
     ${result && m$1`<span class="agent-action-result" role="status">${result}</span>`}
     ${open && m$1`<${SwitchHarnessDialog} r=${r} reason=${reason} onClose=${() => setOpen(false)}
         onApplied=${(to, warning) => {
