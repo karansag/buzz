@@ -92,6 +92,20 @@ CREATE TABLE IF NOT EXISTS tasks (
     attachments TEXT
 );
 
+-- A task's running thread: progress from its agent, questions and answers
+-- from the owner. kind is 'comment' for an ordinary post; other kinds (a
+-- ping for news) are drawn and limited differently.
+CREATE TABLE IF NOT EXISTS task_comments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    task_id     INTEGER NOT NULL,
+    author      TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    created_at  REAL NOT NULL,
+    attachments TEXT,
+    kind        TEXT NOT NULL DEFAULT 'comment'
+);
+CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, id);
+
 CREATE TABLE IF NOT EXISTS teams (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name        TEXT NOT NULL,

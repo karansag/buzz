@@ -61,11 +61,13 @@ from .tasks import (  # noqa: F401
     TaskNoteRequired,
     _tasks_where,
     _validate_task_deps,
+    add_task_comment,
     create_task,
     current_tasks,
     delete_task,
     get_task,
     list_tasks,
+    task_comments,
     task_counts,
     update_task,
 )

@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import ConfigDict, Field
 
 from .. import attachments, db
-from ..hub import ActorFields, Hub, NOTE_GUIDANCE, read_json
+from ..hub import OWNER, ActorFields, Hub, NOTE_GUIDANCE, read_json
 
 
 class TaskCreateReq(ActorFields):
@@ -45,6 +45,31 @@ class TaskUpdateReq(ActorFields):
     )
 
 
+# A thread post can be long (a progress report, a plan); a message stays short.
+MAX_COMMENT_LENGTH = 20_000
+
+
+class TaskCommentReq(ActorFields):
+    model_config = ConfigDict(extra="forbid")
+
+    body: str = Field(min_length=1, max_length=MAX_COMMENT_LENGTH)
+    attachments: list[str] = Field(default_factory=list, max_length=attachments.MAX_PER_MESSAGE)
+
+
+def comment_message(task_id: int, body: str) -> str:
+    """The message an owner comment becomes in the assignee's pane.
+
+    It quotes the comment and asks for the answer on the thread, so the
+    exchange stays with the task rather than in chat. The task's title is
+    left out: an agent can edit it, and this message is signed by the owner.
+    """
+    quoted = "\n".join(f"> {line}" if line else ">" for line in body.splitlines())
+    return (
+        f"The owner commented on task #{task_id}:\n\n{quoted}\n\n"
+        f"Reply on the task thread, not in chat: buzz task-comment {task_id} --message \"...\""
+    )
+
+
 def register_routes(app: FastAPI, hub: Hub) -> None:
     def _notify_assignment(task: dict, actor: str):
         def team_line(user_id: str) -> str:
@@ -68,7 +93,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             f"/absolute/path if you use one). "
             f"Keep `buzz status` current (\"testing #{tid}\", \"waiting on "
             f"review\"); end with \"done: #{tid}\". Close: buzz task-update {tid} "
-            f"--status done --note \"...\" (the note is required)."
+            f"--status done --note \"...\" (the note is required). "
+            f"Post progress on the task's thread: buzz task-comment {tid} --message \"...\"."
         )
         content = f"You are assigned task #{task['id']}: {task['title']}."
         if task.get("description"):
@@ -119,6 +145,41 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 detail={"error": "unknown team", "team_id": team_id},
             )
 
+    @app.get("/tasks/{task_id}/comments")
+    def task_comments(task_id: int):
+        if db.get_task(hub.conn, task_id) is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown task"})
+        return read_json({"comments": db.task_comments(hub.conn, task_id)})
+
+    @app.post("/tasks/{task_id}/comments", status_code=201)
+    def task_comment(task_id: int, req: TaskCommentReq, request: Request):
+        actor = hub.actor(request, req)
+        body = req.body.strip()
+        if not body:
+            raise HTTPException(status_code=422, detail={"error": "a comment needs a body"})
+        unknown = [name for name in req.attachments if attachments.resolve(hub.attachments_root, name) is None]
+        if unknown:
+            raise HTTPException(status_code=400, detail={"error": "unknown attachment", "attachments": unknown})
+        added = db.add_task_comment(hub.conn, task_id, actor, body, req.attachments)
+        if added is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown task"})
+        comment, reader = added
+        # Only the owner's comments go anywhere. An agent's comment is read on
+        # the dashboard, so an agent answering on the thread starts no loop.
+        # The message itself asks for the answer on the thread, so the usual
+        # "reply with buzz send --to owner" reminder is left off.
+        delivery = None
+        if actor == OWNER and reader:
+            try:
+                delivery = hub.deliver_as(
+                    OWNER, reader, comment_message(task_id, body), f"task #{task_id}", req.attachments,
+                    owner_reply_reminder=False,
+                )
+            except HTTPException as exc:
+                delivery = {"ok": False, "status": "failed", "delivery_error": exc.detail}
+            delivery["recipient"] = reader
+        return {"ok": True, "comment": comment, "delivery": delivery}
+
     @app.get("/tasks")
     def tasks_list():
         return read_json({"tasks": db.list_tasks(hub.conn)})
@@ -135,7 +196,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=400, detail={"error": "unknown attachment", "attachments": unknown})
         try:
             task = db.create_task(
-                hub.conn, req.title.strip(), req.description, req.assignee, req.team_id,
+                hub.conn, req.title.strip(), req.description, req.assignee or None, req.team_id,
                 attachments=req.attachments, depends_on=req.depends_on,
             )
         except ValueError as exc:

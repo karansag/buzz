@@ -182,7 +182,7 @@ When an agent with an open task loses its pane, the hub tells the owner (in that
 
 ## Tasks, teams, boards, and supervisor
 
-- **Tasks:** track work across `open`, `picked_up`, and `done` with dependencies (`--depends-on`), git worktree paths (`task/<id>`), file attachments, and required close notes (`--note`) explaining how to verify finished work. Assigning a task pastes it into the assignee's pane.
+- **Tasks:** track work across `open`, `picked_up`, and `done` with dependencies (`--depends-on`), git worktree paths (`task/<id>`), file attachments, and required close notes (`--note`) explaining how to verify finished work. Assigning a task pastes it into the assignee's pane. Each task also has a comment thread (`buzz task-comment N --message ...`, `buzz task-comments N`, or the task's detail dialog). The owner's comments are pasted into the assignee's pane, which answers on the thread; agents' comments only show on the dashboard.
 - **Teams and queens:** group agents in the sidebar and crown a queen (`♛`) with an objective to split work and track progress (`buzz team`). A queen can also manage its team's membership (`buzz team-add`, `buzz team-remove`) and switch teammates' models (`buzz model`). See [docs/team-practices.md](docs/team-practices.md).
 - **Team boards:** persistent per-team Markdown forums for updates that should not interrupt running panes; unread counts piggyback as one-line footers on normal messages. See [docs/team-boards.md](docs/team-boards.md).
 - **Supervisor:** appoint one agent (`buzz supervisor <handle>`) to watch the whole swarm using `buzz digest` and periodic hub nudges. See [docs/supervisor.md](docs/supervisor.md).

@@ -1244,6 +1244,20 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
 .task-details-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .task-details-text { white-space: pre-wrap; }
 .task-details-body .h-meta { font-size: 13px; }
+.task-thread-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.task-comment { border-left: 3px solid var(--line); padding: 4px 0 4px 10px; }
+.task-comment.ping { border-left-color: var(--honey); }
+.task-comment-head { display: flex; gap: 8px; align-items: baseline; font-size: 13px; opacity: .85; }
+.task-comment-author { font-weight: 600; }
+.task-comment-kind { font-size: 12px; color: var(--honey); }
+.task-comment-time { margin-left: auto; }
+.task-comment .md > :first-child { margin-top: 2px; }
+.task-comment .md > :last-child { margin-bottom: 0; }
+.task-thread-empty, .task-thread-error { opacity: .75; margin: 4px 0; }
+.task-thread-form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.task-thread-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.task-thread-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; font-size: 13px; }
+.trow-comments { margin-left: 6px; font-size: 12px; opacity: .8; }
 .task-details-body .h-wt { white-space: normal; }
 
 /* Full-history find stays inside the conversation, including focused mode. */

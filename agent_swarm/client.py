@@ -14,6 +14,7 @@ import re
 import shlex
 import sys
 import time
+from datetime import datetime
 import uuid
 import tomllib
 from collections.abc import Container
@@ -889,6 +890,37 @@ def cmd_task_update(args: argparse.Namespace) -> int:
     return _report(hub_request("PATCH", f"/tasks/{args.id}", json=payload))
 
 
+def cmd_task_comment(args: argparse.Namespace) -> int:
+    # With no pane and no session the hub would take a loopback call for the
+    # owner, and the comment would be delivered in the owner's name.
+    fields = _acting_fields()
+    if not fields:
+        print(
+            "error: buzz task-comment must run in a registered agent's pane or session; "
+            "this one has none, so it cannot tell who is commenting. The owner comments "
+            "from the task's dialog on the dashboard.",
+            file=sys.stderr,
+        )
+        return 2
+    payload = {"body": args.message, **fields}
+    return _report(hub_request("POST", f"/tasks/{args.id}/comments", json=payload))
+
+
+def cmd_task_comments(args: argparse.Namespace) -> int:
+    """Print a task's thread, oldest first."""
+    comments = hub_request("GET", f"/tasks/{args.id}/comments").json()["comments"]
+    if not comments:
+        print(f"task #{args.id} has no comments")
+    for c in comments:
+        when = datetime.fromtimestamp(c["created_at"]).strftime("%Y-%m-%d %H:%M")
+        kind = "" if c["kind"] == "comment" else f" ({c['kind']})"
+        print(f"--- {c['author']}{kind} · {when}")
+        print(c["body"])
+        for name in c["attachments"]:
+            print(f"[attachment: {name}]")
+    return 0
+
+
 def cmd_model(args: argparse.Namespace) -> int:
     """Change agents' models or reasoning effort, or show what they run."""
     recipients = hub_request("GET", "/recipients").json()["recipients"]
@@ -1593,6 +1625,17 @@ def main(argv: list[str] | None = None) -> int:
         "problem it fixes, and where to look. Required to close a task.",
     )
     tup.set_defaults(func=cmd_task_update)
+
+    tcom = sub.add_parser(
+        "task-comment", help="post to a task's thread: progress, a question, an answer"
+    )
+    tcom.add_argument("id", type=int)
+    tcom.add_argument("--message", required=True, help="the comment, as Markdown")
+    tcom.set_defaults(func=cmd_task_comment)
+
+    tcoms = sub.add_parser("task-comments", help="read a task's thread, oldest first")
+    tcoms.add_argument("id", type=int)
+    tcoms.set_defaults(func=cmd_task_comments)
 
     mdl = sub.add_parser(
         "model",

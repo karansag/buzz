@@ -475,7 +475,7 @@ def delete_messages_before(conn: sqlite3.Connection, cutoff: float) -> int:
 
 
 def attachment_last_used(conn: sqlite3.Connection) -> dict[str, float]:
-    """Message last use, plus current use for attachments retained by tasks."""
+    """Message last use, plus current use for attachments retained by tasks and their threads."""
     rows = conn.execute(
         "SELECT j.value AS name, MAX(m.ts) AS ts "
         "FROM messages m, json_each(m.attachments) j "
@@ -484,7 +484,10 @@ def attachment_last_used(conn: sqlite3.Connection) -> dict[str, float]:
     used = {r["name"]: r["ts"] for r in rows}
     # Task references remain available for the lifetime of the task, including
     # unassigned work that has never generated a message.
-    for row in conn.execute("SELECT DISTINCT j.value FROM tasks t, json_each(t.attachments) j"):
+    for row in conn.execute(
+        "SELECT j.value FROM tasks t, json_each(t.attachments) j "
+        "UNION SELECT j.value FROM task_comments c, json_each(c.attachments) j"
+    ):
         used[row[0]] = time.time()
     return used
 

@@ -13,7 +13,7 @@ import { historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
 import { Crown, queenSuffix, queenTeam, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
-import { TaskOpener } from "./task-details.js";
+import { TaskOpener, commentSummary } from "./task-details.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const [dragging, setDragging] = useState(false);
@@ -52,6 +52,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
       <button type="button" class="tnote-toggle" onClick=${() => setShowNote(!showNote)}>${showNote ? "▾" : "▸"} how to verify</button>
       ${showNote && html`<div class="tnote-body">${t.note}</div>`}
     </div>`}
+    ${t.comment_count > 0 && html`<div class="meta tcomments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</div>`}
     ${err && html`<div class="meta tnote-err">${err}</div>`}
     <div class="foot">
       <${TaskTrash} task=${t} refresh=${refresh} />
@@ -261,6 +262,7 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
   };
   return html`<div class=${`trow ${t.status}`}>
     <span class="t"><${TaskOpener} task=${t} teams=${teams}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
+      ${t.comment_count > 0 && html`<span class="trow-comments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</span>`}
       ${t.note && html`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>

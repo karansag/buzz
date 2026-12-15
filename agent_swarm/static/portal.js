@@ -12363,6 +12363,87 @@ function TaskMeta({ task: t, fields: f, re, now = nowSeconds() }) {
       ${f.worktree && m$1`<span class="h-wt" title=${f.worktree}>${hl(f.worktree, re)}</span>`}
     </div>`;
 }
+function TaskThread({ task: t, now }) {
+	const [comments, setComments] = d(null);
+	const [error, setError] = d("");
+	const [draft, setDraft] = d("");
+	const [busy, setBusy] = d(false);
+	const [status, setStatus] = d("");
+	const load = async (signal) => {
+		const { ok, body, error: err } = await api(`/tasks/${t.id}/comments`, {
+			signal,
+			cache: "no-store"
+		});
+		if (signal?.aborted) return;
+		if (ok && Array.isArray(body?.comments)) {
+			setComments(body.comments);
+			setError("");
+		} else setError(err || "could not load the thread");
+	};
+	h(() => {
+		const controller = new AbortController();
+		load(controller.signal);
+		return () => controller.abort();
+	}, [t.id, t.last_comment_at]);
+	const post = async (e) => {
+		e.preventDefault();
+		const body = draft.trim();
+		if (busy || !body) return;
+		setBusy(true);
+		setStatus("Posting…");
+		try {
+			const res = await api(`/tasks/${t.id}/comments`, { json: { body } });
+			if (!res.ok || res.body?.ok !== true) {
+				if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
+				else {
+					setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
+					await load();
+				}
+				return;
+			}
+			setDraft("");
+			const d = res.body.delivery;
+			if (!d) setStatus("Posted.");
+			else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
+			else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
+			else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
+			await load();
+		} finally {
+			setBusy(false);
+		}
+	};
+	return m$1`<section class="task-thread">
+    <h3>Thread${comments?.length ? m$1` <span class="count">· ${comments.length}</span>` : ""}</h3>
+    ${error && m$1`<p class="task-thread-error" role="alert">${error}</p>`}
+    ${comments === null && !error && m$1`<p class="task-thread-empty">Loading…</p>`}
+    ${comments?.length === 0 && m$1`<p class="task-thread-empty">No comments yet.</p>`}
+    ${comments?.length > 0 && m$1`<ol class="task-thread-list">
+      ${comments.map((c) => m$1`<li key=${c.id} class=${`task-comment ${c.kind}`}>
+        <div class="task-comment-head">
+          <span class="task-comment-author">${disp(c.author)}</span>${c.kind !== "comment" && m$1` <span class="task-comment-kind">${c.kind}</span>`}
+          <span class="task-comment-time" title=${fmtDate(c.created_at)}>${rel(c.created_at, now)}</span>
+        </div>
+        <div class="md" dangerouslySetInnerHTML=${{ __html: renderMarkdown(c.body) }} />
+        <${AttachmentList} files=${c.attachments} />
+      </li>`)}
+    </ol>`}
+    <form class="task-thread-form" onSubmit=${post}>
+      <textarea aria-label=${`Comment on task #${t.id}`} rows="3" value=${draft} disabled=${busy}
+        placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Ctrl+Enter to post` : "Comment · Ctrl+Enter to post"}
+        onInput=${(e) => setDraft(e.target.value)}
+        onKeyDown=${(e) => {
+		if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) post(e);
+	}} />
+      <div class="task-thread-actions">
+        ${status && m$1`<span role="status">${status}</span>`}
+        <button class="act" disabled=${busy || !draft.trim()}>${busy ? "posting…" : "post"}</button>
+      </div>
+    </form>
+  </section>`;
+}
+function commentSummary(t, now = nowSeconds()) {
+	return t.comment_count > 0 ? `${plural(t.comment_count, "comment")} · latest ${rel(t.last_comment_at, now)}` : "";
+}
 function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
 	const ref = A(null);
 	return m$1`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
@@ -12382,6 +12463,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
         <h3>How to verify</h3>
         <div class="task-details-text">${hl(f.note, re)}</div>
       </section>`}
+      <${TaskThread} task=${t} now=${now} />
       <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
     </div>
   </${Dialog}>`;
@@ -14425,6 +14507,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
       <button type="button" class="tnote-toggle" onClick=${() => setShowNote(!showNote)}>${showNote ? "▾" : "▸"} how to verify</button>
       ${showNote && m$1`<div class="tnote-body">${t.note}</div>`}
     </div>`}
+    ${t.comment_count > 0 && m$1`<div class="meta tcomments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</div>`}
     ${err && m$1`<div class="meta tnote-err">${err}</div>`}
     <div class="foot">
       <${TaskTrash} task=${t} refresh=${refresh} />
@@ -14641,6 +14724,7 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
 	};
 	return m$1`<div class=${`trow ${t.status}`}>
     <span class="t"><${TaskOpener} task=${t} teams=${teams}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
+      ${t.comment_count > 0 && m$1`<span class="trow-comments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</span>`}
       ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>

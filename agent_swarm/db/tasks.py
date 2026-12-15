@@ -49,6 +49,7 @@ def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
         raise ValueError("remove this dependency from tasks " +
                          ", ".join(f"#{i}" for i in dependents) + " first")
     conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
+    conn.execute("DELETE FROM task_comments WHERE task_id=?", (task_id,))
     return conn.execute("DELETE FROM tasks WHERE id=?", (task_id,)).rowcount > 0
 
 
@@ -73,6 +74,10 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
             (task_id,),
         )
     ]
+    row = conn.execute(
+        "SELECT COUNT(*), MAX(created_at) FROM task_comments WHERE task_id=?", (task_id,)
+    ).fetchone()
+    task["comment_count"], task["last_comment_at"] = row[0], row[1]
     return task
 
 
@@ -107,12 +112,17 @@ def _tasks_where(conn: sqlite3.Connection, where: str, args: tuple) -> list[dict
     deps: dict[int, list[int]] = {}
     for r in conn.execute("SELECT task_id, depends_on FROM task_deps ORDER BY depends_on"):
         deps.setdefault(r["task_id"], []).append(r["depends_on"])
+    comments = {
+        r[0]: (r[1], r[2])
+        for r in conn.execute("SELECT task_id, COUNT(*), MAX(created_at) FROM task_comments GROUP BY task_id")
+    }
     rows = conn.execute(f"SELECT * FROM tasks WHERE {where} ORDER BY id DESC", args).fetchall()
     tasks = []
     for row in rows:
         task = dict(row)
         task["attachments"] = json.loads(task.get("attachments") or "[]")
         task["depends_on"] = deps.get(task["id"], [])
+        task["comment_count"], task["last_comment_at"] = comments.get(task["id"], (0, None))
         tasks.append(task)
     return tasks
 
@@ -218,3 +228,47 @@ def update_task(
         conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)",
                          [(task_id, dep) for dep in deps])
     return get_task(conn, task_id)
+
+
+def _comment(row: sqlite3.Row) -> dict:
+    comment = dict(row)
+    comment["attachments"] = json.loads(comment.get("attachments") or "[]")
+    return comment
+
+
+@_writes
+def add_task_comment(
+    conn: sqlite3.Connection,
+    task_id: int,
+    author: str,
+    body: str,
+    attachments: list[str] | None = None,
+    kind: str = "comment",
+) -> tuple[dict, str | None] | None:
+    """Add a post to a task's thread. None when there is no such task.
+
+    Also returns who the task's thread reaches as it stood when the post was
+    written: its assignee, or for a team task with none, the team's queen.
+    Both are read in the insert's transaction, so a concurrent reassignment
+    or delete cannot send the post to someone else.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute(
+        "SELECT COALESCE(NULLIF(t.assignee, ''), tm.queen) FROM tasks t LEFT JOIN teams tm ON tm.id = t.team_id "
+        "WHERE t.id=?", (task_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    cur = conn.execute(
+        "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind) VALUES(?,?,?,?,?,?)",
+        (task_id, author, body, time.time(), json.dumps(attachments or []), kind),
+    )
+    comment = _comment(conn.execute("SELECT * FROM task_comments WHERE id=?", (cur.lastrowid,)).fetchone())
+    return comment, row[0]
+
+
+def task_comments(conn: sqlite3.Connection, task_id: int) -> list[dict]:
+    """A task's thread, oldest first."""
+    return [_comment(r) for r in conn.execute(
+        "SELECT * FROM task_comments WHERE task_id=? ORDER BY id", (task_id,)
+    )]

@@ -2,10 +2,12 @@
 // tiles, board cards and agent-page rows all open the same dialog.
 import { html } from "htm/preact";
 import { Fragment } from "preact";
-import { useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { api } from "./api.js";
 import { AttachmentList } from "./attachments.js";
+import { renderMarkdown } from "./markdown.js";
 import { Dialog } from "./dialogs.js";
-import { focusHash, rel } from "./shared.js";
+import { disp, focusHash, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
 
 export const fmtDate = (ts) => new Date(ts * 1000).toLocaleString([], {
@@ -38,6 +40,88 @@ export function TaskMeta({ task: t, fields: f, re, now = nowSeconds() }) {
     </div>`;
 }
 
+// The task's thread, oldest first, and a box for the owner to add to it.
+// It loads when the dialog opens and again when the task's newest comment
+// changes, which the board's poll reports.
+export function TaskThread({ task: t, now }) {
+  const [comments, setComments] = useState(null);
+  const [error, setError] = useState("");
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  // Loads the thread; resolves once it is on screen. `signal` cancels it.
+  const load = async (signal) => {
+    const { ok, body, error: err } = await api(`/tasks/${t.id}/comments`, { signal, cache: "no-store" });
+    if (signal?.aborted) return;
+    if (ok && Array.isArray(body?.comments)) { setComments(body.comments); setError(""); }
+    else setError(err || "could not load the thread");
+  };
+  useEffect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
+    return () => controller.abort();
+  }, [t.id, t.last_comment_at]);
+  const post = async (e) => {
+    e.preventDefault();
+    const body = draft.trim();
+    if (busy || !body) return;
+    setBusy(true); setStatus("Posting…");
+    try {
+      const res = await api(`/tasks/${t.id}/comments`, { json: { body } });
+      // A 201 whose body broke after the headers is as unclear as no answer.
+      if (!res.ok || res.body?.ok !== true) {
+        // A clear refusal was not stored. Anything else (no answer, a server
+        // error) may have been stored and sent, so the thread is read again
+        // before the post button works.
+        if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
+        else {
+          setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
+          await load();
+        }
+        return;
+      }
+      setDraft("");
+      const d = res.body.delivery;
+      if (!d) setStatus("Posted.");
+      else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
+      else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
+      else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
+      await load();
+    } finally { setBusy(false); }
+  };
+  return html`<section class="task-thread">
+    <h3>Thread${comments?.length ? html` <span class="count">· ${comments.length}</span>` : ""}</h3>
+    ${error && html`<p class="task-thread-error" role="alert">${error}</p>`}
+    ${comments === null && !error && html`<p class="task-thread-empty">Loading…</p>`}
+    ${comments?.length === 0 && html`<p class="task-thread-empty">No comments yet.</p>`}
+    ${comments?.length > 0 && html`<ol class="task-thread-list">
+      ${comments.map(c => html`<li key=${c.id} class=${`task-comment ${c.kind}`}>
+        <div class="task-comment-head">
+          <span class="task-comment-author">${disp(c.author)}</span>${c.kind !== "comment" && html` <span class="task-comment-kind">${c.kind}</span>`}
+          <span class="task-comment-time" title=${fmtDate(c.created_at)}>${rel(c.created_at, now)}</span>
+        </div>
+        <div class="md" dangerouslySetInnerHTML=${{ __html: renderMarkdown(c.body) }} />
+        <${AttachmentList} files=${c.attachments} />
+      </li>`)}
+    </ol>`}
+    <form class="task-thread-form" onSubmit=${post}>
+      <textarea aria-label=${`Comment on task #${t.id}`} rows="3" value=${draft} disabled=${busy}
+        placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Ctrl+Enter to post` : "Comment · Ctrl+Enter to post"}
+        onInput=${e => setDraft(e.target.value)}
+        onKeyDown=${e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) post(e); }} />
+      <div class="task-thread-actions">
+        ${status && html`<span role="status">${status}</span>`}
+        <button class="act" disabled=${busy || !draft.trim()}>${busy ? "posting…" : "post"}</button>
+      </div>
+    </form>
+  </section>`;
+}
+
+// "3 comments · latest 5m ago", for a card or row; empty with none.
+export function commentSummary(t, now = nowSeconds()) {
+  return t.comment_count > 0 ? `${plural(t.comment_count, "comment")} · latest ${rel(t.last_comment_at, now)}` : "";
+}
+
 function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
   const ref = useRef(null);
   return html`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
@@ -57,6 +141,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
         <h3>How to verify</h3>
         <div class="task-details-text">${hl(f.note, re)}</div>
       </section>`}
+      <${TaskThread} task=${t} now=${now} />
       <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
     </div>
   </${Dialog}>`;

@@ -80,6 +80,21 @@ export async function mock(page,state=fixture()) {
    const mine = (state.history || state.messages).filter(m => m.sender === user || m.recipient === user);
    return r.fulfill({json: {count: mine.filter(m => m.id > after && m.id < before).length}});
  });
+ // Task threads: state.comments[taskId] holds each one. A post from the page
+ // is the owner's, and goes to the task's assignee.
+ state.comments ||= {};
+ await page.route('**/tasks/*/comments', r => {
+   const id = Number(new URL(r.request().url()).pathname.split('/')[2]);
+   const thread = state.comments[id] ||= [];
+   if (r.request().method() === 'GET') return r.fulfill({json: {comments: thread}});
+   const comment = {id: 9000 + thread.length, task_id: id, author: 'owner', created_at: Date.now() / 1000,
+     attachments: [], kind: 'comment', ...r.request().postDataJSON()};
+   thread.push(comment);
+   const task = state.tasks.find(t => t.id === id);
+   Object.assign(task, {comment_count: thread.length, last_comment_at: comment.created_at});
+   return r.fulfill({status: 201, json: {ok: true, comment,
+     delivery: task.assignee ? {ok: true, status: 'delivered', recipient: task.assignee} : null}});
+ });
  await page.route('**/api/peek/**',r=>r.fulfill({json:{pane_label:'agent-swarm:0.1',text:'Reviewing mobile layouts\n'+('long_output_'.repeat(45))}}));
  await page.route('**/attachments/**',r => r.request().url().endsWith('.png')
    ? r.fulfill({body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#f2a93b"/></svg>',contentType:'image/svg+xml'})

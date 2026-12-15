@@ -156,6 +156,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
         "(SELECT client_id FROM board_posts WHERE author=?)", (old_id, new_id),
     )
     conn.execute("UPDATE board_posts SET author=? WHERE author=?", (new_id, old_id))
+    conn.execute("UPDATE task_comments SET author=? WHERE author=?", (new_id, old_id))
     conn.execute(
         "INSERT INTO board_reads SELECT ?,team_id,last_read_id,last_hinted_id FROM board_reads "
         "WHERE user_id=? ON CONFLICT(user_id,team_id) DO UPDATE SET "

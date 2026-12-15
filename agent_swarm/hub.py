@@ -285,6 +285,11 @@ def protocol_brief(
         "task-create \"title\"` files one (optionally --description, --assignee, "
         "--depends-on 3,5).\n"
         "\n"
+        "Each task has a thread. Post progress, findings and questions there "
+        "with `buzz task-comment N --message \"...\"`, and read it with `buzz "
+        "task-comments N`. The owner's comments on your task reach you tagged "
+        "'task #N'; answer them on the thread, not in chat.\n"
+        "\n"
         f"{STATUS_GUIDANCE}\n"
         "\n"
         f"{team_paragraph}"
@@ -1021,6 +1026,7 @@ class Hub:
         files: list[str] | None = None,
         client_id: str | None = None,
         reply_original: dict | None = None,
+        owner_reply_reminder: bool = True,
     ):
         """Deliver a message in `sender`'s name to an agent's pane.
 
@@ -1033,7 +1039,8 @@ class Hub:
         if recipient is None:
             self.missing_recipient(sender, recipient_id, context, content, files, reply_to)
         node = self.reach(sender, recipient, context, content, files, reply_to)
-        mid, status, err = self.dispatch(node, sender, recipient, context, content, files, client_id, reply_original)
+        mid, status, err = self.dispatch(node, sender, recipient, context, content, files, client_id, reply_original,
+                                         owner_reply_reminder=owner_reply_reminder)
         return {
             "ok": status == "delivered", "status": status,
             "message_id": mid, "delivery_error": err,
@@ -1077,8 +1084,12 @@ class Hub:
         files: list[str] | None = None,
         client_id: str | None = None,
         reply_original: dict | None = None,
+        owner_reply_reminder: bool = True,
     ) -> tuple[int, str, str | None]:
         """Record a message, then paste it into the recipient's pane.
+
+        `owner_reply_reminder=False` leaves off the "reply with buzz send"
+        line, for a message that says where to answer itself.
 
         The row exists before the paste, with the message id as the
         operation id, so a result that never comes back leaves a message
@@ -1102,7 +1113,7 @@ class Hub:
             return self.replayed(dup.existing)
         # Attachment names travel as names; the node renders them as paths on
         # the machine the pane is on, fetching them from the hub if remote.
-        reminder = sender == OWNER and db.owner_reply_reminder_due(
+        reminder = owner_reply_reminder and sender == OWNER and db.owner_reply_reminder_due(
             self.conn, recipient["user_id"], since=recipient["registered_at"],
             now=time.time(), idle_seconds=OWNER_REPLY_IDLE_SECONDS,
         )
