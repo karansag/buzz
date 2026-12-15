@@ -10615,6 +10615,67 @@ function TaskStatusActions({ task, refresh }) {
     ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;
 }
+var nowSeconds$1 = () => Date.now() / 1e3;
+function taskHolder(t, teams, liveIds) {
+	const name = t.assignee || (teams || []).find((x) => x.id === t.team_id)?.queen;
+	if (!name) return void 0;
+	return {
+		name,
+		online: liveIds ? liveIds.includes(name) : void 0
+	};
+}
+function quietHint(t, now = nowSeconds$1()) {
+	if (t.status !== "picked_up") return "";
+	const hours = (now - Math.max(t.updated_at || 0, t.last_reply_at || 0)) / 3600;
+	return hours >= 4 ? `no update for ${Math.floor(hours)}h` : "";
+}
+function TaskPing({ task: t, holder, knownPingAt, onPinged }) {
+	const [busy, setBusy] = d(false);
+	const [refused, setRefused] = d(null);
+	const [status, setStatus] = d("");
+	const [sentAt, setSentAt] = d(0);
+	if (t.status !== "picked_up") return null;
+	const now = nowSeconds$1();
+	const hint = quietHint(t, now);
+	const lastPing = Math.max(t.last_ping_at || 0, knownPingAt || 0, sentAt);
+	const pingedAgo = lastPing && now - lastPing < 600 ? rel(lastPing, now) : "";
+	const refusal = refused && now - refused.at < 60 ? refused.text : "";
+	const label = busy ? "pinging…" : pingedAgo ? `pinged ${pingedAgo}` : holder?.online === false ? `${holder.name} offline` : refusal || "ping for update";
+	const ping = async () => {
+		setBusy(true);
+		setStatus("");
+		setRefused(null);
+		try {
+			const res = await api(`/tasks/${t.id}/ping`, { json: {} });
+			if (res.ok && res.body?.ok === true) {
+				setSentAt(res.body.comment.created_at);
+				const d = res.body.delivery;
+				if (!d.ok) setStatus(d.status === "unknown" ? `Unknown whether ${d.recipient} got the ping.` : `Ping saved, but not delivered to ${d.recipient}.`);
+			} else if (res.status === 409 || res.status === 429) {
+				const detail = res.body?.detail || {};
+				if (res.status === 429) setSentAt(detail.last_ping_at || nowSeconds$1());
+				else setRefused({
+					text: detail.error || "cannot ping",
+					at: nowSeconds$1()
+				});
+				return;
+			} else if (res.status && res.status < 500 && res.body?.detail?.error) {
+				setStatus(`Not pinged: ${res.error}.`);
+				return;
+			} else setStatus("Unknown whether the ping went out; check the thread.");
+			await onPinged?.();
+		} finally {
+			setBusy(false);
+		}
+	};
+	const blocked = busy || Boolean(pingedAgo) || holder?.online === false || Boolean(refusal);
+	return m$1`<span class="task-ping">
+    ${hint && m$1`<span class="task-quiet" title="No task change and no post from its holder on the thread">${hint}</span>`}
+    <button type="button" class="mini" disabled=${blocked} onClick=${ping}
+      title=${blocked ? "" : `Ask ${holder?.name || "its holder"} to post a status update on this task's thread`}>${label}</button>
+    ${status && m$1`<span class="task-action-error" role="status">${status}</span>`}
+  </span>`;
+}
 //#endregion
 //#region web/src/hive.js
 var TASK_CELL_RADIUS = 18;
@@ -10705,6 +10766,8 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
       </select>
     </label>
     ${error && m$1`<p role="alert">${error}</p>`}
+    <${TaskPing} task=${task} onPinged=${refresh}
+      holder=${taskHolder(task, state.teams, (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id))} />
     <${TaskStatusActions} task=${task} refresh=${refresh} />
     <${TaskTrash} task=${task} refresh=${refresh} onDeleted=${onClose} />
   </section>`;
@@ -12363,7 +12426,7 @@ function TaskMeta({ task: t, fields: f, re, now = nowSeconds() }) {
       ${f.worktree && m$1`<span class="h-wt" title=${f.worktree}>${hl(f.worktree, re)}</span>`}
     </div>`;
 }
-function TaskThread({ task: t, now }) {
+function TaskThread({ task: t, now, holder }) {
 	const [comments, setComments] = d(null);
 	const [error, setError] = d("");
 	const [draft, setDraft] = d("");
@@ -12435,6 +12498,8 @@ function TaskThread({ task: t, now }) {
 		if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) post(e);
 	}} />
       <div class="task-thread-actions">
+        <${TaskPing} task=${t} holder=${holder} onPinged=${() => load()}
+          knownPingAt=${Math.max(0, ...(comments || []).filter((c) => c.kind === "ping").map((c) => c.created_at))} />
         ${status && m$1`<span role="status">${status}</span>`}
         <button class="act" disabled=${busy || !draft.trim()}>${busy ? "posting…" : "post"}</button>
       </div>
@@ -12444,7 +12509,7 @@ function TaskThread({ task: t, now }) {
 function commentSummary(t, now = nowSeconds()) {
 	return t.comment_count > 0 ? `${plural(t.comment_count, "comment")} · latest ${rel(t.last_comment_at, now)}` : "";
 }
-function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
+function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder }) {
 	const ref = A(null);
 	return m$1`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
     <header class="task-details-header">
@@ -12463,12 +12528,12 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
         <h3>How to verify</h3>
         <div class="task-details-text">${hl(f.note, re)}</div>
       </section>`}
-      <${TaskThread} task=${t} now=${now} />
+      <${TaskThread} task=${t} now=${now} holder=${holder} />
       <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
     </div>
   </${Dialog}>`;
 }
-function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, className = "", children }) {
+function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, holder, className = "", children }) {
 	const [open, setOpen] = d(false);
 	return m$1`<${S}>
     <button type="button" class=${`task-open ${className}`} aria-haspopup="dialog" title=${`Open task #${task.id}`}
@@ -12477,7 +12542,7 @@ function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, cla
 		setOpen(true);
 	}}><span class="task-open-label">${children}</span></button>
     ${open && m$1`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
-      now=${now ?? nowSeconds()} agentLabel=${agentLabel} close=${() => setOpen(false)} />`}
+      now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}
   </${S}>`;
 }
 //#endregion
@@ -12704,7 +12769,7 @@ function TaskEdit({ task, refresh, done }) {
     </div>
   </form>`;
 }
-function TaskTile({ rec, re, now, teams, filterAgent, refresh, agentLabel }) {
+function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel }) {
 	const t = rec.src;
 	const f = rec.fields;
 	const [editing, setEditing] = d(false);
@@ -12721,7 +12786,8 @@ function TaskTile({ rec, re, now, teams, filterAgent, refresh, agentLabel }) {
             title=${`Show only ${t.assignee}'s tasks`} aria-label=${`Show only ${t.assignee}'s tasks`}>⌕</button>` : m$1`<span class="h-noagent">unassigned</span>`}
       <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
     </div>
-    <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}>
+    <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}
+      holder=${taskHolder(t, teams, liveIds)}>
       <span class="h-id">#${t.id}</span> ${hl(f.title, re)}</${TaskOpener}></div>
     <${Clipped} text=${f.description} re=${re} />
     <${AttachmentList} files=${t.attachments} />
@@ -12852,6 +12918,7 @@ function HistoryView({ state, refresh }) {
 		for (const a of r.agents) agentCount.set(a, (agentCount.get(a) || 0) + 1);
 	}
 	const agents = agentChips(agentCount, state.recipients, s.agent);
+	const liveIds = T(() => (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id), [state.recipients]);
 	const shown = textHits.filter((r) => inStatus(r) && hasAgent(r)).sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0) || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
 	const firstNoteHit = shown.findIndex((r) => rank.get(r) === 1);
 	const deeper = showDesc || terms.some((t) => t.kind === "ref") ? "notes or descriptions" : "notes";
@@ -12909,7 +12976,7 @@ function HistoryView({ state, refresh }) {
           ${shown.slice(0, limit).map((r, i) => {
 		const Tile = TILE[r.kind];
 		return m$1`${i === firstNoteHit && m$1`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
-              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
+              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
               filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
 	})}
         </div>`}
@@ -14467,6 +14534,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 //#endregion
 //#region web/src/tasks.js
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
+	const holder = taskHolder(t, teams, agentIds);
 	const [dragging, setDragging] = d(false);
 	const [showNote, setShowNote] = d(false);
 	const [err, setErr] = d("");
@@ -14497,7 +14565,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 	return m$1`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
       title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
-    <div class="t"><${TaskOpener} task=${t} teams=${teams}>${t.title}</${TaskOpener}></div>
+    <div class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}>${t.title}</${TaskOpener}></div>
     <div class="meta"><span class="tid">#${t.id}</span> · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map((d) => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && m$1`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map((d) => `#${d}`).join(" ")}</div>`}
     <${AttachmentList} files=${t.attachments} />
@@ -14520,6 +14588,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
         </optgroup>`}
         ${ids.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
       </select>
+      <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
       <${TaskStatusActions} task=${t} refresh=${refresh} />
     </div>
   </div>`;
@@ -14712,6 +14781,7 @@ function TeamTasks({ teamId, state, refresh }) {
   </${S}>`;
 }
 function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
+	const holder = taskHolder(t, teams, agentIds);
 	const [error, setError] = d("");
 	const assign = async (e) => {
 		const result = await assignTask(t.id, e.target.value);
@@ -14723,7 +14793,7 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
 		refresh();
 	};
 	return m$1`<div class=${`trow ${t.status}`}>
-    <span class="t"><${TaskOpener} task=${t} teams=${teams}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
+    <span class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
       ${t.comment_count > 0 && m$1`<span class="trow-comments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</span>`}
       ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
@@ -14738,6 +14808,7 @@ function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
     </select>
     ${t.assignee && m$1`<a class="trow-agent" href=${focusHash(t.assignee)}
       title=${`Open ${t.assignee}`}><span>open ${t.assignee} →</span></a>`}
+    <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
     <${TaskStatusActions} task=${t} refresh=${refresh} />
     ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;

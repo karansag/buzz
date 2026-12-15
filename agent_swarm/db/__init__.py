@@ -58,10 +58,12 @@ from .summaries import (  # noqa: F401
 )
 from .tasks import (  # noqa: F401
     TASK_STATUSES,
+    PingRefused,
     TaskNoteRequired,
     _tasks_where,
     _validate_task_deps,
     add_task_comment,
+    add_task_ping,
     create_task,
     current_tasks,
     delete_task,

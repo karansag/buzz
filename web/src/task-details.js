@@ -9,6 +9,7 @@ import { renderMarkdown } from "./markdown.js";
 import { Dialog } from "./dialogs.js";
 import { disp, focusHash, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
+import { TaskPing } from "./task-ping.js";
 
 export const fmtDate = (ts) => new Date(ts * 1000).toLocaleString([], {
   month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -43,7 +44,7 @@ export function TaskMeta({ task: t, fields: f, re, now = nowSeconds() }) {
 // The task's thread, oldest first, and a box for the owner to add to it.
 // It loads when the dialog opens and again when the task's newest comment
 // changes, which the board's poll reports.
-export function TaskThread({ task: t, now }) {
+export function TaskThread({ task: t, now, holder }) {
   const [comments, setComments] = useState(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
@@ -110,6 +111,8 @@ export function TaskThread({ task: t, now }) {
         onInput=${e => setDraft(e.target.value)}
         onKeyDown=${e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) post(e); }} />
       <div class="task-thread-actions">
+        <${TaskPing} task=${t} holder=${holder} onPinged=${() => load()}
+          knownPingAt=${Math.max(0, ...(comments || []).filter(c => c.kind === "ping").map(c => c.created_at))} />
         ${status && html`<span role="status">${status}</span>`}
         <button class="act" disabled=${busy || !draft.trim()}>${busy ? "posting…" : "post"}</button>
       </div>
@@ -122,7 +125,7 @@ export function commentSummary(t, now = nowSeconds()) {
   return t.comment_count > 0 ? `${plural(t.comment_count, "comment")} · latest ${rel(t.last_comment_at, now)}` : "";
 }
 
-function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
+function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder }) {
   const ref = useRef(null);
   return html`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
     <header class="task-details-header">
@@ -141,7 +144,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
         <h3>How to verify</h3>
         <div class="task-details-text">${hl(f.note, re)}</div>
       </section>`}
-      <${TaskThread} task=${t} now=${now} />
+      <${TaskThread} task=${t} now=${now} holder=${holder} />
       <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
     </div>
   </${Dialog}>`;
@@ -149,12 +152,13 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel }) {
 
 // A button around the task's #id and title that opens its detail dialog.
 // Closing the dialog puts focus back on the button.
-export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, className = "", children }) {
+// `holder` (taskHolder) lets the dialog's ping button know what the card knows.
+export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, holder, className = "", children }) {
   const [open, setOpen] = useState(false);
   return html`<${Fragment}>
     <button type="button" class=${`task-open ${className}`} aria-haspopup="dialog" title=${`Open task #${task.id}`}
       onClick=${e => { e.currentTarget.focus(); setOpen(true); }}><span class="task-open-label">${children}</span></button>
     ${open && html`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
-      now=${now ?? nowSeconds()} agentLabel=${agentLabel} close=${() => setOpen(false)} />`}
+      now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}
   </${Fragment}>`;
 }

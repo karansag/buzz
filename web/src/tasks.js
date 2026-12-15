@@ -2,6 +2,7 @@
 // task rows on an agent's page.
 import { TaskTrash } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
+import { TaskPing, taskHolder } from "./task-ping.js";
 import { html } from "htm/preact";
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -16,6 +17,7 @@ import { readJSON, writeJSON } from "./storage.js";
 import { TaskOpener, commentSummary } from "./task-details.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
+  const holder = taskHolder(t, teams, agentIds);
   const [dragging, setDragging] = useState(false);
   const [showNote, setShowNote] = useState(false);
   const [err, setErr] = useState("");
@@ -42,7 +44,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   return html`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
       onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
       title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
-    <div class="t"><${TaskOpener} task=${t} teams=${teams}>${t.title}</${TaskOpener}></div>
+    <div class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}>${t.title}</${TaskOpener}></div>
     <div class="meta"><span class="tid">#${t.id}</span> · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map(d => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && html`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map(d => `#${d}`).join(" ")}</div>`}
     <${AttachmentList} files=${t.attachments} />
@@ -65,6 +67,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
         </optgroup>`}
         ${ids.map(a => html`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
       </select>
+      <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
       <${TaskStatusActions} task=${t} refresh=${refresh} />
     </div>
   </div>`;
@@ -253,6 +256,7 @@ export function TeamTasks({ teamId, state, refresh }) {
 }
 
 export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
+  const holder = taskHolder(t, teams, agentIds);
   const [error, setError] = useState("");
   const assign = async e => {
     const result = await assignTask(t.id, e.target.value);
@@ -261,7 +265,7 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
     refresh();
   };
   return html`<div class=${`trow ${t.status}`}>
-    <span class="t"><${TaskOpener} task=${t} teams=${teams}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
+    <span class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
       ${t.comment_count > 0 && html`<span class="trow-comments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</span>`}
       ${t.note && html`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
@@ -276,6 +280,7 @@ export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
     </select>
     ${t.assignee && html`<a class="trow-agent" href=${focusHash(t.assignee)}
       title=${`Open ${t.assignee}`}><span>open ${t.assignee} →</span></a>`}
+    <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
     <${TaskStatusActions} task=${t} refresh=${refresh} />
     ${error && html`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;

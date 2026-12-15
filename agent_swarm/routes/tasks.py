@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -67,6 +68,20 @@ def comment_message(task_id: int, body: str) -> str:
     return (
         f"The owner commented on task #{task_id}:\n\n{quoted}\n\n"
         f"Reply on the task thread, not in chat: buzz task-comment {task_id} --message \"...\""
+    )
+
+
+# The owner's "ping for update": one per task in this many seconds.
+PING_INTERVAL = 10 * 60
+PING_TEXT = ("Please post a short status update on this task: what is done, "
+             "what is next, and anything blocking you.")
+
+
+def _pinged_recently(last_ping_at: float) -> HTTPException:
+    wait = last_ping_at + PING_INTERVAL - time.time()
+    return HTTPException(
+        status_code=429, headers={"Retry-After": str(max(1, int(wait) + 1))},
+        detail={"error": "pinged recently", "last_ping_at": last_ping_at},
     )
 
 
@@ -178,6 +193,61 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             except HTTPException as exc:
                 delivery = {"ok": False, "status": "failed", "delivery_error": exc.detail}
             delivery["recipient"] = reader
+        return {"ok": True, "comment": comment, "delivery": delivery}
+
+    @app.post("/tasks/{task_id}/ping", status_code=201)
+    def task_ping(task_id: int, _: None = Depends(hub.require_owner)):
+        """Ask whoever holds a picked-up task for a status update on its thread.
+
+        The ping is an owner comment of kind 'ping', delivered like any owner
+        comment. It is refused, and nothing is stored, when the task is not
+        picked up, when the agent is offline, or within PING_INTERVAL of the
+        last ping, so the thread only shows pings that were sent.
+
+        The first checks give a quick answer and pick the agent whose pane is
+        looked at; that look is node I/O, so no lock is held across it. The
+        write then checks the task again in its own transaction (see
+        db.add_task_ping), so an edit or another ping in between is refused.
+        """
+        task = db.get_task(hub.conn, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown task"})
+        if task["status"] != "picked_up":
+            raise HTTPException(status_code=409, detail={"error": "only a picked-up task can be pinged"})
+        # The same reader add_task_comment picks: the assignee, else the team's queen.
+        reader = task["assignee"]
+        if not reader and task["team_id"] is not None:
+            reader = (db.get_team(hub.conn, task["team_id"]) or {}).get("queen")
+        if not reader:
+            raise HTTPException(status_code=409, detail={"error": "nobody holds this task"})
+        if task["last_ping_at"] is not None and time.time() - task["last_ping_at"] < PING_INTERVAL:
+            raise _pinged_recently(task["last_ping_at"])
+        recipient = db.get_recipient(hub.conn, reader)
+        node = hub.node_of(recipient) if recipient else None
+        reason = hub.offline(recipient, node, hub.try_snapshot(node)) if recipient else "not registered"
+        if reason:
+            raise HTTPException(
+                status_code=409, detail={"error": f"{reader} is offline", "detail": reason, "recipient": reader},
+            )
+        try:
+            comment = db.add_task_ping(hub.conn, task_id, OWNER, PING_TEXT, reader, PING_INTERVAL)
+        except db.PingRefused as refused:
+            if refused.reason == "recent":
+                raise _pinged_recently(refused.last_ping_at) from refused
+            if refused.reason == "unknown task":
+                raise HTTPException(status_code=404, detail={"error": "unknown task"}) from refused
+            raise HTTPException(status_code=409, detail={
+                "error": "the task changed; reload it and ping again",
+                "detail": "it is no longer picked up, or someone else holds it",
+            }) from refused
+        try:
+            delivery = hub.deliver_as(
+                OWNER, reader, comment_message(task_id, PING_TEXT), f"task #{task_id}",
+                owner_reply_reminder=False,
+            )
+        except HTTPException as exc:
+            delivery = {"ok": False, "status": "failed", "delivery_error": exc.detail}
+        delivery["recipient"] = reader
         return {"ok": True, "comment": comment, "delivery": delivery}
 
     @app.get("/tasks")

@@ -3,6 +3,7 @@ import { agentPreview } from "./agent-preview.js";
 import { confirmDialog } from "./dialogs.js";
 import { TaskTrash, trashTask } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
+import { TaskPing, taskHolder } from "./task-ping.js";
 import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -115,6 +116,8 @@ function HiveTaskDetail({ task, state, refresh, onClose }) {
       </select>
     </label>
     ${error && html`<p role="alert">${error}</p>`}
+    <${TaskPing} task=${task} onPinged=${refresh}
+      holder=${taskHolder(task, state.teams, (state.recipients || []).filter(r => r.pane_alive).map(r => r.user_id))} />
     <${TaskStatusActions} task=${task} refresh=${refresh} />
     <${TaskTrash} task=${task} refresh=${refresh} onDeleted=${onClose} />
   </section>`;

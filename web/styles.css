@@ -258,6 +258,8 @@
   .tcard .foot { display: flex; align-items: center; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
   .tcard .foot select { padding: 3px 6px; font-size: 11px; border-radius: 6px; }
   .tcard .foot .task-status-actions { margin-left: auto; }
+  .tcard .foot .task-ping { margin-left: auto; }
+  .tcard .foot .task-ping + .task-status-actions { margin-left: 0; }
   .task-status-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
   .task-status-actions.editing { width: 100%; }
   .task-verification { flex-basis: 100%; min-width: 0; color: var(--cream-dim); font-size: 11px; }
@@ -1258,6 +1260,10 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
 .task-thread-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
 .task-thread-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; font-size: 13px; }
 .trow-comments { margin-left: 6px; font-size: 12px; opacity: .8; }
+.task-ping { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.task-thread-actions .task-ping { margin-right: auto; }
+.task-quiet { color: var(--honey); font-size: 11px; white-space: nowrap; }
+.task-comment.ping { opacity: .75; font-style: italic; }
 .task-details-body .h-wt { white-space: normal; }
 
 /* Full-history find stays inside the conversation, including focused mode. */

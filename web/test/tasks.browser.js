@@ -552,6 +552,91 @@ test('a task thread shows Markdown comments, takes an owner comment, and the car
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('a quiet picked-up task can be pinged for an update once, and an offline holder cannot', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const wall = Date.now() / 1000;
+  const task = state.tasks.find(t => t.id === 73);
+  Object.assign(task, { updated_at: wall - 5 * 3600 - 60 });
+  state.tasks.push({ id: 75, title: 'Held by a stopped agent', assignee: 'stopped-agent', status: 'picked_up',
+    created_at: wall - 100, updated_at: wall - 100, depends_on: [], attachments: [] });
+  const pings = [];
+  await page.route('**/tasks/*/ping', route => {
+    const id = Number(new URL(route.request().url()).pathname.split('/')[2]);
+    pings.push(id);
+    const comment = { id: 9100, task_id: id, author: 'owner', kind: 'ping', created_at: Date.now() / 1000,
+      body: 'Please post a short status update on this task.', attachments: [] };
+    (state.comments[id] ||= []).push(comment);
+    return route.fulfill({ status: 201, json: { ok: true, comment,
+      delivery: { ok: true, status: 'delivered', recipient: 'stoat', message_id: 5 } } });
+  });
+  try {
+    await page.goto(base + '#/');
+    const card = page.locator('.tcard', { hasText: task.title }).first();
+    await card.waitFor();
+    assert.equal(await card.locator('.task-quiet').innerText(), 'no update for 5h');
+    const ping = card.getByRole('button', { name: 'ping for update' });
+    await ping.click();
+    await card.getByRole('button', { name: 'pinged just now' }).waitFor();
+    assert.ok(await card.getByRole('button', { name: 'pinged just now' }).isDisabled());
+    assert.deepEqual(pings, [73]);
+
+    const held = page.locator('.tcard', { hasText: 'Held by a stopped agent' }).first();
+    const offline = held.getByRole('button', { name: 'stopped-agent offline' });
+    await offline.waitFor();
+    assert.ok(await offline.isDisabled());
+    assert.equal(await held.locator('.task-quiet').count(), 0);
+
+    // In the task's dialog the ping shows in the thread, marked as a ping.
+    await card.getByRole('button', { name: new RegExp(task.title) }).click();
+    const dialog = page.getByRole('dialog', { name: task.title });
+    const item = dialog.locator('.task-comment.ping');
+    await item.waitFor();
+    assert.equal(await item.locator('.task-comment-kind').innerText(), 'ping');
+    assert.deepEqual(pings, [73]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+test('the task dialog knows what the card knows: an offline queen, and a ping a lost answer stored', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const wall = Date.now() / 1000;
+  // A team task with no assignee reaches the team's queen; give it a stopped pane.
+  state.teams[0].queen = 'stopped-agent';
+  state.tasks.push({ id: 76, title: 'Team task with a stopped queen', status: 'picked_up', team_id: 1,
+    created_at: wall - 100, updated_at: wall - 100, depends_on: [], attachments: [] });
+  const task = state.tasks.find(t => t.id === 73);
+  // The ping is stored, but its answer never arrives.
+  let pings = 0;
+  await page.route('**/tasks/73/ping', route => {
+    pings += 1;
+    (state.comments[73] ||= []).push({ id: 9200, task_id: 73, author: 'owner', kind: 'ping',
+      body: 'Please post a short status update on this task.', created_at: Date.now() / 1000, attachments: [] });
+    return route.abort();
+  });
+  try {
+    await page.goto(base + '#/');
+    const queenCard = page.locator('.tcard', { hasText: 'Team task with a stopped queen' }).first();
+    await queenCard.getByRole('button', { name: 'stopped-agent offline' }).waitFor();
+    await queenCard.getByRole('button', { name: /Team task with a stopped queen/ }).click();
+    const queenDialog = page.getByRole('dialog', { name: 'Team task with a stopped queen' });
+    const offline = queenDialog.getByRole('button', { name: 'stopped-agent offline' });
+    await offline.waitFor();
+    assert.ok(await offline.isDisabled());
+    await queenDialog.getByRole('button', { name: 'close' }).click();
+
+    const card = page.locator('.tcard', { hasText: task.title }).first();
+    await card.getByRole('button', { name: new RegExp(task.title) }).click();
+    const dialog = page.getByRole('dialog', { name: task.title });
+    await dialog.getByRole('button', { name: 'ping for update' }).click();
+    await dialog.getByRole('status').filter({ hasText: 'Unknown whether the ping went out' }).waitFor();
+    // The reloaded thread shows the stored ping, so the button does too.
+    await dialog.locator('.task-comment.ping').waitFor();
+    const after = dialog.getByRole('button', { name: 'pinged just now' });
+    await after.waitFor();
+    assert.ok(await after.isDisabled());
+    assert.equal(pings, 1);
+    assert.deepEqual(errors.filter(e => !/Failed to load resource|ERR_FAILED/.test(e)), []);
+  } finally { await page.close(); }
+});
 test('a comment whose outcome is unclear says so and reloads the thread before a retry', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const task = state.tasks.find(t => t.id === 73);
@@ -594,7 +679,7 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
     // The status reads as before, so wait for the thread to be read again.
     for (let i = 0; gets <= before && i < 250; i++) await page.waitForTimeout(20);
     assert.ok(gets > before);
-    await page.waitForFunction(() => document.querySelector('.task-thread-form button').textContent === 'post');
+    await page.waitForFunction(() => document.querySelector('.task-thread-form button.act').textContent === 'post');
     assert.match(await dialog.getByRole('status').innerText(), /Unknown whether it was posted/);
     assert.equal(await box.inputValue(), 'Broken answer');
     mode = 'unknown';

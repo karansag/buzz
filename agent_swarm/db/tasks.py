@@ -61,6 +61,26 @@ def _team_of(conn: sqlite3.Connection, user_id: str | None) -> int | None:
     return row["team_id"] if row else None
 
 
+# What each task dict says about its thread: how many posts, the newest,
+# the owner's latest ping for an update, and the holder's latest post (the
+# holder is the assignee, else the team's queen: whom the thread reaches).
+# A teammate's post is not the holder's answer, so it does not count.
+THREAD_FIELDS = ("comment_count", "last_comment_at", "last_ping_at", "last_reply_at")
+_NO_THREAD = (0, None, None, None)
+
+
+def _thread_stats(conn: sqlite3.Connection, task_id: int | None = None) -> dict[int, tuple]:
+    """THREAD_FIELDS by task id, for one task or all, in one query."""
+    where, args = ("WHERE c.task_id=?", (task_id,)) if task_id is not None else ("", ())
+    return {r[0]: tuple(r[1:]) for r in conn.execute(
+        "SELECT c.task_id, COUNT(*), MAX(c.created_at), "
+        "MAX(CASE WHEN c.kind='ping' THEN c.created_at END), "
+        "MAX(CASE WHEN c.author = COALESCE(NULLIF(t.assignee, ''), tm.queen) THEN c.created_at END) "
+        "FROM task_comments c JOIN tasks t ON t.id = c.task_id LEFT JOIN teams tm ON tm.id = t.team_id "
+        f"{where} GROUP BY c.task_id", args,
+    )}
+
+
 def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
     row = conn.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
     if row is None:
@@ -74,10 +94,7 @@ def get_task(conn: sqlite3.Connection, task_id: int) -> dict | None:
             (task_id,),
         )
     ]
-    row = conn.execute(
-        "SELECT COUNT(*), MAX(created_at) FROM task_comments WHERE task_id=?", (task_id,)
-    ).fetchone()
-    task["comment_count"], task["last_comment_at"] = row[0], row[1]
+    task.update(zip(THREAD_FIELDS, _thread_stats(conn, task_id).get(task_id, _NO_THREAD)))
     return task
 
 
@@ -112,17 +129,14 @@ def _tasks_where(conn: sqlite3.Connection, where: str, args: tuple) -> list[dict
     deps: dict[int, list[int]] = {}
     for r in conn.execute("SELECT task_id, depends_on FROM task_deps ORDER BY depends_on"):
         deps.setdefault(r["task_id"], []).append(r["depends_on"])
-    comments = {
-        r[0]: (r[1], r[2])
-        for r in conn.execute("SELECT task_id, COUNT(*), MAX(created_at) FROM task_comments GROUP BY task_id")
-    }
+    threads = _thread_stats(conn)
     rows = conn.execute(f"SELECT * FROM tasks WHERE {where} ORDER BY id DESC", args).fetchall()
     tasks = []
     for row in rows:
         task = dict(row)
         task["attachments"] = json.loads(task.get("attachments") or "[]")
         task["depends_on"] = deps.get(task["id"], [])
-        task["comment_count"], task["last_comment_at"] = comments.get(task["id"], (0, None))
+        task.update(zip(THREAD_FIELDS, threads.get(task["id"], _NO_THREAD)))
         tasks.append(task)
     return tasks
 
@@ -253,18 +267,59 @@ def add_task_comment(
     or delete cannot send the post to someone else.
     """
     conn.execute("BEGIN IMMEDIATE")
-    row = conn.execute(
-        "SELECT COALESCE(NULLIF(t.assignee, ''), tm.queen) FROM tasks t LEFT JOIN teams tm ON tm.id = t.team_id "
-        "WHERE t.id=?", (task_id,),
-    ).fetchone()
+    row = _thread_target(conn, task_id)
     if row is None:
         return None
+    return _insert_comment(conn, task_id, author, body, attachments, kind), row["reader"]
+
+
+def _thread_target(conn: sqlite3.Connection, task_id: int) -> sqlite3.Row | None:
+    """A task's status, the reader its thread reaches (the assignee, else
+    the team's queen) and its latest ping, or None with no such task."""
+    return conn.execute(
+        "SELECT t.status, COALESCE(NULLIF(t.assignee, ''), tm.queen) AS reader, "
+        "(SELECT MAX(created_at) FROM task_comments c WHERE c.task_id = t.id AND c.kind = 'ping') AS last_ping_at "
+        "FROM tasks t LEFT JOIN teams tm ON tm.id = t.team_id WHERE t.id=?", (task_id,),
+    ).fetchone()
+
+
+def _insert_comment(conn, task_id, author, body, attachments, kind) -> dict:
     cur = conn.execute(
         "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind) VALUES(?,?,?,?,?,?)",
         (task_id, author, body, time.time(), json.dumps(attachments or []), kind),
     )
-    comment = _comment(conn.execute("SELECT * FROM task_comments WHERE id=?", (cur.lastrowid,)).fetchone())
-    return comment, row[0]
+    return _comment(conn.execute("SELECT * FROM task_comments WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+class PingRefused(Exception):
+    """Why add_task_ping stored nothing: 'unknown task', 'changed' (the task
+    is no longer picked up, or reaches someone else), or 'recent', with the
+    latest ping's time."""
+
+    def __init__(self, reason: str, last_ping_at: float | None = None):
+        super().__init__(reason)
+        self.reason, self.last_ping_at = reason, last_ping_at
+
+
+@_writes
+def add_task_ping(
+    conn: sqlite3.Connection, task_id: int, author: str, body: str, reader: str, interval: float,
+) -> dict:
+    """Store the owner's ping for an update, if the task still stands as the
+    caller found it: picked up, reaching `reader`, and not pinged within
+    `interval` seconds. All three are read in the insert's transaction, so a
+    concurrent edit, or a ping from another process on the same database,
+    cannot slip between the check and the write. Raises PingRefused.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    row = _thread_target(conn, task_id)
+    if row is None:
+        raise PingRefused("unknown task")
+    if row["status"] != "picked_up" or not row["reader"] or row["reader"] != reader:
+        raise PingRefused("changed")
+    if row["last_ping_at"] is not None and time.time() - row["last_ping_at"] < interval:
+        raise PingRefused("recent", row["last_ping_at"])
+    return _insert_comment(conn, task_id, author, body, None, "ping")
 
 
 def task_comments(conn: sqlite3.Connection, task_id: int) -> list[dict]:

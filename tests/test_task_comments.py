@@ -259,3 +259,170 @@ def test_empty_assignee_at_creation_counts_as_none(client):
     conn.execute("UPDATE tasks SET assignee='' WHERE id=?", (task["id"],))
     conn.commit()
     assert db.add_task_comment(conn, task["id"], "owner", "x")[1] == q
+
+
+# The owner's "ping for update" (#944).
+
+def _ping(client, task_id, **kw):
+    return client.post(f"/tasks/{task_id}/ping", **kw)
+
+
+def test_ping_asks_the_assignee_for_an_update_on_the_thread(client):
+    a = register(client, "0:0.0")
+    task = _task(client, assignee=a)
+    client.patch(f"/tasks/{task['id']}", json={"status": "picked_up"})
+    before = len(client._calls)
+    r = _ping(client, task["id"])
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert (body["comment"]["kind"], body["comment"]["author"]) == ("ping", "owner")
+    assert body["delivery"]["ok"] is True and body["delivery"]["recipient"] == a
+    text = client._calls[before][1]
+    assert "> Please post a short status update" in text
+    assert f"buzz task-comment {task['id']} --message" in text
+    msg = client.get("/messages", params={"id": body["delivery"]["message_id"]}).json()["messages"][0]
+    assert msg["context"] == f"task #{task['id']}"
+    # The ping is in the thread, and the task says when it was sent.
+    thread = client.get(f"/tasks/{task['id']}/comments").json()["comments"]
+    assert [c["kind"] for c in thread] == ["ping"]
+    got = next(t for t in client.get("/tasks").json()["tasks"] if t["id"] == task["id"])
+    assert got["last_ping_at"] == thread[0]["created_at"] and got["last_reply_at"] is None
+
+
+def test_ping_is_limited_to_one_per_task_per_interval(client, monkeypatch):
+    from agent_swarm.routes import tasks as task_routes
+
+    a = register(client, "0:0.0")
+    task = _task(client, assignee=a)
+    client.patch(f"/tasks/{task['id']}", json={"status": "picked_up"})
+    assert _ping(client, task["id"]).status_code == 201
+    calls = len(client._calls)
+    again = _ping(client, task["id"])
+    assert again.status_code == 429
+    assert 0 < int(again.headers["retry-after"]) <= task_routes.PING_INTERVAL
+    assert again.json()["detail"]["last_ping_at"] is not None
+    assert len(client._calls) == calls
+    assert len(client.get(f"/tasks/{task['id']}/comments").json()["comments"]) == 1
+    # Ordinary comments do not count against it; time does.
+    assert _comment(client, task["id"], "also this").status_code == 201
+    monkeypatch.setattr(task_routes, "PING_INTERVAL", 0)
+    assert _ping(client, task["id"]).status_code == 201
+
+
+def test_ping_refuses_offline_agents_and_tasks_not_in_progress(client):
+    shell = register(client, "0:2.0")  # registered, but no agent runs there
+    task = _task(client, assignee=shell)
+    assert _ping(client, task["id"]).status_code == 409  # still open
+    client.patch(f"/tasks/{task['id']}", json={"status": "picked_up"})
+    calls = len(client._calls)
+    r = _ping(client, task["id"])
+    assert r.status_code == 409
+    assert r.json()["detail"]["error"] == f"{shell} is offline" and r.json()["detail"]["recipient"] == shell
+    assert len(client._calls) == calls
+    assert client.get(f"/tasks/{task['id']}/comments").json()["comments"] == []
+    assert _ping(client, 99999).status_code == 404
+
+
+def test_only_the_owner_can_ping(client):
+    a = register(client, "0:0.0")
+    task = _task(client, assignee=a)
+    client.patch(f"/tasks/{task['id']}", json={"status": "picked_up"})
+    token = client.post("/nodes/macbook/token").json()["token"]
+    assert _ping(client, task["id"], headers={"Authorization": f"Bearer {token}"}).status_code == 403
+
+
+def test_last_reply_is_the_holders_newest_post(client):
+    a = register(client, "0:0.0")
+    mate = register(client, "0:1.0")
+    task = _task(client, assignee=a)
+    _comment(client, task["id"], "owner asks")
+    # A teammate's post is not the holder's answer.
+    _comment(client, task["id"], "drive-by note", tmux_pane="0:1.0")
+    assert client.get("/tasks").json()["tasks"][0]["last_reply_at"] is None
+    assert db.get_task(client.app.state.hub.conn, task["id"])["last_reply_at"] is None
+    _comment(client, task["id"], "agent answers", tmux_pane="0:0.0")
+    got = next(t for t in client.get("/tasks").json()["tasks"] if t["id"] == task["id"])
+    thread = client.get(f"/tasks/{task['id']}/comments").json()["comments"]
+    assert thread[-1]["author"] == a
+    assert got["last_reply_at"] == thread[-1]["created_at"]
+    assert got["comment_count"] == 3
+    assert mate != a
+
+
+def _during_offline_check(client, monkeypatch, action):
+    """Run `action` once, between the ping's checks and its write: while the
+    hub looks at the agent's pane, the one step done without a lock."""
+    hub = client.app.state.hub
+    real = hub.offline
+    done = []
+
+    def offline(*args):
+        if not done:
+            done.append(True)
+            action()
+        return real(*args)
+
+    monkeypatch.setattr(hub, "offline", offline)
+
+
+def _picked_up(client, assignee):
+    task = _task(client, assignee=assignee)
+    assert client.patch(f"/tasks/{task['id']}", json={"status": "picked_up"}).status_code == 200
+    return task
+
+
+def _nothing_pinged(client, task_id, calls_before):
+    assert client.get(f"/tasks/{task_id}/comments").json()["comments"] == []
+    got = next(t for t in client.get("/tasks").json()["tasks"] if t["id"] == task_id)
+    assert got["last_ping_at"] is None
+    assert len(client._calls) == calls_before
+
+
+def test_a_task_unassigned_during_a_ping_is_refused_and_nothing_is_stored(client, monkeypatch):
+    a = register(client, "0:0.0")
+    task = _picked_up(client, a)
+    _during_offline_check(client, monkeypatch, lambda: client.patch(
+        f"/tasks/{task['id']}", json={"assignee": None}).raise_for_status())
+    calls = len(client._calls)
+    r = _ping(client, task["id"])
+    assert r.status_code == 409 and "changed" in r.json()["detail"]["error"]
+    _nothing_pinged(client, task["id"], calls)
+
+
+def test_a_task_completed_during_a_ping_is_refused(client, monkeypatch):
+    a = register(client, "0:0.0")
+    task = _picked_up(client, a)
+    _during_offline_check(client, monkeypatch, lambda: client.patch(
+        f"/tasks/{task['id']}", json={"status": "done", "note": "check it"}).raise_for_status())
+    calls = len(client._calls)
+    assert _ping(client, task["id"]).status_code == 409
+    _nothing_pinged(client, task["id"], calls)
+
+
+def test_a_task_reassigned_during_a_ping_is_refused_and_keeps_its_cooldown_free(client, monkeypatch):
+    a = register(client, "0:0.0")
+    shell = register(client, "0:2.0")  # no agent runs there
+    task = _picked_up(client, a)
+    _during_offline_check(client, monkeypatch, lambda: client.patch(
+        f"/tasks/{task['id']}", json={"assignee": shell}).raise_for_status())
+    calls = len(client._calls)
+    assert _ping(client, task["id"]).status_code == 409
+    _nothing_pinged(client, task["id"], calls)
+
+
+def test_the_ping_interval_holds_across_hub_processes_on_one_database(client, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from agent_swarm import server
+
+    a = register(client, "0:0.0")
+    task = _picked_up(client, a)
+    # A second hub on the same database, as after a restart overlap: its
+    # ping lands while the first one is looking at the pane.
+    other = TestClient(server.create_app(tmp_path / "db.sqlite", monitor=False), client=("127.0.0.1", 50001))
+    answers = []
+    _during_offline_check(client, monkeypatch, lambda: answers.append(_ping(other, task["id"]).status_code))
+    r = _ping(client, task["id"])
+    assert answers == [201]
+    assert r.status_code == 429 and r.json()["detail"]["last_ping_at"] is not None
+    assert [c["kind"] for c in client.get(f"/tasks/{task['id']}/comments").json()["comments"]] == ["ping"]

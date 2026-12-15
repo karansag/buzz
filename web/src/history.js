@@ -7,6 +7,7 @@ import { api, patchTask } from "./api.js";
 import { TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
 import { agentChips } from "./agent-chips.js";
 import { TaskStatusActions } from "./task-status.js";
+import { taskHolder } from "./task-ping.js";
 import { TaskTrash } from "./task-trash.js";
 import { Crown } from "./queen.js";
 import { readStored, writeStored } from "./storage.js";
@@ -153,7 +154,7 @@ function TaskEdit({ task, refresh, done }) {
   </form>`;
 }
 
-function TaskTile({ rec, re, now, teams, filterAgent, refresh, agentLabel }) {
+function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel }) {
   const t = rec.src;
   const f = rec.fields;
   const [editing, setEditing] = useState(false);
@@ -174,7 +175,8 @@ function TaskTile({ rec, re, now, teams, filterAgent, refresh, agentLabel }) {
         : html`<span class="h-noagent">unassigned</span>`}
       <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
     </div>
-    <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}>
+    <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}
+      holder=${taskHolder(t, teams, liveIds)}>
       <span class="h-id">#${t.id}</span> ${hl(f.title, re)}</${TaskOpener}></div>
     <${Clipped} text=${f.description} re=${re} />
     <${AttachmentList} files=${t.attachments} />
@@ -309,6 +311,8 @@ export function HistoryView({ state, refresh }) {
     for (const a of r.agents) agentCount.set(a, (agentCount.get(a) || 0) + 1);
   }
   const agents = agentChips(agentCount, state.recipients, s.agent);
+  const liveIds = useMemo(() => (state.recipients || []).filter(r => r.pane_alive).map(r => r.user_id),
+    [state.recipients]);
 
   const shown = textHits
     .filter(r => inStatus(r) && hasAgent(r))
@@ -359,7 +363,7 @@ export function HistoryView({ state, refresh }) {
           ${shown.slice(0, limit).map((r, i) => {
             const Tile = TILE[r.kind];
             return html`${i === firstNoteHit && html`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
-              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams}
+              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
               filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
           })}
         </div>`}
