@@ -68,7 +68,7 @@ cp systemd/tmux-spawn-.scope.d/oom-continue.conf ~/.config/systemd/user/tmux-spa
 systemctl --user daemon-reload
 ```
 
-It covers every tmux pane of this user that starts after the install, not only the ones Buzz started. Panes that already run: not tested. `systemctl set-property` cannot change `OOMPolicy` on a running scope. If a running agent's scope still shows `OOMPolicy=stop` after the reload, the agent needs a new scope: `buzz restart <handle> --apply` gives it one, because tmux makes a new scope each time it respawns a pane. Check a pane with `systemctl --user show <scope> -p OOMPolicy -p DropInPaths`; the scope name is the last part of `/proc/<pane pid>/cgroup`.
+It covers every tmux pane of this user, not only the ones Buzz started. The reload also applies it to panes that already run: no agent restart is needed. Check a pane with `systemctl --user show <scope> -p OOMPolicy -p DropInPaths`; the scope name is the last part of `/proc/<pane pid>/cgroup`. It should print `OOMPolicy=continue` and the drop-in path. If a pane still shows `OOMPolicy=stop`, `buzz restart <handle> --apply` gives it a new scope, because tmux makes a new scope each time it respawns a pane.
 
 ## Limits
 
