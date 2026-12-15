@@ -73,7 +73,7 @@ def hub_request(method: str, path: str, *, ok: Container[int] = (), timeout: flo
     """
     hub = base_url()
     if service_token is None:
-        headers = _headers()
+        headers = {**_headers(), **kwargs.pop("headers", {})}
     else:
         address = urlparse(hub)
         if address.scheme != "https" and not (
@@ -477,15 +477,44 @@ def _service_delivery(name: str, content: str, context: str | None, *, notify: b
                                json=payload, timeout=10, service_token=token))
 
 
+def upload_attachment(path: str) -> str:
+    """Upload one file to the hub; return the name a message refers to it by.
+
+    Uploads are owner-only. An agent on the hub machine reaches the hub over
+    loopback as the owner; a machine that joined with a node token cannot.
+    """
+    try:
+        data = Path(path).expanduser().read_bytes()
+    except OSError as e:
+        raise HubError(f"cannot read {path}: {e.strerror or e}") from e
+    r = hub_request(
+        "POST", "/attachments", content=data, timeout=60, ok=(403,),
+        headers={"content-type": "application/octet-stream",
+                 "x-attachment-filename": quote(Path(path).name)},
+    )
+    if r.status_code == 403:
+        raise HubError(
+            "--attach works only on the hub machine for now: this machine joined "
+            "with a node token, and the hub takes uploads from the owner only"
+        )
+    return r.json()["name"]
+
+
 def cmd_send(args: argparse.Namespace) -> int:
+    attach = getattr(args, "attach", None) or []
+    if args.message is None and not attach:
+        raise HubError("give --message, --attach, or both")
     if name := getattr(args, "as_service", None):
-        if args.to != "owner" or args.pane or args.reply_to is not None:
-            raise HubError("service sends require --to owner and do not accept --pane or --reply-to")
+        if args.to != "owner" or args.pane or args.reply_to is not None or attach:
+            raise HubError("service sends require --to owner and do not accept --pane, --reply-to or --attach")
         return _service_delivery(name, args.message, args.context)
     who = caller(getattr(args, "pane", None))
     if not _identify_or_explain(who):
         return 2
-    payload = {**_identity_payload(who), "recipient": args.to or f"queen:{args.to_queen}", "content": args.message}
+    payload = {**_identity_payload(who), "recipient": args.to or f"queen:{args.to_queen}",
+               "content": args.message or ""}
+    if attach:
+        payload["attachments"] = [upload_attachment(path) for path in attach]
     if getattr(args, "reply_to", None) is not None:
         payload["reply_to"] = args.reply_to
     if args.context:
@@ -1471,7 +1500,10 @@ def main(argv: list[str] | None = None) -> int:
     dest.add_argument("--to")
     dest.add_argument("--to-queen", metavar="TEAM",
                       help="send to the current queen of a team, by team name or id; the reply names the queen")
-    snd.add_argument("--message", required=True)
+    snd.add_argument("--message")
+    snd.add_argument("--attach", action="append", metavar="PATH",
+                     help="attach a file (repeatable); images show inline on the dashboard, "
+                     "and a recipient agent gets a local path to each. Works on the hub machine only")
     snd.add_argument("--context")
     snd.add_argument("--reply-to", type=int, help="id of the message this responds to")
     snd.add_argument("--pane", help="the agent's tmux pane, when this process isn't in it")

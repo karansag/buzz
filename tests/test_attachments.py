@@ -114,6 +114,42 @@ def test_messages_without_images_report_an_empty_list(client):
     assert client.get("/api/state").json()["messages"][-1]["attachments"] == []
 
 
+def test_agent_message_carries_images_to_another_agent_and_the_owner(client):
+    sender = register(client, pane="0:0.0", name="ibis")
+    peer = register(client, pane="0:1.0", name="heron")
+    image = upload(client, png(3)).json()
+
+    r = client.post("/send", json={
+        "tmux_pane": "0:0.0", "recipient": peer, "content": "look",
+        "attachments": [image["name"]],
+    })
+    assert r.status_code == 200 and r.json()["ok"]
+    delivered = client._calls[-1][1]
+    assert "look" in delivered and f"[attached image: {image['path']}]" in delivered
+
+    r = client.post("/send", json={
+        "tmux_pane": "0:0.0", "recipient": "owner", "attachments": [image["name"]],
+    })
+    assert r.status_code == 200
+    msgs = client.get("/api/state").json()["messages"]
+    to_owner = next(m for m in msgs if m["id"] == r.json()["message_id"])
+    assert (to_owner["sender"], to_owner["content"], to_owner["attachments"]) == (sender, "", [image["name"]])
+    to_peer = next(m for m in msgs if m["recipient"] == peer)
+    assert to_peer["attachments"] == [image["name"]]
+
+
+def test_agent_send_needs_text_or_a_known_image(client):
+    register(client, pane="0:0.0", name="ibis")
+    peer = register(client, pane="0:1.0", name="heron")
+    calls = len(client._calls)
+    assert client.post("/send", json={"tmux_pane": "0:0.0", "recipient": peer, "content": " "}).status_code == 422
+    r = client.post("/send", json={
+        "tmux_pane": "0:0.0", "recipient": peer, "content": "hi", "attachments": ["0" * 64 + ".png"],
+    })
+    assert r.status_code == 400 and r.json()["detail"]["attachments"] == ["0" * 64 + ".png"]
+    assert len(client._calls) == calls
+
+
 DAY = 24 * 60 * 60
 
 

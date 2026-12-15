@@ -719,6 +719,53 @@ def test_send_passes_reply_reference(monkeypatch, fake_server):
     assert fake_server.post[0]['content'] == 'answer'
 
 
+def _as_agent(monkeypatch):
+    monkeypatch.setattr(client, 'caller', lambda pane=None: {'pane': '%1'})
+    monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)
+    monkeypatch.setattr(client, '_identity_payload', lambda who: {'tmux_pane': '%1'})
+
+
+def test_send_attach_uploads_each_file_then_sends_the_names(monkeypatch, fake_hub, tmp_path):
+    _as_agent(monkeypatch)
+    files = [tmp_path / "a b.png", tmp_path / "notes.txt"]
+    for i, f in enumerate(files):
+        f.write_bytes(bytes([i]) * 4)
+
+    def handler(method, path, kwargs):
+        if path == "/attachments":
+            return 200, {"name": f"{len(kwargs['content']):064x}-{kwargs['headers']['x-attachment-filename']}"}
+        return 200, {"ok": True}
+
+    fake_hub.handler = handler
+    assert client.main(['send', '--to', 'owner', '--attach', str(files[0]), '--attach', str(files[1])]) == 0
+    uploads = [c for c in fake_hub.calls if c[1] == "/attachments"]
+    assert [c[2]['content'] for c in uploads] == [b"\0" * 4, b"\1" * 4]
+    assert [c[2]['headers']['x-attachment-filename'] for c in uploads] == ["a%20b.png", "notes.txt"]
+    sent = fake_hub.calls[-1]
+    assert sent[1] == "/send"
+    assert sent[2]['json']['content'] == ""
+    assert sent[2]['json']['attachments'] == [f"{4:064x}-a%20b.png", f"{4:064x}-notes.txt"]
+
+
+def test_send_attach_explains_that_node_machines_cannot_upload(monkeypatch, fake_hub, tmp_path, capsys):
+    _as_agent(monkeypatch)
+    image = tmp_path / "x.png"
+    image.write_bytes(b"x")
+    fake_hub.handler = lambda method, path, kwargs: (
+        403, {"detail": {"error": "owner only", "detail": "a node token cannot do this"}})
+    assert client.main(['send', '--to', 'owner', '--message', 'hi', '--attach', str(image)]) != 0
+    assert "only on the hub machine" in capsys.readouterr().err
+    assert [c[1] for c in fake_hub.calls] == ["/attachments"]
+
+
+def test_send_needs_a_message_or_an_attachment(monkeypatch, fake_hub, tmp_path, capsys):
+    _as_agent(monkeypatch)
+    assert client.main(['send', '--to', 'owner']) != 0
+    assert client.main(['send', '--to', 'owner', '--attach', str(tmp_path / 'missing.png')]) != 0
+    assert "cannot read" in capsys.readouterr().err
+    assert fake_hub.calls == []
+
+
 def test_send_to_queen_asks_the_hub_to_resolve_the_team(monkeypatch, fake_server):
     monkeypatch.setattr(client, 'caller', lambda pane=None: {'pane':'%1'})
     monkeypatch.setattr(client, '_identify_or_explain', lambda who: True)

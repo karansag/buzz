@@ -262,6 +262,22 @@ test('the terminal view shows pane colors and chat colors code, diffs and Markdo
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('an image an agent attaches shows under its message, like the owner\'s', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const name = 'a'.repeat(64) + '.png';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  await page.route(`**/attachments/${name}`, r => r.fulfill({ body: png, contentType: 'image/png' }));
+  state.messages.push({ id: 62, sender: 'stoat', recipient: 'owner', ts: state.now, status: 'delivered',
+    content: 'the litter box', attachments: [name] });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const image = page.locator('.thread .msg', { hasText: 'the litter box' }).locator('.msg-images img');
+    await image.waitFor();
+    assert.equal(await image.getAttribute('src'), `/attachments/${name}`);
+    assert.equal(await image.evaluate(img => img.complete && img.naturalWidth), 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 for (const width of [390, 1500]) {
   test(`interrupt controls at ${width}px send control keys with terminal closed and guard rapid Ctrl+C`, async () => {
     const {page, state, errors} = await setup(width, 900, width < 500);

@@ -18,13 +18,23 @@ class PinReq(BaseModel):
     pinned: bool
 
 
+ATTACHMENTS_FIELD = dict(
+    default_factory=list,
+    max_length=attachments.MAX_PER_MESSAGE,
+    description="Names returned by POST /attachments. The dashboard shows "
+    "them under the message; a recipient agent gets each as an absolute file "
+    "path appended to the message.",
+)
+
+
 class SendReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
     recipient: str = Field(min_length=1)
-    content: str = Field(min_length=1)
+    content: str = ""
     reply_to: int | None = Field(default=None, gt=0)
     context: str | None = None
+    attachments: list[str] = Field(**ATTACHMENTS_FIELD)
 
 
 class OwnerSendReq(BaseModel):
@@ -34,12 +44,7 @@ class OwnerSendReq(BaseModel):
     content: str = ""
     reply_to: int | None = Field(default=None, gt=0)
     context: str | None = None
-    attachments: list[str] = Field(
-        default_factory=list,
-        max_length=attachments.MAX_PER_MESSAGE,
-        description="Names returned by POST /attachments. The recipient agent "
-        "gets each as an absolute file path appended to the message.",
-    )
+    attachments: list[str] = Field(**ATTACHMENTS_FIELD)
     client_id: str | None = Field(
         default=None, min_length=1, max_length=100,
         description="The dashboard's own id for this message. Sending the same "
@@ -79,6 +84,21 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if original is None:
             raise HTTPException(status_code=422, detail={"error": f"no message {reply_to}"})
         return original
+
+    def _checked_content(content: str, files: list[str]) -> str:
+        """The message text, refusing an empty message or an unknown file."""
+        content = content.strip()
+        if not content and not files:
+            raise HTTPException(
+                status_code=422, detail={"error": "message needs text or an image"}
+            )
+        unknown = [name for name in files if attachments.resolve(hub.attachments_root, name) is None]
+        if unknown:
+            raise HTTPException(
+                status_code=400,
+                detail={"error": "unknown attachment", "attachments": unknown},
+            )
+        return content
 
     def _queen_target(spec: str) -> tuple[str, dict | None]:
         """Resolve a `queen:<team>` recipient to the team's current queen.
@@ -158,24 +178,26 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     def send(req: SendReq, request: Request):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
+        content = _checked_content(req.content, req.attachments)
+        files = req.attachments
         original = _reply_original(req.reply_to)
         target, via_team = _queen_target(req.recipient)
         if target.startswith(service_credentials.HANDLE_PREFIX):
             raise HTTPException(status_code=403, detail="service senders cannot receive messages")
-        req = req.model_copy(update={"recipient": target})
-        if req.recipient == OWNER:
+        if target == OWNER:
             # Messages to the human are recorded for the dashboard, not
             # injected into a pane.
             mid = db.record_message(
-                hub.conn, sender, OWNER, req.context, req.content, status="delivered", reply_to=req.reply_to
+                hub.conn, sender, OWNER, req.context, content, status="delivered",
+                attachments=files, reply_to=req.reply_to,
             )
             return {"ok": True, "status": "delivered", "message_id": mid,
                     "delivered_to_pane": None, "delivery_error": None}
-        recipient = db.get_recipient(hub.conn, req.recipient)
+        recipient = db.get_recipient(hub.conn, target)
         if recipient is None:
-            hub.missing_recipient(sender, req.recipient, req.context, req.content, reply_to=req.reply_to)
-        node = hub.reach(sender, recipient, req.context, req.content, reply_to=req.reply_to)
-        mid, status, err = hub.dispatch(node, sender, recipient, req.context, req.content, reply_original=original)
+            hub.missing_recipient(sender, target, req.context, content, files, reply_to=req.reply_to)
+        node = hub.reach(sender, recipient, req.context, content, files, reply_to=req.reply_to)
+        mid, status, err = hub.dispatch(node, sender, recipient, req.context, content, files, reply_original=original)
         return {
             "ok": status == "delivered",
             "status": status,
@@ -238,20 +260,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     def owner_send(req: OwnerSendReq, _: None = Depends(hub.require_owner)):
         if req.recipient.startswith(service_credentials.HANDLE_PREFIX):
             raise HTTPException(status_code=403, detail="service senders cannot receive messages")
-        content = req.content.strip()
-        if not content and not req.attachments:
-            raise HTTPException(
-                status_code=422, detail={"error": "message needs text or an image"}
-            )
-        unknown = [
-            name for name in req.attachments
-            if attachments.resolve(hub.attachments_root, name) is None
-        ]
-        if unknown:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": "unknown attachment", "attachments": unknown},
-            )
+        content = _checked_content(req.content, req.attachments)
         if req.client_id and (earlier := db.message_by_client_id(hub.conn, OWNER, req.client_id)):
             # A retry after a lost answer: report the first attempt, even if
             # the recipient has gone offline since.

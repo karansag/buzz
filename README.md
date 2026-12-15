@@ -42,6 +42,7 @@ buzz recipients
 buzz send --to stoat --context handoff --message "Can you check the failing test?"
 buzz send --to owner --message "Done; see #12"
 buzz send --to-queen backend --message "Need a decision"
+buzz send --to owner --message "Before and after" --attach before.png --attach after.png
 buzz whoami
 ```
 
