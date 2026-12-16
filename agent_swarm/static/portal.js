@@ -14873,6 +14873,8 @@ var DEFAULT_EFFORT = "";
 var machineLabel = (n) => n.local ? `${n.name} (hub)` : n.gone ? `${n.name} (no longer enrolled)` : n.connected ? n.name : `${n.name} (not connected)`;
 function SpawnControl({ refresh, nodes }) {
 	const [harnesses, setHarnesses] = d([]);
+	const [terminals, setTerminals] = d({});
+	const [terminal, setTerminal] = d("tmux");
 	const [node, setNode] = d("");
 	const [flavor, setFlavor] = d("claude");
 	const [model, setModel] = d(DEFAULT_MODEL);
@@ -14883,7 +14885,9 @@ function SpawnControl({ refresh, nodes }) {
 	h(() => {
 		let live = true;
 		const load = () => api("/api/spawn-options").then(({ body }) => {
-			if (live && body?.harnesses) setHarnesses(body.harnesses);
+			if (!live) return;
+			if (body?.harnesses) setHarnesses(body.harnesses);
+			if (body?.terminals && typeof body.terminals === "object") setTerminals(body.terminals);
 		});
 		const onVisible = () => {
 			if (document.visibilityState === "visible") load();
@@ -14903,6 +14907,15 @@ function SpawnControl({ refresh, nodes }) {
 	const level = levels.includes(effort) ? effort : DEFAULT_EFFORT;
 	const dirs = target.dirs || [];
 	const cwd = dirs.includes(dir) ? dir : dirs[0] || "";
+	const localName = (nodes || []).find((n) => n.local)?.name;
+	const rexOn = (machineName) => {
+		const listed = terminals[machineName];
+		return Array.isArray(listed) ? listed.find((t) => t.name === "rex") || null : null;
+	};
+	const machine = target.node || localName;
+	const rexChoice = rexOn(machine);
+	const term = terminal;
+	const rexBlocked = term === "rex" && !rexChoice?.available ? `Rex cannot start an agent on ${machine} now: ${rexChoice?.reason || "not reported"}` : null;
 	const pickFlavor = (f) => {
 		setFlavor(f);
 		setModel(DEFAULT_MODEL);
@@ -14912,6 +14925,7 @@ function SpawnControl({ refresh, nodes }) {
 		setNode(n);
 		const next = spawnTarget(nodes, n, harnesses);
 		if (next.ok && next.harnesses.length && !next.harnesses.some((h) => h.flavor === flavor)) pickFlavor(next.harnesses[0].flavor);
+		if (!rexOn(next.node || localName)?.available) setTerminal("tmux");
 	};
 	const enrolled = nodes || [];
 	const choices = enrolled.some((n) => n.name === node) || !node ? enrolled : enrolled.concat([{
@@ -14925,6 +14939,10 @@ function SpawnControl({ refresh, nodes }) {
 			setErr(target.reason);
 			return;
 		}
+		if (rexBlocked) {
+			setErr(rexBlocked);
+			return;
+		}
 		setBusy(true);
 		setErr("");
 		const body = {
@@ -14934,6 +14952,7 @@ function SpawnControl({ refresh, nodes }) {
 		if (level) body.effort = level;
 		if (target.remote) body.node = target.node;
 		if (cwd) body.cwd = cwd;
+		if (term !== "tmux") body.terminal = term;
 		const res = await api("/agents/spawn", { json: body });
 		const outcome = res.status ? spawnOutcome(res.status >= 200 && res.status < 300, res.body) : null;
 		if (!outcome) setErr(`not confirmed: ${unansweredOutcome().reason}`);
@@ -14966,7 +14985,12 @@ function SpawnControl({ refresh, nodes }) {
     ${dirs.length > 0 && m$1`<select title="start folder" aria-label="start folder" value=${cwd} onChange=${(e) => setDir(e.target.value)}>
       ${dirs.map((d) => m$1`<option key=${d} value=${d}>${d}</option>`)}
     </select>`}
-    <button class="act" type="submit" disabled=${busy || !target.ok}>${busy ? "spawning…" : "spawn agent"}</button>
+    ${(rexChoice || term === "rex") && m$1`<select title="terminal" aria-label="terminal" value=${term} onChange=${(e) => setTerminal(e.target.value)}>
+      <option value="tmux">tmux</option>
+      <option value="rex" disabled=${!rexChoice?.available}>${rexChoice?.available ? "Rex" : `Rex (${rexChoice?.reason || "unavailable"})`}</option>
+    </select>`}
+    ${rexBlocked && m$1`<span class="spawn-note">${rexBlocked}. Pick tmux, or start a Rex server there.</span>`}
+    <button class="act" type="submit" disabled=${busy || !target.ok || !!rexBlocked}>${busy ? "spawning…" : "spawn agent"}</button>
     ${err && m$1`<span style="color:var(--alert); font-size:11px">${err}</span>`}
   </form>`;
 }

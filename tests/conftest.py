@@ -34,7 +34,7 @@ def _isolated_settings(monkeypatch, tmp_path):
     # And the process tree: `register` reads its harness from the ancestry.
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [])
     # No Rex: a machine with rex installed must not have its server read.
-    for var in ("REX_BLOCK", "REX_SERVER", "REX_SESSION", "AGENT_SWARM_SPAWN_TERMINAL"):
+    for var in ("REX_BLOCK", "REX_SERVER", "REX_SESSION"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("AGENT_SWARM_REX", str(tmp_path / "no-rex"))
 

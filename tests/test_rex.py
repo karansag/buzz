@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from agent_swarm import client as buzz, handoff, nodes, rex, tmux
+from agent_swarm import client as buzz, db, handoff, nodes, rex, tmux
 
 HOST = "8f89052d-0000-0000-0000-000000000001"
 B1 = "block:01a27a90-0000-7000-8000-000000000001"
@@ -288,10 +288,106 @@ def test_node_resolves_a_block_with_its_epoch(fake_rex):
     assert nodes.LocalNode("here").resolve(B4) is None
 
 
-def test_spawn_goes_to_tmux_unless_rex_is_asked_for(monkeypatch):
-    assert nodes.spawn_terminal() is tmux
-    monkeypatch.setenv("AGENT_SWARM_SPAWN_TERMINAL", "rex")
-    assert nodes.spawn_terminal() is rex
+def test_spawn_options_say_whether_rex_can_take_a_new_agent(client, monkeypatch):
+    local = client.app.state.hub.fleet.local.name
+    options = lambda: {t["name"]: t for t in client.get("/api/spawn-options").json()["terminals"][local]}
+    assert options()["tmux"] == {"name": "tmux", "available": True, "reason": None}
+    # conftest points AGENT_SWARM_REX at a missing file.
+    assert options()["rex"] == {"name": "rex", "available": False, "reason": "rex is not installed"}
+    monkeypatch.setattr(rex, "installed", lambda: True)
+    monkeypatch.setattr(rex, "_run", lambda *a, **k: (_ for _ in ()).throw(rex._Failed("no Rex server is running")))
+    assert options()["rex"] == {"name": "rex", "available": False, "reason": "no Rex server answers"}
+    monkeypatch.setattr(rex, "_run", FakeRex().run)
+    assert options()["rex"] == {"name": "rex", "available": True, "reason": None}
+
+
+def test_spawn_in_rex_refused_when_rex_cannot_take_it(client, monkeypatch):
+    monkeypatch.setattr(rex, "spawn_window", lambda **k: pytest.fail("made a block"))
+    r = client.post("/agents/spawn", json={"flavor": "claude", "terminal": "rex"})
+    assert r.status_code == 422 and "rex is not installed" in r.json()["detail"]["error"]
+    assert client._spawns == []
+    # The node checks again: a Rex server that went away between the two.
+    assert nodes.LocalNode("here").spawn("op", "claude", None, terminal="rex").error == (
+        "cannot start in Rex: rex is not installed")
+    assert client.post("/agents/spawn", json={"flavor": "claude", "terminal": "screen"}).status_code == 422
+
+
+def test_a_tmux_spawn_never_asks_rex(client, monkeypatch):
+    monkeypatch.setattr(rex, "spawn_unavailable", lambda: pytest.fail("asked Rex"))
+    monkeypatch.setattr(rex, "_run", lambda *a, **k: pytest.fail("called rex"))
+    assert client.post("/agents/spawn", json={"flavor": "claude"}).status_code == 200
+    assert client.post("/agents/spawn", json={"flavor": "claude", "terminal": "tmux"}).status_code == 200
+    assert len(client._spawns) == 2
+
+
+def test_resume_refuses_a_window_in_the_wrong_terminal(client, monkeypatch):
+    # An older node following AGENT_SWARM_SPAWN_TERMINAL=rex: asked for tmux, made a block.
+    monkeypatch.setattr(tmux, "spawn_window", lambda **k: (tmux.Created(NEW, "agents:000000ff", f"rex:{HOST}"), None))
+    closed = []
+    monkeypatch.setattr(rex, "kill_pane", lambda pane: closed.append(pane) or (True, None))
+    monkeypatch.setattr(rex, "server_id", lambda: f"rex:{HOST}")
+    assert client.post("/register", json={
+        "tmux_pane": "0:2.0", "requested_user": "otter", "agent_id": "00000000-0000-4000-8000-000000000001",
+        "flavor": "claude",
+    }).status_code == 200
+    hub = client.app.state.hub
+    db.set_cwd(hub.conn, "otter", "/work")
+    hub.conn.commit()
+    r = client.post("/agents/otter/resume", json={})
+    assert r.status_code == 502, r.text
+    detail = r.json()["detail"]
+    assert detail["status"] == "failed" and "made a rex window" in detail["detail"]
+    assert "AGENT_SWARM_SPAWN_TERMINAL" in detail["detail"]
+    assert closed == [NEW]
+    row = next(x for x in client.get("/recipients").json()["recipients"] if x["user_id"] == "otter")
+    assert row["tmux_pane"] == "0:2.0"  # not bound to the stray block
+
+
+def test_a_spawn_picks_its_terminal(client, fake_rex, monkeypatch):
+    made = []
+
+    def spawn_window(command=None, cwd=None):
+        made.append(command)
+        return tmux.Created(NEW, "agents:000000ff", f"rex:{HOST}"), None
+
+    monkeypatch.setattr(rex, "spawn_window", spawn_window)
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    r = client.post("/agents/spawn", json={"flavor": "claude", "terminal": "rex"}).json()
+    assert r["tmux_pane"] == NEW and r["pane_label"] == "agents:000000ff"
+    assert len(made) == 1 and client._spawns == []
+    # No terminal named is tmux.
+    r = client.post("/agents/spawn", json={"flavor": "claude"}).json()
+    assert not rex.is_block(r["tmux_pane"]) and len(made) == 1 and len(client._spawns) == 1
+
+
+def test_resume_starts_an_agent_in_the_terminal_it_ran_in(client, fake_rex, monkeypatch):
+    made = []
+
+    def spawn_window(command=None, cwd=None):
+        made.append((command, cwd))
+        return tmux.Created(NEW, "agents:000000ff", f"rex:{HOST}"), None
+
+    monkeypatch.setattr(rex, "spawn_window", spawn_window)
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    assert client.post("/register", json={
+        "tmux_pane": B1, "requested_user": "otter", "agent_id": "00000000-0000-4000-8000-000000000001",
+        "flavor": "claude",
+    }).status_code == 200
+    hub = client.app.state.hub
+    db.set_cwd(hub.conn, "otter", "/work")
+    hub.conn.commit()
+    fake_rex.blocks[B1].update(fg="bash")  # the harness exited; its shell is left
+    r = client.post("/agents/otter/resume", json={})
+    assert r.status_code == 200, r.text
+    assert r.json()["tmux_pane"] == NEW and client._spawns == []
+    assert made and made[0][1] == "/work"
+    # Where Rex cannot take it, resume says why and makes nothing (not a tmux window).
+    monkeypatch.setattr(rex, "spawn_unavailable", lambda: "no Rex server answers")
+    r = client.post("/agents/otter/resume", json={})
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "cannot resume otter in rex: no Rex server answers"
+    assert len(made) == 1 and client._spawns == []
 
 
 def test_spawn_window_makes_a_block_and_types_the_command(fake_rex, tmp_path, monkeypatch):
@@ -520,3 +616,11 @@ def test_unobserved_rex_agent_keeps_its_session_and_handle(client, fake_rex, mon
     assert r.status_code == 409
     rows = {x["user_id"]: x for x in client.get("/recipients").json()["recipients"]}
     assert rows["otter"]["tmux_pane"] == B1 and rows["otter"]["agent_id"] == session
+
+
+def test_buzz_spawn_sends_the_terminal(fake_hub):
+    sent = []
+    fake_hub.handler = lambda method, path, kwargs: (sent.append(kwargs["json"]) or (200, {"ok": True}))
+    assert buzz.main(["spawn", "--terminal", "rex"]) == 0
+    assert buzz.main(["spawn"]) == 0
+    assert sent == [{"flavor": "claude", "terminal": "rex"}, {"flavor": "claude"}]

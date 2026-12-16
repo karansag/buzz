@@ -1225,6 +1225,8 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         payload["node"] = args.node
     if args.cwd:
         payload["cwd"] = args.cwd
+    if args.terminal:
+        payload["terminal"] = args.terminal
     return _report(hub_request("POST", "/agents/spawn", json=payload, timeout=30))
 
 
@@ -1775,13 +1777,16 @@ def main(argv: list[str] | None = None) -> int:
     sup.add_argument("--clear", action="store_true", help="end the role")
     sup.set_defaults(func=cmd_supervisor)
 
-    sp = sub.add_parser("spawn", help="launch a new agent in a fresh tmux window and register it")
+    sp = sub.add_parser("spawn", help="launch a new agent in a fresh tmux window (or Rex block) and register it")
     sp.add_argument("--flavor", default="claude", choices=list(harnesses.SPAWNABLE_FLAVORS))
     sp.add_argument("--model", help="one of the harness's known models (see the dashboard's spawn menu)")
     sp.add_argument("--effort", help="reasoning effort for the new session, as the harness names its levels")
     sp.add_argument("--node", help="machine to spawn on (default: the hub)")
     sp.add_argument("--cwd", help="start folder, one of that machine's AGENT_SWARM_SPAWN_DIRS "
                     "written the same way, e.g. ~/agents (default: the first of them)")
+    sp.add_argument("--terminal", choices=["tmux", "rex"],
+                    help="start in a tmux window (default) or a Rex block; Rex needs a Rex server "
+                    "already running on that machine")
     sp.set_defaults(func=cmd_spawn)
 
     swt = sub.add_parser(

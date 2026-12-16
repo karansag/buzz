@@ -34,9 +34,35 @@ until Rex answers again.
 1. Install Rex and run a Rex server as the same user as the hub (or
    `buzz-node`).
 2. Optional: `AGENT_SWARM_REX=/path/to/rex` if `rex` is not on `PATH`.
-3. To start new agents (dashboard spawn, resume) in Rex, set
-   `AGENT_SWARM_SPAWN_TERMINAL=rex` for the hub or node. New agents go to a
+3. To start a new agent in Rex, pick **Rex** in the dashboard's spawn form
+   (the terminal menu beside the start folder), or run
+   `buzz spawn --terminal rex`. tmux stays the default. New agents go to a
    Rex session named `agents`, in a 220x50 block.
+
+Each machine says whether Rex can take a new agent now.
+`GET /api/spawn-options` lists, for each connected machine, its terminals
+with `available` and a `reason`:
+
+- `rex is not installed`: no `rex` on that machine's `PATH`.
+- `no Rex server answers`: start a Rex server there yourself. Buzz never
+  starts one.
+- `node … runs a Buzz that cannot start agents in Rex`: update `buzz-node`
+  on that machine.
+
+The dashboard shows Rex disabled with that reason. The hub refuses a Rex
+spawn it knows cannot work, and the node checks again before it makes a
+block.
+
+Update `buzz-node` on every machine with this hub, and unset
+`AGENT_SWARM_SPAWN_TERMINAL` there. Buzz no longer reads that variable. An
+older `buzz-node` ignores the terminal the hub asks for and follows the
+variable, so it may make a Rex block for a tmux spawn. The hub checks the
+address it gets back. If the terminal is wrong, it closes that window and
+refuses the spawn or resume, with this advice in the error.
+
+Resume starts an agent in the terminal it ran in: a Rex agent in a new Rex
+block, a tmux agent in a new tmux window. If Rex cannot take it, resume
+fails with the reason.
 
 An agent that starts inside a Rex block registers itself through its startup
 hook, as in tmux. The hook reads `REX_BLOCK`. If both `TMUX_PANE` and
@@ -55,7 +81,7 @@ All of these go through the same code as tmux:
 - liveness
 - peek and the activity monitor
 - terminal keys and model switch
-- spawn, resume and stop
+- spawn (picked per agent), resume (in the agent's own terminal) and stop
 - remote nodes: `buzz-node` drives the Rex on its own machine
 
 Checked against a real Codex agent in Rex 1.0.1 on Linux: delivery of a

@@ -81,6 +81,7 @@ def observe(
     screens: dict[str, str],
     unavailable: str | None = None,
     rex_unavailable: str | None = None,
+    terminals: dict[str, str | None] | None = None,
 ) -> dict:
     """One tick of what the node sees. `table` is None, with `unavailable`
     saying why, when the node could not read its tmux coherently; that is
@@ -92,4 +93,6 @@ def observe(
         "screens": screens,
         "unavailable": unavailable,
         "rex_unavailable": rex_unavailable,
+        # Each terminal a spawn can use, with why it cannot now (None: it can).
+        "terminals": terminals,
     }

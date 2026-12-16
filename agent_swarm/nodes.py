@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import shlex
 import time
 import uuid
@@ -187,7 +186,13 @@ class Node(Protocol):
         flavor: str | None = None,
         retry_submit: bool = True,
     ) -> Result: ...
-    def spawn(self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False) -> Spawned: ...
+    def spawn(
+        self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False, terminal: str = "tmux"
+    ) -> Spawned: ...
+    def terminals(self) -> dict[str, str | None]:
+        """Each terminal in TERMINALS, with why a spawn there cannot work now
+        (None when it can)."""
+        ...
     def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result: ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result: ...
@@ -211,9 +216,19 @@ def _stale_server(expected: str | None, pane: str = "") -> str | None:
     return f"tmux server changed ({expected} is gone); the pane id is from an earlier session"
 
 
-def spawn_terminal():
-    """Where new agents start: tmux, or Rex with AGENT_SWARM_SPAWN_TERMINAL=rex."""
-    return rex if os.environ.get("AGENT_SWARM_SPAWN_TERMINAL", "tmux").strip().lower() == "rex" else tmux
+# The terminals a new agent can start in. tmux is the default.
+TERMINALS = ("tmux", "rex")
+
+
+def terminal_of(pane: str | None) -> str:
+    """The terminal holding `pane`: "rex" for a Rex block, else "tmux"."""
+    return "rex" if rex.is_block(pane) else "tmux"
+
+
+def local_terminals() -> dict[str, str | None]:
+    """Each terminal on this machine, with why a spawn there cannot work now
+    (None when it can)."""
+    return {"tmux": None, "rex": rex.spawn_unavailable()}
 
 
 class LocalNode:
@@ -335,17 +350,26 @@ class LocalNode:
     def spawn_dirs(self) -> list[str]:
         return config.spawn_dirs()
 
-    def spawn(self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False) -> Spawned:
+    def terminals(self) -> dict[str, str | None]:
+        return local_terminals()
+
+    def spawn(
+        self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False, terminal: str = "tmux"
+    ) -> Spawned:
         # Only a folder this machine's owner listed: the hub is not trusted
         # to pick an arbitrary folder for a new agent to start (and be trusted)
         # in. A resumed session goes back to the folder it already ran in.
         if cwd is not None and not resume and cwd not in self.spawn_dirs:
             return Spawned("failed", None, f"{cwd} is not a start folder on this machine")
+        if not isinstance(terminal, str) or terminal not in TERMINALS:
+            return Spawned("failed", None, f"unknown terminal {terminal!r}; expected one of {', '.join(TERMINALS)}")
+        if terminal == "rex" and (why := rex.spawn_unavailable()):
+            return Spawned("failed", None, f"cannot start in Rex: {why}")
         # The pane's identity comes from the command that created it, never
         # from a later look: a restart in between would pair the id with an
         # unrelated pane on the new server.
         try:
-            created, err = spawn_terminal().spawn_window(command=command, cwd=cwd)
+            created, err = (rex if terminal == "rex" else tmux).spawn_window(command=command, cwd=cwd)
         except tmux.Uncertain as e:
             created, err, status = e.created, str(e), "unknown"
         else:
@@ -634,6 +658,17 @@ class RemoteNode:
     def server_id(self) -> str | None:
         return self.tmux_server
 
+    def terminals(self) -> dict[str, str | None]:
+        """As the node last reported them. A node that reports none runs an
+        older Buzz, which would start every agent in tmux."""
+        if self._last is None:
+            return {"tmux": None, "rex": f"node {self.name} has not reported yet"}
+        reported = self._last.get("terminals")
+        if not isinstance(reported, dict):
+            return {"tmux": None, "rex": f"node {self.name} runs a Buzz that cannot start agents in Rex"}
+        why = reported.get("rex", "not reported")
+        return {"tmux": None, "rex": None if why is None else str(why)}
+
     def resolve(self, target: str) -> Resolved | None:
         r = self._call("resolve", COMMAND_TTL, target=target)
         data = r.get("data") or {}
@@ -688,8 +723,11 @@ class RemoteNode:
         )
         return Result(r.get("status", "unknown"), r.get("error"))
 
-    def spawn(self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False) -> Spawned:
-        r = self._call("spawn", COMMAND_TTL, op_id=op_id, command=command, cwd=cwd, resume=resume)
+    def spawn(
+        self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False, terminal: str = "tmux"
+    ) -> Spawned:
+        r = self._call("spawn", COMMAND_TTL, op_id=op_id, command=command, cwd=cwd, resume=resume,
+                       terminal=terminal)
         data = r.get("data") or {}
         return Spawned(
             r.get("status", "unknown"), data.get("pane"), r.get("error"),

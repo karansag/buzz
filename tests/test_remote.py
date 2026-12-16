@@ -387,6 +387,73 @@ def test_a_node_reports_its_start_folders_and_a_spawn_names_one(remote_hub):
 
 
 
+def test_a_node_reports_whether_rex_can_take_a_spawn_and_a_spawn_names_its_terminal(remote_hub):
+    app, owner, token = remote_hub
+    rex_on_mac = lambda: next(t for t in owner.get("/api/spawn-options").json()["terminals"]["macbook"]
+                              if t["name"] == "rex")
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        assert "has not reported yet" in rex_on_mac()["reason"]
+        # A node that sends no terminals runs an older Buzz: it would start Rex agents in tmux.
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        for _ in range(100):
+            if "has not reported" not in rex_on_mac()["reason"]:
+                break
+            time.sleep(.01)
+        assert rex_on_mac() == {"name": "rex", "available": False,
+                                "reason": "node macbook runs a Buzz that cannot start agents in Rex"}
+        r = owner.post("/agents/spawn", json={"flavor": "claude", "node": "macbook", "terminal": "rex"})
+        assert r.status_code == 422 and "cannot start agents in Rex" in r.json()["detail"]["error"]
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}, terminals={"tmux": None, "rex": None}))
+        for _ in range(100):
+            if rex_on_mac()["available"]:
+                break
+            time.sleep(.01)
+        assert rex_on_mac() == {"name": "rex", "available": True, "reason": None}
+        t, out = in_thread(lambda: owner.post(
+            "/agents/spawn", json={"flavor": "claude", "node": "macbook", "terminal": "rex"}))
+        frame = answer(ws, "spawn", status="ok", pane="block:01a27a90-0000-7000-8000-0000000000ff",
+                       label="agents:000000ff", tmux_server="rex:mac")
+        assert frame["args"]["terminal"] == "rex"
+        t.join(5)
+        assert out.get("error") is None
+
+
+
+def test_a_tmux_spawn_that_comes_back_as_a_block_is_closed_and_refused(remote_hub):
+    # A node on older code ignores "terminal" and may follow AGENT_SWARM_SPAWN_TERMINAL=rex.
+    app, owner, token = remote_hub
+    block = "block:01a27a90-0000-7000-8000-0000000000ff"
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        t, out = in_thread(lambda: owner.post("/agents/spawn", json={"flavor": "claude", "node": "macbook"}))
+        answer(ws, "spawn", status="ok", pane=block, label="agents:000000ff", tmux_server="rex:mac")
+        kill = answer(ws, "kill", status="ok")
+        assert kill["args"]["pane"] == block
+        t.join(5)
+        r = out["value"]
+        assert r.status_code == 502
+        detail = r.json()["detail"]
+        assert detail["status"] == "failed"
+        assert f"made a rex window ({block}) when asked for tmux" in detail["detail"]
+        assert "AGENT_SWARM_SPAWN_TERMINAL" in detail["detail"] and detail["detail"].endswith("it was closed")
+        # A close that does not report back leaves the outcome unknown.
+        t, out = in_thread(lambda: owner.post("/agents/spawn", json={"flavor": "claude", "node": "macbook"}))
+        answer(ws, "spawn", status="ok", pane=block, label="agents:000000ff", tmux_server="rex:mac")
+        answer(ws, "kill", status="unknown", error="no report")
+        t.join(5)
+        detail = out["value"].json()["detail"]
+        assert detail["status"] == "unknown" and "closing it was not confirmed (no report)" in detail["detail"]
+        # Without the server that made it there is nothing to check a close against: no close.
+        t, out = in_thread(lambda: owner.post("/agents/spawn", json={"flavor": "claude", "node": "macbook"}))
+        answer(ws, "spawn", status="ok", pane=block, label="agents:000000ff", tmux_server=None)
+        t.join(5)
+        detail = out["value"].json()["detail"]
+        assert detail["status"] == "unknown" and "it was not closed" in detail["detail"]
+        assert all(x["tmux_pane"] != block for x in owner.get("/recipients").json()["recipients"])
+
+
 def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub, tmp_path):
     app, owner, token = remote_hub
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})

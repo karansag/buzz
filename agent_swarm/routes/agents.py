@@ -136,6 +136,11 @@ class SpawnReq(BaseModel):
         description="Folder to start in: one of the machine's AGENT_SWARM_SPAWN_DIRS. "
         "Omitted means the first of them, or the home folder when none are set.",
     )
+    terminal: Literal[*nodes.TERMINALS] = Field(
+        default="tmux",
+        description="Terminal to start in: a tmux window, or a Rex block (needs a Rex "
+        "server already running on that machine; see /api/spawn-options).",
+    )
 
 
 class TerminalReq(BaseModel):
@@ -213,6 +218,24 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             status_code=502 if result.status == "unknown" else 500,
             detail={"error": error, "status": result.status, "detail": result.error},
         )
+
+    def _wrong_terminal(node, spawned, asked: str) -> HTTPException:
+        """The node made a pane in another terminal than the one asked for:
+        a buzz-node older than this hub ignores the terminal and may follow
+        its own AGENT_SWARM_SPAWN_TERMINAL. Close what it made, when its
+        server is known, and refuse. "unknown" while the close is unconfirmed."""
+        got = nodes.terminal_of(spawned.pane)
+        why = (f"node {node.name} made a {got} window ({spawned.pane}) when asked for {asked}; its "
+               "buzz-node is older than this hub. Update it and unset AGENT_SWARM_SPAWN_TERMINAL there")
+        if not spawned.tmux_server:
+            status, outcome = "unknown", "it was not closed (the node did not say which server made it); close it by hand"
+        else:
+            closed = node.kill(nodes.new_op_id(), spawned.pane, spawned.tmux_server)
+            status = "failed" if closed.ok else "unknown"
+            outcome = "it was closed" if closed.ok else f"closing it was not confirmed ({closed.error}); check for it"
+        return HTTPException(status_code=502, detail={
+            "error": "the agent's window is in the wrong terminal", "status": status, "detail": f"{why}. {outcome}",
+        })
 
     @app.post("/register")
     def register(req: RegisterReq, request: Request):
@@ -500,7 +523,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.get("/api/spawn-options")
     def spawn_options(_: None = Depends(hub.require_owner)):
-        return {"harnesses": harnesses.spawn_options()}
+        """The harnesses a spawn can start, and per connected machine the
+        terminals it can start them in, each with why it cannot now."""
+        terminals = {}
+        for name in hub.fleet.names():
+            node = hub.fleet.get(name)
+            if node is not None:
+                terminals[name] = [{"name": t, "available": why is None, "reason": why}
+                                   for t, why in node.terminals().items()]
+        return {"harnesses": harnesses.spawn_options(), "terminals": terminals}
 
     @app.post("/agents/spawn")
     def agents_spawn(req: SpawnReq, _: None = Depends(hub.require_owner)):
@@ -531,12 +562,20 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 status_code=422,
                 detail={"error": f"{req.cwd} is not a start folder on {node.name}", "spawn_dirs": dirs},
             )
+        # Only Rex is probed: a tmux spawn never waits on, or breaks with, Rex.
+        why = node.terminals().get(req.terminal) if req.terminal != "tmux" else None
+        if why is not None:
+            raise HTTPException(
+                status_code=422, detail={"error": f"cannot start in {req.terminal} on {node.name}: {why}"},
+            )
         cwd = req.cwd or (dirs[0] if dirs else None)
-        spawned = node.spawn(nodes.new_op_id(), command, cwd)
+        spawned = node.spawn(nodes.new_op_id(), command, cwd, terminal=req.terminal)
         if spawned.pane is None:
             # Unknown with no pane: nothing to register, and a retry could
             # leave a second window behind, so the caller decides.
-            raise _node_failure("could not create tmux window", spawned)
+            raise _node_failure(f"could not create a {req.terminal} window", spawned)
+        if nodes.terminal_of(spawned.pane) != req.terminal:
+            raise _wrong_terminal(node, spawned, req.terminal)
         pane = spawned.pane
         user_id = names.pick_unused(hub.conn)
         label, server = spawned.label or pane, spawned.tmux_server
@@ -690,10 +729,17 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         command = restore.resume_command(recipient)
         if command is None:
             raise HTTPException(status_code=409, detail={"error": f"no resume command for {recipient['flavor']}"})
+        # Back in the terminal it ran in: a Rex agent in a new Rex block.
+        terminal = nodes.terminal_of(recipient["tmux_pane"])
+        why = node.terminals().get(terminal) if terminal != "tmux" else None
+        if why is not None:
+            raise HTTPException(status_code=409, detail={"error": f"cannot resume {user_id} in {terminal}: {why}"})
         hub.hold_deaths([user_id], RESTART_WAIT)
-        spawned = node.spawn(nodes.new_op_id(), command, cwd, resume=True)
+        spawned = node.spawn(nodes.new_op_id(), command, cwd, resume=True, terminal=terminal)
         if spawned.pane is None:
-            raise _node_failure("could not create tmux window", spawned)
+            raise _node_failure(f"could not create a {terminal} window", spawned)
+        if nodes.terminal_of(spawned.pane) != terminal:
+            raise _wrong_terminal(node, spawned, terminal)
         pane, label, server = spawned.pane, spawned.label or spawned.pane, spawned.tmux_server
         # Bound to the new pane now, so the harness's own registration from
         # there finds this handle by its session id.

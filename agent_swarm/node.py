@@ -327,7 +327,9 @@ class Executor:
             )
             return protocol.result(op_id, r.status, r.error)
         if kind == "spawn":
-            s = self.local.spawn(op_id, a.get("command"), a.get("cwd"), bool(a.get("resume")))
+            # An unknown terminal is refused (by LocalNode.spawn), never read as tmux.
+            s = self.local.spawn(op_id, a.get("command"), a.get("cwd"), bool(a.get("resume")),
+                                 a.get("terminal", "tmux"))
             return protocol.result(
                 op_id, s.status, s.error, pane=s.pane, label=s.label, tmux_server=s.tmux_server
             )
@@ -437,7 +439,7 @@ class Daemon:
         try:
             snap = self.executor.local.snapshot()
         except nodes.Unavailable as e:
-            return protocol.observe(None, None, {}, str(e))
+            return protocol.observe(None, None, {}, str(e), terminals=nodes.local_terminals())
         screens = {}
         for pane, expected in self.watched.items():
             if pane not in snap.live or (expected and expected != snap.epoch(pane)):
@@ -445,7 +447,8 @@ class Daemon:
             text, err = self.executor.local.capture(pane, expected, colors=True)
             if err is None and text is not None:
                 screens[pane] = text
-        return protocol.observe(snap.server, snap.table, screens, rex_unavailable=snap.rex_unavailable)
+        return protocol.observe(snap.server, snap.table, screens, rex_unavailable=snap.rex_unavailable,
+                                terminals=nodes.local_terminals())
 
     async def session(self, ws) -> None:
         await ws.send(json.dumps(self.hello()))

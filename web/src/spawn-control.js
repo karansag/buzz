@@ -13,6 +13,8 @@ const machineLabel = (n) => (n.local ? `${n.name} (hub)`
 
 export function SpawnControl({ refresh, nodes }) {
   const [harnesses, setHarnesses] = useState([]);
+  const [terminals, setTerminals] = useState({});
+  const [terminal, setTerminal] = useState("tmux");
   const [node, setNode] = useState("");
   const [flavor, setFlavor] = useState("claude");
   const [model, setModel] = useState(DEFAULT_MODEL);
@@ -27,7 +29,11 @@ export function SpawnControl({ refresh, nodes }) {
   useEffect(() => {
     let live = true;
     const load = () => api("/api/spawn-options")
-      .then(({ body }) => { if (live && body?.harnesses) setHarnesses(body.harnesses); });
+      .then(({ body }) => {
+        if (!live) return;
+        if (body?.harnesses) setHarnesses(body.harnesses);
+        if (body?.terminals && typeof body.terminals === "object") setTerminals(body.terminals);
+      });
     const onVisible = () => { if (document.visibilityState === "visible") load(); };
     load();
     document.addEventListener("visibilitychange", onVisible);
@@ -49,11 +55,29 @@ export function SpawnControl({ refresh, nodes }) {
   // A pick that the newly chosen machine does not list falls back to its first.
   const dirs = target.dirs || [];
   const cwd = dirs.includes(dir) ? dir : (dirs[0] || "");
+  // The terminals this machine can start an agent in. Rex is listed even when
+  // it cannot take one now, disabled, with the machine's reason. Buzz never
+  // starts a Rex server, so one must already be running there.
+  const localName = (nodes || []).find(n => n.local)?.name;
+  const rexOn = (machineName) => {
+    const listed = terminals[machineName];
+    return Array.isArray(listed) ? listed.find(t => t.name === "rex") || null : null;
+  };
+  const machine = target.node || localName;
+  const rexChoice = rexOn(machine);
+  // A Rex pick is dropped only when the user picks another machine. If Rex
+  // goes away on this machine (say, after a reload while the tab was hidden),
+  // the pick stays and blocks the form, with the reason, until the user
+  // picks tmux or Rex comes back: never a silent switch to tmux.
+  const term = terminal;
+  const rexBlocked = term === "rex" && !rexChoice?.available
+    ? `Rex cannot start an agent on ${machine} now: ${rexChoice?.reason || "not reported"}` : null;
   const pickFlavor = (f) => { setFlavor(f); setModel(DEFAULT_MODEL); setEffort(DEFAULT_EFFORT); };
   const pickNode = (n) => {
     setNode(n);
     const next = spawnTarget(nodes, n, harnesses);
     if (next.ok && next.harnesses.length && !next.harnesses.some(h => h.flavor === flavor)) pickFlavor(next.harnesses[0].flavor);
+    if (!rexOn(next.node || localName)?.available) setTerminal("tmux");
   };
   const enrolled = nodes || [];
   const choices = enrolled.some(n => n.name === node) || !node
@@ -62,6 +86,7 @@ export function SpawnControl({ refresh, nodes }) {
   const spawn = async (e) => {
     e.preventDefault();
     if (!target.ok) { setErr(target.reason); return; }
+    if (rexBlocked) { setErr(rexBlocked); return; }
     setBusy(true);
     setErr("");
     const body = { flavor, model: model === DEFAULT_MODEL ? null : model };
@@ -69,6 +94,7 @@ export function SpawnControl({ refresh, nodes }) {
     if (level) body.effort = level;
     if (target.remote) body.node = target.node;
     if (cwd) body.cwd = cwd;
+    if (term !== "tmux") body.terminal = term;
     const res = await api("/agents/spawn", { json: body });
     const outcome = res.status ? spawnOutcome(res.status >= 200 && res.status < 300, res.body) : null;
     if (!outcome) setErr(`not confirmed: ${unansweredOutcome().reason}`);
@@ -102,7 +128,12 @@ export function SpawnControl({ refresh, nodes }) {
     ${dirs.length > 0 && html`<select title="start folder" aria-label="start folder" value=${cwd} onChange=${e => setDir(e.target.value)}>
       ${dirs.map(d => html`<option key=${d} value=${d}>${d}</option>`)}
     </select>`}
-    <button class="act" type="submit" disabled=${busy || !target.ok}>${busy ? "spawning…" : "spawn agent"}</button>
+    ${(rexChoice || term === "rex") && html`<select title="terminal" aria-label="terminal" value=${term} onChange=${e => setTerminal(e.target.value)}>
+      <option value="tmux">tmux</option>
+      <option value="rex" disabled=${!rexChoice?.available}>${rexChoice?.available ? "Rex" : `Rex (${rexChoice?.reason || "unavailable"})`}</option>
+    </select>`}
+    ${rexBlocked && html`<span class="spawn-note">${rexBlocked}. Pick tmux, or start a Rex server there.</span>`}
+    <button class="act" type="submit" disabled=${busy || !target.ok || !!rexBlocked}>${busy ? "spawning…" : "spawn agent"}</button>
     ${err && html`<span style="color:var(--alert); font-size:11px">${err}</span>`}
   </form>`;
 }

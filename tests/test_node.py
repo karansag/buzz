@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agent_swarm import config, node, nodes, protocol, tmux
+from agent_swarm import config, node, nodes, protocol, rex, tmux
 
 
 class FakeLocal(nodes.LocalNode):
@@ -42,7 +42,7 @@ class FakeLocal(nodes.LocalNode):
         self.calls.append(("deliver", op_id, pane, tmux_server, text, kw))
         return self.results.get("deliver", nodes.Result("ok"))
 
-    def spawn(self, op_id, command, cwd=None, resume=False):
+    def spawn(self, op_id, command, cwd=None, resume=False, terminal="tmux"):
         self.calls.append(("spawn", op_id, command))
         return self.results.get("spawn", nodes.Spawned("ok", "%7"))
 
@@ -383,6 +383,8 @@ def test_daemon_reports_an_unavailable_tmux_as_nothing_known(tmp_path):
     daemon = node.Daemon(config.Settings("http://hub", None, "laptop"), node.Executor(local, node.OpStore(tmp_path / "o.sqlite")))
     frame = daemon.observation()
     assert frame["table"] is None and frame["unavailable"] == "restarting"
+    # What a spawn can start in is still said (conftest: no rex here).
+    assert frame["terminals"] == {"tmux": None, "rex": "rex is not installed"}
 
 
 def test_a_command_queued_behind_a_busy_pane_does_not_run_after_its_session_ends(tmp_path):
@@ -536,3 +538,40 @@ def test_a_spawn_command_starts_in_the_folder_it_names(tmp_path, monkeypatch):
     # A folder this machine did not list is refused here too, whatever the hub sent.
     no = ex.run(protocol.command("s2", "spawn", 30, command="claude", cwd="/etc"), time.monotonic())
     assert no["status"] == "failed" and "not a start folder" in no["error"] and seen == ["~/agents"]
+
+
+def test_a_spawn_command_starts_in_the_terminal_it_names(tmp_path, monkeypatch):
+    block = "block:01a27a90-0000-7000-8000-0000000000ff"
+    monkeypatch.setattr(tmux, "spawn_window", lambda **k: pytest.fail("made a tmux window"))
+    monkeypatch.setattr(rex, "spawn_unavailable", lambda: None)
+    monkeypatch.setattr(rex, "spawn_window", lambda command=None, cwd=None: (tmux.Created(block, "agents:000000ff", "rex:h"), None))
+    ex = node.Executor(nodes.LocalNode("laptop"), node.OpStore(tmp_path / "ops.sqlite"))
+    ok = ex.run(protocol.command("s1", "spawn", 30, command="claude", terminal="rex"), time.monotonic())
+    assert ok["status"] == "ok" and ok["data"]["pane"] == block
+    monkeypatch.setattr(rex, "spawn_unavailable", lambda: "no Rex server answers")
+    no = ex.run(protocol.command("s2", "spawn", 30, command="claude", terminal="rex"), time.monotonic())
+    assert no["status"] == "failed" and no["error"] == "cannot start in Rex: no Rex server answers"
+
+
+@pytest.mark.parametrize("terminal", [False, None, 0, [], {}, "", "screen"])
+def test_a_spawn_command_with_a_bad_terminal_is_refused_not_read_as_tmux(tmp_path, monkeypatch, terminal):
+    monkeypatch.setattr(tmux, "spawn_window", lambda **k: pytest.fail("made a tmux window"))
+    monkeypatch.setattr(rex, "spawn_window", lambda **k: pytest.fail("made a block"))
+    ex = node.Executor(nodes.LocalNode("laptop"), node.OpStore(tmp_path / "ops.sqlite"))
+    no = ex.run(protocol.command("s1", "spawn", 30, command="claude", terminal=terminal), time.monotonic())
+    assert no["status"] == "failed" and no["error"].startswith("unknown terminal")
+
+
+def test_a_failing_rex_probe_leaves_the_observation_whole(tmp_path, monkeypatch):
+    monkeypatch.setattr(rex, "installed", lambda: True)
+
+    def garbled(*a, **k):
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+
+    monkeypatch.setattr(rex, "_run", garbled)
+    assert rex.spawn_unavailable().startswith("Rex did not answer:")
+    local = FakeLocal(table={"%1": {"label": "a:0.0", "command": "claude", "title": ""}})
+    daemon = node.Daemon(config.Settings("http://hub", None, "laptop"), node.Executor(local, node.OpStore(tmp_path / "o.sqlite")))
+    frame = daemon.observation()
+    assert "%1" in frame["table"] and frame["terminals"]["tmux"] is None
+    assert frame["terminals"]["rex"].startswith("Rex did not answer:")

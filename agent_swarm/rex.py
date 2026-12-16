@@ -120,6 +120,18 @@ def server_id() -> str | None:
     return f"rex:{host}" if isinstance(host, str) and host else None
 
 
+def spawn_unavailable() -> str | None:
+    """Why a new agent cannot start in a Rex block here, or None when it can.
+    Buzz never starts a Rex server, so one must already answer."""
+    if not installed():
+        return "rex is not installed"
+    try:
+        answered = server_id() is not None
+    except Exception as e:  # noqa: BLE001 - any Rex fault (undecodable output too) is "unavailable"
+        return f"Rex did not answer: {e}"
+    return None if answered else "no Rex server answers"
+
+
 def short_label(session_label: str, pane: str) -> str:
     """A display label: the session and the id's last 8 hex digits, which Rex
     also accepts as a target."""

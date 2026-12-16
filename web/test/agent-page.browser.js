@@ -449,6 +449,92 @@ test('the spawn form offers each machine its own start folders and sends the pic
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('the spawn form offers Rex where a Rex server answers and says why not elsewhere', async () => {
+  const { page, errors } = await setup(1500, 900, false);
+  await page.route('**/api/spawn-options', r => r.fulfill({ json: {
+    harnesses: [{ flavor: 'claude', models: [] }],
+    terminals: {
+      'karans-linux': [{ name: 'tmux', available: true, reason: null },
+        { name: 'rex', available: false, reason: 'no Rex server answers' }],
+      'karans-mbp': [{ name: 'tmux', available: true, reason: null },
+        { name: 'rex', available: true, reason: null }],
+    } } }));
+  const sent = [];
+  await page.route('**/agents/spawn', r => { sent.push(r.request().postDataJSON());
+    r.fulfill({ json: { ok: true, user_id: 'newbie', tmux_pane: '%9', launch: 'ok' } }); });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const form = page.locator('#agent-sidebar form.spawn');
+    const term = form.locator('select[title="terminal"]');
+    await term.waitFor();
+    const rex = term.locator('option[value="rex"]');
+    assert.equal(await rex.textContent(), 'Rex (no Rex server answers)');
+    assert.equal(await rex.isDisabled(), true);
+    assert.equal(await term.inputValue(), 'tmux');
+    await form.locator('button[type=submit]').click();
+    for (let i = 0; i < 20 && sent.length < 1; i++) await page.waitForTimeout(50);
+    // tmux, the default, sends no terminal.
+    assert.ok(!('terminal' in sent[0]));
+    await form.locator('select[title="machine"]').selectOption('karans-mbp');
+    assert.equal(await rex.isDisabled(), false);
+    assert.equal(await rex.textContent(), 'Rex');
+    await term.selectOption('rex');
+    await form.locator('button[type=submit]', { hasText: 'spawn agent' }).waitFor();
+    await form.locator('button[type=submit]').click();
+    for (let i = 0; i < 20 && sent.length < 2; i++) await page.waitForTimeout(50);
+    assert.deepEqual([sent[1].node, sent[1].terminal], ['karans-mbp', 'rex']);
+    // Back on a machine where Rex cannot start one, the pick falls back to tmux.
+    await form.locator('select[title="machine"]').selectOption('');
+    assert.equal(await term.inputValue(), 'tmux');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a Rex pick survives Rex going away on the same machine and blocks the spawn until tmux is picked', async () => {
+  const { page, errors } = await setup(1500, 900, false);
+  let rexHere = { name: 'rex', available: true, reason: null };
+  await page.route('**/api/spawn-options', r => r.fulfill({ json: {
+    harnesses: [{ flavor: 'claude', models: [] }],
+    terminals: { 'karans-linux': [{ name: 'tmux', available: true, reason: null }, rexHere] } } }));
+  const sent = [];
+  await page.route('**/agents/spawn', r => { sent.push(r.request().postDataJSON());
+    r.fulfill({ json: { ok: true, user_id: 'newbie', tmux_pane: '%9', launch: 'ok' } }); });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const form = page.locator('#agent-sidebar form.spawn');
+    const term = form.locator('select[title="terminal"]');
+    const submit = form.locator('button[type=submit]');
+    await term.waitFor();
+    await term.selectOption('rex');
+    // The tab is hidden, the Rex server stops, the tab comes back.
+    rexHere = { name: 'rex', available: false, reason: 'no Rex server answers' };
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await form.locator('.spawn-note', { hasText: 'no Rex server answers' }).waitFor();
+    assert.equal(await term.inputValue(), 'rex');
+    assert.equal(await submit.isDisabled(), true);
+    assert.equal(sent.length, 0);
+    // Picking tmux is the user's choice, and spawns.
+    await term.selectOption('tmux');
+    assert.equal(await submit.isDisabled(), false);
+    assert.equal(await form.locator('.spawn-note').count(), 0);
+    await submit.click();
+    for (let i = 0; i < 20 && sent.length < 1; i++) await page.waitForTimeout(50);
+    assert.ok(!('terminal' in sent[0]));
+    // Rex back: a Rex pick spawns in Rex.
+    rexHere = { name: 'rex', available: true, reason: null };
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await term.locator('option[value="rex"]:not([disabled])').waitFor({ state: 'attached' });
+    await term.selectOption('rex');
+    await submit.click();
+    for (let i = 0; i < 20 && sent.length < 2; i++) await page.waitForTimeout(50);
+    assert.equal(sent[1].terminal, 'rex');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('the spawn form offers the reasoning levels of the picked harness and model', async () => {
   const { page, errors } = await setup(1500, 900, false);
   await page.route('**/api/spawn-options', r => r.fulfill({ json: { harnesses: [
