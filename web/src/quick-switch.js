@@ -2,6 +2,7 @@ import { agentPreview } from "./agent-preview.js";
 import { html } from "htm/preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Bee, IS_MAC, platformModifier } from "./shared.js";
+import { SUPERVISOR_SHORTCUT } from "./supervisor-pin.js";
 import { Crown, queenSuffix } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { searchWords } from "./highlight.js";
@@ -129,7 +130,8 @@ export function QuickSwitcher({ state, navigate }) {
         </div>`)}
         ${!options.length && html`<p class="empty">No matches.</p>`}
       </div>
-      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close</p>
+      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close${mode === "agents"
+        ? html` · <kbd>${SUPERVISOR_SHORTCUT}</kbd> supervisor` : ""}</p>
     </dialog>
   </div>`;
 }

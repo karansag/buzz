@@ -750,10 +750,18 @@
 .supervisor-pin-name { flex: none; font-weight: 600; }
 .supervisor-pin-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cream-dim); }
 .supervisor-pin-go { flex: none; margin-left: auto; color: var(--honey-dim); }
+.supervisor-pin-key {
+  flex: none; margin-left: auto; font: inherit; font-size: 10px; color: var(--cream-dim);
+  border: 1px solid var(--line); border-radius: 4px; padding: 0 5px;
+}
+.supervisor-pin-key + .supervisor-pin-go { margin-left: 0; }
+.quick-switch-help kbd { font: inherit; }
 @media (max-width: 1100px) { .supervisor-pin { padding-left: 16px; padding-right: 16px; } }
 /* On a phone the status line takes its own row below the name. */
 @media (max-width: 600px) {
   .supervisor-pin { flex-wrap: wrap; row-gap: 4px; }
+  .supervisor-pin-key { display: none; }
+  .supervisor-pin-key + .supervisor-pin-go { margin-left: auto; }
   .supervisor-pin-line {
     order: 1; flex-basis: 100%; white-space: normal;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;

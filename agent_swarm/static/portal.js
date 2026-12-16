@@ -818,6 +818,178 @@ function newClientId() {
 	return Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 //#endregion
+//#region web/src/dialogs.js
+var queue = Promise.resolve();
+function openDialog(message, { confirmLabel, cancelLabel }) {
+	const dialog = document.createElement("dialog");
+	dialog.className = "page-dialog";
+	dialog.setAttribute("role", "alertdialog");
+	const text = document.createElement("p");
+	text.className = "page-dialog-message";
+	text.id = `page-dialog-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	text.textContent = message;
+	dialog.setAttribute("aria-describedby", text.id);
+	dialog.setAttribute("aria-label", cancelLabel ? "Confirm" : "Notice");
+	const actions = document.createElement("div");
+	actions.className = "page-dialog-actions";
+	const button = (label, value, className) => {
+		const b = document.createElement("button");
+		b.type = "button";
+		b.className = className;
+		b.value = value;
+		b.textContent = label;
+		b.addEventListener("click", () => dialog.close(value));
+		actions.append(b);
+		return b;
+	};
+	if (cancelLabel) button(cancelLabel, "cancel", "mini");
+	const ok = button(confirmLabel, "ok", "act");
+	dialog.append(text, actions);
+	const previous = document.activeElement;
+	return new Promise((resolve) => {
+		dialog.addEventListener("keydown", (e) => {
+			if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
+			if (e.key !== "Enter" || e.isComposing || e.target.value === "cancel") return;
+			e.preventDefault();
+			dialog.close("ok");
+		});
+		dialog.addEventListener("close", () => {
+			const confirmed = dialog.returnValue === "ok";
+			dialog.remove();
+			if (previous?.isConnected) previous.focus();
+			resolve(confirmed);
+		});
+		document.body.append(dialog);
+		dialog.showModal();
+		ok.focus();
+	});
+}
+function enqueue(open) {
+	const result = queue.then(open);
+	queue = result.catch(() => {});
+	return result;
+}
+/** Ask a yes/no question in the page. Resolves true only when confirmed. */
+function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
+	return enqueue(() => openDialog(message, {
+		confirmLabel,
+		cancelLabel
+	}));
+}
+/** Show a message in the page. Resolves when it is dismissed. */
+function showNotice(message) {
+	return enqueue(() => openDialog(message, {
+		confirmLabel: "OK",
+		cancelLabel: null
+	})).then(() => {});
+}
+/**
+* A modal page dialog for components. It opens as it mounts; `onClose` runs
+* when it closes, by Esc, a button, or `dialogRef.current.close()`. While
+* `locked` (a request is running), Esc does not close it. Esc, and Enter
+* with `ownEnter`, stay inside, so page shortcuts (Esc leaves focus mode or
+* closes the agents panel) do not also act on them. `closeOnBackdrop` closes
+* it on a click outside its box. Focus goes back to the element that had it
+* when the dialog goes away.
+*/
+function Dialog({ dialogRef, className = "", label = null, labelledBy = null, onClose, locked = false, ownEnter = false, closeOnBackdrop = false, children }) {
+	const own = A(null);
+	const ref = dialogRef || own;
+	_(() => {
+		const previous = document.activeElement;
+		ref.current.showModal();
+		return () => {
+			if (previous?.isConnected) previous.focus();
+		};
+	}, []);
+	return m$1`<dialog ref=${ref} class=${`page-dialog ${className}`} aria-label=${label} aria-labelledby=${labelledBy}
+      onClose=${onClose} onCancel=${(e) => {
+		if (locked) e.preventDefault();
+	}}
+      onKeyDown=${(e) => {
+		if (e.key === "Escape" || ownEnter && e.key === "Enter") e.stopPropagation();
+	}}
+      onClick=${closeOnBackdrop ? (e) => {
+		if (e.target === ref.current) ref.current.close();
+	} : void 0}>
+    ${children}
+  </dialog>`;
+}
+var EVENT = "agent-swarm:full-terminal";
+var pending = null;
+function requestFullTerminal(user, { toggle = false } = {}) {
+	pending = user;
+	dispatchEvent(new CustomEvent(EVENT, { detail: {
+		user,
+		toggle
+	} }));
+}
+function takeFullTerminal(user) {
+	if (pending !== user) return false;
+	pending = null;
+	return true;
+}
+function onFullTerminal(listener) {
+	addEventListener(EVENT, listener);
+	return () => removeEventListener(EVENT, listener);
+}
+function supervisorTarget(state) {
+	return state?.supervisor?.user_id || null;
+}
+//#endregion
+//#region web/src/supervisor-pin.js
+var SUPERVISOR_SHORTCUT = IS_MAC ? "⌘⇧S" : "Ctrl+Shift+S";
+function useSupervisorShortcut(state, route) {
+	const stateRef = A(state);
+	stateRef.current = state;
+	_(() => {
+		const onKey = (e) => {
+			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyS" || e.isComposing || document.querySelector("dialog[open]")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (e.repeat) return;
+			const id = supervisorTarget(stateRef.current);
+			if (!id) {
+				showNotice(`No supervisor is set, so ${SUPERVISOR_SHORTCUT} has nothing to open. Appoint one with: buzz supervisor <handle>`);
+				return;
+			}
+			const here = parseAgentRoute(location.hash)?.user === id;
+			requestFullTerminal(id, { toggle: here });
+			if (!here) location.hash = agentHash(id);
+		};
+		addEventListener("keydown", onKey, true);
+		return () => removeEventListener("keydown", onKey, true);
+	}, []);
+	const loaded = !!state;
+	h(() => {
+		if (route !== "#/supervisor" || !loaded) return;
+		const id = supervisorTarget(stateRef.current);
+		if (id) requestFullTerminal(id);
+		history.replaceState(null, "", id ? agentHash(id) : "#/");
+		dispatchEvent(new HashChangeEvent("hashchange"));
+	}, [route, loaded]);
+}
+function SupervisorPin({ state, focusUser }) {
+	const id = state.supervisor?.user_id;
+	if (!id) return null;
+	const r = (state.recipients || []).find((a) => a.user_id === id);
+	const st = r ? STATE[agentStatus(r)] || STATE.unknown : STATE.stopped;
+	const line = r ? agentPreview(r) : "not registered";
+	const here = focusUser === id;
+	return m$1`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
+    aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
+    aria-keyshortcuts=${IS_MAC ? "Meta+Shift+S" : "Control+Shift+S"}
+    title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${SUPERVISOR_SHORTCUT} opens its terminal full-window.`}>
+    ${r ? m$1`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />` : m$1`<span class="crown supervisor" aria-hidden="true">✪</span>`}
+    <span class="supervisor-pin-label"><span aria-hidden="true">✪</span> supervisor</span>
+    <span class="supervisor-pin-name">${id}</span>
+    <span class=${`status ${st.cls}`} title=${st.word}></span>
+    ${line && m$1`<span class="supervisor-pin-line">${line}</span>`}
+    <kbd class="supervisor-pin-key">${SUPERVISOR_SHORTCUT}</kbd>
+    <span class="supervisor-pin-go" aria-hidden="true">→</span>
+  </a>`;
+}
+//#endregion
 //#region web/src/queen.js
 function queenTeam(teams, user) {
 	if (!user) return null;
@@ -1018,7 +1190,7 @@ function QuickSwitcher({ state, navigate }) {
         </div>`)}
         ${!options.length && m$1`<p class="empty">No matches.</p>`}
       </div>
-      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close</p>
+      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close${mode === "agents" ? m$1` · <kbd>${SUPERVISOR_SHORTCUT}</kbd> supervisor` : ""}</p>
     </dialog>
   </div>`;
 }
@@ -10087,104 +10259,6 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
   </div>`;
 }
 //#endregion
-//#region web/src/dialogs.js
-var queue = Promise.resolve();
-function openDialog(message, { confirmLabel, cancelLabel }) {
-	const dialog = document.createElement("dialog");
-	dialog.className = "page-dialog";
-	dialog.setAttribute("role", "alertdialog");
-	const text = document.createElement("p");
-	text.className = "page-dialog-message";
-	text.id = `page-dialog-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-	text.textContent = message;
-	dialog.setAttribute("aria-describedby", text.id);
-	dialog.setAttribute("aria-label", cancelLabel ? "Confirm" : "Notice");
-	const actions = document.createElement("div");
-	actions.className = "page-dialog-actions";
-	const button = (label, value, className) => {
-		const b = document.createElement("button");
-		b.type = "button";
-		b.className = className;
-		b.value = value;
-		b.textContent = label;
-		b.addEventListener("click", () => dialog.close(value));
-		actions.append(b);
-		return b;
-	};
-	if (cancelLabel) button(cancelLabel, "cancel", "mini");
-	const ok = button(confirmLabel, "ok", "act");
-	dialog.append(text, actions);
-	const previous = document.activeElement;
-	return new Promise((resolve) => {
-		dialog.addEventListener("keydown", (e) => {
-			if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
-			if (e.key !== "Enter" || e.isComposing || e.target.value === "cancel") return;
-			e.preventDefault();
-			dialog.close("ok");
-		});
-		dialog.addEventListener("close", () => {
-			const confirmed = dialog.returnValue === "ok";
-			dialog.remove();
-			if (previous?.isConnected) previous.focus();
-			resolve(confirmed);
-		});
-		document.body.append(dialog);
-		dialog.showModal();
-		ok.focus();
-	});
-}
-function enqueue(open) {
-	const result = queue.then(open);
-	queue = result.catch(() => {});
-	return result;
-}
-/** Ask a yes/no question in the page. Resolves true only when confirmed. */
-function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
-	return enqueue(() => openDialog(message, {
-		confirmLabel,
-		cancelLabel
-	}));
-}
-/** Show a message in the page. Resolves when it is dismissed. */
-function showNotice(message) {
-	return enqueue(() => openDialog(message, {
-		confirmLabel: "OK",
-		cancelLabel: null
-	})).then(() => {});
-}
-/**
-* A modal page dialog for components. It opens as it mounts; `onClose` runs
-* when it closes, by Esc, a button, or `dialogRef.current.close()`. While
-* `locked` (a request is running), Esc does not close it. Esc, and Enter
-* with `ownEnter`, stay inside, so page shortcuts (Esc leaves focus mode or
-* closes the agents panel) do not also act on them. `closeOnBackdrop` closes
-* it on a click outside its box. Focus goes back to the element that had it
-* when the dialog goes away.
-*/
-function Dialog({ dialogRef, className = "", label = null, labelledBy = null, onClose, locked = false, ownEnter = false, closeOnBackdrop = false, children }) {
-	const own = A(null);
-	const ref = dialogRef || own;
-	_(() => {
-		const previous = document.activeElement;
-		ref.current.showModal();
-		return () => {
-			if (previous?.isConnected) previous.focus();
-		};
-	}, []);
-	return m$1`<dialog ref=${ref} class=${`page-dialog ${className}`} aria-label=${label} aria-labelledby=${labelledBy}
-      onClose=${onClose} onCancel=${(e) => {
-		if (locked) e.preventDefault();
-	}}
-      onKeyDown=${(e) => {
-		if (e.key === "Escape" || ownEnter && e.key === "Enter") e.stopPropagation();
-	}}
-      onClick=${closeOnBackdrop ? (e) => {
-		if (e.target === ref.current) ref.current.close();
-	} : void 0}>
-    ${children}
-  </dialog>`;
-}
-//#endregion
 //#region web/src/pins.js
 async function setPinned(id, pinned, refresh) {
 	if (!(await api(`/api/messages/${id}/pin`, { json: { pinned } })).ok) {
@@ -13701,27 +13775,6 @@ function SwitchHarnessButton({ r, hub, refresh }) {
 	}} />`}
   `;
 }
-var EVENT = "agent-swarm:full-terminal";
-var pending = null;
-function requestFullTerminal(user, { toggle = false } = {}) {
-	pending = user;
-	dispatchEvent(new CustomEvent(EVENT, { detail: {
-		user,
-		toggle
-	} }));
-}
-function takeFullTerminal(user) {
-	if (pending !== user) return false;
-	pending = null;
-	return true;
-}
-function onFullTerminal(listener) {
-	addEventListener(EVENT, listener);
-	return () => removeEventListener(EVENT, listener);
-}
-function supervisorTarget(state) {
-	return state?.supervisor?.user_id || null;
-}
 //#endregion
 //#region web/src/ansi.js
 var BASIC = [
@@ -16030,54 +16083,6 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
     ${myTasks.length === 0 ? m$1`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>` : myTasks.map((t) => m$1`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
           agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}`}
   </div>`;
-}
-//#endregion
-//#region web/src/supervisor-pin.js
-var SUPERVISOR_SHORTCUT = IS_MAC ? "⌘⇧S" : "Ctrl+Shift+S";
-function useSupervisorShortcut(state, route) {
-	const stateRef = A(state);
-	stateRef.current = state;
-	_(() => {
-		const onKey = (e) => {
-			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyS" || e.isComposing || document.querySelector("dialog[open]")) return;
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			if (e.repeat) return;
-			const id = supervisorTarget(stateRef.current);
-			if (!id) return;
-			const here = parseAgentRoute(location.hash)?.user === id;
-			requestFullTerminal(id, { toggle: here });
-			if (!here) location.hash = agentHash(id);
-		};
-		addEventListener("keydown", onKey, true);
-		return () => removeEventListener("keydown", onKey, true);
-	}, []);
-	const loaded = !!state;
-	h(() => {
-		if (route !== "#/supervisor" || !loaded) return;
-		const id = supervisorTarget(stateRef.current);
-		if (id) requestFullTerminal(id);
-		history.replaceState(null, "", id ? agentHash(id) : "#/");
-		dispatchEvent(new HashChangeEvent("hashchange"));
-	}, [route, loaded]);
-}
-function SupervisorPin({ state, focusUser }) {
-	const id = state.supervisor?.user_id;
-	if (!id) return null;
-	const r = (state.recipients || []).find((a) => a.user_id === id);
-	const st = r ? STATE[agentStatus(r)] || STATE.unknown : STATE.stopped;
-	const line = r ? agentPreview(r) : "not registered";
-	const here = focusUser === id;
-	return m$1`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
-    aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
-    title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${SUPERVISOR_SHORTCUT} opens its terminal full-window.`}>
-    ${r ? m$1`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />` : m$1`<span class="crown supervisor" aria-hidden="true">✪</span>`}
-    <span class="supervisor-pin-label"><span aria-hidden="true">✪</span> supervisor</span>
-    <span class="supervisor-pin-name">${id}</span>
-    <span class=${`status ${st.cls}`} title=${st.word}></span>
-    ${line && m$1`<span class="supervisor-pin-line">${line}</span>`}
-    <span class="supervisor-pin-go" aria-hidden="true">→</span>
-  </a>`;
 }
 //#endregion
 //#region web/src/main.js

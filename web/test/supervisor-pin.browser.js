@@ -103,18 +103,58 @@ for (const [platform, modifier] of [['MacIntel', 'Meta'], ['Linux x86_64', 'Cont
       await page.waitForFunction(() => location.hash === '#/agent/stoat');
       await page.locator('.scope.full').waitFor();
 
-      // With nobody in the role, the key does nothing.
+      // With nobody in the role, the key says so and stays on the page.
       await page.keyboard.press('Escape');
       state.supervisor = null;
       await pin(page).waitFor({ state: 'detached' });
       await page.goto(base + '#/tasks');
+      await page.locator('nav.views a.on').waitFor();
       await page.keyboard.press(`${modifier}+Shift+s`);
-      await page.waitForTimeout(150);
+      const notice = page.locator('dialog.page-dialog[open]');
+      await notice.waitFor();
+      assert.match(await notice.textContent(), /No supervisor is set.*buzz supervisor <handle>/s);
+      // A second press while it is up does not stack another notice.
+      await page.keyboard.press(`${modifier}+Shift+s`);
+      assert.equal(await page.locator('dialog.page-dialog[open]').count(), 1);
+      await notice.getByRole('button', { name: 'OK' }).click();
+      await notice.waitFor({ state: 'detached' });
       assert.equal(await page.evaluate(() => location.hash), '#/tasks');
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
 }
+
+test('the supervisor key works from inside a tab page', async () => {
+  const { page, state, errors } = await openMocked(browser, 1280, 900, false);
+  state.tabs = ['usage'];
+  state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
+  await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>AI Usage</title><input id=q>' }));
+  try {
+    await page.goto(base + '#/tab/usage');
+    await page.frameLocator('iframe.tab-frame').locator('#q').click();
+    await page.keyboard.press('Control+Shift+s');
+    await page.waitForFunction(() => location.hash === '#/agent/stoat');
+    await page.locator('.scope.full').waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('the supervisor key shows on the pin and in the agent switcher', async () => {
+  const { page, state, errors } = await openMocked(browser, 1280, 900, false);
+  try {
+    await page.goto(base + '#/');
+    // With no supervisor the pin is hidden, but the switcher still lists the key.
+    await page.locator('.quick-switch-launchers').getByRole('button', { name: /agents/ }).click();
+    const help = page.locator('dialog.quick-switch[open] .quick-switch-help');
+    assert.match(await help.textContent(), /Ctrl\+Shift\+S supervisor/);
+    await page.keyboard.press('Escape');
+    state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
+    await pin(page).waitFor();
+    assert.equal(await pin(page).locator('kbd.supervisor-pin-key').textContent(), 'Ctrl+Shift+S');
+    assert.equal(await pin(page).getAttribute('aria-keyshortcuts'), 'Control+Shift+S');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 
 test('#/supervisor (the Mac hotkey) resolves to the supervisor with its terminal full, or the overview', async () => {
   const { page, state, errors } = await openMocked(browser, 1280, 900, false);

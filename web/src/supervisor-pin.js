@@ -1,11 +1,13 @@
 // The swarm supervisor, pinned under the header on every view, so the owner
 // reaches it in one click, or with Cmd+Shift+S (Ctrl+Shift+S elsewhere) from
 // any view, which also fills the window with its terminal. It reads
-// `state.supervisor` from the polled state and hides when nobody holds the role.
+// `state.supervisor` from the polled state and hides when nobody holds the role;
+// the key then says so in a notice.
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { Bee, IS_MAC, STATE, agentStatus, focusHash, platformModifier } from "./shared.js";
 import { agentPreview } from "./agent-preview.js";
+import { showNotice } from "./dialogs.js";
 import { agentHash, parseAgentRoute } from "./agent-route.js";
 import { requestFullTerminal, SUPERVISOR_ROUTE, supervisorTarget } from "./full-terminal.js";
 
@@ -25,7 +27,11 @@ export function useSupervisorShortcut(state, route) {
       e.stopImmediatePropagation();
       if (e.repeat) return;
       const id = supervisorTarget(stateRef.current);
-      if (!id) return;
+      if (!id) {
+        showNotice(`No supervisor is set, so ${SUPERVISOR_SHORTCUT} has nothing to open. `
+          + "Appoint one with: buzz supervisor <handle>");
+        return;
+      }
       const here = parseAgentRoute(location.hash)?.user === id;
       requestFullTerminal(id, { toggle: here });
       if (!here) location.hash = agentHash(id);
@@ -52,6 +58,7 @@ export function SupervisorPin({ state, focusUser }) {
   const here = focusUser === id;
   return html`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
     aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
+    aria-keyshortcuts=${IS_MAC ? "Meta+Shift+S" : "Control+Shift+S"}
     title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${SUPERVISOR_SHORTCUT} opens its terminal full-window.`}>
     ${r ? html`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />`
         : html`<span class="crown supervisor" aria-hidden="true">✪</span>`}
@@ -59,6 +66,7 @@ export function SupervisorPin({ state, focusUser }) {
     <span class="supervisor-pin-name">${id}</span>
     <span class=${`status ${st.cls}`} title=${st.word}></span>
     ${line && html`<span class="supervisor-pin-line">${line}</span>`}
+    <kbd class="supervisor-pin-key">${SUPERVISOR_SHORTCUT}</kbd>
     <span class="supervisor-pin-go" aria-hidden="true">→</span>
   </a>`;
 }
