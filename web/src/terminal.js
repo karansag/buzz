@@ -114,15 +114,16 @@ export function Scope({ user }) {
   </details>`;
 }
 
-// tmux key names the server accepts (tmux.TERMINAL_KEYS), for menus a
-// command opens, such as Codex's /model picker.
+// tmux key names the server accepts for every agent (tmux.TERMINAL_KEYS),
+// for menus a command opens, such as Codex's /model picker.
 const TERMINAL_KEYS = [["Escape", "esc"], ["Up", "↑"], ["Down", "↓"], ["Enter", "⏎"], ["Tab", "tab"]];
 
 const terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
 export const typeInto = (user, body) => api(terminalUrl(user), { json: body });
 
-// Send control keys without a submit/Enter. Two quick Ctrl+C presses can
-// exit Claude Code, so hold that button for two seconds after each send.
+// Send the harness's control keys (r.control_keys, from the hub's harness
+// table) without a submit/Enter. Two quick Ctrl+C presses exit every
+// harness, so hold that button for two seconds after each send.
 export function InterruptAgent({ r }) {
   const [busy, setBusy] = useState(false);
   const [cooling, setCooling] = useState(false);
@@ -130,6 +131,8 @@ export function InterruptAgent({ r }) {
   const flight = useRef(false);
   const cooldown = useRef({ until: 0, timer: null });
   useEffect(() => () => clearTimeout(cooldown.current.timer), []);
+  const keys = r.control_keys || [];
+  if (!keys.length) return null;
   const press = async (key, label) => {
     if (!r.pane_alive || flight.current || (key === "C-c" && Date.now() < cooldown.current.until)) return;
     flight.current = true;
@@ -148,14 +151,15 @@ export function InterruptAgent({ r }) {
     flight.current = false;
     setBusy(false);
   };
-  return html`<span class="agent-interrupt" role="group" aria-label=${`Interrupt ${r.user_id}`}>
+  return html`<span class="agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
     <span class="agent-control-label" aria-hidden="true">Keys</span>
-    <button type="button" class="mini" disabled=${busy || !r.pane_alive || cooling}
-      aria-label=${`Send Ctrl+C to ${r.user_id}`} title=${cooling ? "Wait two seconds between Ctrl+C presses" : "Send Ctrl+C to interrupt current work"}
-      onClick=${() => press("C-c", "Ctrl+C")}>Ctrl+C</button>
-    <button type="button" class="mini" disabled=${busy || !r.pane_alive}
-      aria-label=${`Send Ctrl+B to ${r.user_id}`} title="Send Ctrl+B to the agent"
-      onClick=${() => press("C-b", "Ctrl+B")}>Ctrl+B</button>
+    ${keys.map(({ key, label, title }) => {
+      const wait = key === "C-c" && cooling;
+      return html`<button key=${key} type="button" class="mini" disabled=${busy || !r.pane_alive || wait}
+        aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
+        title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
+        onClick=${() => press(key, label)}>${label}</button>`;
+    })}
     ${message && html`<span role="status">${message}</span>`}
   </span>`;
 }

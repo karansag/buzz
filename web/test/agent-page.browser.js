@@ -289,10 +289,12 @@ for (const width of [390, 1500]) {
       if(outcome==='unknown') return route.fulfill({status:502,json:{detail:{status:'unknown',error:'could not type into the pane',detail:'connection lost'}}});
       return route.fulfill({json:{ok:true,user_id:'stoat'}});
     });
+    state.recipients.find(r=>r.user_id==='stoat').control_keys=[
+      {key:'C-c',label:'Ctrl+C',title:'Interrupt'},{key:'C-b',label:'Ctrl+B',title:'Background'}];
     try {
       await page.goto(base+'#/agent/stoat');
       await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
-      const group=page.getByRole('group',{name:'Interrupt stoat',exact:true});
+      const group=page.getByRole('group',{name:'Keys for stoat',exact:true});
       const ctrlC=group.getByRole('button',{name:'Send Ctrl+C to stoat',exact:true});
       const ctrlB=group.getByRole('button',{name:'Send Ctrl+B to stoat',exact:true});
       await ctrlC.waitFor();
@@ -325,6 +327,37 @@ for (const width of [390, 1500]) {
     } finally {await page.close();}
   });
 }
+test('key buttons follow the harness: labels, tooltips, chords, and none when the harness lists none', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const stoat = state.recipients.find(r => r.user_id === 'stoat');
+  stoat.control_keys = [
+    { key: 'Escape', label: 'Esc', title: 'Interrupt the running turn' },
+    { key: 'M-m', label: 'Alt+M', title: 'Send the queued message now instead of after the turn' },
+    { key: 'C-x C-s', label: 'Ctrl+X Ctrl+S', title: 'Send queued messages now' },
+  ];
+  const sent = [];
+  await page.route('**/agents/stoat/terminal', async route => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, user_id: 'stoat' } });
+  });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
+    const group = page.getByRole('group', { name: 'Keys for stoat', exact: true });
+    await group.waitFor();
+    assert.deepEqual(await group.getByRole('button').allTextContents(), ['Esc', 'Alt+M', 'Ctrl+X Ctrl+S']);
+    const altM = group.getByRole('button', { name: 'Send Alt+M to stoat', exact: true });
+    assert.equal(await altM.getAttribute('title'), 'Alt+M: Send the queued message now instead of after the turn');
+    await altM.click();
+    await group.getByRole('status').filter({ hasText: 'Alt+M sent.' }).waitFor();
+    await group.getByRole('button', { name: 'Send Ctrl+X Ctrl+S to stoat', exact: true }).click();
+    await group.getByRole('status').filter({ hasText: 'Ctrl+X Ctrl+S sent.' }).waitFor();
+    assert.deepEqual(sent, [{ key: 'M-m' }, { key: 'C-x C-s' }]);
+    stoat.control_keys = [];
+    await group.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 test('owner notes edit on the agent detail page, persist beside live status, and clear', async () => {
   const { page, state, errors } = await setup(390,844);
   let fail = false;

@@ -222,6 +222,63 @@ def agy_default_model() -> str | None:
 # update prompt); an owner override gets them too. Every flag verified
 # against the installed harness.
 @dataclass(frozen=True)
+class ControlKey:
+    """A key the agent page's Keys buttons press in the pane, without Enter.
+
+    `key` is a tmux key name; a space separates keys pressed one after the
+    other (a chord such as Claude Code's Ctrl+X Ctrl+S). `title` says what
+    the key does in that harness.
+    """
+
+    key: str
+    label: str
+    title: str
+
+
+# Each harness's keys, checked against its own documentation or source
+# (2026-12-17). Ctrl+C exits every one of them on a second quick press, so
+# the page waits two seconds between Ctrl+C presses.
+CLAUDE_KEYS = (
+    # code.claude.com/docs/en/interactive-mode, "General controls".
+    ControlKey("Escape", "Esc", "Stop the current turn; Claude Code sends any queued messages next"),
+    ControlKey("C-c", "Ctrl+C", "Interrupt the running operation (when idle, clears the input; twice exits)"),
+    ControlKey("C-b", "Ctrl+B", "Move running Bash commands and subagents to the background"),
+    ControlKey("C-x C-s", "Ctrl+X Ctrl+S", "Send queued messages now (Claude Code 2.1.275 or later)"),
+)
+CODEX_KEYS = (
+    # openai/codex codex-rs/tui: bottom_pane/pending_input_preview.rs binds
+    # Esc to "interrupt and send immediately"; chatwidget/interaction.rs
+    # on_ctrl_c interrupts running work and quits on a second press.
+    ControlKey("Escape", "Esc", "Interrupt the turn; Codex sends queued messages right away"),
+    ControlKey("C-c", "Ctrl+C", "Interrupt running work (a second quick press quits Codex)"),
+)
+AGY_KEYS = (
+    # The changelog built into agy 1.6.0.
+    ControlKey("Escape", "Esc", "Interrupt the running turn"),
+    ControlKey("C-c", "Ctrl+C", "Cancel the active operation (a second quick press exits agy)"),
+    ControlKey("M-m", "Alt+M", "Send the queued message now instead of after the turn"),
+    ControlKey("C-b", "Ctrl+B", "Send a long-running shell command to the background"),
+)
+PI_KEYS = (
+    # pi-coding-agent docs/keybindings.md and docs/usage.md. Pi's Ctrl+C only
+    # clears the editor (twice exits) and its Ctrl+B moves the cursor, so
+    # neither is offered.
+    ControlKey("Escape", "Esc", "Abort the current response; queued messages return to the editor"),
+)
+HERMES_KEYS = (
+    # hermes-agent website/docs/user-guide/cli.md, "Keybindings". Its Ctrl+B
+    # starts voice recording, so it is not offered.
+    ControlKey("C-c", "Ctrl+C", "Interrupt the agent (a second press within 2s force-exits Hermes)"),
+)
+# A harness Buzz does not know (registered under another flavor): only
+# Ctrl+C, which stops the current work in most terminal programs. Esc is a
+# menu key every agent gets.
+DEFAULT_KEYS = (
+    ControlKey("C-c", "Ctrl+C", "Send Ctrl+C, which stops the current work in most terminal programs"),
+)
+
+
+@dataclass(frozen=True)
 class Harness:
     binary: str
     model_flag: str
@@ -276,6 +333,8 @@ class Harness:
     efforts: tuple[str, ...] = ()
     effort_flag: str | None = None
     resume_takes_effort: bool = False
+    # The agent page's Keys buttons.
+    control_keys: tuple[ControlKey, ...] = DEFAULT_KEYS
 
     @property
     def models(self) -> list[str]:
@@ -306,6 +365,7 @@ HARNESSES: dict[str, Harness] = {
         effort_flag="--effort {}",
         # Checked on 2.1.341: a resumed session starts at the default again.
         resume_takes_effort=True,
+        control_keys=CLAUDE_KEYS,
     ),
     "codex": Harness(
         "codex",
@@ -342,6 +402,7 @@ HARNESSES: dict[str, Harness] = {
         # A resumed thread keeps its level.
         efforts=("low", "medium", "high", "xhigh", "max", "ultra", "persistent"),
         effort_flag="-c model_reasoning_effort={}",
+        control_keys=CODEX_KEYS,
     ),
     "pi": Harness(
         "pi",
@@ -365,6 +426,7 @@ HARNESSES: dict[str, Harness] = {
         # Pi calls it the thinking level; its session file keeps it.
         efforts=("off", "minimal", "low", "medium", "high", "xhigh", "max"),
         effort_flag="--thinking {}",
+        control_keys=PI_KEYS,
     ),
     "agy": Harness(
         "agy",
@@ -389,6 +451,7 @@ HARNESSES: dict[str, Harness] = {
         # and `agy --effort` with an id of another effort drops the model.
         # So Buzz changes the id and never passes --effort.
         efforts=("none", "low", "medium", "high", "xhigh", "max"),
+        control_keys=AGY_KEYS,
     ),
     "hermes": Harness(
         "hermes",
@@ -396,6 +459,7 @@ HARNESSES: dict[str, Harness] = {
         [],
         launch_args="--yolo --accept-hooks",
         compact_command="/compress",
+        control_keys=HERMES_KEYS,
     ),
 }
 
@@ -406,7 +470,7 @@ HANDOFF_TARGETS = tuple(name for name, h in HARNESSES.items() if h.handoff)
 
 def get(flavor: str | None) -> Harness | None:
     """The row for a flavor, or None for "generic" and anything unknown."""
-    return HARNESSES.get((flavor or "").lower())
+    return HARNESSES.get((flavor or "").strip().lower())
 
 
 def submit_key_for_flavor(flavor: str | None) -> str:
@@ -419,6 +483,12 @@ def compact_command_for_flavor(flavor: str | None) -> str | None:
     """The slash command that compacts a harness's context, or None."""
     harness = get(flavor)
     return harness.compact_command if harness else None
+
+
+def control_keys_for_flavor(flavor: str | None) -> tuple[ControlKey, ...]:
+    """The keys the agent page offers for this harness."""
+    harness = get(flavor)
+    return harness.control_keys if harness else DEFAULT_KEYS
 
 
 def submit_delay_for_flavor(flavor: str | None) -> float:

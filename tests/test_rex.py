@@ -26,6 +26,7 @@ class FakeRex:
         self.calls = []
         self.writes = []
         self.keys = []
+        self.fail_keys = False
         self.closed = []
         self.renamed = []
         self.bracketed = True
@@ -64,7 +65,9 @@ class FakeRex:
         if args[:2] == ("block", "call"):
             return json.dumps(self.method(args[3], args[4], json.loads(input or "{}")))
         if args[0] == "send-key":
-            self.keys.append((args[2], args[3]))
+            self.keys.append((args[2], *args[3:]))
+            if self.fail_keys:
+                raise rex._Failed("no such key")
             return ""
         if args[:2] == ("block", "close"):
             self.closed.append(args[2])
@@ -120,6 +123,19 @@ def fake_rex(monkeypatch):
 def test_tmux_key_names_become_rex_keys():
     assert [rex.rex_key(k) for k in ("Enter", "C-m", "Escape", "Up", "C-c", "C-b", "M-x", "BTab")] == [
         "enter", "enter", "escape", "up", "ctrl+c", "ctrl+b", "alt+x", "shift+tab"]
+
+
+def test_send_key_presses_a_chord_in_one_call(fake_rex):
+    assert rex.send_key(B1, "C-x C-s") == (True, None)
+    assert rex.send_key(B1, "M-m") == (True, None)
+    assert fake_rex.keys == [(B1, "ctrl+x", "ctrl+s"), (B1, "alt+m")]
+
+
+def test_a_failed_chord_is_uncertain_but_a_failed_key_is_not(fake_rex):
+    fake_rex.fail_keys = True
+    assert rex.send_key(B1, "C-c") == (False, "no such key")
+    with pytest.raises(rex.Uncertain, match="in part"):
+        rex.send_key(B1, "C-x C-s")
 
 
 def test_terminal_is_picked_by_the_address():

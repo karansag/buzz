@@ -516,18 +516,20 @@ def kill_pane(pane: str) -> tuple[bool, str | None]:
     return True, None
 
 
-# Keys the dashboard's terminal panel can press in an agent's pane, as tmux
-# key names: menu navigation plus explicit owner-requested control keys.
-TERMINAL_KEYS = ("Escape", "Up", "Down", "Enter", "Tab", "C-c", "C-b")
+# Keys the dashboard's terminal panel can press in any agent's pane, as tmux
+# key names, for menus. Each harness adds its own control keys
+# (harnesses.ControlKey).
+TERMINAL_KEYS = ("Escape", "Up", "Down", "Enter", "Tab")
 
 
 def send_key(pane: str, key: str, literal: bool = False) -> tuple[bool, str | None]:
-    """Press one key in a pane, or with literal=True type `key` as text
-    without submitting it. Returns (ok, error) when tmux answered;
-    raises Uncertain when it did not, since the key may have landed."""
+    """Press one key in a pane (or, space-separated, keys one after another),
+    or with literal=True type `key` as text without submitting it. Returns
+    (ok, error) when tmux answered; raises Uncertain when it did not, since
+    the key may have landed."""
     try:
         subprocess.run(
-            ["tmux", "send-keys", "-t", pane, *(["-l"] if literal else []), key],
+            ["tmux", "send-keys", "-t", pane, *(["-l", key] if literal else key.split(" "))],
             capture_output=True, text=True, check=True, timeout=3,
         )
     except subprocess.CalledProcessError as e:

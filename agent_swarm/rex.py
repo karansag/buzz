@@ -408,13 +408,21 @@ def deliver(
 
 
 def send_key(pane: str, key: str, literal: bool = False) -> tuple[bool, str | None]:
-    """Press one key, or with literal=True type `key` as text."""
+    """Press one key, or with literal=True type `key` as text.
+
+    A chord (space-separated keys, "C-x C-s") goes in one `rex send-key`
+    call, so nothing else is typed between its keys. If that call fails,
+    the first key may have landed, so the result is uncertain, not failed.
+    """
+    keys = key.split(" ")
     try:
         if literal:
             _call(pane, "write", {"data": key})
         else:
-            _press(pane, key)
+            _run("send-key", "-b", pane, *(rex_key(k) for k in keys))
     except _Failed as e:
+        if not literal and len(keys) > 1:
+            raise Uncertain(f"the key chord {key} may have been pressed in part: {e}") from e
         return False, str(e)
     except (subprocess.SubprocessError, OSError) as e:
         raise Uncertain(f"key did not report back: {e}") from e

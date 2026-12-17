@@ -534,6 +534,7 @@ class RemoteNode:
         self.version: str | None = None
         self.harnesses: list[str] = []
         self.spawn_dirs: list[str] = []
+        self.features: frozenset[str] = frozenset()
 
     # ---- driven by the socket reader, on the loop -------------------------
 
@@ -542,6 +543,7 @@ class RemoteNode:
         self.version = frame.get("version")
         self.harnesses = list(frame.get("harnesses") or [])
         self.spawn_dirs = list(frame.get("spawn_dirs") or [])
+        self.features = frozenset(frame.get("features") or ())
 
     def observed(self, frame: dict) -> None:
         self._last = frame
@@ -744,6 +746,9 @@ class RemoteNode:
         return Result(r.get("status", "unknown"), r.get("error"))
 
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result:
+        if not literal and " " in key and "key_chords" not in self.features:
+            return Result("failed", f"node {self.name} runs an older Buzz that cannot press the key chord "
+                                    f"{key}; update Buzz on that machine")
         r = self._call("send_key", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server, key=key,
                        literal=literal)
         return Result(r.get("status", "unknown"), r.get("error"))

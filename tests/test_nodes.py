@@ -13,6 +13,15 @@ def test_control_keys_are_single_tmux_keys_without_enter(monkeypatch, key):
     assert calls == [["tmux", "send-keys", "-t", "%7", key]]
 
 
+def test_a_chord_is_one_tmux_call_with_each_key(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tmux.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    assert tmux.send_key("%7", "C-x C-s") == (True, None)
+    assert tmux.send_key("%7", "a b", literal=True) == (True, None)
+    assert calls == [["tmux", "send-keys", "-t", "%7", "C-x", "C-s"],
+                     ["tmux", "send-keys", "-t", "%7", "-l", "a b"]]
+
+
 def test_local_node_snapshot_derives_everything_from_one_pane_read(monkeypatch):
     node = nodes.LocalNode("here")
     monkeypatch.setattr(tmux, "server_id", lambda: "1234:42")

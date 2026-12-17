@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from typing import Literal
+from typing import Callable, Literal
 
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, rex, tmux
 from ..hub import ActorFields, Hub, log, OWNER, protocol_brief
@@ -59,6 +59,12 @@ class RegisterReq(BaseModel):
         default=None,
         description="Optional tmux submit key override (defaults to C-m).",
     )
+
+    @field_validator("flavor")
+    @classmethod
+    def _plain_flavor(cls, v: str | None) -> str | None:
+        # " codex" or "Pi" must name the harness, not fall back to defaults.
+        return (v or "").strip().lower() or None
 
 
 class RetireReq(BaseModel):
@@ -181,6 +187,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     retirement_lock = threading.Lock()
     restart_lock = threading.Lock()
     restarting: set[str] = set()
+    # Agents whose pane the dashboard's terminal input is typing into; a
+    # restart or switch is refused meanwhile (see _type_into).
+    pressing: set[str] = set()
 
     def _restart_begins(user_id: str) -> None:
         restarting.add(user_id)
@@ -653,6 +662,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             current = db.get_recipient(hub.conn, user_id)
             if user_id in restarting:
                 return skipped("a restart or switch is already in progress")
+            if user_id in pressing:
+                return skipped("the dashboard is typing into its pane; try again")
             if not _same_agent(current, row) or current["registered_at"] != row["registered_at"]:
                 return skipped("its registration changed while planning; try again")
             _restart_begins(user_id)
@@ -852,6 +863,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if user_id in restarting:
                 raise HTTPException(status_code=409, detail={
                     "error": f"a restart or switch of {user_id} is already in progress"})
+            if user_id in pressing:
+                raise HTTPException(status_code=409, detail={
+                    "error": f"the dashboard is typing into {user_id}'s pane; try again"})
             _restart_begins(user_id)
         def respawn(cwd: str, command: str) -> nodes.Result:
             # Reading and writing a long transcript takes seconds; check the
@@ -862,15 +876,18 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
         try:
             state, detail = handoff.apply(item, respawn)
+            if state != "failed":
+                # Before the fence lifts, so nothing aimed at the old harness
+                # (a key press) reads the old flavor for the new pane.
+                db.record_harness_switch(
+                    hub.conn, row, req.to, None if item.route == "seed" else item.session_id,
+                    req.model, harnesses.submit_key_for_flavor(req.to),
+                )
+                hub.registry.pop(user_id, None)
         finally:
             _restart_over(user_id)
         if state == "failed":
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
-        db.record_harness_switch(
-            hub.conn, row, req.to, None if item.route == "seed" else item.session_id,
-            req.model, harnesses.submit_key_for_flavor(req.to),
-        )
-        hub.registry.pop(user_id, None)
         hub.refresh_watch(node.name)
         result = {"ok": True, "applied": True, "plan": item.describe()}
         if state == "blocked":
@@ -895,38 +912,80 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         """Type straight into an agent's pane, as if at its keyboard.
 
         `text` is pasted and submitted, like a line typed at the prompt
-        (`/fast`, `/model sonnet`). `key` presses one key, for menu navigation
-        or interrupting work. Neither is a message: no prefix, no envelope,
+        (`/fast`, `/model sonnet`). `key` presses one key, for menu navigation,
+        or one of the harness's control keys (harnesses.ControlKey). Neither is a message: no prefix, no envelope,
         no message row.
         """
         if (req.text is None) == (req.key is None):
             raise HTTPException(status_code=422, detail={"error": "send exactly one of text or key"})
-        if req.key is not None and req.key not in tmux.TERMINAL_KEYS:
-            raise HTTPException(
-                status_code=422,
-                detail={"error": f"unknown key {req.key}", "keys": list(tmux.TERMINAL_KEYS)},
-            )
         if req.text is not None and not req.text.strip():
             raise HTTPException(status_code=422, detail={"error": "text is empty"})
         recipient = hub.agent_or_404(user_id)
+        if req.key is not None:
+            # Menu keys for every agent, plus the agent's own harness keys.
+            allowed = [*tmux.TERMINAL_KEYS, *(
+                k.key for k in harnesses.control_keys_for_flavor(recipient.get("flavor"))
+                if k.key not in tmux.TERMINAL_KEYS)]
+            if req.key not in allowed:
+                raise HTTPException(
+                    status_code=422,
+                    detail={"error": f"unknown key {req.key}", "keys": allowed},
+                )
         node = hub.node_of(recipient)
         reason = hub.offline(recipient, node, hub.try_snapshot(node))
         if reason is not None:
             raise HTTPException(status_code=409, detail={"error": reason})
         pane, server = recipient["tmux_pane"], recipient.get("tmux_server")
         if req.key is not None:
-            sent = node.send_key(nodes.new_op_id(), pane, server, req.key)
+            sent = _type_into(recipient, node, lambda: node.send_key(nodes.new_op_id(), pane, server, req.key))
         else:
-            sent = node.deliver(
+            sent = _type_into(recipient, node, lambda: node.deliver(
                 nodes.new_op_id(), pane, server, req.text,
                 submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                 flavor=recipient.get("flavor"),
                 # A command may open a menu; a retried Enter would pick from it.
                 retry_submit=False,
-            )
+            ))
         if sent.status != "ok":
             raise _node_failure("could not type into the pane", sent)
         return {"ok": True, "user_id": user_id}
+
+    def _type_into(recipient: dict, node: nodes.Node, send: Callable[[], nodes.Result]) -> nodes.Result:
+        """Run `send` (a key press or typed text) on the agent's pane, fenced
+        against other input to the pane and against a restart or switch.
+
+        The request was checked against the row read when it came in (a key
+        is allowed for that row's harness). The pane lock can take a while
+        to get, and the agent may have re-registered or switched harness
+        meanwhile, or its harness may have exited to a shell, so the pane
+        and the row are checked again once the lock is held.
+        """
+        user_id = recipient["user_id"]
+        # Messages and model switches type into the pane under this lock.
+        pane_lock = hub.pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            raise HTTPException(status_code=409, detail={
+                "error": f"something else is typing into {user_id}'s pane; try again"})
+        try:
+            if reason := hub.offline(recipient, node, hub.try_snapshot(node, fresh=True)):
+                raise HTTPException(status_code=409, detail={"error": reason})
+            with restart_lock:
+                if user_id in restarting:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"a restart or switch of {user_id} is in progress; try again when it ends"})
+                current = db.get_recipient(hub.conn, user_id)
+                if not _same_agent(current, recipient) or current["registered_at"] != recipient["registered_at"] \
+                        or current["flavor"] != recipient["flavor"]:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"{user_id}'s registration changed; reload the page and try again"})
+                pressing.add(user_id)
+            try:
+                return send()
+            finally:
+                with restart_lock:
+                    pressing.discard(user_id)
+        finally:
+            pane_lock.release()
 
     switching: set[str] = set()
     switching_lock = threading.Lock()

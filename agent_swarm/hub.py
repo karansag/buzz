@@ -864,19 +864,20 @@ class Hub:
     def remember_snapshot(self, node: nodes.Node, snap: nodes.PaneSnapshot) -> None:
         self.recent_snapshots[node.name] = (node, snap, time.monotonic())
 
-    def try_snapshot(self, node: nodes.Node | None) -> nodes.PaneSnapshot | None:
+    def try_snapshot(self, node: nodes.Node | None, fresh: bool = False) -> nodes.PaneSnapshot | None:
         """A node's snapshot, or None when it is absent or cannot observe
         its tmux right now. None means nothing is known, not nothing there.
 
         One look per node per request: a write request takes one fresh
         snapshot and reuses it; a read uses the monitor's recent one when
         there is one. The node object must match, so a reconnected node is
-        looked at again.
+        looked at again. `fresh` looks again even so, for a request that
+        waited (for a pane lock) after its first look.
         """
         if node is None:
             return None
         scope = _request_snapshots.get()
-        if scope is not None:
+        if scope is not None and not fresh:
             held = scope.taken.get(node.name)
             if held is not None and held[0] is node:
                 return held[1]
@@ -1201,6 +1202,10 @@ class Hub:
             r["pane_alive"] = r["alive"]
             r["summaries"] = summaries.get(r["user_id"], [])
             r["compact_command"] = harnesses.compact_command_for_flavor(r.get("flavor"))
+            r["control_keys"] = [
+                {"key": k.key, "label": k.label, "title": k.title}
+                for k in harnesses.control_keys_for_flavor(r.get("flavor"))
+            ]
             row = self.registry.get(r["user_id"])
             if row and row.get("flavor", r["flavor"]) != r["flavor"]:
                 row = None  # A capture started before the pane switched harnesses.

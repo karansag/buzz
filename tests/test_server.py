@@ -1140,14 +1140,151 @@ def test_terminal_text_is_typed_bare(client):
     assert all(m["content"] != "/fast" for m in client.get("/api/state").json()["messages"])
 
 
-@pytest.mark.parametrize("key", ["Escape", "C-c", "C-b"])
-def test_terminal_key_is_pressed(client, monkeypatch, key):
+@pytest.mark.parametrize("flavor, key", [
+    ("claude", "Escape"), ("claude", "C-c"), ("claude", "C-b"), ("claude", "C-x C-s"),
+    ("codex", "Escape"), ("codex", "C-c"), ("agy", "M-m"), ("agy", "C-b"), ("pi", "Escape"),
+    ("pi", "Up"), (None, "C-c"), ("hermes", "C-c"),
+])
+def test_terminal_key_is_pressed(client, monkeypatch, flavor, key):
     pressed = []
     monkeypatch.setattr(tmux, "send_key", lambda pane, key: pressed.append((pane, key)) or (True, None))
-    user = register(client, "0:0.0")
+    user = register(client, "0:0.0", **({"flavor": flavor} if flavor else {}))
     assert client.post(f"/agents/{user}/terminal", json={"key": key}).status_code == 200
     assert pressed == [("0:0.0", key)]
     assert client._calls == []
+
+
+@pytest.mark.parametrize("flavor, key", [
+    # A harness's keys are refused for the others: Alt+M is agy's, and Pi's
+    # Ctrl+C only clears its editor (a second press exits).
+    ("claude", "M-m"), ("codex", "C-b"), ("codex", "M-m"), ("pi", "C-c"), ("pi", "C-b"),
+    ("agy", "C-x C-s"), (None, "M-m"), (None, "C-b"), ("hermes", "C-b"),
+])
+def test_terminal_refuses_keys_the_harness_does_not_list(client, monkeypatch, flavor, key):
+    monkeypatch.setattr(tmux, "send_key", lambda *a: pytest.fail("pressed a refused key"))
+    user = register(client, "0:0.0", **({"flavor": flavor} if flavor else {}))
+    r = client.post(f"/agents/{user}/terminal", json={"key": key})
+    assert r.status_code == 422
+    assert key not in r.json()["detail"]["keys"] and "Escape" in r.json()["detail"]["keys"]
+
+
+def test_a_harness_switch_while_the_node_is_observed_stops_the_old_harness_key(client, monkeypatch):
+    monkeypatch.setattr(tmux, "send_key", lambda *a: pytest.fail("a Claude chord reached the Pi pane"))
+    user = register(client, "0:0.0", flavor="claude")
+    the_hub = client.app.state.hub
+    observe = the_hub.try_snapshot
+
+    def switch_meanwhile(node, fresh=False):
+        db.record_harness_switch(the_hub.conn, db.get_recipient(the_hub.conn, user), "pi", None, None, "Enter")
+        return observe(node, fresh)
+
+    monkeypatch.setattr(the_hub, "try_snapshot", switch_meanwhile)
+    r = client.post(f"/agents/{user}/terminal", json={"key": "C-x C-s"})
+    assert r.status_code == 409 and "registration changed" in r.json()["detail"]["error"]
+
+
+@pytest.mark.parametrize("body", [{"key": "C-x C-s"}, {"text": "/fast"}])
+def test_terminal_input_rechecks_the_agent_after_waiting_for_its_pane(client, monkeypatch, body):
+    """While a message holds the pane, the same pane re-registers as Pi."""
+    monkeypatch.setattr(tmux, "send_key", lambda *a: pytest.fail("typed into the re-registered pane"))
+    user = register(client, "0:0.0", name="otter", flavor="claude")
+    pane_lock = client.app.state.hub.pane_lock(user)
+    pane_lock.acquire()
+
+    def reregister():
+        time.sleep(0.3)
+        register(client, "0:0.0", name="otter", flavor="pi")
+        pane_lock.release()
+
+    threading.Thread(target=reregister).start()
+    r = client.post(f"/agents/{user}/terminal", json=body)
+    assert r.status_code == 409 and "registration changed" in r.json()["detail"]["error"]
+    assert client._calls == []
+
+
+@pytest.mark.parametrize("body", [{"text": "/model"}, {"key": "Escape"}])
+def test_terminal_input_rechecks_the_pane_after_waiting_for_it(client, monkeypatch, body):
+    """While a message holds the pane, the harness exits to its shell; the
+    registration does not change."""
+    monkeypatch.setattr(tmux, "send_key", lambda *a: pytest.fail("pressed a key in a bare shell"))
+    user = register(client, "0:0.0", flavor="claude")
+    pane_lock = client.app.state.hub.pane_lock(user)
+    pane_lock.acquire()
+    table = dict(tmux.pane_table())
+    monkeypatch.setattr(tmux, "pane_table", lambda: table)
+
+    def harness_exits():
+        time.sleep(0.3)
+        table["0:0.0"] = {"label": "0:0.0", "command": "bash", "title": ""}
+        pane_lock.release()
+
+    threading.Thread(target=harness_exits).start()
+    r = client.post(f"/agents/{user}/terminal", json=body)
+    assert r.status_code == 409
+    assert client._calls == []
+
+
+def test_terminal_input_waits_for_the_pane_lock_then_gives_up(client, monkeypatch):
+    from agent_swarm import model_switch
+    monkeypatch.setattr(model_switch, "PANE_HOLD_SECONDS", 0.1)
+    monkeypatch.setattr(tmux, "send_key", lambda *a: pytest.fail("pressed while a message held the pane"))
+    user = register(client, "0:0.0", flavor="claude")
+    with client.app.state.hub.pane_lock(user):
+        r = client.post(f"/agents/{user}/terminal", json={"key": "Escape"})
+    assert r.status_code == 409 and "typing into" in r.json()["detail"]["error"]
+
+
+@pytest.mark.parametrize("flavor", [" codex", "Pi ", "PI"])
+def test_a_padded_flavor_is_trimmed_and_gets_only_its_own_keys(client, monkeypatch, flavor):
+    monkeypatch.setattr(tmux, "send_key", lambda *a: pytest.fail("pressed a refused key"))
+    user = register(client, "0:0.0", flavor=flavor)
+    row = db.get_recipient(client.app.state.hub.conn, user)
+    assert row["flavor"] == flavor.strip().lower()
+    assert client.post(f"/agents/{user}/terminal", json={"key": "C-b"}).status_code == 422
+
+
+def test_a_stored_padded_flavor_still_finds_its_harness_keys(client):
+    user = register(client, "0:0.0", flavor="pi")
+    the_hub = client.app.state.hub
+    the_hub.conn.execute("UPDATE recipients SET flavor = ' pi' WHERE user_id = ?", (user,))
+    the_hub.conn.commit()
+    assert client.post(f"/agents/{user}/terminal", json={"key": "C-c"}).status_code == 422
+    row = next(r for r in client.get("/api/state").json()["recipients"] if r["user_id"] == user)
+    assert [k["key"] for k in row["control_keys"]] == ["Escape"]
+
+
+def test_an_unknown_harness_gets_only_ctrl_c(client, monkeypatch):
+    pressed = []
+    monkeypatch.setattr(tmux, "send_key", lambda pane, key: pressed.append(key) or (True, None))
+    user = register(client, "0:0.0", flavor="zsh")
+    assert client.post(f"/agents/{user}/terminal", json={"key": "C-b"}).status_code == 422
+    assert client.post(f"/agents/{user}/terminal", json={"key": "C-c"}).status_code == 200
+    assert pressed == ["C-c"]
+
+
+def test_a_chord_is_refused_on_a_node_without_key_chords(client, monkeypatch):
+    from agent_swarm import protocol
+    remote = nodes.RemoteNode("old-mac", 1, None, None, None, 1.0)
+    remote.hello(protocol.hello("old-mac", "0.1", "srv-1", ["claude"], features=()))
+    monkeypatch.setattr(remote, "_call", lambda *a, **k: pytest.fail("sent the chord to an old node"))
+    r = remote.send_key("op", "%1", "srv-1", "C-x C-s")
+    assert r.status == "failed" and "older Buzz" in r.error
+    calls = []
+    monkeypatch.setattr(remote, "_call", lambda kind, ttl, **a: calls.append(a["key"]) or {"status": "ok"})
+    assert remote.send_key("op", "%1", "srv-1", "Escape").status == "ok"
+    remote.hello(protocol.hello("old-mac", "0.2", "srv-1", ["claude"]))
+    assert remote.send_key("op", "%1", "srv-1", "C-x C-s").status == "ok"
+    assert calls == ["Escape", "C-x C-s"]
+
+
+def test_state_reports_control_keys_by_flavor(client):
+    register(client, "0:0.0", flavor="agy")
+    register(client, "0:1.0", flavor="pi")
+    rows = {r["flavor"]: r["control_keys"] for r in client.get("/api/state").json()["recipients"]}
+    assert [k["key"] for k in rows["agy"]] == ["Escape", "C-c", "M-m", "C-b"]
+    assert rows["agy"][2] == {"key": "M-m", "label": "Alt+M",
+                              "title": "Send the queued message now instead of after the turn"}
+    assert [k["key"] for k in rows["pi"]] == ["Escape"]
 
 
 def test_terminal_rejects_bad_requests_and_dead_panes(client):
@@ -1163,7 +1300,7 @@ def test_terminal_rejects_bad_requests_and_dead_panes(client):
 @pytest.mark.parametrize("key", ["C-c", "C-b"])
 def test_control_key_routes_to_the_agents_node(client, monkeypatch, key):
     remote = _connect_node(client, "macbook")
-    user = register(client, "0:1.0", node="macbook")
+    user = register(client, "0:1.0", node="macbook", flavor="claude")
     pressed = []
     monkeypatch.setattr(remote, "send_key", lambda op, pane, server_id, key: pressed.append(
         (pane, server_id, key)) or nodes.Result("ok"))

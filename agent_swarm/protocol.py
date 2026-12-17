@@ -43,9 +43,16 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
     return {"type": "result", "op_id": op_id, "status": status, "error": error, "data": data}
 
 
+# What a node's code can do beyond the protocol's first version. A node
+# that does not list a feature is older code that lacks it.
+#   key_chords: send_key takes space-separated keys and presses each one
+#               (older nodes would type "C-x C-s" as literal text).
+FEATURES = ("key_chords",)
+
+
 def hello(
     node: str, version: str, tmux_server: str | None, harnesses: list[str],
-    spawn_dirs: list[str] = (),
+    spawn_dirs: list[str] = (), features: tuple[str, ...] = FEATURES,
 ) -> dict:
     return {
         "type": "hello",
@@ -55,6 +62,7 @@ def hello(
         "tmux_server": tmux_server,
         "harnesses": harnesses,
         "spawn_dirs": list(spawn_dirs),
+        "features": list(features),
     }
 
 

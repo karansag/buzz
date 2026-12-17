@@ -14023,6 +14023,8 @@ function InterruptAgent({ r }) {
 		timer: null
 	});
 	h(() => () => clearTimeout(cooldown.current.timer), []);
+	const keys = r.control_keys || [];
+	if (!keys.length) return null;
 	const press = async (key, label) => {
 		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
 		flight.current = true;
@@ -14039,14 +14041,15 @@ function InterruptAgent({ r }) {
 		flight.current = false;
 		setBusy(false);
 	};
-	return m$1`<span class="agent-interrupt" role="group" aria-label=${`Interrupt ${r.user_id}`}>
+	return m$1`<span class="agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
     <span class="agent-control-label" aria-hidden="true">Keys</span>
-    <button type="button" class="mini" disabled=${busy || !r.pane_alive || cooling}
-      aria-label=${`Send Ctrl+C to ${r.user_id}`} title=${cooling ? "Wait two seconds between Ctrl+C presses" : "Send Ctrl+C to interrupt current work"}
-      onClick=${() => press("C-c", "Ctrl+C")}>Ctrl+C</button>
-    <button type="button" class="mini" disabled=${busy || !r.pane_alive}
-      aria-label=${`Send Ctrl+B to ${r.user_id}`} title="Send Ctrl+B to the agent"
-      onClick=${() => press("C-b", "Ctrl+B")}>Ctrl+B</button>
+    ${keys.map(({ key, label, title }) => {
+		const wait = key === "C-c" && cooling;
+		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || !r.pane_alive || wait}
+        aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
+        title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
+        onClick=${() => press(key, label)}>${label}</button>`;
+	})}
     ${message && m$1`<span role="status">${message}</span>`}
   </span>`;
 }
