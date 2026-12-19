@@ -864,21 +864,21 @@ function openDialog(message, { confirmLabel, cancelLabel }) {
 		ok.focus();
 	});
 }
-function enqueue$1(open) {
+function enqueue$2(open) {
 	const result = queue$1.then(open);
 	queue$1 = result.catch(() => {});
 	return result;
 }
 /** Ask a yes/no question in the page. Resolves true only when confirmed. */
 function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
-	return enqueue$1(() => openDialog(message, {
+	return enqueue$2(() => openDialog(message, {
 		confirmLabel,
 		cancelLabel
 	}));
 }
 /** Show a message in the page. Resolves when it is dismissed. */
 function showNotice(message) {
-	return enqueue$1(() => openDialog(message, {
+	return enqueue$2(() => openDialog(message, {
 		confirmLabel: "OK",
 		cancelLabel: null
 	})).then(() => {});
@@ -10233,6 +10233,12 @@ function ReplyPreview({ message, messages }) {
 }
 //#endregion
 //#region web/src/chat-message.js
+function outboxLabel(item) {
+	if (item.state === "sending") return "sending…";
+	if (item.state === "queued") return item.isHead ? "queued" : "queued behind an earlier message";
+	const when = item.kind === "transient" ? " (retrying by itself)" : item.kind === "offline" ? " (retrying when the agent is back)" : "";
+	return `failed: ${item.error || "not delivered"}${when}`;
+}
 function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], mentions, historyId, onContextMenu, children }) {
 	const markup = m.content && highlightSearch(renderMarkdown(shellNewlines(m.content)), words);
 	return m$1`<div data-message-id=${historyId} tabindex=${historyId === void 0 ? null : "-1"}
@@ -10254,8 +10260,8 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
     </div>
     <div class="tag">${pinned && m$1`<span class="pin-mark" role="img" aria-label="pinned" title="Pinned">📌</span> `}
       ${!!m.notify && m$1`<span class="notification-mark" role="img" aria-label="notification" title="Agent notification">🔔</span> `}
-      ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${m.context}</span>`} · ${m.pending ? "sending…" : rel(m.ts, now)}
-      ${m.status === "failed" && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
+      ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${m.context}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
+      ${m.status === "failed" && !m.outbox && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${m.status === "unknown" && m$1` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${children}
     </div>
@@ -14258,9 +14264,6 @@ function unansweredOutcome(err) {
 		reason: err && err.message || "no answer from the server"
 	};
 }
-function draftClientId(draft, retryOf, makeId) {
-	return retryOf && retryOf.text === draft.text && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "") && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
-}
 function spawnTarget(nodes, selected, harnesses) {
 	const all = Array.isArray(nodes) ? nodes : [];
 	const dirsOf = (n) => n && Array.isArray(n.spawn_dirs) ? n.spawn_dirs : [];
@@ -14324,6 +14327,364 @@ function spawnOutcome(httpOk, body) {
 	return {
 		status: "uncertain",
 		reason: "the server's answer was not recognised"
+	};
+}
+//#endregion
+//#region web/src/outbox.js
+var OUTBOX_PREFIX = "agent-swarm:outbox:";
+var LOCK_PREFIX = "agent-swarm-outbox:";
+var RETRY_DELAYS_MS = [
+	2e3,
+	5e3,
+	15e3,
+	3e4,
+	6e4
+];
+var REQUEST_TIMEOUT_MS = 3e4;
+var TICK_MS = 1e3;
+function classify(httpStatus, body) {
+	const messageId = body?.message_id ?? body?.detail?.message_id ?? null;
+	if (httpStatus === 0) return {
+		done: false,
+		kind: "transient",
+		reason: "no answer from the hub",
+		messageId
+	};
+	if (body?.status === "pending") return {
+		done: false,
+		kind: "transient",
+		reason: body.delivery_error || "an earlier attempt is still being delivered",
+		messageId
+	};
+	const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
+	if (outcome.status === "delivered" || outcome.status === "unknown") return {
+		done: true,
+		status: outcome.status,
+		reason: outcome.reason,
+		messageId
+	};
+	const why = outcome.status === "failed" ? outcome.reason : detailText(body) || `HTTP ${httpStatus}`;
+	if (httpStatus === 409) return {
+		done: false,
+		kind: "offline",
+		reason: why,
+		messageId
+	};
+	if (httpStatus >= 400 && httpStatus < 500 && ![
+		408,
+		425,
+		429
+	].includes(httpStatus)) return {
+		done: false,
+		kind: "refused",
+		reason: why,
+		messageId
+	};
+	return {
+		done: false,
+		kind: "transient",
+		reason: outcome.status === "uncertain" && httpStatus >= 500 ? `HTTP ${httpStatus}` : why,
+		messageId
+	};
+}
+function detailText(body) {
+	const d = body?.detail;
+	if (typeof d === "string") return d;
+	if (d && typeof d === "object" && !Array.isArray(d)) return d.error || d.detail || "";
+	if (Array.isArray(d)) return d.map((e) => e?.msg).filter(Boolean).join("; ");
+	return "";
+}
+var retryDelay = (attempts) => RETRY_DELAYS_MS[Math.min(Math.max(attempts, 1), RETRY_DELAYS_MS.length) - 1];
+function liveness(recipient) {
+	if (!recipient) return {
+		alive: false,
+		sign: "gone"
+	};
+	return {
+		alive: !!recipient.pane_alive,
+		sign: [
+			recipient.pane_alive,
+			recipient.registered_at,
+			recipient.tmux_pane,
+			recipient.node
+		].join("|")
+	};
+}
+function heads(items) {
+	const seen = /* @__PURE__ */ new Map();
+	for (const item of items) if (!seen.has(item.recipient)) seen.set(item.recipient, item);
+	return seen;
+}
+function due(items, now, busy = /* @__PURE__ */ new Set()) {
+	return [...heads(items).values()].filter((item) => {
+		if (busy.has(item.recipient)) return false;
+		if (item.state === "queued" || item.state === "sending") return true;
+		return item.state === "failed" && item.kind === "transient" && (item.nextAt ?? 0) <= now;
+	});
+}
+function parseItems(raw) {
+	let list;
+	try {
+		list = JSON.parse(raw || "[]");
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(list)) return [];
+	return list.filter((i) => i && typeof i === "object" && typeof i.client_id === "string" && typeof i.recipient === "string" && typeof i.content === "string").map((i) => ({
+		error: "",
+		kind: null,
+		attempts: 0,
+		nextAt: 0,
+		messageIds: [],
+		text: i.content,
+		...i
+	}));
+}
+var events = new EventTarget();
+var unsaved = /* @__PURE__ */ new Map();
+var trimmed = /* @__PURE__ */ new Map();
+var busy = /* @__PURE__ */ new Set();
+var refresh = null;
+var timer = null;
+var lastSigns = /* @__PURE__ */ new Map();
+var seq = 0;
+function stored() {
+	const items = [];
+	try {
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (!key?.startsWith("agent-swarm:outbox:")) continue;
+			items.push(...parseItems(`[${localStorage.getItem(key)}]`));
+		}
+	} catch {}
+	return items;
+}
+function read() {
+	const byId = new Map(stored().map((i) => [i.client_id, i]));
+	for (const [id, item] of trimmed) {
+		const kept = byId.get(id);
+		if (kept && kept.state === item.state && kept.kind === item.kind) byId.set(id, item);
+		else trimmed.delete(id);
+	}
+	for (const [id, item] of unsaved) byId.set(id, item);
+	return [...byId.values()].sort((a, b) => (a.order ?? a.ts) - (b.order ?? b.ts) || (a.client_id < b.client_id ? -1 : 1));
+}
+function compact(item) {
+	const { error, nextAt, messageIds, offlineSign, reply_preview, text, attempts, ...kept } = item;
+	const small = text === void 0 || text === item.content ? kept : {
+		...kept,
+		text
+	};
+	return item.state === "failed" || attempts === void 0 ? small : {
+		...small,
+		attempts
+	};
+}
+function save(item) {
+	const key = OUTBOX_PREFIX + item.client_id;
+	trimmed.delete(item.client_id);
+	try {
+		localStorage.setItem(key, JSON.stringify(item));
+		unsaved.delete(item.client_id);
+	} catch {
+		try {
+			localStorage.setItem(key, JSON.stringify(compact(item)));
+			unsaved.delete(item.client_id);
+			trimmed.set(item.client_id, item);
+		} catch {
+			unsaved.set(item.client_id, item);
+		}
+	}
+	events.dispatchEvent(new Event("change"));
+}
+function drop(clientId) {
+	unsaved.delete(clientId);
+	trimmed.delete(clientId);
+	try {
+		localStorage.removeItem(OUTBOX_PREFIX + clientId);
+	} catch {}
+	events.dispatchEvent(new Event("change"));
+}
+function patch(clientId, fields) {
+	const item = read().find((i) => i.client_id === clientId);
+	if (!item) return false;
+	save({
+		...item,
+		...fields
+	});
+	return true;
+}
+var outboxItems = () => read();
+var outboxError = () => unsaved.size ? "This device could not save the outbox. Keep this tab open until it empties." : "";
+function enqueue$1(message) {
+	const now = Date.now();
+	const item = {
+		state: "queued",
+		error: "",
+		kind: null,
+		attempts: 0,
+		nextAt: 0,
+		messageIds: [],
+		ts: now / 1e3,
+		order: now + seq++ % 1e3 / 1e3,
+		...message
+	};
+	save(item);
+	pump();
+	return item;
+}
+function retry(clientId) {
+	patch(clientId, {
+		state: "queued",
+		error: "",
+		nextAt: 0
+	});
+	pump();
+}
+function remove(clientId) {
+	const item = read().find((i) => i.client_id === clientId);
+	if (!item || item.state === "sending") return null;
+	drop(clientId);
+	pump();
+	return item;
+}
+function hiddenIds(items) {
+	return new Set(items.flatMap((i) => i.messageIds || []));
+}
+function standsFor(items) {
+	const ids = hiddenIds(items);
+	const clientIds = new Set(items.map((i) => i.client_id));
+	return (m) => ids.has(m.id) || m.sender === "owner" && !!m.client_id && clientIds.has(m.client_id);
+}
+function recover() {
+	for (const i of read()) if (i.state === "failed" && i.kind === "transient") patch(i.client_id, { nextAt: 0 });
+	pump();
+}
+function observe(recipients) {
+	const byId = new Map((recipients || []).map((r) => [r.user_id, r]));
+	lastSigns = new Map([...byId].map(([id, r]) => [id, liveness(r)]));
+	let woke = false;
+	const items = read();
+	for (const head of heads(items).values()) {
+		if (head.state !== "failed" || head.kind !== "offline") continue;
+		const now = liveness(byId.get(head.recipient));
+		if (now.alive && now.sign !== head.offlineSign) {
+			woke = true;
+			patch(head.client_id, {
+				state: "queued",
+				nextAt: 0
+			});
+		}
+	}
+	if (woke) pump();
+}
+async function attempt(clientId, recipient) {
+	busy.add(recipient);
+	let ran = false;
+	try {
+		const run = async () => {
+			const head = heads(read()).get(recipient);
+			if (!head || head.client_id !== clientId || !due([head], Date.now()).length) return;
+			ran = true;
+			patch(clientId, { state: "sending" });
+			const controller = new AbortController();
+			const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+			const res = await api("/owner/send", {
+				signal: controller.signal,
+				json: {
+					recipient: head.recipient,
+					content: head.content,
+					attachments: head.attachments || [],
+					reply_to: head.reply_to ?? null,
+					client_id: head.client_id
+				}
+			});
+			clearTimeout(timeout);
+			const result = classify(res.status, res.body);
+			if (!read().some((i) => i.client_id === clientId)) return;
+			if (result.done) {
+				if (refresh) await Promise.race([refresh(), new Promise((resolve) => setTimeout(resolve, 5e3))]);
+				drop(clientId);
+				events.dispatchEvent(new CustomEvent("settled", { detail: {
+					clientId,
+					recipient,
+					ok: true,
+					status: result.status
+				} }));
+				return;
+			}
+			const ids = result.messageId ? [.../* @__PURE__ */ new Set([...head.messageIds || [], result.messageId])] : head.messageIds || [];
+			const attempts = (head.attempts || 0) + 1;
+			patch(clientId, {
+				state: "failed",
+				kind: result.kind,
+				error: result.reason,
+				attempts,
+				messageIds: ids,
+				nextAt: result.kind === "transient" ? Date.now() + retryDelay(attempts) : 0,
+				offlineSign: lastSigns.get(recipient)?.sign ?? null
+			});
+			events.dispatchEvent(new CustomEvent("settled", { detail: {
+				clientId,
+				recipient,
+				ok: false,
+				kind: result.kind,
+				reason: result.reason
+			} }));
+		};
+		if (navigator.locks?.request) await navigator.locks.request(LOCK_PREFIX + recipient, { ifAvailable: true }, (lock) => lock ? run() : null);
+		else await run();
+	} finally {
+		busy.delete(recipient);
+	}
+	if (ran) pump();
+}
+function pump() {
+	for (const head of due(read(), Date.now(), busy)) attempt(head.client_id, head.recipient);
+}
+function startOutbox(refreshState) {
+	refresh = refreshState;
+	if (timer) return;
+	window.addEventListener("storage", (e) => {
+		if (e.key !== null && !e.key.startsWith("agent-swarm:outbox:")) return;
+		events.dispatchEvent(new Event("change"));
+		pump();
+	});
+	window.addEventListener("online", recover);
+	timer = setInterval(pump, TICK_MS);
+	pump();
+}
+function onSettled(listener) {
+	events.addEventListener("settled", listener);
+	return () => events.removeEventListener("settled", listener);
+}
+function useOutbox() {
+	const [items, setItems] = d(read);
+	h(() => {
+		const update = () => setItems(read());
+		events.addEventListener("change", update);
+		update();
+		return () => events.removeEventListener("change", update);
+	}, []);
+	return items;
+}
+function outboxMessage(item, isHead) {
+	return {
+		id: `outbox-${item.client_id}`,
+		outbox: {
+			...item,
+			isHead
+		},
+		pending: true,
+		sender: "owner",
+		recipient: item.recipient,
+		content: item.content,
+		reply_to: item.reply_to ?? null,
+		reply_preview: item.reply_preview ?? null,
+		attachments: item.attachments || [],
+		ts: item.ts,
+		status: item.state === "failed" ? "failed" : "delivered",
+		delivery_error: item.error || null
 	};
 }
 //#endregion
@@ -14957,14 +15318,40 @@ function Resend({ m, refresh }) {
     aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
     title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
 }
-var pendingSends = new EventTarget();
-var pendingSeq = 0;
+var draftEvents = new EventTarget();
+var mountedDrafts = /* @__PURE__ */ new Set();
+var joinText = (before, after) => {
+	const head = (before || "").replace(/\s+$/, "");
+	return head ? `${head}\n\n${after}` : after;
+};
+var joinImages = (a, b) => [.../* @__PURE__ */ new Set([...Array.isArray(a) ? a : [], ...b || []])];
+var draftKeyFor = (recipient) => `agent-swarm:draft:${recipient}:thread`;
+function editIntoDraft(clientId) {
+	const item = outboxItems().find((i) => i.client_id === clientId);
+	if (!item || item.state === "sending") return false;
+	const key = draftKeyFor(item.recipient);
+	const mounted = mountedDrafts.has(key);
+	const previous = readStored(key);
+	const draft = readJSON(key) || {};
+	const merged = {
+		text: joinText(draft.text, item.text ?? item.content),
+		images: joinImages(draft.images, item.attachments),
+		reply: draft.reply || item.reply || null
+	};
+	writeJSON(key, merged);
+	const saved = readStored(key) === JSON.stringify(merged);
+	if (!saved && !mounted) return false;
+	if (!remove(clientId)) {
+		if (saved) writeStored(key, previous);
+		return false;
+	}
+	if (mounted) draftEvents.dispatchEvent(new CustomEvent("reload", { detail: {
+		key,
+		item
+	} }));
+	return true;
+}
 var replyKey = (r) => r ? `${r.id}\u0000${r.quote || ""}` : "";
-var RESEND_DELAYS_MS = [
-	1e3,
-	3e3,
-	6e3
-];
 function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {} }) {
 	const narrow = useMedia(COMPACT_LAYOUT);
 	const compact = focused && narrow;
@@ -14972,12 +15359,11 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const [text, setText] = d("");
 	const [images, setImages] = d([]);
 	const [status, setStatus] = d(null);
-	const [sending, setSending] = d(false);
-	const [retryOf, setRetryOf] = d(null);
-	const reply = replyTo || retryOf?.replyTo;
+	const [draftReply, setDraftReply] = d(null);
+	const reply = replyTo || draftReply;
 	const cancelReply = () => {
 		clearReply();
-		setRetryOf(null);
+		setDraftReply(null);
 	};
 	const composerRef = A(null);
 	const cursor = A(null);
@@ -15001,7 +15387,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		tone: "warning",
 		message: "The reply changed, so nothing was sent. The words stay in the draft."
 	});
-	const draftKey = `agent-swarm:draft:${recipient}:thread`;
+	const draftKey = draftKeyFor(recipient);
 	const attachments = useAttachments(images, setImages, (message) => {
 		if (sendIntent.current) cancelPending();
 		setStatus({
@@ -15010,14 +15396,37 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		});
 	}, draftKey);
 	const { uploading, dragging } = attachments;
-	h(() => {
+	const loadDraft = () => {
 		const draft = readJSON(draftKey);
 		setText(draft?.text || "");
 		setImages(Array.isArray(draft?.images) ? draft.images : []);
-		setRetryOf(draft?.retryOf || null);
+		setDraftReply(draft?.reply || null);
+	};
+	h(() => {
+		loadDraft();
 		setStatus(null);
 		cursor.current = null;
 		dropIntent();
+		const reload = (e) => {
+			if (e.detail.key !== draftKey) return;
+			if (sendIntent.current) {
+				cancelPending();
+				setStatus({
+					tone: "warning",
+					message: "An edited message came back into the draft, so nothing was sent."
+				});
+			}
+			const { item } = e.detail;
+			setText((t) => joinText(t, item.text ?? item.content));
+			setImages((i) => joinImages(i, item.attachments));
+			setDraftReply((r) => r || item.reply || null);
+		};
+		mountedDrafts.add(draftKey);
+		draftEvents.addEventListener("reload", reload);
+		return () => {
+			mountedDrafts.delete(draftKey);
+			draftEvents.removeEventListener("reload", reload);
+		};
 	}, [draftKey]);
 	h(() => {
 		const el = composerRef.current;
@@ -15035,44 +15444,48 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	}, [replyTo]);
 	h(() => {
 		let timer;
-		const onOutcome = (e) => {
-			if (e.detail.draftKey !== draftKey) return;
-			const { status: next, draft } = e.detail;
-			if (draft) {
-				setText((t) => t || draft.text);
-				setImages((imgs) => imgs.length ? imgs : draft.images);
-				setRetryOf(draft.retryOf || null);
-			}
+		const off = onSettled((e) => {
+			if (e.detail.recipient !== recipient) return;
+			const { ok, status: hub, kind, reason } = e.detail;
+			const next = ok ? hub === "delivered" ? {
+				tone: "sent",
+				message: "delivered"
+			} : {
+				tone: "warning",
+				message: `outcome unknown: ${reason}. The agent may have it; see the marked message.`
+			} : {
+				tone: kind === "transient" ? "warning" : "error",
+				message: `not sent: ${reason}. It waits in the outbox${kind === "transient" ? " and will be tried again" : ""}.${outboxError() ? ` ${outboxError()}` : ""}`
+			};
 			setStatus(next);
 			clearTimeout(timer);
-			if (next.tone === "sent") timer = setTimeout(() => setStatus((s) => s === next ? null : s), 2500);
-		};
-		pendingSends.addEventListener("outcome", onOutcome);
+			if (next.tone === "sent") timer = setTimeout(() => setStatus((st) => st === next ? null : st), 2500);
+		});
 		return () => {
 			clearTimeout(timer);
-			pendingSends.removeEventListener("outcome", onOutcome);
+			off();
 		};
-	}, [draftKey]);
+	}, [recipient]);
 	const loadedKey = A(null);
 	_(() => {
 		if (loadedKey.current !== draftKey) {
 			loadedKey.current = draftKey;
 			return;
 		}
-		writeJSON(draftKey, text || images.length ? {
+		writeJSON(draftKey, text || images.length || draftReply ? {
 			text,
 			images,
-			retryOf
+			reply: draftReply
 		} : null);
 	}, [
 		draftKey,
 		text,
 		images,
-		retryOf
+		draftReply
 	]);
 	const hasContent = !!text.trim() || images.length > 0;
 	const micBusy = micPhase === "recording" || micPhase === "transcribing";
-	const ready = !sending && uploading === 0;
+	const ready = uploading === 0;
 	const waiting = awaitingMic || autoSend;
 	const canSend = ready && !waiting && micPhase !== "starting" && (hasContent || micBusy);
 	const send = async (e, auto = false) => {
@@ -15095,84 +15508,34 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		}
 		if (!ready || !hasContent) return;
 		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
-		const replyId = reply?.id || null;
-		clearReply();
-		const payload = {
-			text,
-			images,
-			reply_to: replyId,
-			replyTo: reply
-		};
-		const clientId = draftClientId(payload, retryOf, newClientId);
-		const draft = {
-			text,
-			images,
-			retryOf: {
-				...payload,
-				clientId
-			}
-		};
-		const pending = {
-			id: `pending-${++pendingSeq}`,
-			pending: true,
-			status: "delivered",
-			sender: "owner",
+		enqueue$1({
+			client_id: newClientId(),
 			recipient,
 			content,
-			reply_to: replyId,
+			attachments: images,
+			text,
+			reply_to: reply?.id || null,
 			reply_preview: reply ? {
 				sender: reply.sender,
 				content: replySnippet(reply)
 			} : null,
-			attachments: images,
-			ts: Date.now() / 1e3
-		};
-		setSending(true);
-		setOptionsOpen(false);
-		setStatus({
-			tone: "pending",
-			message: "sending…"
+			reply: reply ? {
+				id: reply.id,
+				sender: reply.sender,
+				quote: reply.quote || "",
+				content: replySnippet(reply)
+			} : null
 		});
+		clearReply();
+		setDraftReply(null);
+		setOptionsOpen(false);
+		setStatus(outboxError() ? {
+			tone: "warning",
+			message: outboxError()
+		} : null);
 		setText("");
 		setImages([]);
-		setRetryOf(null);
 		writeStored(draftKey, null);
-		pendingSends.dispatchEvent(new CustomEvent("add", { detail: pending }));
-		const report = (tone, message, restoredDraft) => pendingSends.dispatchEvent(new CustomEvent("outcome", { detail: {
-			draftKey,
-			status: {
-				tone,
-				message
-			},
-			draft: restoredDraft
-		} }));
-		const keepDraft = () => writeJSON(draftKey, draft);
-		const attempt = async () => await ownerSend({
-			recipient,
-			content,
-			attachments: images,
-			client_id: clientId,
-			reply_to: replyId
-		}) ?? unansweredOutcome();
-		let outcome = await attempt();
-		for (const delay of RESEND_DELAYS_MS) {
-			if (outcome.status !== "uncertain") break;
-			report("warning", `not confirmed (${outcome.reason}); checking again…`);
-			await new Promise((resolve) => setTimeout(resolve, delay));
-			outcome = await attempt();
-		}
-		if (outcome.status === "delivered") report("sent", "delivered");
-		else if (outcome.status === "unknown") report("warning", `outcome unknown: ${outcome.reason}. The agent may have it; see the marked message.`);
-		else if (outcome.status === "uncertain") {
-			keepDraft();
-			report("warning", `not confirmed: ${outcome.reason}. Draft kept. Sending it again unchanged will not duplicate it`, draft);
-		} else {
-			keepDraft();
-			report("error", `delivery failed: ${outcome.reason}. Draft kept`, draft);
-		}
-		await refresh();
-		pendingSends.dispatchEvent(new CustomEvent("settle", { detail: pending.id }));
-		setSending(false);
 	};
 	const clearDraft = () => {
 		setText("");
@@ -15210,7 +15573,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		});
 		setStatus((s) => s?.mic ? null : s);
 	};
-	const micButton = m$1`<${MicButton} key=${recipient} status=${voice} disabled=${sending || waiting} onText=${dictated}
+	const micButton = m$1`<${MicButton} key=${recipient} status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
     onError=${(message) => {
 		dropIntent();
@@ -15222,11 +15585,11 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	}} />`;
 	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}
     title=${micBusy && !waiting ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
-    ${sending ? "sending…" : waiting ? "transcribing…" : uploading ? "uploading…" : "send"}
+    ${waiting ? "transcribing…" : uploading ? "uploading…" : "send"}
   </button>`;
 	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
 	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending || waiting ? {} : attachments.dropProps}>
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
     ${reply && m$1`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -15240,11 +15603,11 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
         onBlur=${(e) => {
 		cursor.current = e.target.selectionEnd;
 	}}
-        onPaste=${sending || waiting ? void 0 : attachments.onPaste}
+        onPaste=${waiting ? void 0 : attachments.onPaste}
         onKeyDown=${(e) => {
 		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) if (e.repeat) e.preventDefault();
 		else send(e);
-		else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) {
+		else if (e.key === "Escape" && reply) {
 			e.stopPropagation();
 			cancelReply();
 		}
@@ -15253,7 +15616,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
       ${micButton}
       ${compact && submit}
     </div>
-    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending || waiting} />
+    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${waiting} />
     <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
@@ -16547,7 +16910,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
         <${ChatMessage} key=${m.id} historyId=${m.id} m=${m} now=${now} messages=${msgs}
             right=${sentByViewer(m.sender, a, b, page)} pinned=${pinned.has(m.id)} fresh=${freshIds.has(m.id)}
             words=${search?.words} onContextMenu=${(e) => openMenu(e, m)}>
-          ${m.sender === "owner" && ["failed", "unknown"].includes(m.status) && m$1` <${Resend} m=${m} refresh=${refresh} />`}
+          ${m.outbox && m$1` <${OutboxControls} item=${m.outbox} />`}
+          ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && m$1` <${Resend} m=${m} refresh=${refresh} />`}
           ${canReply(m) && m$1` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && m$1`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
@@ -16595,6 +16959,28 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
       replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
     </div>
   </div>`;
+}
+function OutboxControls({ item }) {
+	const busy = item.state === "sending";
+	const [copied, setCopied] = d(false);
+	const [note, setNote] = d("");
+	const copy = async () => {
+		try {
+			await navigator.clipboard.writeText(item.content);
+			setCopied(true);
+			setTimeout(() => setCopied(false), 1500);
+		} catch {}
+	};
+	const discard = async () => {
+		if (await confirmDialog("Remove this message from the outbox and stop retrying it? If an earlier attempt's answer was lost, the agent may still have it.")) remove(item.client_id);
+	};
+	return m$1`<span class="outbox-actions">
+    ${item.state === "failed" && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>retry</button>`}
+    <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>
+    <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${() => setNote(editIntoDraft(item.client_id) ? "" : "could not move it to the message box; it stays here")}>edit</button>
+    <button type="button" class="mini" disabled=${busy} onClick=${discard}>discard</button>
+    ${note && m$1`<span class="ctx" role="status">${note}</span>`}
+  </span>`;
 }
 //#endregion
 //#region web/src/agent-page.js
@@ -16655,7 +17041,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	const history = useAgentHistory(user, returnState);
 	const conversationSearch = useConversationSearch(user, returnState);
 	const [showAgentChats, setShowAgentChats] = d(false);
-	const messages = [...new Map([...history.messages, ...state.messages].filter((m) => m.sender === user || m.recipient === user).map((m) => [m.id, m])).values()].sort((a, b) => a.ts - b.ts || a.id - b.id);
+	const messages = [...new Map([...history.messages.filter((m) => !state.outboxHides?.(m)), ...state.messages].filter((m) => m.sender === user || m.recipient === user).map((m) => [m.id, m])).values()].sort((a, b) => a.ts - b.ts || a.id - b.id);
 	const jumpId = messageId && messages.some((m) => m.id === messageId) ? messageId : null;
 	const look = history.lookup;
 	h(() => {
@@ -16863,6 +17249,16 @@ function Clock() {
 	usePoll(() => setTime((/* @__PURE__ */ new Date()).toLocaleTimeString()), 1e3);
 	return m$1`<span class="clock">${time}</span>`;
 }
+function outboxView(state, items) {
+	if (!items.length) return state;
+	const hidden = standsFor(items);
+	const first = heads(items);
+	return {
+		...state,
+		outboxHides: hidden,
+		messages: [...state.messages.filter((m) => !hidden(m)), ...items.map((i) => outboxMessage(i, first.get(i.recipient) === i))]
+	};
+}
 function App() {
 	const compact = useMedia(COMPACT_LAYOUT);
 	const [state, setState] = d(null);
@@ -16978,17 +17374,7 @@ function App() {
 		active: true,
 		shown: null
 	});
-	const [pending, setPending] = d([]);
-	h(() => {
-		const add = (e) => setPending((p) => [...p, e.detail]);
-		const settle = (e) => setPending((p) => p.filter((m) => m.id !== e.detail));
-		pendingSends.addEventListener("add", add);
-		pendingSends.addEventListener("settle", settle);
-		return () => {
-			pendingSends.removeEventListener("add", add);
-			pendingSends.removeEventListener("settle", settle);
-		};
-	}, []);
+	const outbox = useOutbox();
 	const agentRoute = parseAgentRoute(route);
 	const focusUser = agentRoute?.user ?? null;
 	const onHistory = route.startsWith(HISTORY_ROUTE);
@@ -17139,6 +17525,17 @@ function App() {
 	};
 	usePoll(() => poll(false), POLL_MS$1);
 	h(() => {
+		startOutbox(() => poll());
+	}, []);
+	const wasConnected = A(true);
+	h(() => {
+		if (connected && !wasConnected.current) recover();
+		wasConnected.current = connected;
+	}, [connected]);
+	h(() => {
+		if (state?.recipients) observe(state.recipients);
+	}, [state?.recipients]);
+	h(() => {
 		const onHash = () => setRoute(location.hash);
 		const onKey = (e) => {
 			if (e.key === "Escape" && !e.defaultPrevented && !e.repeat && ![
@@ -17224,10 +17621,7 @@ function App() {
     </div>
   </header>`;
 	if (!state) return m$1`${header}<main><div class="stage"><div class="empty">connecting…</div></div></main>`;
-	const view = pending.length ? {
-		...state,
-		messages: [...state.messages, ...pending]
-	} : state;
+	const view = outboxView(state, outbox);
 	return m$1`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}

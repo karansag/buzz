@@ -262,8 +262,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=403, detail="service senders cannot receive messages")
         content = _checked_content(req.content, req.attachments)
         if req.client_id and (earlier := db.message_by_client_id(hub.conn, OWNER, req.client_id)):
-            # A retry after a lost answer: report the first attempt, even if
-            # the recipient has gone offline since.
+            hub.require_same(earlier, req.recipient, content, req.context, req.attachments, req.reply_to)
+            # A failed message is tried again in its own row. Any other
+            # earlier attempt is reported as it stands, even if the recipient
+            # has gone offline since: the agent may already have it.
+            if earlier["status"] == "failed":
+                return hub.redeliver(earlier)
             mid, status, err = hub.replayed(earlier)
             return {"ok": status == "delivered", "status": status,
                     "message_id": mid, "delivery_error": err}

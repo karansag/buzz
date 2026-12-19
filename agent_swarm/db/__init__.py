@@ -102,6 +102,7 @@ from .messages import (  # noqa: F401
     agent_messages_page,
     attachment_last_used,
     count_agent_messages_between,
+    claim_failed_message,
     delete_messages_before,
     fetch_messages,
     fetch_messages_after,

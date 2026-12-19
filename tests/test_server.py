@@ -4,6 +4,7 @@ Delivery is monkeypatched to avoid touching real tmux.
 """
 
 import asyncio
+import sqlite3
 import threading
 import time
 from contextlib import closing
@@ -649,14 +650,270 @@ def test_owner_send_retry_after_definite_failure_delivers(client, monkeypatch):
     assert client.post("/owner/send", json=body).json()["status"] == "delivered"
 
 
+def _owner_rows(client, user):
+    return [m for m in client.get("/messages", params={"user": user}).json()["messages"] if m["sender"] == "owner"]
+
+
+def test_owner_send_retry_after_failure_reuses_the_failed_row(client, monkeypatch):
+    user = register(client, "0:1.0")
+    body = {"recipient": user, "content": "deploy it", "client_id": "c-1"}
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
+    first = client.post("/owner/send", json=body).json()
+    again = client.post("/owner/send", json=body).json()
+    assert first["status"] == again["status"] == "failed"
+    assert again["message_id"] == first["message_id"]
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))
+    done = client.post("/owner/send", json=body).json()
+    assert done["status"] == "delivered" and done["message_id"] == first["message_id"]
+    rows = _owner_rows(client, user)
+    assert [(m["id"], m["status"], m["delivery_error"]) for m in rows] == [(first["message_id"], "delivered", None)]
+    # Delivered now: another retry is reported, not pasted.
+    calls = []
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: calls.append(a) or (True, None))
+    assert client.post("/owner/send", json=body).json()["status"] == "delivered"
+    assert calls == []
+
+
+def test_owner_send_retry_to_an_offline_agent_keeps_one_row_until_it_is_back(client, monkeypatch):
+    shell = register(client, "0:2.0")  # a bare shell: offline
+    original = client.post("/send", json={"tmux_pane": "0:2.0", "recipient": "owner", "content": "q"})
+    body = {"recipient": shell, "content": "the answer", "client_id": "c-9"}
+    first = client.post("/owner/send", json=body)
+    assert first.status_code == 409
+    mid = first.json()["detail"]["message_id"]
+    again = client.post("/owner/send", json=body)
+    assert again.status_code == 409 and again.json()["detail"]["message_id"] == mid
+    assert client._calls == []
+    table = dict(tmux.pane_table())
+    table["0:2.0"] = {"label": "0:2.0", "command": "claude", "title": ""}
+    monkeypatch.setattr(tmux, "pane_table", lambda: table)
+    back = client.post("/owner/send", json=body).json()
+    assert back["status"] == "delivered" and back["message_id"] == mid
+    assert [c[0] for c in client._calls] == ["0:2.0"]
+    assert [(m["id"], m["status"]) for m in _owner_rows(client, shell)] == [(mid, "delivered")]
+    assert original.status_code == 200
+
+
+def test_owner_send_retry_to_a_missing_agent_keeps_one_row(client):
+    body = {"recipient": "ghost-agent", "content": "hello", "client_id": "c-g"}
+    first = client.post("/owner/send", json=body)
+    again = client.post("/owner/send", json=body)
+    assert first.status_code == again.status_code == 404
+    assert first.json()["detail"]["message_id"] == again.json()["detail"]["message_id"]
+    assert len(_owner_rows(client, "ghost-agent")) == 1
+
+
+def test_concurrent_retries_of_a_failed_message_paste_once(client, monkeypatch):
+    import threading
+    user = register(client, "0:1.0")
+    body = {"recipient": user, "content": "deploy it", "client_id": "c-r"}
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    entered, release, pasted = threading.Event(), threading.Event(), []
+
+    def slow(*a, **k):
+        pasted.append(a)
+        entered.set()
+        release.wait(5)
+        return True, None
+
+    monkeypatch.setattr(tmux, "deliver", slow)
+    results = []
+    first = threading.Thread(target=lambda: results.append(client.post("/owner/send", json=body).json()))
+    first.start()
+    assert entered.wait(5)
+    second = client.post("/owner/send", json=body).json()
+    release.set()
+    first.join(5)
+    assert second["status"] == "pending" and second["message_id"] == mid
+    assert results[0]["status"] == "delivered" and results[0]["message_id"] == mid
+    assert len(pasted) == 1
+
+
+def test_only_one_retry_claims_a_failed_message(tmp_path):
+    from agent_swarm import db
+    conn = db.connect(tmp_path / "claim.sqlite")
+    mid = db.record_message(conn, "owner", "x", None, "hi", status="failed", delivery_error="offline", client_id="c")
+    assert db.message_by_client_id(conn, "owner", "c")["id"] == mid  # a failure keeps its client id
+    assert db.claim_failed_message(conn, mid, "x") == ("missing", None)  # no agent x: not claimed
+    assert db.get_message(conn, mid)["status"] == "failed"
+    db.register(conn, "x", "%1")
+    assert db.claim_failed_message(conn, mid, "y") == ("moved", None)
+    state, agent = db.claim_failed_message(conn, mid, "x")
+    assert state == "claimed" and agent["user_id"] == "x"
+    assert db.claim_failed_message(conn, mid, "x") == ("taken", None)
+    assert db.get_message(conn, mid)["status"] == "pending"
+
+
 def test_owner_send_retry_while_first_attempt_in_flight_does_not_paste(client, tmp_path):
     from agent_swarm import db
     user = register(client, "0:1.0")
     other = db.connect(tmp_path / "db.sqlite")
     mid = db.record_message(other, "owner", user, None, "deploy it", status="pending", client_id="c-1")
     r = client.post("/owner/send", json={"recipient": user, "content": "deploy it", "client_id": "c-1"}).json()
-    assert r["status"] == "unknown" and r["message_id"] == mid
+    assert r["status"] == "pending" and r["message_id"] == mid
     assert client._calls == []
+
+
+def test_a_save_error_after_a_retry_paste_never_makes_it_retryable(client, monkeypatch):
+    from agent_swarm import db as dbm
+    user = register(client, "0:1.0")
+    body = {"recipient": user, "content": "deploy it", "client_id": "c-s"}
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    pasted = []
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: pasted.append(a) or (True, None))
+    real = dbm.set_message_status
+
+    def broken(conn, message_id, status, error=None):
+        if status == "delivered":
+            raise sqlite3.OperationalError("disk I/O error")
+        return real(conn, message_id, status, error)
+
+    monkeypatch.setattr(dbm, "set_message_status", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        client.post("/owner/send", json=body)
+    monkeypatch.setattr(dbm, "set_message_status", real)
+    assert len(pasted) == 1
+    # Pasted but not saved: pending (unknown after a restart), never failed.
+    assert dbm.get_message(client.app.state.hub.conn, mid)["status"] == "pending"
+    again = client.post("/owner/send", json=body).json()
+    assert again["status"] == "pending" and again["message_id"] == mid
+    assert len(pasted) == 1
+
+
+@pytest.mark.parametrize("change", [
+    {"recipient": "other"}, {"content": "something else"}, {"context": "tag"},
+    {"attachments": ["x.png"]}, {"reply_to": 1},
+])
+@pytest.mark.parametrize("first", ["failed", "delivered"])
+def test_a_client_id_reused_for_a_different_message_is_refused(client, monkeypatch, change, first):
+    from agent_swarm import attachments as att
+    user = register(client, "0:1.0")
+    other = register(client, "0:0.0")
+    question = client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "owner", "content": "q"}).json()["message_id"]
+    monkeypatch.setattr(att, "resolve", lambda root, name: root / name)
+    body = {"recipient": user, "content": "original", "client_id": "c-m"}
+    if first == "failed":
+        monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    pasted = []
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: pasted.append(a) or (True, None))
+    changed = {**body, **change}
+    if changed.get("recipient") == "other":
+        changed["recipient"] = other
+    if changed.get("reply_to") == 1:
+        changed["reply_to"] = question
+    r = client.post("/owner/send", json=changed)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["message_id"] == mid
+    assert pasted == []
+    # The real message is still retried as itself.
+    assert client.post("/owner/send", json=body).json()["status"] == "delivered"
+
+
+def test_a_renamed_agent_still_matches_its_messages_client_id(client):
+    user = register(client, "0:1.0")
+    body = {"recipient": user, "content": "hello", "client_id": "c-n"}
+    first = client.post("/owner/send", json=body).json()
+    renamed = client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "renamed-agent"}).json()["user_id"]
+    assert renamed == "renamed-agent"
+    again = client.post("/owner/send", json=body).json()
+    assert again["status"] == "delivered" and again["message_id"] == first["message_id"]
+
+
+def test_a_handle_swap_during_a_retry_is_refused_not_pasted_to_the_new_owner(client, monkeypatch):
+    from agent_swarm import db as dbm
+    a = register(client, "0:1.0")
+    b = register(client, "0:0.0")
+    body = {"recipient": a, "content": "for a only", "client_id": "c-w"}
+    monkeypatch.setattr(tmux, "deliver", lambda *x, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    pasted = []
+    monkeypatch.setattr(tmux, "deliver", lambda pane, *x, **k: pasted.append(pane) or (True, None))
+    real = dbm.claim_failed_message
+
+    def swap_first(conn, message_id, recipient):
+        # Between the route's check and the claim: a takes a new handle and b takes a's.
+        dbm.rename_recipient(conn, a, "new-name")
+        dbm.rename_recipient(conn, b, a)
+        return real(conn, message_id, recipient)
+
+    monkeypatch.setattr(dbm, "claim_failed_message", swap_first)
+    r = client.post("/owner/send", json=body)
+    assert r.status_code == 422 and r.json()["detail"]["message_id"] == mid
+    assert pasted == []
+    assert dbm.get_message(client.app.state.hub.conn, mid)["status"] == "failed"
+
+
+def test_an_unknown_name_is_not_taken_for_a_rename(client, monkeypatch):
+    user = register(client, "0:1.0")
+    body = {"recipient": user, "content": "hello", "client_id": "c-a"}
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    pasted = []
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: pasted.append(a) or (True, None))
+    r = client.post("/owner/send", json={**body, "recipient": "absentname"})
+    assert r.status_code == 422 and r.json()["detail"]["message_id"] == mid
+    assert pasted == []
+
+
+def test_a_retry_names_the_handle_the_message_was_sent_to_not_its_history(client, monkeypatch):
+    a = register(client, "0:1.0")
+    b = register(client, "0:0.0")
+    client.post("/register", json={"tmux_pane": "0:1.0", "requested_user": "moved"})
+    client.post("/register", json={"tmux_pane": "0:0.0", "requested_user": a})
+    assert {r["user_id"] for r in client.get("/recipients").json()["recipients"]} >= {"moved", a}
+    body = {"recipient": "moved", "content": "for moved", "client_id": "c-h"}
+    monkeypatch.setattr(tmux, "deliver", lambda *x, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    pasted = []
+    monkeypatch.setattr(tmux, "deliver", lambda pane, *x, **k: pasted.append(pane) or (True, None))
+    r = client.post("/owner/send", json={**body, "recipient": a})
+    assert r.status_code == 422 and r.json()["detail"]["message_id"] == mid
+    assert pasted == []
+    assert b != a
+
+
+def test_a_claim_waits_for_another_process_write_and_sees_it(tmp_path):
+    import sqlite3 as sq
+    from agent_swarm import db
+    path = tmp_path / "claim.sqlite"
+    conn = db.connect(path)
+    db.register(conn, "x", "%1")
+    mid = db.record_message(conn, "owner", "x", None, "hi", status="failed")
+    other = sq.connect(str(path), timeout=30, isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("UPDATE messages SET status='pending' WHERE id=?", (mid,))
+    result = []
+    t = threading.Thread(target=lambda: result.append(db.claim_failed_message(conn, mid, "x")))
+    t.start()
+    time.sleep(0.3)  # the claim is now waiting on the other connection's write lock
+    other.execute("COMMIT")
+    t.join(10)
+    assert result == [("taken", None)]
+
+
+def test_each_retry_of_a_failed_message_gets_its_own_operation_id(client, monkeypatch):
+    from agent_swarm import nodes as nodes_mod
+    user = register(client, "0:1.0")
+    body = {"recipient": user, "content": "deploy it", "client_id": "c-o"}
+    ops = []
+    real = nodes_mod.LocalNode.deliver
+
+    def spy(self, op_id, *a, **k):
+        ops.append(op_id)
+        return real(self, op_id, *a, **k)
+
+    monkeypatch.setattr(nodes_mod.LocalNode, "deliver", spy)
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
+    mid = client.post("/owner/send", json=body).json()["message_id"]
+    client.post("/owner/send", json=body)
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))
+    assert client.post("/owner/send", json=body).json()["status"] == "delivered"
+    assert ops[0] == str(mid)
+    assert len(ops) == 3 and len(set(ops)) == 3
+    assert all(op.startswith(f"{mid}.retry-") for op in ops[1:])
 
 
 def test_owner_send_unknown_recipient_404(client):

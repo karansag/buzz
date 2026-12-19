@@ -447,6 +447,7 @@ test('reply to one agent message by button or right-click', async () => {
     await box.fill('looks good');
     await box.press('Enter');
     await page.waitForFunction(() => !document.querySelector('.compose-reply'));
+    for (let i = 0; i < 100 && sent.length < 1; i++) await page.waitForTimeout(20);
     assert.equal(sent[0].content, 'looks good');
     assert.equal(sent[0].reply_to, 2);
 
@@ -456,6 +457,7 @@ test('reply to one agent message by button or right-click', async () => {
     await box.fill('following up');
     await box.press('Enter');
     await page.waitForFunction(() => !document.querySelector('.compose-reply'));
+    for (let i = 0; i < 100 && sent.length < 2; i++) await page.waitForTimeout(20);
     assert.equal(sent[1].content, 'following up');
     assert.equal(sent[1].reply_to, 1);
 
@@ -665,7 +667,7 @@ for (const width of [390, 1280]) {
       await assertFeedback('sample.txt not added: fixture upload rejected', 'error', '--alert');
       await composer.getByRole('textbox', { name: 'Message stoat as owner' }).fill('Check receipt.');
       await composer.getByRole('button', { name: 'send', exact: true }).click();
-      await assertFeedback('checking again', 'warning', '--honey');
+      await assertFeedback('will be tried again', 'warning', '--honey');
       await assertFeedback('delivered', 'sent', '--moss');
       assert.equal(attempts, 2);
       assert.deepEqual(errors, []);

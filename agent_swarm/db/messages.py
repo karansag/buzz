@@ -96,13 +96,11 @@ def record_message(
 
     `client_id` is the sender's own id for the message, so a retry after a
     lost answer is recognised: if a row with it exists, DuplicateMessage is
-    raised instead of recording a second message. A failed message does not
-    keep its client id, so a definite failure can be retried.
+    raised instead of recording a second message. A failed message keeps
+    its client id; sending it again retries that row (claim_failed_message).
     """
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"invalid message status: {status}")
-    if status == "failed":
-        client_id = None
     if client_id:
         row = conn.execute(
             "SELECT * FROM messages WHERE sender=? AND client_id=?", (sender, client_id)
@@ -110,10 +108,11 @@ def record_message(
         if row:
             raise DuplicateMessage(_message(row))
     cur = conn.execute(
-        "INSERT INTO messages(sender, recipient, context, content, ts, delivery_error, "
-        "attachments, status, client_id, reply_to) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
+        "attachments, status, client_id, reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
+            recipient,
             recipient,
             context,
             content,
@@ -252,12 +251,42 @@ def set_message_status(
 ) -> None:
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"invalid message status: {status}")
-    # A failed message gives up its client id: sending it again is a retry.
     conn.execute(
-        "UPDATE messages SET status=?, delivery_error=?, "
-        "client_id=CASE WHEN ?='failed' THEN NULL ELSE client_id END WHERE id=?",
-        (status, delivery_error, status, message_id),
+        "UPDATE messages SET status=?, delivery_error=? WHERE id=?",
+        (status, delivery_error, message_id),
     )
+
+
+@_writes
+def claim_failed_message(conn: sqlite3.Connection, message_id: int, recipient: str) -> tuple[str, dict | None]:
+    """Mark a failed message pending again, for one retry of it in place.
+
+    One transaction (the write lock also holds off renames) claims the row
+    and reads the agent it goes to, so the retry pastes into the pane of
+    the agent the message is filed under, as it is now. Answers:
+      ("claimed", recipient)  this caller retries it
+      ("taken", None)         not failed any more: another retry won
+      ("moved", None)         filed under another handle since the caller looked
+      ("missing", None)       no agent of that handle is registered; not claimed
+    """
+    from .recipients import get_recipient
+
+    # The thread lock above covers this process only: take SQLite's write
+    # lock before reading, so a hub in another process cannot claim the same
+    # row between this read and the update.
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute("SELECT status, recipient FROM messages WHERE id=?", (message_id,)).fetchone()
+    if row is None or row["status"] != "failed":
+        return "taken", None
+    if row["recipient"] != recipient:
+        return "moved", None
+    agent = get_recipient(conn, recipient)
+    if agent is None:
+        return "missing", None
+    cur = conn.execute("UPDATE messages SET status='pending', delivery_error=NULL WHERE id=? AND status='failed'",
+                       (message_id,))
+    return ("claimed", agent) if cur.rowcount == 1 else ("taken", None)
 
 
 def fetch_messages(

@@ -21,7 +21,7 @@ import { parseAgentRoute } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
-import { pendingSends } from "./composer.js";
+import { heads, observe, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
 import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
@@ -89,6 +89,17 @@ function Clock() {
   const [time, setTime] = useState(() => new Date().toLocaleTimeString());
   usePoll(() => setTime(new Date().toLocaleTimeString()), 1000);
   return html`<span class="clock">${time}</span>`;
+}
+
+// The hub's state with the outbox in it: each waiting message joins its
+// thread, and failed attempts the hub recorded for it are left out.
+function outboxView(state, items) {
+  if (!items.length) return state;
+  const hidden = standsFor(items);
+  const first = heads(items);
+  return { ...state, outboxHides: hidden,
+    messages: [...state.messages.filter(m => !hidden(m)),
+      ...items.map(i => outboxMessage(i, first.get(i.recipient) === i))] };
 }
 
 function App() {
@@ -192,17 +203,9 @@ function App() {
   const seen = useRef({ maxId: 0, first: true, byAgent: {}, archives: new Set() });
   // Snapshot ownership is independent of message read cursors.
   const polling = useRef({ generation: 0, inFlight: null, queued: false, active: true, shown: null });
-  const [pending, setPending] = useState([]);
-  useEffect(() => {
-    const add = (e) => setPending(p => [...p, e.detail]);
-    const settle = (e) => setPending(p => p.filter(m => m.id !== e.detail));
-    pendingSends.addEventListener("add", add);
-    pendingSends.addEventListener("settle", settle);
-    return () => {
-      pendingSends.removeEventListener("add", add);
-      pendingSends.removeEventListener("settle", settle);
-    };
-  }, []);
+  // Messages the owner sent that the hub has not confirmed yet. They show
+  // in their threads in place of any failed attempt the hub recorded.
+  const outbox = useOutbox();
 
   // #/agent/<handle>?m=<message id> opens the page at one message.
   const agentRoute = parseAgentRoute(route);
@@ -354,6 +357,15 @@ function App() {
     return job.inFlight;
   };
   usePoll(() => poll(false), POLL_MS);
+  // The outbox sends from this tab; a reconnect retries what failed while
+  // the hub was away, and a returning agent gets what it missed.
+  useEffect(() => { startOutbox(() => poll()); }, []);
+  const wasConnected = useRef(true);
+  useEffect(() => {
+    if (connected && !wasConnected.current) recover();
+    wasConnected.current = connected;
+  }, [connected]);
+  useEffect(() => { if (state?.recipients) observe(state.recipients); }, [state?.recipients]);
   useEffect(() => {
     const onHash = () => setRoute(location.hash);
     const onKey = (e) => {
@@ -453,7 +465,7 @@ function App() {
   </header>`;
 
   if (!state) return html`${header}<main><div class="stage"><div class="empty">connecting…</div></div></main>`;
-  const view = pending.length ? { ...state, messages: [...state.messages, ...pending] } : state;
+  const view = outboxView(state, outbox);
 
   // The header and machine bar sit in the left column, so the roster can run
   // the full height of the window beside them.

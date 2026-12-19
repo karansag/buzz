@@ -111,6 +111,14 @@ class SnapshotScopeMiddleware:
 # (the name pool contains only animals). Messages sent to it are recorded
 # for the dashboard instead of being injected into a tmux pane.
 OWNER = "owner"
+
+
+class Replayed(Exception):
+    """A concurrent attempt already recorded this client id: report that one."""
+
+    def __init__(self, existing: dict):
+        super().__init__(f"message {existing['id']} already has this client id")
+        self.existing = existing
 # The server itself, when it signs a message (the supervisor's digest nudges,
 # a queen's news of a lost pane).
 HUB = "hub"
@@ -983,21 +991,24 @@ class Hub:
     def reach(
         self,
         sender: str, recipient: dict, context, content, files: list[str] | None = None,
-        reply_to: int | None = None,
+        reply_to: int | None = None, client_id: str | None = None, existing: int | None = None,
     ) -> nodes.Node:
         """The node to deliver through, or a 409 recording why not.
 
         The node object is returned rather than looked up again afterwards,
-        so the delivery goes to the connection that was just checked.
+        so the delivery goes to the connection that was just checked. A
+        retried message (`existing`) is marked failed again, not re-recorded.
         """
         node = self.node_of(recipient)
         reason = self.offline(recipient, node, self.try_snapshot(node))
         if reason is None:
             return node
-        mid = db.record_message(
-            self.conn, sender, recipient["user_id"], context, content,
-            status="failed", delivery_error=reason, attachments=files, reply_to=reply_to,
-        )
+        if existing is not None:
+            db.set_message_status(self.conn, existing, "failed", reason)
+            mid = existing
+        else:
+            mid = self.record_refusal(sender, recipient["user_id"], context, content, files, reply_to,
+                                      client_id, reason)
         raise HTTPException(
             status_code=409,
             detail={"error": reason, "recipient": recipient["user_id"], "message_id": mid},
@@ -1037,30 +1048,108 @@ class Hub:
         files = files or []
         recipient = db.get_recipient(self.conn, recipient_id)
         reply_to = reply_original["id"] if reply_original else None
-        if recipient is None:
-            self.missing_recipient(sender, recipient_id, context, content, files, reply_to)
-        node = self.reach(sender, recipient, context, content, files, reply_to)
-        mid, status, err = self.dispatch(node, sender, recipient, context, content, files, client_id, reply_original,
-                                         owner_reply_reminder=owner_reply_reminder)
+        try:
+            if recipient is None:
+                self.missing_recipient(sender, recipient_id, context, content, files, reply_to, client_id)
+            node = self.reach(sender, recipient, context, content, files, reply_to, client_id)
+            mid, status, err = self.dispatch(node, sender, recipient, context, content, files, client_id, reply_original,
+                                             owner_reply_reminder=owner_reply_reminder)
+        except Replayed as earlier:
+            mid, status, err = self.replayed(earlier.existing)
         return {
             "ok": status == "delivered", "status": status,
             "message_id": mid, "delivery_error": err,
         }
 
-    def missing_recipient(self, sender, recipient, context, content, files=None, reply_to=None):
+    def missing_recipient(self, sender, recipient, context, content, files=None, reply_to=None, client_id=None):
         detail = {"error": "recipient not registered", "recipient": recipient}
         # A stale address must not create history on a name we just freed.
         if not db.was_retired(self.conn, recipient) and not db.is_retired(self.conn, archive_id=recipient):
-            detail["message_id"] = db.record_message(
-                self.conn, sender, recipient, context, content, status="failed",
-                delivery_error=detail["error"], attachments=files, reply_to=reply_to,
-            )
+            detail["message_id"] = self.record_refusal(sender, recipient, context, content, files, reply_to,
+                                                       client_id, detail["error"])
         raise HTTPException(status_code=404, detail=detail)
+
+    def record_refusal(self, sender, recipient, context, content, files, reply_to, client_id, reason) -> int:
+        """Record a message that could not be delivered, under its client id.
+
+        A concurrent attempt may have recorded the same client id in the
+        meantime; then that attempt is reported (Replayed) instead.
+        """
+        try:
+            return db.record_message(
+                self.conn, sender, recipient, context, content, status="failed",
+                delivery_error=reason, attachments=files, reply_to=reply_to, client_id=client_id,
+            )
+        except db.DuplicateMessage as dup:
+            self.require_same(dup.existing, recipient, content, context, files, reply_to)
+            raise Replayed(dup.existing) from None
+
+    def same_message(self, row: dict, recipient: str, content: str, context, files, reply_to) -> bool:
+        """Whether a request repeats the stored message `row` (same client id).
+
+        The recipient is compared with the handle the first request named,
+        stored as it was: a rename or retirement moves the row's `recipient`
+        but not that. Rows from before it was stored use `recipient`.
+        """
+        same_recipient = (row.get("requested_recipient") or row["recipient"]) == recipient
+        return (same_recipient and row["content"] == content
+                and (row.get("context") or None) == (context or None)
+                and list(row.get("attachments") or []) == list(files or [])
+                and row.get("reply_to") == reply_to)
+
+    def require_same(self, row: dict, recipient: str, content: str, context, files, reply_to) -> None:
+        """Refuse, for good, a client id reused for a different message."""
+        if not self.same_message(row, recipient, content, context, files, reply_to):
+            raise HTTPException(status_code=422, detail={
+                "error": "this client id was already used for a different message",
+                "message_id": row["id"]})
+
+    def redeliver(self, failed: dict) -> dict:
+        """Try a failed message again, in its own row and under its own id.
+
+        A retry with the same client id reaches here. The stored message is
+        what gets sent, so the history keeps one row per message whatever
+        the number of attempts. If another retry got there first, its
+        outcome is reported instead.
+        """
+        mid = failed["id"]
+        claim, recipient = db.claim_failed_message(self.conn, mid, failed["recipient"])
+        if claim == "missing":
+            raise HTTPException(status_code=404, detail={
+                "error": "recipient not registered", "recipient": failed["recipient"], "message_id": mid})
+        if claim == "moved":
+            # Its agent changed handle while this request was checked: the
+            # name the request used may now belong to someone else.
+            raise HTTPException(status_code=422, detail={
+                "error": "the message's recipient changed handle during the retry; send it again",
+                "message_id": mid})
+        if claim == "taken":
+            mid, status, err = self.replayed(db.get_message(self.conn, mid))
+            return {"ok": status == "delivered", "status": status, "message_id": mid, "delivery_error": err}
+        try:
+            node = self.reach(failed["sender"], recipient, None, None, existing=mid)
+            reply_original = db.get_message(self.conn, failed["reply_to"]) if failed.get("reply_to") else None
+        except HTTPException:
+            raise
+        except BaseException:
+            # Before dispatch nothing can have been pasted: a retry is safe.
+            db.set_message_status(self.conn, mid, "failed", "the retry did not start")
+            raise
+        # From here a paste may happen. Whatever goes wrong, the row is never
+        # made retryable again here: it stays pending (unknown after a hub
+        # restart) unless dispatch itself settles it. Each attempt gets its
+        # own operation id, or a node would answer with the last one's result.
+        mid, status, err = self.dispatch(
+            node, failed["sender"], recipient, failed["context"], failed["content"],
+            failed.get("attachments") or [], reply_original=reply_original, existing=mid,
+            op_id=f"{mid}.retry-{nodes.new_op_id()}")
+        return {"ok": status == "delivered", "status": status, "message_id": mid, "delivery_error": err}
 
     def replayed(self, m: dict) -> tuple[int, str, str | None]:
         """An earlier attempt's (id, status, error), for a repeated client id."""
         if m["status"] == "pending":
-            return m["id"], "unknown", "an earlier attempt of this message is still being delivered"
+            # Not unknown: the attempt is still running and may yet fail.
+            return m["id"], "pending", "an earlier attempt of this message is still being delivered"
         return m["id"], m["status"], m.get("delivery_error")
 
     def board_lock(self, user_id):
@@ -1086,6 +1175,8 @@ class Hub:
         client_id: str | None = None,
         reply_original: dict | None = None,
         owner_reply_reminder: bool = True,
+        existing: int | None = None,
+        op_id: str | None = None,
     ) -> tuple[int, str, str | None]:
         """Record a message, then paste it into the recipient's pane.
 
@@ -1105,13 +1196,19 @@ class Hub:
             reply_note = (f'(in reply to message {reply_original["id"]} from {reply_original["sender"]}: "{snippet}"; '
                           f'buzz messages --id {reply_original["id"]} shows all of it)\n\n')
         files = files or []
-        try:
-            mid = db.record_message(
-                self.conn, sender, recipient["user_id"], context, content,
-                status="pending", attachments=files, client_id=client_id, reply_to=reply_original["id"] if reply_original else None,
-            )
-        except db.DuplicateMessage as dup:
-            return self.replayed(dup.existing)
+        if existing is not None:
+            mid = existing  # a retry: claim_failed_message made it pending
+        else:
+            try:
+                mid = db.record_message(
+                    self.conn, sender, recipient["user_id"], context, content,
+                    status="pending", attachments=files, client_id=client_id,
+                    reply_to=reply_original["id"] if reply_original else None,
+                )
+            except db.DuplicateMessage as dup:
+                self.require_same(dup.existing, recipient["user_id"], content, context, files,
+                                  reply_original["id"] if reply_original else None)
+                return self.replayed(dup.existing)
         # Attachment names travel as names; the node renders them as paths on
         # the machine the pane is on, fetching them from the hub if remote.
         reminder = owner_reply_reminder and sender == OWNER and db.owner_reply_reminder_due(
@@ -1143,7 +1240,7 @@ class Hub:
                                        owner_reply_reminder=reminder)
             try:
                 result = node.deliver(
-                    str(mid),
+                    op_id or str(mid),
                     recipient["tmux_pane"],
                     recipient.get("tmux_server"),
                     body,

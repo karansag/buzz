@@ -60,7 +60,10 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_to    INTEGER,
     notify      INTEGER NOT NULL DEFAULT 0,
     attachments TEXT,
-    client_id   TEXT
+    client_id   TEXT,
+    -- The handle the sender named, kept as it was: renames move `recipient`
+    -- only, so a retry under a client id is matched against this.
+    requested_recipient TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_ts
@@ -215,6 +218,7 @@ CREATE TABLE IF NOT EXISTS pins (
 ADDED_COLUMNS = (
     ("recipients", "effort", "TEXT"),
     ("recipients", "effort_pinned", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "requested_recipient", "TEXT"),
 )
 
 

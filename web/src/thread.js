@@ -10,7 +10,9 @@ import { createBottomFollower } from "./scroll-follow.js";
 import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
-import { Resend, MessageComposer } from "./composer.js";
+import { Resend, MessageComposer, editIntoDraft } from "./composer.js";
+import { remove as removeFromOutbox, retry as retryOutbox } from "./outbox.js";
+import { confirmDialog } from "./dialogs.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
 
 // What a teammate switch carries to the next agent's page: whether the reply
@@ -404,7 +406,8 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
         <${ChatMessage} key=${m.id} historyId=${m.id} m=${m} now=${now} messages=${msgs}
             right=${sentByViewer(m.sender, a, b, page)} pinned=${pinned.has(m.id)} fresh=${freshIds.has(m.id)}
             words=${search?.words} onContextMenu=${e => openMenu(e, m)}>
-          ${m.sender === "owner" && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
+          ${m.outbox && html` <${OutboxControls} item=${m.outbox} />`}
+          ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
           ${canReply(m) && html` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
@@ -435,4 +438,25 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
     </div>
   </div>`;
+}
+
+// What the owner can do with a message still in the outbox. Nothing but
+// copy while it is on the wire: the hub may be storing it right now.
+function OutboxControls({ item }) {
+  const busy = item.state === "sending";
+  const [copied, setCopied] = useState(false);
+  const [note, setNote] = useState("");
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(item.content); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* no clipboard */ }
+  };
+  const discard = async () => {
+    if (await confirmDialog("Remove this message from the outbox and stop retrying it? If an earlier attempt's answer was lost, the agent may still have it.")) removeFromOutbox(item.client_id);
+  };
+  return html`<span class="outbox-actions">
+    ${item.state === "failed" && html`<button type="button" class="mini" onClick=${() => retryOutbox(item.client_id)}>retry</button>`}
+    <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>
+    <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${() => setNote(editIntoDraft(item.client_id) ? "" : "could not move it to the message box; it stays here")}>edit</button>
+    <button type="button" class="mini" disabled=${busy} onClick=${discard}>discard</button>
+    ${note && html`<span class="ctx" role="status">${note}</span>`}
+  </span>`;
 }

@@ -642,6 +642,12 @@
   .msg.unknown .tag .ctx { color: var(--honey); }
   .msg .resend { font-size: 10px; padding: 0 6px; margin-left: 4px; border: 1px solid var(--honey-dim); border-radius: 8px; background: transparent; color: var(--honey); cursor: pointer; }
   .msg .resend:disabled { opacity: .5; cursor: default; }
+  .msg.failed.pending .bubble { opacity: .85; }
+  .msg .outbox-state { color: var(--honey); }
+  .msg .outbox-state.failed { color: var(--alert); }
+  .msg .outbox-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; vertical-align: middle; }
+  .msg .outbox-actions .mini { font-size: 10px; padding: 0 6px; min-height: 0; }
+  @media (pointer: coarse) { .msg .outbox-actions .mini { min-height: 32px; padding: 0 10px; font-size: 12px; } }
   .msg .msg-reply { font: inherit; font-size: 11px; padding: 0 6px; margin-left: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--cream-dim); cursor: pointer; opacity: .55; }
   .msg:hover .msg-reply, .msg .msg-reply:focus-visible { opacity: 1; border-color: var(--line); color: var(--honey); }
   @media (pointer: coarse) {

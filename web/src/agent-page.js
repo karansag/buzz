@@ -94,7 +94,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const history = useAgentHistory(user, returnState);
   const conversationSearch = useConversationSearch(user, returnState);
   const [showAgentChats, setShowAgentChats] = useState(false);
-  const messages = [...new Map([...history.messages, ...state.messages]
+  const messages = [...new Map([...history.messages.filter(m => !state.outboxHides?.(m)), ...state.messages]
     .filter(m => m.sender === user || m.recipient === user).map(m => [m.id, m])).values()]
     .sort((a, b) => a.ts - b.ts || a.id - b.id);
   // A link can ask for one message (#/agent/<handle>?m=<id>): the chats search
