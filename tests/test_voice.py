@@ -270,11 +270,21 @@ def test_http_client_logs_never_carry_the_key(hub, upstream, keyed, caplog):
 @pytest.mark.parametrize("answer", [
     httpx.Response(200, json=[]), httpx.Response(200, json={"text": 5}),
     httpx.Response(200, content=b"not json"), httpx.Response(500, json={"text": "x"}),
+    httpx.Response(200, json={}), httpx.Response(200, json={"error": "no transcript"}),
+    httpx.Response(200, json={"text": None}),
 ])
 def test_odd_whisper_answers_are_502(hub, upstream, answer):
     upstream["answers"]["whisper"] = answer
     r = owner(hub).post("/voice/transcribe", content=b"audio", headers={"content-type": "audio/webm"})
     assert r.status_code == 502
+
+
+@pytest.mark.parametrize("said", ["", "[BLANK_AUDIO]", "  "])
+def test_explicit_silence_is_an_empty_transcript(hub, upstream, said):
+    upstream["answers"]["whisper"] = httpx.Response(200, json={"text": said})
+    r = owner(hub).post("/voice/transcribe", content=b"audio", headers={"content-type": "audio/webm"})
+    assert r.status_code == 200
+    assert r.json() == {"text": ""}
 
 
 def test_whisper_answers_are_bounded(hub, upstream, monkeypatch):

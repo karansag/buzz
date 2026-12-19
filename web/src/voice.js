@@ -357,13 +357,20 @@ function pickMime() {
 // Tap to record, tap again to stop; the words go to onText. Every way out
 // (stop, an error, leaving the page) stops the mic tracks, clears the timer
 // and puts the button back, and nothing reports to a composer that is gone.
-export function MicButton({ status, onText, onError, disabled }) {
+// onText(words, send): send is true when the owner pressed Send during this
+// recording; words is then "" when no speech was heard. onPhase reports the
+// phase to the composer. handle.current.finish() stops the recording (or
+// waits for the transcription under way) and marks the result for sending;
+// it returns false when there is nothing to finish. cancelSend() unmarks it.
+export function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
   const [phase, setPhase] = useState("idle"); // idle | starting | recording | transcribing
   const [seconds, setSeconds] = useState(0);
   const rec = useRef(null); // {recorder, stream, timer, cancelled}
   const attempt = useRef(0); // bumped by unmount: late results are dropped
   const upload = useRef(null); // AbortController of the transcription fetch
   const mounted = useRef(true);
+  const sendAfter = useRef(false);
+  useEffect(() => { onPhase?.(phase); }, [phase]);
   const release = (r) => {
     if (!r) return;
     clearInterval(r.timer);
@@ -375,6 +382,8 @@ export function MicButton({ status, onText, onError, disabled }) {
     return () => {
       mounted.current = false;
       attempt.current++;
+      onPhase?.("idle");
+      if (handle) handle.current = null;
       upload.current?.abort();
       const r = rec.current;
       if (r) {
@@ -388,10 +397,11 @@ export function MicButton({ status, onText, onError, disabled }) {
   const usable = status.stt && canRecord();
   const why = !status.stt ? "Speech to text is not running on the hub"
     : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
-  const fail = (message) => { if (mounted.current) { setPhase("idle"); onError(message); } };
+  const fail = (message) => { sendAfter.current = false; if (mounted.current) { setPhase("idle"); onError(message); } };
   const stop = () => {
     const r = rec.current;
-    if (!r) return;
+    if (!r || r.stopping) return; // a second tap before onstop is not a failure
+    r.stopping = true;
     clearInterval(r.timer);
     try {
       if (r.recorder.state !== "inactive") r.recorder.stop();
@@ -413,13 +423,19 @@ export function MicButton({ status, onText, onError, disabled }) {
     if (upload.current === controller) upload.current = null;
     if (!mounted.current || mine !== attempt.current) return;
     setPhase("idle");
+    const send = sendAfter.current;
+    sendAfter.current = false;
     if (!res) onError("Transcription not confirmed: the hub did not answer.");
     else if (!res.ok) onError(`Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}`);
-    else if (!body?.text) onError("No speech heard.");
-    else onText(body.text);
+    // Only a string is an answer; "" is real silence. Anything else (bad
+    // JSON, a missing or odd field) is a failure, never a reason to send.
+    else if (typeof body?.text !== "string") onError("Could not transcribe: the hub's answer could not be read.");
+    else if (!body.text.trim()) { if (send) onText("", true); else onError("No speech heard."); }
+    else onText(body.text, send);
   };
   const start = async () => {
     const mine = ++attempt.current;
+    sendAfter.current = false;
     setPhase("starting");
     let stream;
     try {
@@ -461,6 +477,17 @@ export function MicButton({ status, onText, onError, disabled }) {
       if (s >= MAX_RECORD_SECONDS) stop();
     }, 250);
   };
+  if (handle) {
+    handle.current = {
+      finish() {
+        if (phase !== "recording" && phase !== "transcribing") return false;
+        sendAfter.current = true;
+        if (phase === "recording") stop();
+        return true;
+      },
+      cancelSend() { sendAfter.current = false; },
+    };
+  }
   const click = () => (phase === "recording" ? stop() : phase === "idle" ? start() : null);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return html`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}

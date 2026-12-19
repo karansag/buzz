@@ -14756,13 +14756,17 @@ function pickMime() {
 	]) if (MediaRecorder.isTypeSupported?.(type)) return type;
 	return "";
 }
-function MicButton({ status, onText, onError, disabled }) {
+function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 	const [phase, setPhase] = d("idle");
 	const [seconds, setSeconds] = d(0);
 	const rec = A(null);
 	const attempt = A(0);
 	const upload = A(null);
 	const mounted = A(true);
+	const sendAfter = A(false);
+	h(() => {
+		onPhase?.(phase);
+	}, [phase]);
 	const release = (r) => {
 		if (!r) return;
 		clearInterval(r.timer);
@@ -14774,6 +14778,8 @@ function MicButton({ status, onText, onError, disabled }) {
 		return () => {
 			mounted.current = false;
 			attempt.current++;
+			onPhase?.("idle");
+			if (handle) handle.current = null;
 			upload.current?.abort();
 			const r = rec.current;
 			if (r) {
@@ -14789,6 +14795,7 @@ function MicButton({ status, onText, onError, disabled }) {
 	const usable = status.stt && canRecord();
 	const why = !status.stt ? "Speech to text is not running on the hub" : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
 	const fail = (message) => {
+		sendAfter.current = false;
 		if (mounted.current) {
 			setPhase("idle");
 			onError(message);
@@ -14796,7 +14803,8 @@ function MicButton({ status, onText, onError, disabled }) {
 	};
 	const stop = () => {
 		const r = rec.current;
-		if (!r) return;
+		if (!r || r.stopping) return;
+		r.stopping = true;
 		clearInterval(r.timer);
 		try {
 			if (r.recorder.state !== "inactive") r.recorder.stop();
@@ -14826,13 +14834,18 @@ function MicButton({ status, onText, onError, disabled }) {
 		if (upload.current === controller) upload.current = null;
 		if (!mounted.current || mine !== attempt.current) return;
 		setPhase("idle");
+		const send = sendAfter.current;
+		sendAfter.current = false;
 		if (!res) onError("Transcription not confirmed: the hub did not answer.");
 		else if (!res.ok) onError(`Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}`);
-		else if (!body?.text) onError("No speech heard.");
-		else onText(body.text);
+		else if (typeof body?.text !== "string") onError("Could not transcribe: the hub's answer could not be read.");
+		else if (!body.text.trim()) if (send) onText("", true);
+		else onError("No speech heard.");
+		else onText(body.text, send);
 	};
 	const start = async () => {
 		const mine = ++attempt.current;
+		sendAfter.current = false;
 		setPhase("starting");
 		let stream;
 		try {
@@ -14890,6 +14903,17 @@ function MicButton({ status, onText, onError, disabled }) {
 			if (s >= 120) stop();
 		}, 250);
 	};
+	if (handle) handle.current = {
+		finish() {
+			if (phase !== "recording" && phase !== "transcribing") return false;
+			sendAfter.current = true;
+			if (phase === "recording") stop();
+			return true;
+		},
+		cancelSend() {
+			sendAfter.current = false;
+		}
+	};
 	const click = () => phase === "recording" ? stop() : phase === "idle" ? start() : null;
 	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 	return m$1`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
@@ -14935,6 +14959,7 @@ function Resend({ m, refresh }) {
 }
 var pendingSends = new EventTarget();
 var pendingSeq = 0;
+var replyKey = (r) => r ? `${r.id}\u0000${r.quote || ""}` : "";
 var RESEND_DELAYS_MS = [
 	1e3,
 	3e3,
@@ -14957,11 +14982,33 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const composerRef = A(null);
 	const cursor = A(null);
 	const voice = useVoiceStatus();
+	const mic = A(null);
+	const [micPhase, setMicPhase] = d("idle");
+	const [awaitingMic, setAwaitingMic] = d(false);
+	const [autoSend, setAutoSend] = d(false);
+	const sendIntent = A(false);
+	const sentReply = A("");
+	const dropIntent = () => {
+		sendIntent.current = false;
+		setAwaitingMic(false);
+		setAutoSend(false);
+	};
+	const cancelPending = () => {
+		mic.current?.cancelSend();
+		dropIntent();
+	};
+	const replyChanged = () => setStatus({
+		tone: "warning",
+		message: "The reply changed, so nothing was sent. The words stay in the draft."
+	});
 	const draftKey = `agent-swarm:draft:${recipient}:thread`;
-	const attachments = useAttachments(images, setImages, (message) => setStatus({
-		tone: "error",
-		message
-	}), draftKey);
+	const attachments = useAttachments(images, setImages, (message) => {
+		if (sendIntent.current) cancelPending();
+		setStatus({
+			tone: "error",
+			message
+		});
+	}, draftKey);
 	const { uploading, dragging } = attachments;
 	h(() => {
 		const draft = readJSON(draftKey);
@@ -14970,6 +15017,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setRetryOf(draft?.retryOf || null);
 		setStatus(null);
 		cursor.current = null;
+		dropIntent();
 	}, [draftKey]);
 	h(() => {
 		const el = composerRef.current;
@@ -15022,10 +15070,30 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		images,
 		retryOf
 	]);
-	const canSend = !sending && uploading === 0 && (text.trim() || images.length > 0);
-	const send = async (e) => {
-		e.preventDefault();
-		if (!canSend) return;
+	const hasContent = !!text.trim() || images.length > 0;
+	const micBusy = micPhase === "recording" || micPhase === "transcribing";
+	const ready = !sending && uploading === 0;
+	const waiting = awaitingMic || autoSend;
+	const canSend = ready && !waiting && micPhase !== "starting" && (hasContent || micBusy);
+	const send = async (e, auto = false) => {
+		e?.preventDefault();
+		if (!auto) {
+			if (!canSend || sendIntent.current) return;
+			if (micBusy) {
+				sendIntent.current = true;
+				sentReply.current = replyKey(reply);
+				setAwaitingMic(true);
+				setStatus({
+					tone: "pending",
+					message: "transcribing, then sending…",
+					mic: true
+				});
+				if (mic.current?.finish()) return;
+				dropIntent();
+				setStatus(null);
+			}
+		}
+		if (!ready || !hasContent) return;
 		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
 		const replyId = reply?.id || null;
 		clearReply();
@@ -15112,7 +15180,27 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setStatus(null);
 		composerRef.current?.focus();
 	};
-	const dictated = (words) => {
+	h(() => {
+		if (!autoSend || !ready) return;
+		dropIntent();
+		if (replyKey(reply) !== sentReply.current) {
+			replyChanged();
+			return;
+		}
+		if (hasContent) send(null, true);
+		else setStatus({
+			tone: "error",
+			message: "No speech heard. Nothing sent."
+		});
+	}, [autoSend, ready]);
+	h(() => {
+		if (!sendIntent.current || replyKey(reply) === sentReply.current) return;
+		cancelPending();
+		replyChanged();
+	}, [replyKey(reply)]);
+	const dictated = (words, thenSend = false) => {
+		if (thenSend) setAutoSend(true);
+		if (!words) return;
 		setText((t) => {
 			const at = cursor.current !== null && cursor.current <= t.length ? cursor.current : t.length;
 			const before = t.slice(0, at), after = t.slice(at);
@@ -15120,19 +15208,25 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			cursor.current = joined.length;
 			return `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`;
 		});
-		setStatus(null);
+		setStatus((s) => s?.mic ? null : s);
 	};
-	const mic = m$1`<${MicButton} status=${voice} disabled=${sending} onText=${dictated}
-    onError=${(message) => setStatus({
-		tone: "error",
-		message
-	})} />`;
-	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}>
-    ${sending ? "sending…" : uploading ? "uploading…" : "send"}
+	const micButton = m$1`<${MicButton} key=${recipient} status=${voice} disabled=${sending || waiting} onText=${dictated}
+    onPhase=${setMicPhase} handle=${mic}
+    onError=${(message) => {
+		dropIntent();
+		setStatus({
+			tone: "error",
+			message,
+			mic: true
+		});
+	}} />`;
+	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}
+    title=${micBusy && !waiting ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
+    ${sending ? "sending…" : waiting ? "transcribing…" : uploading ? "uploading…" : "send"}
   </button>`;
 	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
 	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending ? {} : attachments.dropProps}>
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${sending || waiting ? {} : attachments.dropProps}>
     ${reply && m$1`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -15141,31 +15235,32 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
       ${compact ? m$1`<button type="button" class="compose-options-toggle" aria-label="Message options"
         aria-expanded=${optionsOpen} aria-controls=${optionsId}
         onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
-      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
+      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2} readOnly=${waiting}
         onInput=${(e) => setText(e.target.value)}
         onBlur=${(e) => {
 		cursor.current = e.target.selectionEnd;
 	}}
-        onPaste=${sending ? void 0 : attachments.onPaste}
+        onPaste=${sending || waiting ? void 0 : attachments.onPaste}
         onKeyDown=${(e) => {
-		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
+		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) if (e.repeat) e.preventDefault();
+		else send(e);
 		else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) {
 			e.stopPropagation();
 			cancelReply();
 		}
 	}}
         placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
-      ${mic}
+      ${micButton}
       ${compact && submit}
     </div>
-    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
+    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending || waiting} />
     <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
       <${VoicePicker} status=${voice} />
       <div class="actions">
         ${!compact && feedback}
-        ${(text || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
+        ${(text || images.length > 0) && m$1`<button type="button" class="mini" disabled=${waiting} onClick=${clearDraft}>clear</button>`}
         ${!compact && submit}
       </div>
     </div>

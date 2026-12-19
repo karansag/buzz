@@ -224,9 +224,11 @@ async def _transcribe(audio: bytes, name: str, mime: str) -> str:
         body = json.loads(raw)
     except ValueError:
         body = None
-    if not isinstance(body, dict) or not isinstance(body.get("text", ""), str):
+    # Only a present string is an answer: "" is real silence, which can send a
+    # typed draft, so a missing field must never pass for it.
+    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
         raise _error("speech to text sent an unreadable answer", 502)
-    text = body.get("text", "")
+    text = body["text"]
     for marker in NON_SPEECH:
         text = text.replace(marker, "")
     return " ".join(text.split())
