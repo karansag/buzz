@@ -14259,7 +14259,7 @@ function unansweredOutcome(err) {
 	};
 }
 function draftClientId(draft, retryOf, makeId) {
-	return retryOf && retryOf.text === draft.text && retryOf.context === draft.context && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "") && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
+	return retryOf && retryOf.text === draft.text && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "") && (retryOf.reply_to ?? null) === (draft.reply_to ?? null) && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []) ? retryOf.clientId : makeId();
 }
 function spawnTarget(nodes, selected, harnesses) {
 	const all = Array.isArray(nodes) ? nodes : [];
@@ -14945,7 +14945,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const compact = focused && narrow;
 	const [optionsOpen, setOptionsOpen] = d(false);
 	const [text, setText] = d("");
-	const [context, setContext] = d("");
 	const [images, setImages] = d([]);
 	const [status, setStatus] = d(null);
 	const [sending, setSending] = d(false);
@@ -14967,7 +14966,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	h(() => {
 		const draft = readJSON(draftKey);
 		setText(draft?.text || "");
-		setContext(draft?.context || "");
 		setImages(Array.isArray(draft?.images) ? draft.images : []);
 		setRetryOf(draft?.retryOf || null);
 		setStatus(null);
@@ -14994,7 +14992,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			const { status: next, draft } = e.detail;
 			if (draft) {
 				setText((t) => t || draft.text);
-				setContext((c) => c || draft.context);
 				setImages((imgs) => imgs.length ? imgs : draft.images);
 				setRetryOf(draft.retryOf || null);
 			}
@@ -15014,16 +15011,14 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			loadedKey.current = draftKey;
 			return;
 		}
-		writeJSON(draftKey, text || context || images.length ? {
+		writeJSON(draftKey, text || images.length ? {
 			text,
-			context,
 			images,
 			retryOf
 		} : null);
 	}, [
 		draftKey,
 		text,
-		context,
 		images,
 		retryOf
 	]);
@@ -15036,7 +15031,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		clearReply();
 		const payload = {
 			text,
-			context,
 			images,
 			reply_to: replyId,
 			replyTo: reply
@@ -15044,7 +15038,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		const clientId = draftClientId(payload, retryOf, newClientId);
 		const draft = {
 			text,
-			context,
 			images,
 			retryOf: {
 				...payload,
@@ -15063,7 +15056,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 				sender: reply.sender,
 				content: replySnippet(reply)
 			} : null,
-			context: context.trim() || null,
 			attachments: images,
 			ts: Date.now() / 1e3
 		};
@@ -15074,7 +15066,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			message: "sending…"
 		});
 		setText("");
-		setContext("");
 		setImages([]);
 		setRetryOf(null);
 		writeStored(draftKey, null);
@@ -15091,7 +15082,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		const attempt = async () => await ownerSend({
 			recipient,
 			content,
-			context: pending.context,
 			attachments: images,
 			client_id: clientId,
 			reply_to: replyId
@@ -15118,7 +15108,6 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	};
 	const clearDraft = () => {
 		setText("");
-		setContext("");
 		setImages([]);
 		setStatus(null);
 		composerRef.current?.focus();
@@ -15171,14 +15160,12 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
     </div>
     <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
     <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
-      <input class="context" type="text" value=${context} onInput=${(e) => setContext(e.target.value)}
-        placeholder="context tag (optional)" aria-label="Optional context tag" />
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
       <${VoicePicker} status=${voice} />
       <div class="actions">
         ${!compact && feedback}
-        ${(text || context || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
+        ${(text || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
         ${!compact && submit}
       </div>
     </div>

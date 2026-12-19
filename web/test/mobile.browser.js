@@ -115,7 +115,7 @@ for (const [width, height] of [[320,568], [390,844], [430,932], [844,390]]) {
       assert.ok(header.height <= 56, `header takes ${header.height}px`);
       assert.ok(composer.height <= 80, `empty composer takes ${composer.height}px`);
       assert.ok(Math.abs(composer.y + composer.height - height) <= 1);
-      assert.equal(await chat.locator('.composer .context').isVisible(), false);
+      assert.equal(await chat.locator('.composer .context').count(), 0);
       assert.equal(await chat.getByRole('button', {name:'+ attach files', exact:true}).isVisible(), false);
       assert.equal(await chat.locator('.focus-key-hint').isVisible(), false);
       assert.equal(await chat.locator('.composer textarea').evaluate(e => document.activeElement === e), false);
@@ -130,12 +130,12 @@ for (const [width, height] of [[320,568], [390,844], [430,932], [844,390]]) {
       assert.ok(input.content <= input.height + 1, 'large text is clipped inside the composer');
       await chat.getByRole('button', { name: 'Close focused conversation' }).tap();
       assert.equal(await page.locator('.thread.focused').count(), 0);
-      assert.equal(await page.locator('.thread .composer .context').first().isVisible(), true);
+      assert.equal(await page.locator('.thread .composer .context').count(), 0);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
 }
-test('focused mobile chat keeps attachments, context, drafts and send accessible', async () => {
+test('focused mobile chat keeps attachments, drafts and send accessible', async () => {
   const { page, errors } = await setup(390,844);
   const sent = [];
   await page.route('**/attachments', r => r.fulfill({json:{name:file}}));
@@ -155,7 +155,7 @@ test('focused mobile chat keeps attachments, context, drafts and send accessible
     await options.tap();
     assert.equal(await options.getAttribute('aria-expanded'), 'true');
     assert.equal(await composer.getByRole('button', {name:'+ attach files', exact:true}).isVisible(), true);
-    await composer.getByRole('textbox', {name:'Optional context tag'}).fill('mobile-review');
+    assert.equal(await composer.getByRole('textbox', {name:'Optional context tag'}).count(), 0);
     await composer.locator('input[type=file]').setInputFiles({name:'review.txt',mimeType:'text/plain',buffer:Buffer.from('chat layout')});
     await composer.getByRole('button', {name:/Remove/}).waitFor();
     await options.tap();
@@ -164,7 +164,7 @@ test('focused mobile chat keeps attachments, context, drafts and send accessible
     await composer.getByRole('status').filter({hasText:'delivered'}).waitFor();
     assert.equal(sent.length, 1);
     assert.equal(sent[0].content, 'Keep this draft when focusing.');
-    assert.equal(sent[0].context, 'mobile-review');
+    assert.equal('context' in sent[0], false);
     assert.deepEqual(sent[0].attachments, [file]);
     assert.equal(await composer.locator('textarea').inputValue(), '');
     assert.equal(await options.getAttribute('aria-expanded'), 'false');

@@ -395,11 +395,6 @@
     color: var(--cream-dim); font-size: 10.5px;
   }
   .composer .compose-meta[hidden] { display: none; }
-  .composer .context {
-    width: 150px; min-width: 0; padding: 4px 7px; border-radius: 5px; font-size: 10.5px;
-    background: var(--ink-2); color: var(--cream); border: 1px solid var(--line); font-family: var(--mono);
-  }
-  .composer .context:focus { outline: none; border-color: var(--honey-dim); }
   .composer .hint { margin-left: auto; white-space: nowrap; }
   .composer .count { white-space: nowrap; }
   .composer .compose-meta .mini { white-space: nowrap; flex: none; }
@@ -444,7 +439,6 @@
      (below), where iOS zooms into any text field smaller than that. */
   .thread { --thread-font: 14px; }
   .thread .composer textarea { color: var(--cream); font-size: var(--thread-font); }
-  .thread .composer .context { background: var(--ink-2); }
   @media (max-width: 600px) {
     .composer .compose-meta { flex-wrap: wrap; margin-left: 0; }
     .composer .hint { width: 100%; margin-left: 0; order: 3; }
@@ -1061,7 +1055,7 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   input, select, textarea { max-width: 100%; }
   input[type="text"], input:not([type]), select, textarea,
   .task-composer input.task-title, .task-composer textarea,
-  .composer textarea, .composer .context, .tcard .foot select,
+  .composer textarea, .tcard .foot select,
   .fhead .model-edit input, .fhead .model-edit select, .task-verification textarea { font-size: 16px; }
   .thread { --thread-font: 16px; }
   .thread.focused { --thread-font: var(--focus-font); }
@@ -1107,7 +1101,6 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .scope pre { height: min(380px, 45dvh); }
   .composer { padding: 12px; }
   .composer .compose-meta { flex-wrap: wrap; margin-left: 0; }
-  .composer .context { flex: 1 1 100%; width: 100%; }
   .composer .hint { white-space: normal; margin-left: 0; }
   .composer .actions { flex-wrap: wrap; width: 100%; }
   .composer .actions .act { margin-left: auto; }
@@ -1159,7 +1152,6 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .compact-composer .attachment-tools { margin: 8px 0 0; }
   .compact-composer .attachment-tools > span { display: none; }
   .compact-composer .compose-meta { gap: 6px; }
-  .compact-composer .context { flex: 1 1 180px; width: auto; }
   .compact-composer .count { display: none; }
   .compact-composer .actions { width: auto; margin-left: auto; }
   .compact-composer .compose-images { margin-top: 8px; max-height: 120px; overflow-y: auto; }

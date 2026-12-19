@@ -31,6 +31,28 @@ test('a send whose answer is lost is retried under the same id, not duplicated',
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('the desktop composer has no context tag field and sends without one', async () => {
+  const { page, errors } = await setup(1280, 900, false);
+  const sent = [];
+  await page.route('**/owner/send', async route => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({ json: { ok: true, status: 'delivered', message_id: 1 } });
+  });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const composer = page.locator('.thread .composer').first();
+    await composer.locator('textarea').waitFor();
+    assert.equal(await page.getByRole('textbox', { name: 'Optional context tag' }).count(), 0);
+    assert.equal(await page.locator('.composer .context').count(), 0);
+    await composer.locator('textarea').fill('ship it');
+    await composer.getByRole('button', { name: 'send', exact: true }).click();
+    await composer.getByRole('status').filter({ hasText: 'delivered' }).waitFor();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].content, 'ship it');
+    assert.equal('context' in sent[0], false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 // Focus mode sets its own type size and padding, so the conversation reflows
 // taller or shorter. Anchoring on the scroll position from the top puts the
 // reader somewhere else; it has to anchor on the distance from the bottom.

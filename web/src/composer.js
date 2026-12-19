@@ -60,11 +60,10 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const compact = focused && narrow;
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [text, setText] = useState("");
-  const [context, setContext] = useState("");
   const [images, setImages] = useState([]);
   const [status, setStatus] = useState(null);
   const [sending, setSending] = useState(false);
-  // The unconfirmed send this draft came back from: {clientId, text, context, images}.
+  // The unconfirmed send this draft came back from: {clientId, text, images}.
   const [retryOf, setRetryOf] = useState(null);
   const reply = replyTo || retryOf?.replyTo;
   const cancelReply = () => { clearReply(); setRetryOf(null); };
@@ -80,7 +79,6 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   useEffect(() => {
     const draft = readJSON(draftKey);
     setText(draft?.text || "");
-    setContext(draft?.context || "");
     setImages(Array.isArray(draft?.images) ? draft.images : []);
     setRetryOf(draft?.retryOf || null);
     setStatus(null);
@@ -112,7 +110,6 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
       const { status: next, draft } = e.detail;
       if (draft) {
         setText(t => t || draft.text);
-        setContext(c => c || draft.context);
         setImages(imgs => (imgs.length ? imgs : draft.images));
         setRetryOf(draft.retryOf || null);
       }
@@ -123,14 +120,14 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     pendingSends.addEventListener("outcome", onOutcome);
     return () => { clearTimeout(timer); pendingSends.removeEventListener("outcome", onOutcome); };
   }, [draftKey]);
-  // Keep the draft (text, tag, and uploaded images) across reloads. Saved in
+  // Keep the draft (text and uploaded images) across reloads. Saved in
   // a layout effect, which runs with the render, so a key press that leaves
   // the page right after typing (Alt+] to a teammate) cannot outrun it.
   const loadedKey = useRef(null);
   useLayoutEffect(() => {
     if (loadedKey.current !== draftKey) { loadedKey.current = draftKey; return; }
-    writeJSON(draftKey, text || context || images.length ? { text, context, images, retryOf } : null);
-  }, [draftKey, text, context, images, retryOf]);
+    writeJSON(draftKey, text || images.length ? { text, images, retryOf } : null);
+  }, [draftKey, text, images, retryOf]);
   const canSend = !sending && uploading === 0 && (text.trim() || images.length > 0);
   const send = async (e) => {
     e.preventDefault();
@@ -140,19 +137,18 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     clearReply();
     // Clear the composer and show the message in the thread right away; the
     // server confirms delivery afterwards, and a failure restores the draft.
-    const payload = { text, context, images, reply_to: replyId, replyTo: reply };
+    const payload = { text, images, reply_to: replyId, replyTo: reply };
     const clientId = draftClientId(payload, retryOf, newClientId);
-    const draft = { text, context, images, retryOf: { ...payload, clientId } };
+    const draft = { text, images, retryOf: { ...payload, clientId } };
     const pending = {
       id: `pending-${++pendingSeq}`, pending: true, status: "delivered",
-      sender: "owner", recipient, content, reply_to: replyId, reply_preview: reply ? {sender:reply.sender,content:replySnippet(reply)} : null, context: context.trim() || null,
+      sender: "owner", recipient, content, reply_to: replyId, reply_preview: reply ? {sender:reply.sender,content:replySnippet(reply)} : null,
       attachments: images, ts: Date.now() / 1000,
     };
     setSending(true);
     setOptionsOpen(false);
     setStatus({ tone: "pending", message: "sending…" });
     setText("");
-    setContext("");
     setImages([]);
     setRetryOf(null);
     // Forget the saved draft now, not in the save effect: the first message
@@ -167,7 +163,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     const report = (tone, message, restoredDraft) => pendingSends.dispatchEvent(
       new CustomEvent("outcome", { detail: { draftKey, status: { tone, message }, draft: restoredDraft } }));
     const keepDraft = () => writeJSON(draftKey, draft);
-    const attempt = async () => await ownerSend({ recipient, content, context: pending.context, attachments: images, client_id: clientId, reply_to: replyId })
+    const attempt = async () => await ownerSend({ recipient, content, attachments: images, client_id: clientId, reply_to: replyId })
       ?? unansweredOutcome();
     // On a flaky connection the answer, not the message, is often what got
     // lost. Asking again with the same client id finds out which.
@@ -198,7 +194,6 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   };
   const clearDraft = () => {
     setText("");
-    setContext("");
     setImages([]);
     setStatus(null);
     composerRef.current?.focus();
@@ -244,14 +239,12 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     </div>
     <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
     <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
-      <input class="context" type="text" value=${context} onInput=${e => setContext(e.target.value)}
-        placeholder="context tag (optional)" aria-label="Optional context tag" />
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && html`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
       <${VoicePicker} status=${voice} />
       <div class="actions">
         ${!compact && feedback}
-        ${(text || context || images.length > 0) && html`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
+        ${(text || images.length > 0) && html`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
         ${!compact && submit}
       </div>
     </div>

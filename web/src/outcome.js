@@ -37,7 +37,7 @@ export function unansweredOutcome(err) {
 // first copy already arrived instead of pasting a second one. Edited text is
 // a new message and gets a new id.
 export function draftClientId(draft, retryOf, makeId) {
-  const same = retryOf && retryOf.text === draft.text && retryOf.context === draft.context
+  const same = retryOf && retryOf.text === draft.text
     && (retryOf.replyTo?.quote || "") === (draft.replyTo?.quote || "")
     && (retryOf.reply_to ?? null) === (draft.reply_to ?? null)
     && JSON.stringify(retryOf.images || []) === JSON.stringify(draft.images || []);
