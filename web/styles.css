@@ -62,9 +62,10 @@
   header.top .right { margin-left: auto; display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--cream-dim); }
   .beacon { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--moss); box-shadow: 0 0 0 0 rgba(143,191,111,.6); animation: beacon 2.4s infinite; vertical-align: 1px; margin-right: 6px; }
   header.top .reload, header.top .enable-notifications {
-    min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--honey-dim);
+    min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--honey-dim);
     background: none; color: var(--cream); font: inherit; cursor: pointer;
   }
+  @media (pointer: coarse) { header.top .reload, header.top .enable-notifications { min-height: 44px; } }
   header.top .reload:active, header.top .enable-notifications:active { background: rgba(242,169,59,.14); }
   .beacon.down { background: var(--alert); animation: none; }
   @keyframes beacon { 0% { box-shadow: 0 0 0 0 rgba(143,191,111,.5); } 70% { box-shadow: 0 0 0 7px rgba(143,191,111,0); } 100% { box-shadow: 0 0 0 0 rgba(143,191,111,0); } }
@@ -307,7 +308,18 @@
   .fhead { display: flex; align-items: center; gap: 14px; margin-bottom: 20px; }
   .fhead .who { min-width: 0; }
   .fhead .nm { font-family: var(--serif); font-style: italic; font-size: 26px; }
-  .fhead .meta { font-size: 11px; color: var(--cream-dim); margin-top: 2px; }
+  .fhead .meta {
+    display: flex; flex-wrap: wrap; align-items: center; row-gap: 4px;
+    font-size: 11px; color: var(--cream-dim); margin-top: 4px;
+  }
+  /* Each item stays on one line; the dot sits between items, never at an end. */
+  .fhead .meta-group { display: inline-flex; flex-wrap: wrap; align-items: center; row-gap: 4px; min-width: 0; }
+  .fhead .meta-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .fhead .meta-group + .meta-group::before, .fhead .meta-item + .meta-item::before {
+    content: "·"; margin: 0 .6em; color: var(--cream-dim);
+  }
+  .fhead .meta-item + .meta-item::before { margin-right: calc(.6em - 5px); }
+  .fhead .meta :is(.attn, .agent-error) { margin-left: .6em; }
   .fhead .meta b { color: var(--cream); font-weight: 500; }
   .agent-controls { margin-top: 6px; display: grid; gap: 6px; }
   .agent-primary-controls, .agent-control-group, .agent-stop-control, .agent-interrupt {
@@ -776,11 +788,15 @@
 @media (max-width: 1100px) { .supervisor-pin { padding-left: 16px; padding-right: 16px; } }
 /* On a phone the status line takes its own row below the name. */
 @media (max-width: 600px) {
-  .supervisor-pin { flex-wrap: wrap; row-gap: 4px; }
+  .supervisor-pin {
+    display: grid; grid-template-columns: auto auto auto auto minmax(0, 1fr);
+    align-items: center; column-gap: 8px; row-gap: 2px; padding-top: 10px; padding-bottom: 10px;
+  }
+  .supervisor-pin > .agent-bee, .supervisor-pin > .crown { grid-row: 1 / span 2; }
   .supervisor-pin-key { display: none; }
-  .supervisor-pin-key + .supervisor-pin-go { margin-left: auto; }
+  .supervisor-pin-go { justify-self: end; }
   .supervisor-pin-line {
-    order: 1; flex-basis: 100%; white-space: normal;
+    grid-column: 2 / -1; grid-row: 2; white-space: normal;
     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
   }
 }
@@ -1415,11 +1431,11 @@ dialog.page-dialog.restart-dialog { width: min(700px, calc(100vw - 24px)); }
 a.usage-summary:hover, a.usage-summary:focus-visible { border-color: var(--honey-dim); background: var(--ink-2); }
 .usage-summary-caption { white-space: nowrap; }
 .usage-stale { display: block; color: var(--honey); font-size: 9px; }
-.usage-providers { display: flex; flex-wrap: wrap; gap: 5px 10px; max-width: 100%; }
+.usage-providers { display: flex; flex-wrap: wrap; gap: 5px 16px; max-width: 100%; }
 .usage-provider {
   --usage-fill: var(--moss);
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
-  gap: 2px 4px; width: 84px; font-variant-numeric: tabular-nums;
+  gap: 2px 6px; width: 84px; font-variant-numeric: tabular-nums;
 }
 .usage-provider.warning { --usage-fill: var(--honey); }
 .usage-provider.critical { --usage-fill: var(--alert); }
@@ -1432,8 +1448,8 @@ a.usage-summary:hover, a.usage-summary:focus-visible { border-color: var(--honey
 @media (max-width: 480px) {
   header.top .right:has(.usage-summary) { width: 100%; gap: 6px 12px; }
   .usage-summary { width: 100%; }
-  .usage-providers { flex: 1 1 264px; gap: 5px 6px; }
-  .usage-provider { flex: 1 0 84px; }
+  .usage-providers { flex: 1 1 240px; gap: 5px 14px; }
+  .usage-provider { flex: 1 1 0; width: auto; min-width: 84px; }
 }
 @media (pointer: coarse) { a.usage-summary { min-height: 44px; } }
 
@@ -1452,4 +1468,29 @@ dialog.page-dialog.agent-menu { width: min(340px, calc(100vw - 32px)); }
 .agent-menu-teams button[aria-checked=true]::after { content: " · now"; color: var(--cream-dim); }
 @media (pointer: coarse) {
   .agent-menu-teams button, .agent-menu-actions a { min-height: 44px; }
+}
+
+/* Phones: the agent header gives its details the full width, the header's
+   live row reads left to right with its buttons at the end, and the action
+   buttons share one height and a rounded shape. */
+@media (max-width: 600px) {
+  .fhead { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 12px; row-gap: 8px; }
+  .fhead .who { display: contents; }
+  .fhead .nm { grid-column: 2; }
+  .fhead .meta, .fhead .agent-controls, .fhead .inst { grid-column: 1 / -1; }
+  .fhead .meta { flex-direction: column; align-items: flex-start; margin-top: 0; }
+  .fhead .meta-group + .meta-group::before { content: none; }
+  .fhead .agent-bee { width: 44px; height: 38px; }
+  header.top .right { width: 100%; column-gap: 12px; }
+  header.top .right > .clock { margin-right: auto; }
+  header.top .right > .reload { order: 1; }
+  header.top .right > .notify-control { order: 2; }
+  header.top .reload { min-width: 44px; padding: 0; border-radius: 22px; font-size: 16px; }
+  header.top .reload-word { display: none; }
+}
+@media (pointer: coarse) {
+  .focus-top button, .agent-controls button.mini {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 12px; line-height: 1;
+  }
 }

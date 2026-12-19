@@ -339,3 +339,40 @@ test('phone: the sidebar slides over the page and closes by tap, swipe, link and
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('phone agent header uses the full width and keeps its details whole', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
+  state.recipients[0].activity = { status: 'working', context: { percent: 58.8, window: null } };
+  await page.addInitScript(() => Object.defineProperty(navigator, 'standalone', { value: true }));
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.waitForSelector('.fhead .meta');
+    const layout = await page.evaluate(() => {
+      const box = s => document.querySelector(s).getBoundingClientRect();
+      const bee = box('.fhead .agent-bee'), meta = box('.fhead .meta'), head = box('.fhead');
+      const items = [...document.querySelectorAll('.fhead .meta-item')].map(e => {
+        // An item that wraps is taller than its tallest part on one line.
+        const line = parseFloat(getComputedStyle(e).lineHeight) || 20;
+        const part = Math.max(line, ...[...e.children].map(c => c.getBoundingClientRect().height));
+        return { text: e.textContent.trim(), tall: e.getBoundingClientRect().height > part * 1.4 };
+      });
+      const top = s => box(s).top, mid = s => { const r = box(s); return r.top + r.height / 2; };
+      return {
+        metaLeft: meta.left - head.left, metaBelowBee: meta.top >= bee.bottom - 1,
+        items, metaText: document.querySelector('.fhead .meta').textContent,
+        reloadRow: Math.abs(mid('header.top .reload') - mid('header.top .live')) < 12,
+        pinLine: box('.supervisor-pin-line').left, pinLabel: box('.supervisor-pin-label').left,
+        pinLineTop: top('.supervisor-pin-line'), pinLabelTop: top('.supervisor-pin-label'),
+      };
+    });
+    assert.ok(layout.metaLeft <= 1, `details start ${layout.metaLeft}px in from the header`);
+    assert.ok(layout.metaBelowBee, 'details sit beside the bee instead of under it');
+    assert.deepEqual(layout.items.filter(i => i.tall).map(i => i.text), [], 'a detail broke across lines');
+    assert.doesNotMatch(layout.metaText, /✎\s*·/, 'a separator trails the model pencil');
+    assert.ok(layout.reloadRow, 'reload is not on the watching row');
+    assert.ok(Math.abs(layout.pinLine - layout.pinLabel) <= 1 && layout.pinLineTop > layout.pinLabelTop,
+      'the supervisor status line is not under its label');
+    await fit(page);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

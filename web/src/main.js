@@ -67,7 +67,7 @@ function EnableNotifications() {
   const [error, setError] = useState("");
   const [asking, setAsking] = useState(false);
   if (globalThis.__TAURI__ || !globalThis.Notification || permission === "granted") return null;
-  return html`<span><button type="button" class="enable-notifications" disabled=${asking || permission === "denied"}
+  return html`<span class="notify-control"><button type="button" class="enable-notifications" disabled=${asking || permission === "denied"}
     title=${permission === "denied" ? "Allow notifications in your browser's site settings" : "Notify you when Buzz is in the background"}
     onClick=${async () => {
       setAsking(true);
@@ -88,7 +88,7 @@ const reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 function Clock() {
   const [time, setTime] = useState(() => new Date().toLocaleTimeString());
   usePoll(() => setTime(new Date().toLocaleTimeString()), 1000);
-  return html`<span>${time}</span>`;
+  return html`<span class="clock">${time}</span>`;
 }
 
 function App() {
@@ -445,10 +445,10 @@ function App() {
     <div class="right">
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
-      <span><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
+      <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
       <${Clock} />
-      ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard"
-        onClick=${() => location.reload()}>↻ reload</button>`}
+      ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
+        onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
   </header>`;
 

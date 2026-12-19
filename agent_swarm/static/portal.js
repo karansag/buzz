@@ -16748,11 +16748,19 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
       <div class="who">
         <div class="nm">${user}<${Crown} teams=${state.teams} user=${user} word=${true} teamName=${true} /><span class=${`status ${st.cls}`} title=${st.word}></span></div>
         <div class="meta">
-          <span class="chip">${harnessStyle(flavor).mark} ${flavor}</span>
-          <${ModelLabel} r=${r} refresh=${refresh} /> · <${MachineBadge} node=${r.node} /> · pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}
-          · joined ${rel(r.registered_at, state.now)}
-          ${ctx && m$1`· <span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span>`}
-          · <span style=${`color:${st.color}`}>${st.word}</span>${status === "needs_attention" && detail ? m$1` <span class="attn">${detail}</span>` : ""}${r.activity?.error ? m$1` <span class="agent-error">! ${r.activity.error}</span>` : ""}
+          <span class="meta-group">
+            <span class="meta-item"><span class="chip">${harnessStyle(flavor).mark} ${flavor}</span> <${ModelLabel} r=${r} refresh=${refresh} /></span>
+          </span>
+          <span class="meta-group">
+            <span class="meta-item"><${MachineBadge} node=${r.node} /></span>
+            <span class="meta-item">pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}</span>
+          </span>
+          <span class="meta-group">
+            <span class="meta-item">joined ${rel(r.registered_at, state.now)}</span>
+            ${ctx && m$1`<span class="meta-item"><span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span></span>`}
+            <span class="meta-item"><span style=${`color:${st.color}`}>${st.word}</span></span>
+            ${status === "needs_attention" && detail ? m$1`<span class="attn">${detail}</span>` : ""}${r.activity?.error ? m$1`<span class="agent-error">! ${r.activity.error}</span>` : ""}
+          </span>
         </div>
         <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find((node) => node.local)?.name} refresh=${refresh} />
         ${r.instructions && m$1`<div class="inst">"${r.instructions}"</div>`}
@@ -16831,7 +16839,7 @@ function EnableNotifications() {
 	const [error, setError] = d("");
 	const [asking, setAsking] = d(false);
 	if (globalThis.__TAURI__ || !globalThis.Notification || permission === "granted") return null;
-	return m$1`<span><button type="button" class="enable-notifications" disabled=${asking || permission === "denied"}
+	return m$1`<span class="notify-control"><button type="button" class="enable-notifications" disabled=${asking || permission === "denied"}
     title=${permission === "denied" ? "Allow notifications in your browser's site settings" : "Notify you when Buzz is in the background"}
     onClick=${async () => {
 		setAsking(true);
@@ -16853,7 +16861,7 @@ var reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 function Clock() {
 	const [time, setTime] = d(() => (/* @__PURE__ */ new Date()).toLocaleTimeString());
 	usePoll(() => setTime((/* @__PURE__ */ new Date()).toLocaleTimeString()), 1e3);
-	return m$1`<span>${time}</span>`;
+	return m$1`<span class="clock">${time}</span>`;
 }
 function App() {
 	const compact = useMedia(COMPACT_LAYOUT);
@@ -17209,10 +17217,10 @@ function App() {
     <div class="right">
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
-      <span><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
+      <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
       <${Clock} />
-      ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard"
-        onClick=${() => location.reload()}>↻ reload</button>`}
+      ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
+        onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
   </header>`;
 	if (!state) return m$1`${header}<main><div class="stage"><div class="empty">connecting…</div></div></main>`;

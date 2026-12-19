@@ -185,11 +185,19 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       <div class="who">
         <div class="nm">${user}<${Crown} teams=${state.teams} user=${user} word=${true} teamName=${true} /><span class=${`status ${st.cls}`} title=${st.word}></span></div>
         <div class="meta">
-          <span class="chip">${harnessStyle(flavor).mark} ${flavor}</span>
-          <${ModelLabel} r=${r} refresh=${refresh} /> · <${MachineBadge} node=${r.node} /> · pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}
-          · joined ${rel(r.registered_at, state.now)}
-          ${ctx && html`· <span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span>`}
-          · <span style=${`color:${st.color}`}>${st.word}</span>${status === "needs_attention" && detail ? html` <span class="attn">${detail}</span>` : ""}${r.activity?.error ? html` <span class="agent-error">! ${r.activity.error}</span>` : ""}
+          <span class="meta-group">
+            <span class="meta-item"><span class="chip">${harnessStyle(flavor).mark} ${flavor}</span> <${ModelLabel} r=${r} refresh=${refresh} /></span>
+          </span>
+          <span class="meta-group">
+            <span class="meta-item"><${MachineBadge} node=${r.node} /></span>
+            <span class="meta-item">pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}</span>
+          </span>
+          <span class="meta-group">
+            <span class="meta-item">joined ${rel(r.registered_at, state.now)}</span>
+            ${ctx && html`<span class="meta-item"><span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span></span>`}
+            <span class="meta-item"><span style=${`color:${st.color}`}>${st.word}</span></span>
+            ${status === "needs_attention" && detail ? html`<span class="attn">${detail}</span>` : ""}${r.activity?.error ? html`<span class="agent-error">! ${r.activity.error}</span>` : ""}
+          </span>
         </div>
         <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find(node => node.local)?.name} refresh=${refresh} />
         ${r.instructions && html`<div class="inst">"${r.instructions}"</div>`}
