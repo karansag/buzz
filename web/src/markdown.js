@@ -94,3 +94,9 @@ export function renderMarkdown(text) {
   }
   return out;
 }
+
+// The token stream for a message body, for readers that need its structure
+// rather than HTML (reading a message aloud).
+export function parseMarkdown(text) {
+  return md.parse(text || "", {});
+}

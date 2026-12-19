@@ -819,7 +819,7 @@ function newClientId() {
 }
 //#endregion
 //#region web/src/dialogs.js
-var queue = Promise.resolve();
+var queue$1 = Promise.resolve();
 function openDialog(message, { confirmLabel, cancelLabel }) {
 	const dialog = document.createElement("dialog");
 	dialog.className = "page-dialog";
@@ -864,21 +864,21 @@ function openDialog(message, { confirmLabel, cancelLabel }) {
 		ok.focus();
 	});
 }
-function enqueue(open) {
-	const result = queue.then(open);
-	queue = result.catch(() => {});
+function enqueue$1(open) {
+	const result = queue$1.then(open);
+	queue$1 = result.catch(() => {});
 	return result;
 }
 /** Ask a yes/no question in the page. Resolves true only when confirmed. */
 function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
-	return enqueue(() => openDialog(message, {
+	return enqueue$1(() => openDialog(message, {
 		confirmLabel,
 		cancelLabel
 	}));
 }
 /** Show a message in the page. Resolves when it is dismissed. */
 function showNotice(message) {
-	return enqueue(() => openDialog(message, {
+	return enqueue$1(() => openDialog(message, {
 		confirmLabel: "OK",
 		cancelLabel: null
 	})).then(() => {});
@@ -9694,17 +9694,20 @@ md.renderer.rules.code_inline = (tokens, i, options, env, self) => {
 	}
 	return renderCodeInline(tokens, i, options, env, self);
 };
-var cache = /* @__PURE__ */ new Map();
-var CACHE_LIMIT = 5e3;
+var cache$1 = /* @__PURE__ */ new Map();
+var CACHE_LIMIT$1 = 5e3;
 function renderMarkdown(text) {
 	const source = text || "";
-	let out = cache.get(source);
+	let out = cache$1.get(source);
 	if (out === void 0) {
 		out = md.render(source);
-		if (cache.size >= CACHE_LIMIT) cache.delete(cache.keys().next().value);
-		cache.set(source, out);
+		if (cache$1.size >= CACHE_LIMIT$1) cache$1.delete(cache$1.keys().next().value);
+		cache$1.set(source, out);
 	}
 	return out;
+}
+function parseMarkdown(text) {
+	return md.parse(text || "", {});
 }
 //#endregion
 //#region web/src/newlines.js
@@ -14324,6 +14327,578 @@ function spawnOutcome(httpOk, body) {
 	};
 }
 //#endregion
+//#region web/src/speech-text.js
+var URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
+var EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/gu;
+var BLOCK_ENDS = /* @__PURE__ */ new Set([
+	"paragraph_close",
+	"heading_close",
+	"list_item_close",
+	"blockquote_close"
+]);
+function inlineText(children) {
+	let out = "";
+	let link = null;
+	for (const t of children || []) if (t.type === "link_open") link = {
+		href: t.attrGet("href") || "",
+		text: ""
+	};
+	else if (t.type === "link_close") {
+		const label = link.text.trim();
+		out += !label || label === link.href || /^\w+:\/\//.test(label) ? " link " : label;
+		link = null;
+	} else if (t.type === "softbreak" || t.type === "hardbreak") if (link) link.text += " ";
+	else out += " ";
+	else if (t.type === "text" || t.type === "code_inline") if (link) link.text += t.content;
+	else out += t.content;
+	return out;
+}
+function closeSentence(parts) {
+	const last = parts.length ? parts[parts.length - 1].trimEnd() : "";
+	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
+}
+function speechText(markdown, limit = 5e3) {
+	const parts = [];
+	let inTable = 0;
+	for (const t of parseMarkdown(markdown)) {
+		if (t.type === "table_open") {
+			inTable++;
+			parts.push("(table omitted).");
+			continue;
+		}
+		if (t.type === "table_close") {
+			inTable--;
+			continue;
+		}
+		if (inTable) continue;
+		if (t.type === "fence" || t.type === "code_block") parts.push("(code omitted).");
+		else if (t.type === "inline") parts.push(inlineText(t.children));
+		else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
+	}
+	let text = parts.join(" ").replace(URL_RE, "link").replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
+	if (text.length > limit) {
+		const cut = text.slice(0, limit - 40);
+		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
+		text = `${end > limit / 2 ? cut.slice(0, end + 1) : cut} The rest is cut short.`;
+	}
+	return text;
+}
+//#endregion
+//#region web/src/voice.js
+var STATUS_TTL_MS = 6e4;
+var CACHE_LIMIT = 16;
+var VOICE_KEY = "agent-swarm:voice";
+var autoReadKey = (recipient) => `agent-swarm:auto-read:${recipient}`;
+var statusPromise = null;
+var statusAt = 0;
+function loadStatus() {
+	if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
+		statusAt = Date.now();
+		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null);
+	}
+	return statusPromise;
+}
+function useVoiceStatus() {
+	const [status, setStatus] = d(null);
+	h(() => {
+		let live = true;
+		loadStatus().then((s) => {
+			if (live) setStatus(s);
+		});
+		return () => {
+			live = false;
+		};
+	}, []);
+	return status;
+}
+var browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
+var canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+function chosenVoice(status) {
+	const saved = readStored(VOICE_KEY);
+	return status?.voices?.includes(saved) ? saved : status?.default_voice || "eve";
+}
+var audio = null;
+var player = () => audio ??= new Audio();
+var state = {
+	id: null,
+	phase: "idle",
+	error: "",
+	owner: null
+};
+var changes = new EventTarget();
+var queue = [];
+var generation = 0;
+var inflight = null;
+var cache = /* @__PURE__ */ new Map();
+function setState(next) {
+	state = {
+		...state,
+		...next
+	};
+	changes.dispatchEvent(new Event("change"));
+}
+function useSpeech() {
+	const [s, setS] = d(state);
+	h(() => {
+		const on = () => setS(state);
+		changes.addEventListener("change", on);
+		return () => changes.removeEventListener("change", on);
+	}, []);
+	return s;
+}
+function remember(key, url) {
+	const old = cache.get(key);
+	cache.delete(key);
+	if (old && old !== url) URL.revokeObjectURL(old);
+	cache.set(key, url);
+	while (cache.size > CACHE_LIMIT) {
+		const [oldest, oldUrl] = cache.entries().next().value;
+		cache.delete(oldest);
+		URL.revokeObjectURL(oldUrl);
+	}
+}
+var Superseded = class extends Error {};
+async function audioUrl(text, voice, signal, current) {
+	const key = `${voice}\n${text}`;
+	const hit = cache.get(key);
+	if (hit) {
+		cache.delete(key);
+		cache.set(key, hit);
+		return hit;
+	}
+	let response;
+	try {
+		response = await fetch("/voice/speak", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				text,
+				voice
+			}),
+			signal
+		});
+	} catch {
+		if (!current()) throw new Superseded();
+		throw new Error("the hub did not answer");
+	}
+	if (!current()) throw new Superseded();
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw new Error(errorText(body) || `HTTP ${response.status}`);
+	}
+	let blob;
+	try {
+		blob = await response.blob();
+	} catch {
+		blob = null;
+	}
+	if (!current()) throw new Superseded();
+	if (!blob) throw new Error("the audio did not arrive");
+	const already = cache.get(key);
+	if (already) return already;
+	const url = URL.createObjectURL(blob);
+	remember(key, url);
+	return url;
+}
+function halt() {
+	generation++;
+	inflight?.abort();
+	inflight = null;
+	audio?.pause();
+	if (browserVoice()) speechSynthesis.cancel();
+}
+function advance(mine) {
+	if (mine !== generation) return;
+	setState({
+		id: null,
+		phase: "idle",
+		owner: null
+	});
+	const next = queue.shift();
+	if (next) play(next);
+}
+function speakWithBrowser(text, mine) {
+	const utterance = new SpeechSynthesisUtterance(text);
+	utterance.onend = () => advance(mine);
+	utterance.onerror = () => advance(mine);
+	speechSynthesis.speak(utterance);
+	setState({ phase: "playing" });
+}
+function play(item) {
+	halt();
+	const mine = generation;
+	setState({
+		id: item.id,
+		phase: "loading",
+		owner: item.owner
+	});
+	run(item, mine);
+}
+async function run({ content }, mine) {
+	const current = () => mine === generation;
+	const status = await loadStatus();
+	if (!current()) return;
+	const text = speechText(content, status?.max_text);
+	if (!text) {
+		advance(mine);
+		return;
+	}
+	if (!status?.tts) {
+		if (browserVoice()) speakWithBrowser(text, mine);
+		else advance(mine);
+		return;
+	}
+	const controller = new AbortController();
+	inflight = controller;
+	let url;
+	try {
+		url = await audioUrl(text, chosenVoice(status), controller.signal, current);
+	} catch (error) {
+		if (!current()) return;
+		inflight = null;
+		setState({ error: `Could not read it aloud: ${error.message}` });
+		advance(mine);
+		return;
+	}
+	if (!current()) return;
+	inflight = null;
+	const el = player();
+	el.onended = () => advance(mine);
+	el.onerror = () => {
+		if (current()) {
+			setState({ error: "Could not play the audio." });
+			advance(mine);
+		}
+	};
+	el.src = url;
+	try {
+		await el.play();
+		if (current()) setState({ phase: "playing" });
+	} catch (error) {
+		if (!current()) return;
+		if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
+		else {
+			setState({ error: "Could not play the audio." });
+			advance(mine);
+		}
+	}
+}
+function stopSpeaking() {
+	queue = [];
+	halt();
+	setState({
+		id: null,
+		phase: "idle",
+		owner: null
+	});
+}
+function stopConversation(owner) {
+	queue = queue.filter((item) => item.owner !== owner);
+	if (state.owner === owner && state.phase !== "idle") {
+		halt();
+		setState({
+			id: null,
+			phase: "idle",
+			owner: null
+		});
+		const next = queue.shift();
+		if (next) play(next);
+	}
+}
+function resumeBlocked() {
+	if (state.phase !== "blocked") return;
+	const mine = generation;
+	player().play().then(() => {
+		if (mine === generation) setState({ phase: "playing" });
+	}, (error) => {
+		if (mine !== generation || error?.name === "NotAllowedError") return;
+		setState({ error: "Could not play the audio." });
+		advance(mine);
+	});
+}
+function speakNow(id, content, owner) {
+	queue = [];
+	unlockAudio();
+	setState({ error: "" });
+	play({
+		id,
+		content,
+		owner
+	});
+}
+function enqueue(id, content, owner) {
+	if (state.phase === "idle" && !queue.length) play({
+		id,
+		content,
+		owner
+	});
+	else queue.push({
+		id,
+		content,
+		owner
+	});
+}
+var silence = null;
+function silentWav() {
+	if (silence) return silence;
+	const samples = 800;
+	const buffer = /* @__PURE__ */ new ArrayBuffer(844);
+	const view = new DataView(buffer);
+	const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+	ascii(0, "RIFF");
+	view.setUint32(4, 836, true);
+	ascii(8, "WAVE");
+	ascii(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, 8e3, true);
+	view.setUint32(28, 8e3, true);
+	view.setUint16(32, 1, true);
+	view.setUint16(34, 8, true);
+	ascii(36, "data");
+	view.setUint32(40, samples, true);
+	new Uint8Array(buffer, 44).fill(128);
+	silence = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+	return silence;
+}
+function unlockAudio() {
+	if (state.phase === "playing") return;
+	const el = player();
+	el.onended = null;
+	el.onerror = null;
+	el.src = silentWav();
+	el.play().catch(() => {});
+	if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+}
+function SpeakButton({ m, status, owner }) {
+	const speech = useSpeech();
+	if (!status || !m.content || !status.tts && !browserVoice()) return null;
+	const phase = speech.id === m.id ? speech.phase : "idle";
+	const label = {
+		idle: "listen",
+		loading: "loading…",
+		playing: "stop",
+		blocked: "tap to play"
+	}[phase];
+	const click = () => phase === "loading" || phase === "playing" ? stopSpeaking() : phase === "blocked" ? resumeBlocked() : speakNow(m.id, m.content, owner);
+	return m$1` <button type="button" class=${`msg-speak ${phase}`} aria-pressed=${phase === "playing"}
+    aria-label=${phase === "playing" ? `Stop reading message ${m.id}` : `Read message ${m.id} aloud`}
+    title=${phase === "playing" ? "Stop reading" : "Read aloud"} onClick=${click}>
+    <span aria-hidden="true">${phase === "playing" ? "■" : "🔊"}</span><span class="msg-speak-label"> ${label}</span></button>`;
+}
+function SpeechError() {
+	const speech = useSpeech();
+	return speech.error && m$1`<div class="speech-error" role="status">${speech.error}
+    <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
+}
+function useAutoRead(recipient, msgs, status, owner) {
+	const [on, setOn] = d(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
+	const seen = A(null);
+	h(() => {
+		setOn(!!recipient && readStored(autoReadKey(recipient)) === "1");
+		seen.current = null;
+	}, [recipient]);
+	const available = !!status && (status.tts || browserVoice());
+	h(() => {
+		const ids = msgs.filter((m) => typeof m.id === "number").map((m) => m.id);
+		const newest = ids.length ? Math.max(...ids) : 0;
+		if (!on || !available || seen.current === null) {
+			seen.current = Math.max(seen.current ?? 0, newest);
+			return;
+		}
+		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content);
+		seen.current = Math.max(seen.current, newest);
+		fresh.sort((x, y) => x.id - y.id).forEach((m) => enqueue(m.id, m.content, owner));
+	}, [
+		msgs,
+		on,
+		available
+	]);
+	h(() => () => stopConversation(owner), [owner]);
+	const toggle = () => {
+		const next = !on;
+		if (next) unlockAudio();
+		else stopConversation(owner);
+		writeStored(autoReadKey(recipient), next ? "1" : null);
+		setOn(next);
+	};
+	return {
+		on,
+		toggle,
+		available: available && !!recipient
+	};
+}
+function AutoReadToggle({ auto }) {
+	if (!auto.available) return null;
+	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""}`} aria-pressed=${auto.on}
+    aria-label="Read new messages aloud" title=${auto.on ? "Stop reading new messages aloud" : "Read new messages aloud"}
+    onClick=${auto.toggle}><span aria-hidden="true">${auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read</span></button>`;
+}
+function VoicePicker({ status }) {
+	const [, changed] = d(0);
+	if (!status?.tts || !status.voices?.length) return null;
+	return m$1`<label class="voice-pick">voice
+    <select value=${chosenVoice(status)} aria-label="Voice for reading messages aloud"
+      onChange=${(e) => {
+		writeStored(VOICE_KEY, e.target.value);
+		changed((n) => n + 1);
+	}}>
+      ${status.voices.map((v) => m$1`<option key=${v} value=${v}>${v}</option>`)}
+    </select></label>`;
+}
+function pickMime() {
+	for (const type of [
+		"audio/webm;codecs=opus",
+		"audio/mp4",
+		"audio/webm",
+		"audio/ogg;codecs=opus"
+	]) if (MediaRecorder.isTypeSupported?.(type)) return type;
+	return "";
+}
+function MicButton({ status, onText, onError, disabled }) {
+	const [phase, setPhase] = d("idle");
+	const [seconds, setSeconds] = d(0);
+	const rec = A(null);
+	const attempt = A(0);
+	const upload = A(null);
+	const mounted = A(true);
+	const release = (r) => {
+		if (!r) return;
+		clearInterval(r.timer);
+		r.stream.getTracks().forEach((t) => t.stop());
+		if (rec.current === r) rec.current = null;
+	};
+	h(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			attempt.current++;
+			upload.current?.abort();
+			const r = rec.current;
+			if (r) {
+				r.cancelled = true;
+				try {
+					if (r.recorder.state !== "inactive") r.recorder.stop();
+				} catch {}
+				release(r);
+			}
+		};
+	}, []);
+	if (!status) return null;
+	const usable = status.stt && canRecord();
+	const why = !status.stt ? "Speech to text is not running on the hub" : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
+	const fail = (message) => {
+		if (mounted.current) {
+			setPhase("idle");
+			onError(message);
+		}
+	};
+	const stop = () => {
+		const r = rec.current;
+		if (!r) return;
+		clearInterval(r.timer);
+		try {
+			if (r.recorder.state !== "inactive") r.recorder.stop();
+			else {
+				release(r);
+				fail("Recording stopped unexpectedly.");
+			}
+		} catch {
+			release(r);
+			fail("Recording stopped unexpectedly.");
+		}
+	};
+	const transcribe = async (blob, mine) => {
+		setPhase("transcribing");
+		const controller = new AbortController();
+		upload.current = controller;
+		let res = null, body = null;
+		try {
+			res = await fetch("/voice/transcribe", {
+				method: "POST",
+				headers: { "content-type": blob.type || "audio/webm" },
+				body: blob,
+				signal: controller.signal
+			});
+			body = await res.json().catch(() => null);
+		} catch {}
+		if (upload.current === controller) upload.current = null;
+		if (!mounted.current || mine !== attempt.current) return;
+		setPhase("idle");
+		if (!res) onError("Transcription not confirmed: the hub did not answer.");
+		else if (!res.ok) onError(`Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}`);
+		else if (!body?.text) onError("No speech heard.");
+		else onText(body.text);
+	};
+	const start = async () => {
+		const mine = ++attempt.current;
+		setPhase("starting");
+		let stream;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		} catch (error) {
+			if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+			return;
+		}
+		if (!mounted.current || mine !== attempt.current) {
+			stream.getTracks().forEach((t) => t.stop());
+			return;
+		}
+		const r = {
+			recorder: null,
+			stream,
+			timer: null,
+			cancelled: false
+		};
+		const chunks = [];
+		try {
+			const mimeType = pickMime();
+			r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
+			r.recorder.ondataavailable = (e) => {
+				if (e.data?.size) chunks.push(e.data);
+			};
+			r.recorder.onerror = () => {
+				r.cancelled = true;
+				release(r);
+				fail("Recording failed.");
+			};
+			r.recorder.onstop = () => {
+				release(r);
+				if (r.cancelled || !mounted.current || mine !== attempt.current) return;
+				const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
+				const blob = new Blob(chunks, { type });
+				if (!blob.size) {
+					fail("Nothing was recorded.");
+					return;
+				}
+				transcribe(blob, mine);
+			};
+			rec.current = r;
+			r.recorder.start(1e3);
+		} catch {
+			release(r);
+			fail("Could not start recording.");
+			return;
+		}
+		const began = Date.now();
+		setSeconds(0);
+		setPhase("recording");
+		r.timer = setInterval(() => {
+			const s = Math.floor((Date.now() - began) / 1e3);
+			setSeconds(s);
+			if (s >= 120) stop();
+		}, 250);
+	};
+	const click = () => phase === "recording" ? stop() : phase === "idle" ? start() : null;
+	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+	return m$1`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
+    aria-pressed=${phase === "recording"}
+    aria-label=${phase === "recording" ? "Stop dictation" : "Dictate a message"}
+    title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
+    ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
+}
+//#endregion
 //#region web/src/composer.js
 async function ownerSend(message) {
 	const res = await api("/owner/send", { json: message });
@@ -14381,6 +14956,8 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setRetryOf(null);
 	};
 	const composerRef = A(null);
+	const cursor = A(null);
+	const voice = useVoiceStatus();
 	const draftKey = `agent-swarm:draft:${recipient}:thread`;
 	const attachments = useAttachments(images, setImages, (message) => setStatus({
 		tone: "error",
@@ -14394,6 +14971,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setImages(Array.isArray(draft?.images) ? draft.images : []);
 		setRetryOf(draft?.retryOf || null);
 		setStatus(null);
+		cursor.current = null;
 	}, [draftKey]);
 	h(() => {
 		const el = composerRef.current;
@@ -14545,6 +15123,21 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setStatus(null);
 		composerRef.current?.focus();
 	};
+	const dictated = (words) => {
+		setText((t) => {
+			const at = cursor.current !== null && cursor.current <= t.length ? cursor.current : t.length;
+			const before = t.slice(0, at), after = t.slice(at);
+			const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
+			cursor.current = joined.length;
+			return `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`;
+		});
+		setStatus(null);
+	};
+	const mic = m$1`<${MicButton} status=${voice} disabled=${sending} onText=${dictated}
+    onError=${(message) => setStatus({
+		tone: "error",
+		message
+	})} />`;
 	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}>
     ${sending ? "sending…" : uploading ? "uploading…" : "send"}
   </button>`;
@@ -14561,6 +15154,9 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
         onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
       <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
         onInput=${(e) => setText(e.target.value)}
+        onBlur=${(e) => {
+		cursor.current = e.target.selectionEnd;
+	}}
         onPaste=${sending ? void 0 : attachments.onPaste}
         onKeyDown=${(e) => {
 		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
@@ -14570,6 +15166,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		}
 	}}
         placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
+      ${mic}
       ${compact && submit}
     </div>
     <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
@@ -14578,6 +15175,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
         placeholder="context tag (optional)" aria-label="Optional context tag" />
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
+      <${VoicePicker} status=${voice} />
       <div class="actions">
         ${!compact && feedback}
         ${(text || context || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
@@ -15527,6 +16125,9 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const [menu, setMenu] = d(null);
 	const [openPin, setOpenPin] = d(null);
 	const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
+	const voice = useVoiceStatus();
+	const voiceOwner = `${a}|${b}`;
+	const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner);
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
@@ -15841,6 +16442,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
           disabled=${focusFont <= FOCUS_FONT.min} onClick=${() => stepFont(-FOCUS_FONT.step)}>A−</button>
         <button type="button" class="thread-focus" title="Larger text" aria-label="Larger text"
           disabled=${focusFont >= FOCUS_FONT.max} onClick=${() => stepFont(FOCUS_FONT.step)}>A+</button>`}
+      ${recipient && m$1`<${AutoReadToggle} auto=${autoRead} />`}
       ${focused && newTask && m$1`<button type="button" class="thread-focus thread-task" aria-haspopup="dialog"
         aria-label=${`Create task for ${recipient}`} title="New task" onClick=${newTask}>+<span class="focus-label"> task</span></button>`}
       ${peer && !focused && m$1`<a class="thread-focus thread-goto" href=${agentHash(peer)}
@@ -15866,6 +16468,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
           ${m.sender === "owner" && ["failed", "unknown"].includes(m.status) && m$1` <${Resend} m=${m} refresh=${refresh} />`}
           ${canReply(m) && m$1` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
+          ${m.sender !== "owner" && typeof m.id === "number" && m$1`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
         </${ChatMessage}>`)}
       ${recipient && m$1`<div class="jump-dock">${awayFrom !== null && m$1`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? m$1` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
@@ -15905,6 +16508,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
       onPointerUp=${resizeEnd} onPointerCancel=${resizeEnd} onKeyDown=${resizeKey}>
       <span>drag to resize history</span>
     </button>
+    <${SpeechError} />
     ${recipient && m$1`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page} focused=${focused}
       replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
     </div>

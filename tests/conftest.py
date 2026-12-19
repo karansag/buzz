@@ -37,6 +37,10 @@ def _isolated_settings(monkeypatch, tmp_path):
     for var in ("REX_BLOCK", "REX_SERVER", "REX_SESSION"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("AGENT_SWARM_REX", str(tmp_path / "no-rex"))
+    # No voice keys or services: the hub must not read the real xAI key.
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.setenv("AGENT_SWARM_XAI_KEY_FILE", str(tmp_path / "no-xai.key"))
+    monkeypatch.delenv("AGENT_SWARM_WHISPER_URL", raising=False)
 
 
 @pytest.fixture(autouse=True)

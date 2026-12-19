@@ -9,6 +9,7 @@ import { deliveryOutcome, draftClientId, unansweredOutcome } from "./outcome.js"
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, writeJSON, writeStored } from "./storage.js";
+import { MicButton, VoicePicker, useVoiceStatus } from "./voice.js";
 
 // Send one owner message and say what the hub's answer proves. Null when
 // the hub does not answer at all.
@@ -68,6 +69,10 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const reply = replyTo || retryOf?.replyTo;
   const cancelReply = () => { clearReply(); setRetryOf(null); };
   const composerRef = useRef(null);
+  // Where the cursor was when the textarea lost focus (to the mic button):
+  // dictated words go there. Null means the end.
+  const cursor = useRef(null);
+  const voice = useVoiceStatus();
   const draftKey = `agent-swarm:draft:${recipient}:thread`;
   const attachments = useAttachments(images, setImages,
     message => setStatus({ tone: "error", message }), draftKey);
@@ -79,6 +84,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     setImages(Array.isArray(draft?.images) ? draft.images : []);
     setRetryOf(draft?.retryOf || null);
     setStatus(null);
+    cursor.current = null;
   }, [draftKey]);
   // On an agent's page the reply box takes focus, so typing starts the reply
   // without clicking it first. Not on touch screens, where focus opens the
@@ -197,6 +203,18 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     setStatus(null);
     composerRef.current?.focus();
   };
+  const dictated = (words) => {
+    setText(t => {
+      const at = cursor.current !== null && cursor.current <= t.length ? cursor.current : t.length;
+      const before = t.slice(0, at), after = t.slice(at);
+      const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
+      cursor.current = joined.length;
+      return `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`;
+    });
+    setStatus(null);
+  };
+  const mic = html`<${MicButton} status=${voice} disabled=${sending} onText=${dictated}
+    onError=${message => setStatus({ tone: "error", message })} />`;
   const submit = html`<button class="act" type="submit" disabled=${!canSend}>
     ${sending ? "sending…" : uploading ? "uploading…" : "send"}
   </button>`;
@@ -214,12 +232,14 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
         : html`<span class="mark">❯</span>`}
       <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
         onInput=${e => setText(e.target.value)}
+        onBlur=${e => { cursor.current = e.target.selectionEnd; }}
         onPaste=${sending ? undefined : attachments.onPaste}
         onKeyDown=${e => {
           if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) send(e);
           else if (e.key === "Escape" && (replyTo || retryOf?.replyTo)) { e.stopPropagation(); cancelReply(); }
         }}
         placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
+      ${mic}
       ${compact && submit}
     </div>
     <${AttachmentPicker} files=${images} controls=${attachments} disabled=${sending} />
@@ -228,6 +248,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
         placeholder="context tag (optional)" aria-label="Optional context tag" />
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && html`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
+      <${VoicePicker} status=${voice} />
       <div class="actions">
         ${!compact && feedback}
         ${(text || context || images.length > 0) && html`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}

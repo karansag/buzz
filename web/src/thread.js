@@ -11,6 +11,7 @@ import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { Resend, MessageComposer } from "./composer.js";
+import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
 
 // What a teammate switch carries to the next agent's page: whether the reply
 // box had the cursor and whether the conversation was in focus mode.
@@ -68,6 +69,9 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const [menu, setMenu] = useState(null);
   const [openPin, setOpenPin] = useState(null);
   const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
+  const voice = useVoiceStatus();
+  const voiceOwner = `${a}|${b}`;
+  const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner);
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
@@ -377,6 +381,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
           disabled=${focusFont <= FOCUS_FONT.min} onClick=${() => stepFont(-FOCUS_FONT.step)}>A−</button>
         <button type="button" class="thread-focus" title="Larger text" aria-label="Larger text"
           disabled=${focusFont >= FOCUS_FONT.max} onClick=${() => stepFont(FOCUS_FONT.step)}>A+</button>`}
+      ${recipient && html`<${AutoReadToggle} auto=${autoRead} />`}
       ${focused && newTask && html`<button type="button" class="thread-focus thread-task" aria-haspopup="dialog"
         aria-label=${`Create task for ${recipient}`} title="New task" onClick=${newTask}>+<span class="focus-label"> task</span></button>`}
       ${peer && !focused && html`<a class="thread-focus thread-goto" href=${agentHash(peer)}
@@ -402,6 +407,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
           ${m.sender === "owner" && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
           ${canReply(m) && html` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
+          ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
         </${ChatMessage}>`)}
       ${recipient && html`<div class="jump-dock">${awayFrom !== null && html`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? html` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
@@ -424,6 +430,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       onPointerUp=${resizeEnd} onPointerCancel=${resizeEnd} onKeyDown=${resizeKey}>
       <span>drag to resize history</span>
     </button>
+    <${SpeechError} />
     ${recipient && html`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page} focused=${focused}
       replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
     </div>

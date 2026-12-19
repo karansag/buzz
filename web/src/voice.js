@@ -1,0 +1,472 @@
+// Talking to agents: dictate into the composer through the hub's Whisper
+// route, and hear agent messages read aloud through the hub's xAI route.
+// The browser never sees the xAI key; when the hub has none, the browser's
+// own voice reads instead. When the hub has no voice routes at all, none of
+// these controls show.
+import { html } from "htm/preact";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { errorText } from "./api.js";
+import { readStored, writeStored } from "./storage.js";
+import { speechText } from "./speech-text.js";
+
+const STATUS_TTL_MS = 60_000;
+const CACHE_LIMIT = 16;
+export const MAX_RECORD_SECONDS = 120;
+const VOICE_KEY = "agent-swarm:voice";
+const autoReadKey = recipient => `agent-swarm:auto-read:${recipient}`;
+
+// ---- What the hub offers --------------------------------------------------
+
+let statusPromise = null;
+let statusAt = 0;
+function loadStatus() {
+  if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
+    statusAt = Date.now();
+    statusPromise = fetch("/voice")
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null);
+  }
+  return statusPromise;
+}
+
+// {stt, tts, voices, default_voice, max_text}, or null while loading or when
+// the hub has no voice routes.
+export function useVoiceStatus() {
+  const [status, setStatus] = useState(null);
+  useEffect(() => {
+    let live = true;
+    loadStatus().then(s => { if (live) setStatus(s); });
+    return () => { live = false; };
+  }, []);
+  return status;
+}
+
+const browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
+const canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+
+export function chosenVoice(status) {
+  const saved = readStored(VOICE_KEY);
+  return status?.voices?.includes(saved) ? saved : status?.default_voice || "eve";
+}
+
+// ---- One player for the whole page ---------------------------------------
+// One shared <audio> element: starting a message stops the last one, and
+// once a tap has unlocked it on iOS, later messages can play without a tap.
+// Every play or stop bumps `generation`; work started for an older
+// generation (a fetch, a play() promise, an ended event) does nothing.
+
+let audio = null;
+const player = () => (audio ??= new Audio());
+// id: the message playing or loading; phase: idle | loading | playing | blocked;
+// owner: the conversation that asked for it.
+let state = { id: null, phase: "idle", error: "", owner: null };
+const changes = new EventTarget();
+let queue = []; // [{id, content, owner}] waiting for auto-read
+let generation = 0;
+let inflight = null; // AbortController of the current /voice/speak fetch
+const cache = new Map(); // `${voice}\n${text}` -> blob URL, oldest first
+
+function setState(next) {
+  state = { ...state, ...next };
+  changes.dispatchEvent(new Event("change"));
+}
+
+export function useSpeech() {
+  const [s, setS] = useState(state);
+  useEffect(() => {
+    const on = () => setS(state);
+    changes.addEventListener("change", on);
+    return () => changes.removeEventListener("change", on);
+  }, []);
+  return s;
+}
+
+// Testing hook: how many blob URLs the cache holds.
+export const cachedUrls = () => cache.size;
+
+function remember(key, url) {
+  const old = cache.get(key);
+  cache.delete(key);
+  if (old && old !== url) URL.revokeObjectURL(old);
+  cache.set(key, url);
+  while (cache.size > CACHE_LIMIT) {
+    const [oldest, oldUrl] = cache.entries().next().value;
+    cache.delete(oldest);
+    URL.revokeObjectURL(oldUrl);
+  }
+}
+
+class Superseded extends Error {}
+
+// The audio for one text, from the cache or the hub. `current` says whether
+// the caller still wants it; a result nobody wants never becomes a blob URL.
+async function audioUrl(text, voice, signal, current) {
+  const key = `${voice}\n${text}`;
+  const hit = cache.get(key);
+  if (hit) { cache.delete(key); cache.set(key, hit); return hit; }
+  let response;
+  try {
+    response = await fetch("/voice/speak", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text, voice }), signal,
+    });
+  } catch {
+    if (!current()) throw new Superseded();
+    throw new Error("the hub did not answer");
+  }
+  if (!current()) throw new Superseded();
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(errorText(body) || `HTTP ${response.status}`);
+  }
+  let blob;
+  try { blob = await response.blob(); } catch { blob = null; }
+  if (!current()) throw new Superseded();
+  if (!blob) throw new Error("the audio did not arrive");
+  const already = cache.get(key);
+  if (already) return already;
+  const url = URL.createObjectURL(blob);
+  remember(key, url);
+  return url;
+}
+
+// Silence whatever is playing or loading, without touching the queue.
+function halt() {
+  generation++;
+  inflight?.abort();
+  inflight = null;
+  audio?.pause();
+  if (browserVoice()) speechSynthesis.cancel();
+}
+
+// The current item is over (played, failed or empty): go on to the next.
+function advance(mine) {
+  if (mine !== generation) return;
+  setState({ id: null, phase: "idle", owner: null });
+  const next = queue.shift();
+  if (next) play(next);
+}
+
+function speakWithBrowser(text, mine) {
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.onend = () => advance(mine);
+  utterance.onerror = () => advance(mine);
+  speechSynthesis.speak(utterance);
+  setState({ phase: "playing" });
+}
+
+// Start one item now. The loading state is claimed before anything awaits,
+// so messages that arrive together queue behind it instead of replacing it.
+function play(item) {
+  halt();
+  const mine = generation;
+  setState({ id: item.id, phase: "loading", owner: item.owner });
+  run(item, mine);
+}
+
+async function run({ content }, mine) {
+  const current = () => mine === generation;
+  const status = await loadStatus();
+  if (!current()) return;
+  const text = speechText(content, status?.max_text);
+  if (!text) { advance(mine); return; }
+  if (!status?.tts) {
+    if (browserVoice()) speakWithBrowser(text, mine); else advance(mine);
+    return;
+  }
+  const controller = new AbortController();
+  inflight = controller;
+  let url;
+  try {
+    url = await audioUrl(text, chosenVoice(status), controller.signal, current);
+  } catch (error) {
+    if (!current()) return;
+    inflight = null;
+    setState({ error: `Could not read it aloud: ${error.message}` });
+    advance(mine);
+    return;
+  }
+  if (!current()) return;
+  inflight = null;
+  const el = player();
+  el.onended = () => advance(mine);
+  el.onerror = () => { if (current()) { setState({ error: "Could not play the audio." }); advance(mine); } };
+  el.src = url;
+  try {
+    await el.play();
+    if (current()) setState({ phase: "playing" });
+  } catch (error) {
+    if (!current()) return;
+    // iOS and Chrome refuse sound that no tap started: wait for one.
+    if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
+    else { setState({ error: "Could not play the audio." }); advance(mine); }
+  }
+}
+
+export function stopSpeaking() {
+  queue = [];
+  halt();
+  setState({ id: null, phase: "idle", owner: null });
+}
+
+// A conversation is going away: drop its queued messages and stop its sound.
+export function stopConversation(owner) {
+  queue = queue.filter(item => item.owner !== owner);
+  if (state.owner === owner && state.phase !== "idle") {
+    halt();
+    setState({ id: null, phase: "idle", owner: null });
+    const next = queue.shift();
+    if (next) play(next);
+  }
+}
+
+// A tap on "tap to play": play the audio already loaded for the blocked
+// item, keeping the auto-read queue behind it.
+export function resumeBlocked() {
+  if (state.phase !== "blocked") return;
+  const mine = generation;
+  player().play().then(
+    () => { if (mine === generation) setState({ phase: "playing" }); },
+    (error) => {
+      if (mine !== generation || error?.name === "NotAllowedError") return;
+      setState({ error: "Could not play the audio." });
+      advance(mine);
+    },
+  );
+}
+
+// A tap on a message's listen button: play it now, dropping any queue.
+export function speakNow(id, content, owner) {
+  queue = [];
+  unlockAudio();
+  setState({ error: "" });
+  play({ id, content, owner });
+}
+
+// Auto-read: play after whatever is playing or waiting.
+export function enqueue(id, content, owner) {
+  if (state.phase === "idle" && !queue.length) play({ id, content, owner });
+  else queue.push({ id, content, owner });
+}
+
+// A tiny silent WAV. Playing it from a tap unlocks the shared element on iOS,
+// so auto-read can play later messages that arrive without a tap.
+let silence = null;
+function silentWav() {
+  if (silence) return silence;
+  const samples = 800;
+  const buffer = new ArrayBuffer(44 + samples);
+  const view = new DataView(buffer);
+  const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+  ascii(0, "RIFF"); view.setUint32(4, 36 + samples, true); ascii(8, "WAVE");
+  ascii(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 8000, true); view.setUint32(28, 8000, true); view.setUint16(32, 1, true); view.setUint16(34, 8, true);
+  ascii(36, "data"); view.setUint32(40, samples, true);
+  new Uint8Array(buffer, 44).fill(128);
+  silence = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+  return silence;
+}
+
+export function unlockAudio() {
+  if (state.phase === "playing") return;
+  const el = player();
+  el.onended = null;
+  el.onerror = null;
+  el.src = silentWav();
+  el.play().catch(() => {});
+  if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+}
+
+// ---- Controls --------------------------------------------------------------
+
+// The listen button on an agent message.
+export function SpeakButton({ m, status, owner }) {
+  const speech = useSpeech();
+  if (!status || !m.content || (!status.tts && !browserVoice())) return null;
+  const mine = speech.id === m.id;
+  const phase = mine ? speech.phase : "idle";
+  const label = { idle: "listen", loading: "loading…", playing: "stop", blocked: "tap to play" }[phase];
+  const click = () => (phase === "loading" || phase === "playing" ? stopSpeaking()
+    : phase === "blocked" ? resumeBlocked() : speakNow(m.id, m.content, owner));
+  return html` <button type="button" class=${`msg-speak ${phase}`} aria-pressed=${phase === "playing"}
+    aria-label=${phase === "playing" ? `Stop reading message ${m.id}` : `Read message ${m.id} aloud`}
+    title=${phase === "playing" ? "Stop reading" : "Read aloud"} onClick=${click}>
+    <span aria-hidden="true">${phase === "playing" ? "■" : "🔊"}</span><span class="msg-speak-label"> ${label}</span></button>`;
+}
+
+// A line under the thread when reading failed.
+export function SpeechError() {
+  const speech = useSpeech();
+  return speech.error && html`<div class="speech-error" role="status">${speech.error}
+    <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
+}
+
+// Auto-read for one conversation: read each new agent message as it arrives.
+// Turning it on reads nothing old; it starts from the newest message.
+export function useAutoRead(recipient, msgs, status, owner) {
+  const [on, setOn] = useState(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
+  const seen = useRef(null);
+  useEffect(() => {
+    setOn(!!recipient && readStored(autoReadKey(recipient)) === "1");
+    seen.current = null;
+  }, [recipient]);
+  const available = !!status && (status.tts || browserVoice());
+  useEffect(() => {
+    const ids = msgs.filter(m => typeof m.id === "number").map(m => m.id);
+    const newest = ids.length ? Math.max(...ids) : 0;
+    if (!on || !available || seen.current === null) { seen.current = Math.max(seen.current ?? 0, newest); return; }
+    const fresh = msgs.filter(m => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content);
+    seen.current = Math.max(seen.current, newest);
+    fresh.sort((x, y) => x.id - y.id).forEach(m => enqueue(m.id, m.content, owner));
+  }, [msgs, on, available]);
+  // Leaving the conversation stops its sound and its queue.
+  useEffect(() => () => stopConversation(owner), [owner]);
+  const toggle = () => {
+    const next = !on;
+    if (next) unlockAudio(); else stopConversation(owner);
+    writeStored(autoReadKey(recipient), next ? "1" : null);
+    setOn(next);
+  };
+  return { on, toggle, available: available && !!recipient };
+}
+
+export function AutoReadToggle({ auto }) {
+  if (!auto.available) return null;
+  return html`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""}`} aria-pressed=${auto.on}
+    aria-label="Read new messages aloud" title=${auto.on ? "Stop reading new messages aloud" : "Read new messages aloud"}
+    onClick=${auto.toggle}><span aria-hidden="true">${auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read</span></button>`;
+}
+
+export function VoicePicker({ status }) {
+  const [, changed] = useState(0);
+  if (!status?.tts || !status.voices?.length) return null;
+  return html`<label class="voice-pick">voice
+    <select value=${chosenVoice(status)} aria-label="Voice for reading messages aloud"
+      onChange=${e => { writeStored(VOICE_KEY, e.target.value); changed(n => n + 1); }}>
+      ${status.voices.map(v => html`<option key=${v} value=${v}>${v}</option>`)}
+    </select></label>`;
+}
+
+function pickMime() {
+  for (const type of ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"]) {
+    if (MediaRecorder.isTypeSupported?.(type)) return type;
+  }
+  return "";
+}
+
+// Tap to record, tap again to stop; the words go to onText. Every way out
+// (stop, an error, leaving the page) stops the mic tracks, clears the timer
+// and puts the button back, and nothing reports to a composer that is gone.
+export function MicButton({ status, onText, onError, disabled }) {
+  const [phase, setPhase] = useState("idle"); // idle | starting | recording | transcribing
+  const [seconds, setSeconds] = useState(0);
+  const rec = useRef(null); // {recorder, stream, timer, cancelled}
+  const attempt = useRef(0); // bumped by unmount: late results are dropped
+  const upload = useRef(null); // AbortController of the transcription fetch
+  const mounted = useRef(true);
+  const release = (r) => {
+    if (!r) return;
+    clearInterval(r.timer);
+    r.stream.getTracks().forEach(t => t.stop()); // clears the phone's mic indicator
+    if (rec.current === r) rec.current = null;
+  };
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      attempt.current++;
+      upload.current?.abort();
+      const r = rec.current;
+      if (r) {
+        r.cancelled = true;
+        try { if (r.recorder.state !== "inactive") r.recorder.stop(); } catch { /* released below */ }
+        release(r);
+      }
+    };
+  }, []);
+  if (!status) return null;
+  const usable = status.stt && canRecord();
+  const why = !status.stt ? "Speech to text is not running on the hub"
+    : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
+  const fail = (message) => { if (mounted.current) { setPhase("idle"); onError(message); } };
+  const stop = () => {
+    const r = rec.current;
+    if (!r) return;
+    clearInterval(r.timer);
+    try {
+      if (r.recorder.state !== "inactive") r.recorder.stop();
+      else { release(r); fail("Recording stopped unexpectedly."); }
+    } catch {
+      release(r);
+      fail("Recording stopped unexpectedly.");
+    }
+  };
+  const transcribe = async (blob, mine) => {
+    setPhase("transcribing");
+    const controller = new AbortController();
+    upload.current = controller;
+    let res = null, body = null;
+    try {
+      res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm" }, body: blob, signal: controller.signal });
+      body = await res.json().catch(() => null);
+    } catch { /* below */ }
+    if (upload.current === controller) upload.current = null;
+    if (!mounted.current || mine !== attempt.current) return;
+    setPhase("idle");
+    if (!res) onError("Transcription not confirmed: the hub did not answer.");
+    else if (!res.ok) onError(`Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}`);
+    else if (!body?.text) onError("No speech heard.");
+    else onText(body.text);
+  };
+  const start = async () => {
+    const mine = ++attempt.current;
+    setPhase("starting");
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+      return;
+    }
+    // The composer went away while the phone asked for permission.
+    if (!mounted.current || mine !== attempt.current) { stream.getTracks().forEach(t => t.stop()); return; }
+    const r = { recorder: null, stream, timer: null, cancelled: false };
+    const chunks = [];
+    try {
+      const mimeType = pickMime();
+      r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      r.recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+      r.recorder.onerror = () => { r.cancelled = true; release(r); fail("Recording failed."); };
+      r.recorder.onstop = () => {
+        release(r);
+        if (r.cancelled || !mounted.current || mine !== attempt.current) return;
+        const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
+        const blob = new Blob(chunks, { type });
+        if (!blob.size) { fail("Nothing was recorded."); return; }
+        transcribe(blob, mine);
+      };
+      rec.current = r;
+      r.recorder.start(1000);
+    } catch {
+      release(r);
+      fail("Could not start recording.");
+      return;
+    }
+    const began = Date.now();
+    setSeconds(0);
+    setPhase("recording");
+    r.timer = setInterval(() => {
+      const s = Math.floor((Date.now() - began) / 1000);
+      setSeconds(s);
+      if (s >= MAX_RECORD_SECONDS) stop();
+    }, 250);
+  };
+  const click = () => (phase === "recording" ? stop() : phase === "idle" ? start() : null);
+  const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  return html`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
+    aria-pressed=${phase === "recording"}
+    aria-label=${phase === "recording" ? "Stop dictation" : "Dictate a message"}
+    title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
+    ${phase === "recording" ? html`<span class="rec-dot" aria-hidden="true"></span>${clock}`
+      : phase === "transcribing" ? "…" : html`<span aria-hidden="true">🎤</span>`}</button>`;
+}

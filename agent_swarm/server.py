@@ -157,9 +157,9 @@ def create_app(
             )
         return await call_next(request)
 
-    from .routes import agents, dashboard, messages, nodes, tasks, teams, usage
+    from .routes import agents, dashboard, messages, nodes, tasks, teams, usage, voice
 
-    for routes in (dashboard, nodes, tasks, teams, messages, agents, usage):
+    for routes in (dashboard, nodes, tasks, teams, messages, agents, usage, voice):
         routes.register_routes(app, hub)
     return app
 
