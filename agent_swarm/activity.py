@@ -257,19 +257,39 @@ def _is_red(rgb: tuple[int, int, int]) -> bool:
     return (h >= 340 / 360 or h <= 15 / 360) and s >= 0.35 and v >= 0.4
 
 
-def _red_lines(colored: str) -> list[tuple[str, bool]]:
-    """Each line's plain text, and whether any visible character is red.
+def _red_lines(colored: str) -> list[tuple[str, str, bool]]:
+    """Each line's plain text, its red-colored text, and whether the line is
+    mostly red (at least half of its visible characters).
 
     tmux carries the color over line ends, so the state runs across lines.
     """
-    out: list[tuple[str, bool]] = []
+    out: list[tuple[str, str, bool]] = []
     red = False
     for line in colored.split("\n"):
-        text, any_red, at = [], False, 0
-        for m in _CSI.finditer(line):
-            chunk = _OTHER_ESCAPE.sub("", line[at:m.start()])
+        text: list[str] = []
+        red_parts: list[str] = []
+        visible = red_visible = at = 0
+
+        def add(raw: str) -> None:
+            nonlocal visible, red_visible
+            chunk = _OTHER_ESCAPE.sub("", raw)
+            if not chunk:
+                return
             text.append(chunk)
-            any_red = any_red or (red and bool(chunk.strip()))
+            n = sum(not c.isspace() for c in chunk)
+            visible += n
+            if red:
+                red_parts.append(chunk)
+                red_visible += n
+            elif n:
+                # Separate disjoint red spans so plain text between them
+                # cannot bridge a regex match (neither `.` nor `\W{1,3}`).
+                red_parts.append("\n_\n")
+            else:
+                red_parts.append(chunk)
+
+        for m in _CSI.finditer(line):
+            add(line[at:m.start()])
             at = m.end()
             if m.group(2) != "m":
                 continue
@@ -301,10 +321,9 @@ def _red_lines(colored: str) -> list[tuple[str, bool]]:
                 elif p in (48, 58) and i + 1 < len(params):
                     i += 2 if params[i + 1] == 5 else 4 if params[i + 1] == 2 else 0
                 i += 1
-        chunk = _OTHER_ESCAPE.sub("", line[at:])
-        text.append(chunk)
-        any_red = any_red or (red and bool(chunk.strip()))
-        out.append(("".join(text), any_red))
+        add(line[at:])
+        is_red = bool(red_visible) and red_visible * 2 >= visible
+        out.append(("".join(text), "".join(red_parts), is_red))
     return out
 
 
@@ -312,21 +331,24 @@ def error_detail(flavor: str | None, colored: str) -> str | None:
     """The error the agent stopped on, or None: the last red line near the
     bottom that names an error, with the red lines it wraps across."""
     lines = _red_lines(colored)
-    shown = [i for i, (t, _) in enumerate(lines) if t.strip()]
+    shown = [i for i, (t, _, _) in enumerate(lines) if t.strip()]
     reply = REPLY_BULLETS.get((flavor or "").lower())
     for i in reversed(shown[-ERROR_WINDOW - 1:]):
-        text, red = lines[i]
-        if not (red and ERROR_WORDS.search(text)):
+        text, red_text, is_red = lines[i]
+        if not (is_red and ERROR_WORDS.search(red_text)):
             continue
-        if reply and any(reply.search(t) for t, _ in lines[i + 1:]):
+        if reply and (
+            (reply.search(text) and not reply.search(red_text))
+            or any(reply.search(t) for t, _, _ in lines[i + 1:])
+        ):
             return None
         # A long message wraps onto the lines next to it, all red, no gap.
         first = last = i
-        while first > 0 and lines[first - 1][1]:
+        while first > 0 and lines[first - 1][2]:
             first -= 1
-        while last + 1 < len(lines) and lines[last + 1][1]:
+        while last + 1 < len(lines) and lines[last + 1][2]:
             last += 1
-        return " ".join(t.strip() for t, _ in lines[first:last + 1])[:300]
+        return " ".join(t.strip() for t, _, _ in lines[first:last + 1])[:300]
     return None
 
 

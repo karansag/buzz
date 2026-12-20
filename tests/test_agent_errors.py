@@ -83,6 +83,50 @@ def test_error_words_without_red_do_not_flag():
     assert activity.error_detail("claude", text) is None
 
 
+def test_inline_red_accent_on_prose_line_does_not_flag():
+    bold_rose = "\x1b[1m\x1b[38;2;243;139;168m"
+    # Codex markdown bold in rose-red before plain prose mentioning "quota".
+    reply = screen(
+        f"\x1b[2m• \x1b[0;1m\x1b[38;2;243;139;168mCleared \x1b[0m\x1b[38;2;166;227;161md6d992f"
+        f"{bold_rose}.\x1b[0m All 30 outbox tests and four Chrome quota probes passed.",
+        "› ",
+    )
+    assert activity.error_detail("codex", reply) is None
+    # Indented continuation with a bold lead-in and plain "quotas" later on the line.
+    cont = screen(
+        f"  {bold_rose}Storage limitation:\x1b[0m Object-storage usage and quotas require login.",
+        "› ",
+    )
+    assert activity.error_detail("codex", cont) is None
+    # Bold lead-in that itself contains an error word on a mostly-plain line.
+    lead_in = screen(
+        f"  {bold_rose}Quota probes:\x1b[0m all 30 outbox tests passed after reload.",
+        "› ",
+    )
+    assert activity.error_detail("codex", lead_in) is None
+    # Short all-bold reply line whose bullet is not red.
+    all_bold_reply = screen("\x1b[2m• \x1b[0;1m\x1b[38;2;243;139;168mQuota probes passed.\x1b[0m", "› ")
+    assert activity.error_detail("codex", all_bold_reply) is None
+    # Disjoint red spans cannot bridge a match across plain text between them.
+    assert activity.error_detail(None, "\x1b[31mrate\x1b[0m x \x1b[31mlimit\x1b[0m\n") is None
+    assert activity.error_detail(None, "\x1b[31mError\x1b[0m x \x1b[31m500\x1b[0m\n") is None
+
+
+def test_real_error_with_uncolored_url_still_flags():
+    line = (
+        "\x1b[38;5;1m■ You've hit your usage limit. Visit "
+        "\x1b[38;5;12mhttps://chatgpt.com/settings/usage"
+        "\x1b[38;5;1m to purchase more credits.\x1b[39m"
+    )
+    assert activity.error_detail("codex", screen(line, "› ")) == (
+        "■ You've hit your usage limit. Visit https://chatgpt.com/settings/usage"
+        " to purchase more credits."
+    )
+    assert activity.error_detail("agy", "\x1b[31mError: 429 Too Many Requests\x1b[0m\n") == (
+        "Error: 429 Too Many Requests"
+    )
+
+
 def test_an_error_with_a_reply_after_it_is_history():
     err = red("claude", "  ⎿  API Error: 529 Overloaded")
     assert activity.error_detail("claude", screen(err, "", "> try again", "", "● Done.", "", *CLAUDE_BOX)) is None
