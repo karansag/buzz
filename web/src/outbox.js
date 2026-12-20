@@ -277,7 +277,7 @@ async function attempt(clientId, recipient) {
         // Show the hub's copy before the outbox entry goes, so it does not blink.
         if (refresh) await Promise.race([refresh(), new Promise(resolve => setTimeout(resolve, 5000))]);
         drop(clientId);
-        events.dispatchEvent(new CustomEvent("settled", { detail: { clientId, recipient, ok: true, status: result.status } }));
+        events.dispatchEvent(new CustomEvent("settled", { detail: { clientId, recipient, ok: true, status: result.status, reason: result.reason, messageId: result.messageId } }));
         return;
       }
       const ids = result.messageId ? [...new Set([...(head.messageIds || []), result.messageId])] : head.messageIds || [];

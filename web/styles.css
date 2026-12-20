@@ -1523,3 +1523,45 @@ header.top .low-bandwidth.on { border-color: var(--honey-dim); color: var(--hone
 @media (pointer: coarse) { .image-deferred .load-image { min-height: 44px; padding: 0 14px; } .image-deferred a { padding: 12px 4px; } }
 .scope .scope-refresh { margin-left: 8px; }
 .thread-focus.auto-read.paused { opacity: .7; border-style: dashed; }
+
+/* Walkie-talkie mode (#1053): one big talk button in place of the message
+   box. A long press must not select text or open a menu (iOS). */
+.composer[hidden] { display: none; }
+.thread-focus.walkie-toggle.on { color: var(--honey); border-color: var(--honey-dim); }
+@media (max-width: 720px) { .thread-focus.walkie-toggle .focus-label { display: none; } }
+/* A keyboard shortcut means nothing on a phone, and the header needs the room. */
+@media (pointer: coarse) and (max-width: 720px) { .thread-head .focus-key-hint { display: none; } }
+.walkie {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  padding: 14px 12px 12px; border-top: 1px solid var(--line); background: var(--ink-2);
+  user-select: none; -webkit-user-select: none;
+}
+.walkie-status { font-size: 15px; color: var(--cream); text-align: center; min-height: 1.4em; }
+.walkie-clock { color: var(--cream-dim); font-family: var(--mono); font-size: 13px; }
+.walkie-talk {
+  width: 120px; height: 120px; border-radius: 50%; border: 2px solid var(--honey-dim);
+  background: rgba(242,169,59,.10); color: var(--cream); font-size: 42px; line-height: 1;
+  display: grid; place-items: center; cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+}
+.walkie-talk:focus-visible { outline: 2px solid var(--honey); outline-offset: 4px; }
+.walkie-talk.starting, .walkie-talk.listening { border-color: var(--alert); background: rgba(224,108,85,.22); }
+.walkie-talk.listening { animation: walkie-pulse 1.2s ease-in-out infinite; }
+.walkie-talk.speaking, .walkie-talk.blocked { border-color: var(--moss); background: rgba(143,191,111,.14); }
+.walkie-talk:disabled { opacity: .55; cursor: progress; }
+@keyframes walkie-pulse { 50% { box-shadow: 0 0 0 10px rgba(224,108,85,.15); } }
+@media (prefers-reduced-motion: reduce) { .walkie-talk.listening { animation: none; } }
+.walkie-hint { font-size: 12px; color: var(--cream-dim); text-align: center; min-height: 28px; display: flex; align-items: center; }
+.walkie-note { margin: 0; font-size: 13px; color: var(--alert); text-align: center; }
+.walkie-said, .walkie-reply {
+  margin: 0; width: 100%; max-width: 640px; font-size: 14px; line-height: 1.45; color: var(--cream);
+  overflow-wrap: anywhere; user-select: text; -webkit-user-select: text;
+}
+.walkie-reply { max-height: 9.5em; overflow-y: auto; color: var(--cream); border-left: 2px solid var(--moss); padding-left: 8px; }
+.walkie-said { color: var(--cream-dim); }
+.walkie-exit { align-self: center; }
+@media (pointer: coarse) { .walkie-discard, .walkie-exit { min-height: 44px; padding: 0 16px; } }
+.lone-walkie { display: flex; justify-content: flex-end; padding: 6px 8px 0; }
+.walkie-leave { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.walkie-exit-hint { font-size: 11px; color: var(--cream-dim); text-align: center; max-width: 34ch; }

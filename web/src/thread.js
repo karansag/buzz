@@ -14,6 +14,7 @@ import { Resend, MessageComposer, editIntoDraft } from "./composer.js";
 import { remove as removeFromOutbox, retry as retryOutbox } from "./outbox.js";
 import { confirmDialog } from "./dialogs.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
+import { WalkiePanel, WalkieToggle, setWalkieMode, useWalkieMode, walkieAvailable } from "./walkie.js";
 
 // What a teammate switch carries to the next agent's page: whether the reply
 // box had the cursor and whether the conversation was in focus mode.
@@ -73,7 +74,11 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
   const voice = useVoiceStatus();
   const voiceOwner = `${a}|${b}`;
-  const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner);
+  // Walkie-talkie mode: a talk button in place of the message box. It reads
+  // replies itself, so auto-read waits meanwhile.
+  const canWalkie = !!recipient && walkieAvailable(voice);
+  const walkieOn = useWalkieMode(recipient) && canWalkie;
+  const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner, walkieOn);
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
@@ -384,6 +389,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
         <button type="button" class="thread-focus" title="Larger text" aria-label="Larger text"
           disabled=${focusFont >= FOCUS_FONT.max} onClick=${() => stepFont(FOCUS_FONT.step)}>A+</button>`}
       ${recipient && html`<${AutoReadToggle} auto=${autoRead} />`}
+      ${canWalkie && html`<${WalkieToggle} on=${walkieOn} toggle=${() => setWalkieMode(recipient, !walkieOn)} />`}
       ${focused && newTask && html`<button type="button" class="thread-focus thread-task" aria-haspopup="dialog"
         aria-label=${`Create task for ${recipient}`} title="New task" onClick=${newTask}>+<span class="focus-label"> task</span></button>`}
       ${peer && !focused && html`<a class="thread-focus thread-goto" href=${agentHash(peer)}
@@ -434,8 +440,9 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       <span>drag to resize history</span>
     </button>
     <${SpeechError} />
-    ${recipient && html`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page} focused=${focused}
-      replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
+    ${walkieOn && html`<${WalkiePanel} key=${recipient} recipient=${recipient} msgs=${msgs} />`}
+    ${recipient && html`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page && !walkieOn} focused=${focused}
+      replyTo=${replyTo} clearReply=${() => setReplyTo(null)} hidden=${walkieOn} />`}
     </div>
   </div>`;
 }

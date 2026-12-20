@@ -10426,7 +10426,7 @@ function ChatsView({ state, unreadFor, refresh }) {
     ${view === "agents" ? m$1`<${AgentTalk} state=${state} />` : m$1`<${OwnerChats} key=${view} state=${state} unreadFor=${unreadFor} queensOnly=${view === "queens"} />`}
   </div>`;
 }
-var clock = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleTimeString([], {
+var clock$1 = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleTimeString([], {
 	hour: "2-digit",
 	minute: "2-digit"
 });
@@ -10522,7 +10522,7 @@ function AgentTalk({ state }) {
     </div>
     <p class="agent-talk-note">Grouped by pair. A 15 min gap starts a new conversation. Text sent to several agents shows once.
       ${selfNotes > 0 && ` ${selfNotes} notes agents left themselves are hidden.`}
-      ${oldest && ` Showing talk since ${dayOf(oldest)} ${clock(oldest)}.`}</p>
+      ${oldest && ` Showing talk since ${dayOf(oldest)} ${clock$1(oldest)}.`}</p>
     ${error && m$1`<${ChatLoadError} name="agent chat history" error=${error} retry=${retry} />`}
     ${threads.length === 0 ? !error && m$1`<div class="empty">${full === null ? "Loading…" : query || team ? "No agent talk matches." : "No agent talk yet."}</div>` : m$1`<div class="agent-talk">${threads.map((t) => {
 		const d = dayOf(t.end);
@@ -10534,11 +10534,11 @@ function TalkThread({ t, words }) {
 	const last = t.items[t.items.length - 1];
 	return m$1`<details class="agent-talk-thread" onToggle=${(e) => setOpen(e.currentTarget.open)}>
     <summary>
-      <span class="chat-who">${t.broadcast ? m$1`${t.people[0]} <span class="agent-talk-arrow">→</span> ${t.to.join(", ")}` : m$1`${t.people[0]} <span class="agent-talk-arrow">↔</span> ${t.people[1]}`}<span class="chat-when">${clock(t.start)}${t.end - t.start >= 60 ? `–${clock(t.end)}` : ""} · ${plural(t.count, "msg")}</span></span>
+      <span class="chat-who">${t.broadcast ? m$1`${t.people[0]} <span class="agent-talk-arrow">→</span> ${t.to.join(", ")}` : m$1`${t.people[0]} <span class="agent-talk-arrow">↔</span> ${t.people[1]}`}<span class="chat-when">${clock$1(t.start)}${t.end - t.start >= 60 ? `–${clock$1(t.end)}` : ""} · ${plural(t.count, "msg")}</span></span>
       <span class="chat-line"><b>${last.m.sender}:</b> ${hl(snippet(last.m.content, words, 200), wordsRe(words))}</span>
     </summary>
     ${open && m$1`<div class="agent-talk-msgs">${t.items.map((i) => m$1`<div key=${i.ids[0]} class="agent-talk-msg" data-message-id=${i.m.id} tabindex="-1" onAnimationEnd=${(e) => e.currentTarget.classList.remove("reply-highlight")}>
-      <div class="agent-talk-hdr"><b>${i.m.sender}</b> → ${i.to.join(", ")} · ${clock(i.m.ts)}${i.m.context ? ` · ${i.m.context}` : ""}</div>
+      <div class="agent-talk-hdr"><b>${i.m.sender}</b> → ${i.to.join(", ")} · ${clock$1(i.m.ts)}${i.m.context ? ` · ${i.m.context}` : ""}</div>
       <${ReplyPreview} message=${i.m} messages=${t.items.map((item) => item.m)} />
       <div class="md" dangerouslySetInnerHTML=${{ __html: renderMarkdown(shellNewlines(i.m.content)) }} />
     </div>`)}</div>`}
@@ -10705,7 +10705,7 @@ function useMedia(query) {
 }
 //#endregion
 //#region web/src/long-press.js
-var HOLD_MS = 500;
+var HOLD_MS$1 = 500;
 var SLOP_PX = 8;
 var press = null;
 var cancel = () => {
@@ -10733,7 +10733,7 @@ function longPressProps(onPress) {
 			p.timer = setTimeout(() => {
 				p.fired = true;
 				onPress();
-			}, HOLD_MS);
+			}, HOLD_MS$1);
 			press = p;
 		},
 		onTouchMove: (e) => {
@@ -14828,7 +14828,9 @@ async function attempt(clientId, recipient) {
 					clientId,
 					recipient,
 					ok: true,
-					status: result.status
+					status: result.status,
+					reason: result.reason,
+					messageId: result.messageId
 				} }));
 				return;
 			}
@@ -14971,15 +14973,19 @@ var VOICE_KEY = "agent-swarm:voice";
 var autoReadKey = (recipient) => `agent-swarm:auto-read:${recipient}`;
 var statusPromise = null;
 var statusAt = 0;
+var lastStatus = null;
 function loadStatus() {
 	if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
 		statusAt = Date.now();
-		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null);
+		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null).then((s) => {
+			lastStatus = s;
+			return s;
+		});
 	}
 	return statusPromise;
 }
 function useVoiceStatus() {
-	const [status, setStatus] = d(null);
+	const [status, setStatus] = d(lastStatus);
 	h(() => {
 		let live = true;
 		loadStatus().then((s) => {
@@ -15016,6 +15022,11 @@ function setState(next) {
 		...next
 	};
 	changes.dispatchEvent(new Event("change"));
+}
+var speechState = () => state;
+function onSpeech(listener) {
+	changes.addEventListener("change", listener);
+	return () => changes.removeEventListener("change", listener);
 }
 function useSpeech() {
 	const [s, setS] = d(state);
@@ -15272,7 +15283,7 @@ function SpeechError() {
 	return speech.error && m$1`<div class="speech-error" role="status">${speech.error}
     <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
 }
-function useAutoRead(recipient, msgs, status, owner) {
+function useAutoRead(recipient, msgs, status, owner, suspended = false) {
 	const [on, setOn] = d(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
 	const seen = A(null);
 	h(() => {
@@ -15281,11 +15292,11 @@ function useAutoRead(recipient, msgs, status, owner) {
 	}, [recipient]);
 	const available = !!status && (status.tts || browserVoice());
 	const low = useLowBandwidth();
-	const active = on && !low;
+	const active = on && !low && !suspended;
 	const resumedAt = A(null);
 	const wasLow = A(low);
 	h(() => {
-		if (low) stopConversation(owner);
+		if (low && !suspended) stopConversation(owner);
 		else if (wasLow.current) resumedAt.current = Date.now() / 1e3;
 		wasLow.current = low;
 	}, [low]);
@@ -15428,12 +15439,11 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 		setPhase("idle");
 		const send = sendAfter.current;
 		sendAfter.current = false;
-		if (!res) onError("Transcription not confirmed: the hub did not answer.");
-		else if (!res.ok) onError(`Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}`);
-		else if (typeof body?.text !== "string") onError("Could not transcribe: the hub's answer could not be read.");
-		else if (!body.text.trim()) if (send) onText("", true);
+		const result = readTranscription(res, body);
+		if (result.error) onError(result.error);
+		else if (!result.text.trim()) if (send) onText("", true);
 		else onError("No speech heard.");
-		else onText(body.text, send);
+		else onText(result.text, send);
 	};
 	const start = async () => {
 		const mine = ++attempt.current;
@@ -15514,6 +15524,105 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
     title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
     ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
 }
+function readTranscription(res, body) {
+	if (!res) return { error: "Transcription not confirmed: the hub did not answer." };
+	if (!res.ok) return { error: `Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}` };
+	if (typeof body?.text !== "string") return { error: "Could not transcribe: the hub's answer could not be read." };
+	return { text: body.text };
+}
+async function transcribeAudio(blob, signal) {
+	let res = null, body = null;
+	try {
+		res = await fetch("/voice/transcribe", {
+			method: "POST",
+			headers: { "content-type": blob.type || "audio/webm" },
+			body: blob,
+			signal
+		});
+		body = await res.json().catch(() => null);
+	} catch {}
+	if (signal?.aborted) return { aborted: true };
+	return readTranscription(res, body);
+}
+async function openRecording(onFail = () => {}) {
+	let stream;
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+	} catch (error) {
+		throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+	}
+	let released = false;
+	const release = () => {
+		if (!released) {
+			released = true;
+			stream.getTracks().forEach((t) => t.stop());
+		}
+	};
+	const chunks = [];
+	let phase = "recording";
+	let settle = null;
+	let stopped = null;
+	const end = (blob) => {
+		phase = "done";
+		release();
+		settle?.(blob);
+	};
+	const lost = (message) => {
+		const unasked = phase === "recording";
+		chunks.length = 0;
+		end(null);
+		if (unasked) onFail(message);
+	};
+	let recorder;
+	try {
+		const mimeType = pickMime();
+		recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
+		recorder.ondataavailable = (e) => {
+			if (phase !== "done" && e.data?.size) chunks.push(e.data);
+		};
+		recorder.onerror = () => {
+			if (phase !== "done") lost("Recording failed. Nothing was sent.");
+		};
+		recorder.onstop = () => {
+			if (phase === "done") return;
+			if (phase === "recording") {
+				lost("Recording stopped unexpectedly. Nothing was sent.");
+				return;
+			}
+			const blob = new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] });
+			end(blob.size ? blob : null);
+		};
+		recorder.start(1e3);
+	} catch {
+		release();
+		throw new Error("Could not start recording.");
+	}
+	return {
+		stop() {
+			if (stopped) return stopped;
+			if (phase === "done") return stopped = Promise.resolve(null);
+			phase = "stopping";
+			stopped = new Promise((resolve) => {
+				settle = resolve;
+			});
+			try {
+				if (recorder.state !== "inactive") recorder.stop();
+				else recorder.onstop();
+			} catch {
+				end(null);
+			}
+			return stopped;
+		},
+		cancel() {
+			if (phase === "done") return;
+			chunks.length = 0;
+			end(null);
+			try {
+				if (recorder.state !== "inactive") recorder.stop();
+			} catch {}
+		}
+	};
+}
 //#endregion
 //#region web/src/composer.js
 async function ownerSend(message) {
@@ -15583,7 +15692,7 @@ function editIntoDraft(clientId) {
 	return true;
 }
 var replyKey = (r) => r ? `${r.id}\u0000${r.quote || ""}` : "";
-function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {} }) {
+function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {}, hidden = false }) {
 	const narrow = useMedia(COMPACT_LAYOUT);
 	const compact = focused && narrow;
 	const [optionsOpen, setOptionsOpen] = d(false);
@@ -15787,6 +15896,18 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			message: "No speech heard. Nothing sent."
 		});
 	}, [autoSend, ready]);
+	const wasHidden = A(hidden);
+	h(() => {
+		if (hidden && !wasHidden.current && (micBusy || micPhase === "starting" || sendIntent.current)) {
+			dropIntent();
+			setStatus({
+				tone: "warning",
+				message: "Dictation stopped for walkie-talkie mode. Nothing was sent; the typed draft is kept.",
+				mic: true
+			});
+		}
+		wasHidden.current = hidden;
+	}, [hidden]);
 	h(() => {
 		if (!sendIntent.current || replyKey(reply) === sentReply.current) return;
 		cancelPending();
@@ -15820,7 +15941,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
   </button>`;
 	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
 	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
     ${reply && m$1`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -15844,7 +15965,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		}
 	}}
         placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
-      ${micButton}
+      ${!hidden && micButton}
       ${compact && submit}
     </div>
     <${AttachmentPicker} files=${images} controls=${attachments} disabled=${waiting} />
@@ -16757,6 +16878,432 @@ function createBottomFollower() {
 		}
 	};
 }
+function createWalkie(deps) {
+	let s = {
+		phase: "idle",
+		mode: null,
+		since: 0,
+		transcript: "",
+		reply: null,
+		note: ""
+	};
+	let rec = null;
+	let stopping = null;
+	let upload = null;
+	let attempt = 0;
+	let pressedAt = 0;
+	let pending = null;
+	let heard = 0;
+	const spoken = /* @__PURE__ */ new Set();
+	let latest = [];
+	const listeners = /* @__PURE__ */ new Set();
+	const set = (next) => {
+		s = {
+			...s,
+			...next
+		};
+		listeners.forEach((l) => l(s));
+	};
+	const off = () => s.phase === "off";
+	const rest = () => pending && !pending.sent && !pending.failed ? "sending" : pending?.sent && !pending.answered ? "waiting" : "idle";
+	const talking = () => [
+		"starting",
+		"listening",
+		"transcribing"
+	].includes(s.phase);
+	function begin() {
+		const mine = ++attempt;
+		pressedAt = deps.now();
+		set({
+			phase: "starting",
+			mode: null,
+			note: ""
+		});
+		let broke = null;
+		const onFail = (message) => {
+			broke = message;
+			if (mine !== attempt || s.phase !== "listening") return;
+			attempt++;
+			rec = null;
+			set({
+				phase: rest(),
+				mode: null,
+				note: message
+			});
+		};
+		deps.open(onFail).then((r) => {
+			if (mine !== attempt) {
+				r.cancel();
+				return;
+			}
+			if (broke) {
+				r.cancel();
+				set({
+					phase: rest(),
+					mode: null,
+					note: broke
+				});
+				return;
+			}
+			rec = r;
+			set({
+				phase: "listening",
+				since: deps.now()
+			});
+		}, (error) => {
+			if (mine !== attempt) return;
+			set({
+				phase: rest(),
+				mode: null,
+				note: error?.message || "Could not open the microphone."
+			});
+		});
+	}
+	async function finish() {
+		const r = rec;
+		if (!r) return;
+		rec = null;
+		stopping = r;
+		const mine = attempt;
+		set({ phase: "transcribing" });
+		const blob = await r.stop();
+		if (stopping === r) stopping = null;
+		if (mine !== attempt) return;
+		if (!blob) {
+			set({
+				phase: rest(),
+				mode: null,
+				note: "Nothing was recorded."
+			});
+			return;
+		}
+		const controller = new AbortController();
+		upload = controller;
+		const result = await deps.transcribe(blob, controller.signal);
+		if (upload === controller) upload = null;
+		if (mine !== attempt || result.aborted) return;
+		if (result.error) {
+			set({
+				phase: rest(),
+				mode: null,
+				note: result.error
+			});
+			return;
+		}
+		const text = (result.text || "").trim();
+		if (!text) {
+			set({
+				phase: rest(),
+				mode: null,
+				note: "No speech heard. Nothing sent."
+			});
+			return;
+		}
+		const floor = Math.max(0, ...latest.filter((m) => typeof m.id === "number").map((m) => m.id));
+		pending = {
+			clientId: deps.send(text),
+			sent: false,
+			failed: false,
+			ownId: null,
+			floor,
+			answered: false
+		};
+		heard = Math.max(heard, floor);
+		set({
+			phase: "sending",
+			mode: null,
+			transcript: text,
+			reply: null,
+			note: ""
+		});
+	}
+	const api = {
+		state: () => s,
+		subscribe(listener) {
+			listeners.add(listener);
+			return () => listeners.delete(listener);
+		},
+		press() {
+			if (off() || s.phase === "starting" || s.phase === "transcribing") return;
+			if (s.phase === "listening") {
+				if (s.mode === "tap") finish();
+				return;
+			}
+			if (s.phase === "blocked") {
+				deps.resume();
+				return;
+			}
+			deps.stopAll();
+			deps.unlock();
+			begin();
+		},
+		release() {
+			if (s.mode || !(s.phase === "starting" || s.phase === "listening")) return;
+			if (s.phase === "starting") {
+				set({ mode: "tap" });
+				return;
+			}
+			if (deps.now() - pressedAt >= 350) {
+				set({ mode: "hold" });
+				finish();
+			} else set({ mode: "tap" });
+		},
+		cancelHold() {
+			if (!s.mode && (s.phase === "starting" || s.phase === "listening")) set({ mode: "tap" });
+		},
+		tap() {
+			if (s.phase === "listening") {
+				finish();
+				return;
+			}
+			api.press();
+			if (s.phase === "starting") set({ mode: "tap" });
+		},
+		limit() {
+			if (s.phase === "listening") finish();
+		},
+		discard() {
+			if (s.phase !== "starting" && s.phase !== "listening") return;
+			attempt++;
+			rec?.cancel();
+			rec = null;
+			set({
+				phase: rest(),
+				mode: null,
+				note: "Recording discarded. Nothing sent."
+			});
+		},
+		settled({ clientId, ok, status, kind, reason, messageId }) {
+			if (off() || !pending || clientId !== pending.clientId) return;
+			if (ok) {
+				pending.sent = true;
+				pending.ownId = typeof messageId === "number" ? messageId : null;
+				set({
+					note: status === "delivered" ? "" : `Outcome unknown: ${reason || status}. The agent may have it.`,
+					phase: s.phase === "sending" ? "waiting" : s.phase
+				});
+				api.messages(latest);
+			} else if (kind === "transient") set({ note: `Not sent yet: ${reason}. The outbox will try again.` });
+			else {
+				pending.failed = true;
+				set({
+					note: `Not sent: ${reason}. It waits in the outbox.`,
+					phase: s.phase === "sending" ? "idle" : s.phase
+				});
+			}
+		},
+		messages(list) {
+			latest = list;
+			if (off() || !pending) return;
+			if (!pending.sent) {
+				const row = list.find((m) => typeof m.id === "number" && m.sender === "owner" && m.client_id === pending.clientId && (m.status === "delivered" || m.status === "unknown"));
+				if (!row) return;
+				pending.sent = true;
+				pending.failed = false;
+				pending.ownId = row.id;
+				set({
+					note: row.status === "unknown" ? "Outcome unknown: the agent may have it." : "",
+					phase: s.phase === "sending" || s.phase === "idle" && !pending.answered ? "waiting" : s.phase
+				});
+			}
+			if (!pending.sent) return;
+			const floor = Math.max(pending.ownId ?? pending.floor, heard);
+			const fresh = list.filter((m) => typeof m.id === "number" && m.id > floor && m.sender === deps.agent && m.content).sort((x, y) => x.id - y.id);
+			if (!fresh.length) return;
+			heard = fresh[fresh.length - 1].id;
+			pending.answered = true;
+			const reply = fresh[fresh.length - 1];
+			if (talking()) {
+				set({ reply });
+				return;
+			}
+			fresh.forEach((m) => spoken.add(m.id));
+			set({
+				phase: s.phase === "blocked" ? "blocked" : "speaking",
+				reply,
+				note: ""
+			});
+			deps.speak(fresh);
+		},
+		speech(p) {
+			if (off() || talking()) return;
+			const ours = p.owner === deps.owner && spoken.has(p.id);
+			if (ours && p.phase === "blocked") set({ phase: "blocked" });
+			else if (ours && (p.phase === "loading" || p.phase === "playing")) set({ phase: "speaking" });
+			else if (s.phase === "speaking" || s.phase === "blocked") set({ phase: rest() });
+		},
+		exit() {
+			if (off()) return;
+			attempt++;
+			rec?.cancel();
+			rec = null;
+			stopping?.cancel();
+			stopping = null;
+			upload?.abort();
+			upload = null;
+			deps.stopOwn();
+			set({ phase: "off" });
+		}
+	};
+	return api;
+}
+//#endregion
+//#region web/src/walkie.js
+var walkieAvailable = (voice) => !!voice?.stt && canRecord();
+var modeOn = /* @__PURE__ */ new Set();
+var sessions = /* @__PURE__ */ new Map();
+var holders = /* @__PURE__ */ new Map();
+var modeChanges = new EventTarget();
+var speechKey = (recipient) => `walkie:${recipient}`;
+function setWalkieMode(recipient, on) {
+	if (on) modeOn.add(recipient);
+	else {
+		modeOn.delete(recipient);
+		sessions.get(recipient)?.exit();
+		sessions.delete(recipient);
+	}
+	modeChanges.dispatchEvent(new Event("change"));
+}
+function useWalkieMode(recipient) {
+	const [, changed] = d(0);
+	h(() => {
+		const on = () => changed((n) => n + 1);
+		modeChanges.addEventListener("change", on);
+		return () => modeChanges.removeEventListener("change", on);
+	}, []);
+	return !!recipient && modeOn.has(recipient);
+}
+function hold(recipient) {
+	holders.set(recipient, (holders.get(recipient) || 0) + 1);
+}
+function letGo(recipient) {
+	holders.set(recipient, (holders.get(recipient) || 1) - 1);
+	setTimeout(() => {
+		if (holders.get(recipient)) return;
+		holders.delete(recipient);
+		if (modeOn.has(recipient)) setWalkieMode(recipient, false);
+	}, 0);
+}
+function session(recipient) {
+	let walkie = sessions.get(recipient);
+	if (walkie) return walkie;
+	const owner = speechKey(recipient);
+	walkie = createWalkie({
+		agent: recipient,
+		owner,
+		open: openRecording,
+		transcribe: transcribeAudio,
+		send(text) {
+			const clientId = newClientId();
+			enqueue$1({
+				client_id: clientId,
+				recipient,
+				content: text,
+				attachments: [],
+				text
+			});
+			return clientId;
+		},
+		speak(list) {
+			const now = speechState();
+			const busy = now.owner === owner && now.phase !== "idle";
+			list.forEach((m, i) => i === 0 && !busy ? speakNow(m.id, m.content, owner) : enqueue(m.id, m.content, owner));
+		},
+		resume: resumeBlocked,
+		stopAll: stopSpeaking,
+		stopOwn: () => stopConversation(owner),
+		unlock: unlockAudio,
+		now: () => Date.now()
+	});
+	sessions.set(recipient, walkie);
+	return walkie;
+}
+function WalkieToggle({ on, toggle }) {
+	return m$1`<button type="button" class=${`thread-focus walkie-toggle ${on ? "on" : ""}`} aria-pressed=${on}
+    aria-label="Walkie-talkie mode" title=${on ? "Back to the message box" : "Walkie-talkie: talk, and hear the replies"}
+    onClick=${toggle}><span aria-hidden="true">📻</span><span class="focus-label"> walkie</span></button>`;
+}
+var clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+function statusLine(s, agent) {
+	switch (s.phase) {
+		case "starting": return "Opening the microphone…";
+		case "listening": return s.mode === "tap" ? "Listening… tap to send" : "Listening… release to send";
+		case "transcribing": return "Sending… (transcribing)";
+		case "sending": return "Sending…";
+		case "waiting": return `Waiting for ${agent}…`;
+		case "speaking": return "Speaking…";
+		case "blocked": return `Tap to hear ${agent}'s reply`;
+		default: return "Hold or tap to talk";
+	}
+}
+var NO_MESSAGES = [];
+function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
+	const machine = A(null);
+	if (!machine.current) machine.current = session(recipient);
+	const walkie = machine.current;
+	const [s, setS] = d(walkie.state());
+	const [seconds, setSeconds] = d(0);
+	_(() => {
+		hold(recipient);
+		const offState = walkie.subscribe(setS);
+		setS(walkie.state());
+		const offSettled = onSettled((e) => walkie.settled(e.detail));
+		const offSpeech = onSpeech(() => walkie.speech(speechState()));
+		return () => {
+			offState();
+			offSettled();
+			offSpeech();
+			letGo(recipient);
+		};
+	}, []);
+	h(() => {
+		walkie.messages(msgs);
+	}, [msgs]);
+	h(() => {
+		if (s.phase !== "listening") return;
+		const tick = () => {
+			const n = Math.floor((Date.now() - s.since) / 1e3);
+			setSeconds(n);
+			if (n >= 120) walkie.limit();
+		};
+		tick();
+		const timer = setInterval(tick, 250);
+		return () => clearInterval(timer);
+	}, [s.phase, s.since]);
+	const listening = s.phase === "listening" || s.phase === "starting";
+	const exitHintId = `walkie-exit-hint-${encodeURIComponent(recipient)}`;
+	const busy = s.phase === "transcribing";
+	const label = s.phase === "listening" ? "Stop and send" : s.phase === "blocked" ? `Play ${recipient}'s reply` : `Talk to ${recipient}`;
+	const down = (e) => {
+		if (e.button !== 0) return;
+		e.preventDefault();
+		try {
+			e.currentTarget.setPointerCapture(e.pointerId);
+		} catch {}
+		walkie.press();
+	};
+	return m$1`<section class=${`walkie ${s.phase}`} aria-label=${`Walkie-talkie with ${recipient}`}>
+    <div class="walkie-status" role="status" aria-live="polite">${statusLine(s, recipient)}${s.phase === "listening" && m$1` <span class="walkie-clock">${clock(seconds)}</span>`}</div>
+    <button type="button" class=${`walkie-talk ${s.phase} ${s.mode || ""}`} aria-label=${label} aria-pressed=${listening}
+      disabled=${busy}
+      onPointerDown=${down} onPointerUp=${() => walkie.release()} onPointerCancel=${() => walkie.cancelHold()}
+      onTouchStart=${(e) => e.preventDefault()} onContextMenu=${(e) => e.preventDefault()}
+      onClick=${(e) => {
+		if (e.detail === 0) walkie.tap();
+	}}>
+      <span aria-hidden="true">${s.phase === "listening" ? "■" : s.phase === "blocked" ? "▶" : "🎙"}</span>
+    </button>
+    <div class="walkie-hint">${listening ? m$1`<button type="button" class="mini walkie-discard" onClick=${() => walkie.discard()}>discard</button>` : "Hold to talk, or tap to start and tap again to send."}</div>
+    ${s.note && m$1`<p class="walkie-note" role="alert">${s.note}</p>`}
+    ${s.transcript && m$1`<p class="walkie-said"><b>You:</b> ${s.transcript}</p>`}
+    ${s.reply && m$1`<p class="walkie-reply"><b>${recipient}:</b> ${s.reply.content}</p>`}
+    <div class="walkie-leave">
+      <button type="button" class="mini walkie-exit" aria-describedby=${exitHintId}
+        onClick=${() => setWalkieMode(recipient, false)}>✕ back to chat</button>
+      <span id=${exitHintId} class="walkie-exit-hint">Leaving drops only an unfinished recording. Messages already sent still go.</span>
+    </div>
+  </section>`;
+}
 //#endregion
 //#region web/src/thread.js
 var switchCarry = null;
@@ -16803,7 +17350,9 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
 	const voice = useVoiceStatus();
 	const voiceOwner = `${a}|${b}`;
-	const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner);
+	const canWalkie = !!recipient && walkieAvailable(voice);
+	const walkieOn = useWalkieMode(recipient) && canWalkie;
+	const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner, walkieOn);
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
@@ -17119,6 +17668,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
         <button type="button" class="thread-focus" title="Larger text" aria-label="Larger text"
           disabled=${focusFont >= FOCUS_FONT.max} onClick=${() => stepFont(FOCUS_FONT.step)}>A+</button>`}
       ${recipient && m$1`<${AutoReadToggle} auto=${autoRead} />`}
+      ${canWalkie && m$1`<${WalkieToggle} on=${walkieOn} toggle=${() => setWalkieMode(recipient, !walkieOn)} />`}
       ${focused && newTask && m$1`<button type="button" class="thread-focus thread-task" aria-haspopup="dialog"
         aria-label=${`Create task for ${recipient}`} title="New task" onClick=${newTask}>+<span class="focus-label"> task</span></button>`}
       ${peer && !focused && m$1`<a class="thread-focus thread-goto" href=${agentHash(peer)}
@@ -17186,8 +17736,9 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
       <span>drag to resize history</span>
     </button>
     <${SpeechError} />
-    ${recipient && m$1`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page} focused=${focused}
-      replyTo=${replyTo} clearReply=${() => setReplyTo(null)} />`}
+    ${walkieOn && m$1`<${WalkiePanel} key=${recipient} recipient=${recipient} msgs=${msgs} />`}
+    ${recipient && m$1`<${MessageComposer} recipient=${recipient} refresh=${refresh} autoFocus=${!!page && !walkieOn} focused=${focused}
+      replyTo=${replyTo} clearReply=${() => setReplyTo(null)} hidden=${walkieOn} />`}
     </div>
   </div>`;
 }
@@ -17296,6 +17847,8 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 		state.teams,
 		user
 	]);
+	const voice = useVoiceStatus();
+	const walkieMode = useWalkieMode(user);
 	h(() => {
 		const carry = switchCarry;
 		setSwitchCarry(null);
@@ -17410,7 +17963,11 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
     ${hasOwnerThread ? renderThread(groups.get(ownerThread)) : m$1`<div class="thread">
       <${ConversationSearchBar} search=${conversationSearch} />
       ${threads.length > 0 ? m$1`<div class="bar">${disp("owner")} <span class="swap">⇄</span> ${user}</div>` : history.loaded && m$1`<div class="empty">No conversation history.</div>`}
-      ${!readOnly && m$1`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus />`}</div>`}
+      ${!readOnly && walkieAvailable(voice) && m$1`<div class="lone-walkie">
+        <${WalkieToggle} on=${walkieMode} toggle=${() => setWalkieMode(user, !walkieMode)} /></div>`}
+      ${!readOnly && walkieMode && walkieAvailable(voice) && m$1`<${WalkiePanel} key=${user} recipient=${user} />`}
+      ${!readOnly && m$1`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus=${!walkieMode}
+        hidden=${walkieMode && walkieAvailable(voice)} />`}</div>`}
     ${peerThreads.length > 0 && m$1`<button type="button" class="mini agent-chats-toggle"
       aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
       aria-expanded=${showAgentChats} aria-controls=${peerChatsId}

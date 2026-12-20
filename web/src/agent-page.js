@@ -20,6 +20,8 @@ import { TaskComposer, AgentTaskRow } from "./tasks.js";
 import { TeamMate } from "./team-bees.js";
 import { Scope } from "./terminal.js";
 import { gapLabel, setSwitchCarry, switchCarry, Thread } from "./thread.js";
+import { useVoiceStatus } from "./voice.js";
+import { WalkiePanel, WalkieToggle, setWalkieMode, useWalkieMode, walkieAvailable } from "./walkie.js";
 
 // What the agent is doing now, then what it did before, newest first. The
 // poll carries the newest few lines and the count; opening "earlier updates"
@@ -124,6 +126,9 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
     // is what stops a second request, so it is not a dependency.
   }, [messageId, jumpId, history.loaded, look.id, look.status]);
   const crew = useMemo(() => teammates(state.recipients, state.teams, user), [state.recipients, state.teams, user]);
+  // Walkie-talkie mode before the first message, when there is no thread yet.
+  const voice = useVoiceStatus();
+  const walkieMode = useWalkieMode(user);
   // Arriving by a teammate switch: put the cursor back in the reply box.
   useEffect(() => {
     const carry = switchCarry;
@@ -240,7 +245,11 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       ${threads.length > 0
         ? html`<div class="bar">${disp("owner")} <span class="swap">⇄</span> ${user}</div>`
         : history.loaded && html`<div class="empty">No conversation history.</div>`}
-      ${!readOnly && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus />`}</div>`}
+      ${!readOnly && walkieAvailable(voice) && html`<div class="lone-walkie">
+        <${WalkieToggle} on=${walkieMode} toggle=${() => setWalkieMode(user, !walkieMode)} /></div>`}
+      ${!readOnly && walkieMode && walkieAvailable(voice) && html`<${WalkiePanel} key=${user} recipient=${user} />`}
+      ${!readOnly && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus=${!walkieMode}
+        hidden=${walkieMode && walkieAvailable(voice)} />`}</div>`}
     ${peerThreads.length > 0 && html`<button type="button" class="mini agent-chats-toggle"
       aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
       aria-expanded=${showAgentChats} aria-controls=${peerChatsId}

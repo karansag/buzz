@@ -20,10 +20,16 @@ after(async () => {
 // Stand-ins for the phone's hardware, installed before the page's own code.
 // Window flags steer them: __holdMic delays the mic grant, __recThrow makes
 // the recorder fail ("ctor" or "start"), __stopThrow makes stop() throw, __playMs sets how long audio plays,
-// __blockPlay refuses playback like an autoplay policy.
+// __blockPlay refuses playback like an autoplay policy, __holdStop keeps the
+// recorder's stop event until __releaseStop(). __recorder is the latest
+// recorder. A track counts in __micStops once, like a real one.
 function stubs() {
   Object.assign(window, { __plays: [], __micStops: 0, __recStarts: 0, __pauses: 0, __audioUrls: 0, __revoked: 0 });
-  const stream = () => ({ getTracks: () => [{ stop: () => { window.__micStops++; } }] });
+  const stream = () => {
+    let ended = false;
+    const track = { stop: () => { if (!ended) { ended = true; window.__micStops++; } } };
+    return { getTracks: () => [track] };
+  };
   navigator.mediaDevices.getUserMedia = () => window.__holdMic
     ? new Promise(resolve => { window.__releaseMic = () => resolve(stream()); })
     : Promise.resolve(stream());
@@ -32,6 +38,7 @@ function stubs() {
     constructor(s, options) {
       if (window.__recThrow === "ctor") throw new DOMException("no recorder", "NotSupportedError");
       this.mimeType = options?.mimeType || ""; this.state = "inactive";
+      window.__recorder = this;
     }
     start() {
       if (window.__recThrow === "start") throw new DOMException("cannot start", "InvalidStateError");
@@ -40,12 +47,19 @@ function stubs() {
     stop() {
       if (window.__stopThrow) throw new DOMException("cannot stop", "InvalidStateError");
       this.state = "inactive";
+      const flush = () => { this.ondataavailable?.({ data: new Blob(["fake-m4a"], { type: "audio/mp4" }) }); this.onstop?.(); };
+      if (window.__holdStop) { window.__releaseStop = flush; return; }
       this.ondataavailable?.({ data: new Blob(["fake-m4a"], { type: "audio/mp4" }) });
       setTimeout(() => this.onstop?.(), 0);
     }
   };
   const create = URL.createObjectURL, revoke = URL.revokeObjectURL;
-  URL.createObjectURL = blob => { if (blob.type !== "audio/wav") window.__audioUrls++; return create(blob); };
+  window.__silent = new Set(); // the silent WAVs that unlock audio
+  URL.createObjectURL = blob => {
+    const url = create(blob);
+    if (blob.type === "audio/wav") window.__silent.add(url); else window.__audioUrls++;
+    return url;
+  };
   URL.revokeObjectURL = url => { window.__revoked++; return revoke(url); };
   // Keep the fake audio from loading: Chrome would fire "error" on its bytes.
   Object.defineProperty(HTMLMediaElement.prototype, "src", {
@@ -846,6 +860,577 @@ for (const slowFirst of [false, true]) {
       state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Just after.", status: "delivered", attachments: [] });
       for (const end = Date.now() + 8000; calls.speak.length < 1 && Date.now() < end;) await page.waitForTimeout(100);
       assert.deepEqual(calls.speak.map(c => c.text), ["Just after."], "the message from before resuming stays unread; the one after plays");
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+// ---- Walkie-talkie mode --------------------------------------------------
+
+// The hub stores each owner message (id from 40) and answers with its id;
+// replies[i], when given, arrives with the i-th message.
+async function walkieHub(page, state, calls, replies = []) {
+  let id = 40;
+  await page.route("**/owner/send", r => {
+    const body = r.request().postDataJSON();
+    calls.send.push(body);
+    const mine = id++;
+    state.messages.push({ id: mine, sender: "owner", recipient: body.recipient, ts: Date.now() / 1000, content: body.content, status: "delivered", attachments: [] });
+    const reply = replies[calls.send.length - 1];
+    if (reply) state.messages.push({ id: id++, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: reply, status: "delivered", attachments: [] });
+    return r.fulfill({ json: { ok: true, status: "delivered", message_id: mine } });
+  });
+}
+const talk = page => page.locator(".walkie-talk");
+const walkieStatus = page => page.locator(".walkie-status");
+const press = (page, type = "touch") => talk(page).dispatchEvent("pointerdown", { button: 0, pointerId: 7, isPrimary: true, pointerType: type });
+const lift = (page, type = "touch") => talk(page).dispatchEvent("pointerup", { button: 0, pointerId: 7, isPrimary: true, pointerType: type });
+async function openWalkie(page) {
+  await page.goto(base + "#/agent/stoat");
+  await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+  await page.locator(".walkie").waitFor();
+}
+const speakTexts = calls => calls.speak.map(c => c.text);
+async function until(check, ms = 8000) {
+  for (const end = Date.now() + ms; !check() && Date.now() < end;) await later(100);
+}
+
+test("walkie: hold to talk sends through the outbox and reads the reply at 390px", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    assert.equal(await page.locator(".thread form.composer").isHidden(), true, "the message box steps aside");
+    assert.equal(await walkieStatus(page).innerText(), "Hold or tap to talk");
+    await press(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… release to send"));
+    assert.equal(await page.evaluate(() => window.__recStarts), 1);
+    await later(500);
+    await lift(page);
+    await until(() => calls.send.length === 1);
+    assert.equal(calls.transcribe.length, 1);
+    assert.equal(calls.send[0].content, "please land it");
+    assert.equal(calls.send[0].recipient, "stoat");
+    assert.ok(calls.send[0].client_id, "sent by the outbox, with a client id");
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Waiting for stoat…");
+    assert.equal(await page.evaluate(() => window.__micStops), 1, "the mic is released");
+    assert.match(await page.locator(".walkie-said").innerText(), /You: please land it/);
+    assert.deepEqual(speakTexts(calls), [], "nothing is read before the reply");
+    await page.evaluate(() => { window.__playMs = 1500; });
+    state.messages.push({ id: 60, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Roger, landing it.", status: "delivered", attachments: [] });
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Speaking…", null, { timeout: 8000 });
+    await until(() => calls.speak.length > 0);
+    assert.deepEqual(speakTexts(calls), ["Roger, landing it."]);
+    assert.match(await page.locator(".walkie-reply").innerText(), /stoat: Roger, landing it\./);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Hold or tap to talk", null, { timeout: 5000 });
+    // Back to chat: the message box returns, auto-read stays as it was.
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.locator(".walkie").waitFor({ state: "detached" });
+    assert.equal(await page.locator(".thread form.composer").isVisible(), true);
+    assert.equal(await page.getByRole("button", { name: "Walkie-talkie mode" }).getAttribute("aria-pressed"), "false");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: a long press selects nothing and opens no menu", async () => {
+  const { page, errors } = await setup(390);
+  try {
+    await openWalkie(page);
+    const style = await talk(page).evaluate(el => { const c = getComputedStyle(el); return { select: c.userSelect, touch: c.touchAction }; });
+    assert.deepEqual(style, { select: "none", touch: "none" });
+    const blocked = await talk(page).evaluate(el => ["contextmenu", "touchstart"].map(type => {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      el.dispatchEvent(e);
+      return e.defaultPrevented;
+    }));
+    assert.deepEqual(blocked, [true, true]);
+    // Chrome drops -webkit-touch-callout when parsing, so check the sheet's text.
+    const css = await page.evaluate(async () => (await fetch([...document.styleSheets].find(s => s.href?.includes("portal")).href)).text());
+    assert.match(css, /\.walkie-talk \{[^}]*-webkit-touch-callout: none/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: tap to start, tap again to send, with a mouse at 1280px", async () => {
+  const { page, errors, state, calls } = await setup(1280);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    await talk(page).click();
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
+    await later(300);
+    assert.equal(calls.transcribe.length, 0, "a tap does not stop it");
+    await talk(page).click();
+    await until(() => calls.send.length === 1);
+    assert.equal(calls.send[0].content, "please land it");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: Enter starts and sends from the keyboard", async () => {
+  const { page, errors, state, calls } = await setup(1280);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    await talk(page).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
+    await page.keyboard.press("Enter");
+    await until(() => calls.send.length === 1);
+    assert.equal(calls.send.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: pressing while the reply plays stops it, then records", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls, ["A long answer that takes a while to read."]);
+  try {
+    await page.addInitScript(() => { window.__playMs = 20000; });
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Speaking…", null, { timeout: 8000 });
+    const pauses = await page.evaluate(() => window.__pauses);
+    await press(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening"));
+    assert.ok(await page.evaluate(() => window.__pauses) > pauses, "playback stopped");
+    assert.equal(await page.evaluate(() => window.__recStarts), 2);
+    await lift(page); // a quick press: tap mode
+    await page.getByRole("button", { name: "discard" }).click();
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Hold or tap to talk");
+    assert.match(await page.locator(".walkie-note").innerText(), /discarded/);
+    assert.equal(calls.send.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: with auto-read on, the reply is read once", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("agent-swarm:auto-read:stoat", "1");
+  });
+  try {
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    // The reply comes in a later poll, so walkie and auto-read both see it there.
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Waiting for stoat…", null, { timeout: 8000 });
+    state.messages.push({ id: 70, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Only once.", status: "delivered", attachments: [] });
+    await until(() => calls.speak.length > 0);
+    await later(1500); // the stub plays for 50 ms: a second reading would be over by now
+    assert.deepEqual(speakTexts(calls), ["Only once."]);
+    // A second reading would come from the cache, with no new request: count plays.
+    assert.equal(await page.evaluate(() => window.__plays.filter(src => !window.__silent.has(src)).length), 1);
+    assert.equal(await page.evaluate(() => localStorage.getItem("agent-swarm:auto-read:stoat")), "1");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: low-bandwidth mode still reads the reply aloud", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls, ["Heard you."]);
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("agent-swarm:low-bandwidth", "1");
+  });
+  try {
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await until(() => calls.speak.length > 0, 12000);
+    assert.deepEqual(speakTexts(calls), ["Heard you."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: leaving mid-recording sends nothing and frees the mic", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    await page.locator(".thread form.composer textarea").evaluate(() => {}); // still in the page
+    await press(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening"));
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.locator(".walkie").waitFor({ state: "detached" });
+    await later(500);
+    assert.equal(calls.transcribe.length, 0);
+    assert.equal(calls.send.length, 0);
+    assert.equal(await page.evaluate(() => window.__micStops), 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: the message box keeps its draft and the mic still dictates", async () => {
+  const { page, errors } = await setup(390);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    const textarea = page.locator(".thread form.composer textarea");
+    await textarea.fill("half a thought");
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    assert.equal(await textarea.inputValue(), "half a thought");
+    await page.getByRole("button", { name: "Dictate a message" }).click();
+    await page.getByRole("button", { name: "Stop dictation" }).click();
+    await page.waitForFunction(() => document.querySelector(".thread form.composer textarea").value.includes("please land it"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: no toggle without speech to text", async () => {
+  const { page, errors } = await setup(390, { stt: false, tts: true });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.locator(".thread form.composer").waitFor();
+    await later(300);
+    assert.equal(await page.getByRole("button", { name: "Walkie-talkie mode" }).count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const width of [390, 1280]) {
+  test(`walkie: the panel fits at ${width}px`, async () => {
+    const { page, errors } = await setup(width);
+    try {
+      await openWalkie(page);
+      const box = await talk(page).boundingBox();
+      assert.ok(box.width >= 110 && box.height >= 110, `talk button ${box.width}x${box.height}`);
+      assert.ok(box.x >= 0 && box.x + box.width <= width);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width, "no sideways scroll");
+      const exit = await page.getByRole("button", { name: "✕ back to chat" }).boundingBox();
+      if (width < 500) assert.ok(exit.height >= 44, `exit ${exit.height}px tall`);
+      const head = await page.locator(".thread-head").evaluate(el => el.scrollWidth <= el.clientWidth + 1);
+      assert.ok(head, "the thread header does not overflow");
+      await page.screenshot({ path: `/mnt/evo-ssd/fast-scratch/task-1054/walkie-${width}.png` }).catch(() => {});
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("walkie: a press the moment the panel appears still shows", async () => {
+  const { page, errors } = await setup(1280);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).waitFor();
+    // Press as soon as the button exists, before the panel's effects have run.
+    await page.evaluate(() => new Promise(resolve => {
+      const seen = new MutationObserver(() => {
+        const button = document.querySelector(".walkie-talk");
+        if (!button) return;
+        seen.disconnect();
+        button.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 0 }));
+        resolve();
+      });
+      seen.observe(document.body, { childList: true, subtree: true });
+      document.querySelector('[aria-label="Walkie-talkie mode"]').click();
+    }));
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: the first message to an agent keeps the mode as the thread appears", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  // ferret has no conversation yet: its page shows a lone message box.
+  let id = 80;
+  await page.route("**/owner/send", r => {
+    const body = r.request().postDataJSON();
+    calls.send.push(body);
+    const mine = id++;
+    state.messages.push({ id: mine, sender: "owner", recipient: "ferret", ts: Date.now() / 1000, content: body.content, status: "delivered", attachments: [] });
+    return r.fulfill({ json: { ok: true, status: "delivered", message_id: mine } });
+  });
+  try {
+    await page.goto(base + "#/agent/ferret");
+    await page.locator(".lone-walkie").getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.locator(".walkie").waitFor();
+    await press(page); await later(450); await lift(page);
+    await until(() => calls.send.length === 1);
+    assert.equal(calls.send[0].recipient, "ferret");
+    // The conversation now exists; walkie mode carried over into it.
+    await page.locator(".thread .thread-head").waitFor();
+    await page.waitForFunction(() => document.querySelector(".walkie-status")?.textContent === "Waiting for ferret…", null, { timeout: 8000 });
+    assert.equal(await page.locator(".walkie").count(), 1);
+    assert.equal(await page.locator(".thread-head").getByRole("button", { name: "Walkie-talkie mode" }).getAttribute("aria-pressed"), "true");
+    state.messages.push({ id: 90, sender: "ferret", recipient: "owner", ts: Date.now() / 1000, content: "Hello from ferret.", status: "delivered", attachments: [] });
+    await until(() => calls.speak.length > 0);
+    assert.deepEqual(speakTexts(calls), ["Hello from ferret."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: leaving the agent's page ends the mode", async () => {
+  const { page, errors } = await setup(390);
+  try {
+    await openWalkie(page);
+    await press(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening"));
+    await page.evaluate(() => { location.hash = "#/"; });
+    await later(400);
+    assert.equal(await page.evaluate(() => window.__micStops), 1, "the mic is freed");
+    await page.evaluate(() => { location.hash = "#/agent/stoat"; });
+    await page.locator(".thread .composer textarea").waitFor();
+    assert.equal(await page.locator(".walkie").count(), 0, "back to the message box");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: entering stops a dictation in progress, and every mic is released", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  try {
+    const { composer } = await dictate(page, "typed first");
+    assert.equal(await page.evaluate(() => window.__recStarts), 1);
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.locator(".walkie").waitFor();
+    await page.waitForFunction(() => window.__micStops === 1);
+    await press(page); await lift(page); // tap: walkie records
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
+    assert.equal(await page.evaluate(() => window.__recStarts), 2);
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.locator(".walkie").waitFor({ state: "detached" });
+    await later(500);
+    assert.deepEqual(await page.evaluate(() => [window.__recStarts, window.__micStops]), [2, 2], "every started mic stopped");
+    assert.equal(calls.transcribe.length, 0, "the dictation's words were dropped");
+    assert.equal(calls.send.length, 0);
+    assert.equal(await composer.locator("textarea").inputValue(), "typed first");
+    assert.match(await composer.locator(".compose-status").innerText(), /Dictation stopped for walkie-talkie mode/);
+    assert.equal(await composer.getByRole("button", { name: "Dictate a message" }).isEnabled(), true);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: entering during Send while recording drops the send", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  await walkieHub(page, state, calls);
+  const held = holdTranscription(control);
+  try {
+    const { composer, submit } = await dictate(page, "typed first");
+    await submit.click();
+    await page.locator(".mic.transcribing").waitFor();
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.locator(".walkie").waitFor();
+    held.answer({ json: { text: "late dictated words" } });
+    await later(800);
+    assert.equal(calls.send.length, 0, "nothing was sent");
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    assert.equal(await composer.locator("textarea").inputValue(), "typed first", "the late words stayed out");
+    assert.equal(await composer.locator("textarea").evaluate(el => el.readOnly), false, "the draft is editable again");
+    assert.deepEqual(await page.evaluate(() => [window.__recStarts, window.__micStops]), [1, 1]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: a reply in a later poll queues behind the one playing", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls, ["First part."]);
+  try {
+    await page.addInitScript(() => { window.__playMs = 2500; });
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Speaking…", null, { timeout: 8000 });
+    await until(() => calls.speak.length === 1);
+    const pauses = await page.evaluate(() => window.__pauses);
+    state.messages.push({ id: 75, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Second part.", status: "delivered", attachments: [] });
+    await page.waitForFunction(() => document.querySelector(".walkie-reply")?.textContent.includes("Second part."), null, { timeout: 8000 });
+    assert.equal(await page.evaluate(() => window.__pauses), pauses, "the first reply was not cut off");
+    await until(() => calls.speak.length === 2, 10000);
+    assert.deepEqual(speakTexts(calls), ["First part.", "Second part."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: a reply still blocked stays blocked when another arrives", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls, ["First part."]);
+  try {
+    await openWalkie(page);
+    await page.evaluate(() => { window.__blockPlay = true; });
+    await press(page); await later(450); await lift(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Tap to hear stoat's reply", null, { timeout: 8000 });
+    state.messages.push({ id: 76, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Second part.", status: "delivered", attachments: [] });
+    await page.waitForFunction(() => document.querySelector(".walkie-reply")?.textContent.includes("Second part."), null, { timeout: 8000 });
+    assert.equal(await walkieStatus(page).innerText(), "Tap to hear stoat's reply");
+    await page.evaluate(() => { window.__blockPlay = false; });
+    await press(page); await lift(page); // the tap plays the held reply, then the next
+    await until(() => calls.speak.length === 2, 10000);
+    assert.deepEqual(speakTexts(calls), ["First part.", "Second part."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: another tab sending the message still moves on to the reply", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  // Another tab won the outbox's send lock. What this tab sees: no answer
+  // of its own (the request here never comes back), the hub's row with our
+  // client id plus the reply in the thread, and the outbox entry removed
+  // from shared storage, announced by a storage event.
+  await page.route("**/owner/send", r => { calls.send.push(r.request().postDataJSON()); });
+  try {
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await until(() => calls.send.length === 1);
+    const clientId = calls.send[0].client_id;
+    state.messages.push({ id: 40, sender: "owner", recipient: "stoat", ts: Date.now() / 1000, content: calls.send[0].content, status: "delivered", attachments: [], client_id: clientId });
+    state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Got it in the other tab.", status: "delivered", attachments: [] });
+    await page.evaluate(key => {
+      const oldValue = localStorage.getItem(key);
+      localStorage.removeItem(key);
+      dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: null, storageArea: localStorage }));
+    }, `agent-swarm:outbox:${clientId}`);
+    await until(() => calls.speak.length > 0, 10000);
+    assert.deepEqual(speakTexts(calls), ["Got it in the other tab."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: leaving while the recorder's stop is slow frees the mic at once", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    await page.evaluate(() => { window.__holdStop = true; });
+    await press(page); await later(450); await lift(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Sending… (transcribing)"));
+    assert.equal(await page.evaluate(() => window.__micStops), 0);
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.waitForFunction(() => window.__micStops === 1);
+    await page.evaluate(() => window.__releaseStop()); // the late stop event changes nothing
+    await later(400);
+    assert.equal(calls.transcribe.length, 0);
+    assert.equal(calls.send.length, 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const withError of [true, false]) test(`walkie: a recorder that ${withError ? "fails" : "stops"} by itself sends nothing`, async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    await press(page); await lift(page); // tap mode
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
+    await page.evaluate(withError => {
+      const r = window.__recorder;
+      if (withError) r.onerror?.(new Event("error"));
+      r.ondataavailable?.({ data: new Blob(["partial"], { type: "audio/mp4" }) });
+      r.state = "inactive";
+      r.onstop?.();
+    }, withError);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Hold or tap to talk");
+    assert.match(await page.locator(".walkie-note").innerText(),
+      withError ? /Recording failed\. Nothing was sent\./ : /Recording stopped unexpectedly\. Nothing was sent\./);
+    assert.equal(await page.evaluate(() => window.__micStops), 1, "the mic is released");
+    // The next tap records afresh; the partial audio is never sent.
+    await press(page); await lift(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
+    assert.equal(calls.transcribe.length, 0);
+    assert.equal(calls.send.length, 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: leaving says what it drops, and a pending message stays pending", async () => {
+  const { page, errors, calls } = await setup(390);
+  // The hub does not answer yet: the message waits in the outbox.
+  await page.route("**/owner/send", r => { calls.send.push(r.request().postDataJSON()); });
+  try {
+    await openWalkie(page);
+    const exit = page.getByRole("button", { name: "✕ back to chat" });
+    const hint = await exit.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+    assert.equal(hint, "Leaving drops only an unfinished recording. Messages already sent still go.");
+    await press(page); await later(450); await lift(page);
+    await until(() => calls.send.length === 1);
+    await exit.click();
+    await page.locator(".walkie").waitFor({ state: "detached" });
+    await page.locator(".thread .msg", { hasText: "please land it" }).locator(".outbox-actions").waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// What this tab sees when another tab settles its outbox message: the entry
+// leaves shared storage, announced by a storage event.
+async function otherTabTookIt(page, clientId) {
+  await page.evaluate(key => {
+    const oldValue = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: null, storageArea: localStorage }));
+  }, `agent-swarm:outbox:${clientId}`);
+}
+
+test("walkie: failed here, delivered by another tab's retry: the reply is read", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  // This tab hears 409 offline every time; the hub keeps the row as failed.
+  await page.route("**/owner/send", r => {
+    const body = r.request().postDataJSON();
+    calls.send.push(body);
+    if (!state.messages.some(m => m.id === 40)) {
+      state.messages.push({ id: 40, sender: "owner", recipient: "stoat", ts: Date.now() / 1000, content: body.content, status: "failed", attachments: [], client_id: body.client_id });
+    }
+    return r.fulfill({ status: 409, json: { detail: { error: "recipient offline", message_id: 40 } } });
+  });
+  try {
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await page.waitForFunction(() => /Not sent: /.test(document.querySelector(".walkie-note")?.textContent || ""), null, { timeout: 8000 });
+    const clientId = calls.send[0].client_id;
+    // Another tab's retry delivered the same row; the agent answered.
+    state.messages.find(m => m.id === 40).status = "delivered";
+    state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Back online, got it.", status: "delivered", attachments: [] });
+    await otherTabTookIt(page, clientId);
+    await until(() => calls.speak.length > 0, 10000);
+    assert.deepEqual(speakTexts(calls), ["Back online, got it."]);
+    assert.equal(await page.locator(".walkie-note").count(), 0, "the stale failure note is gone");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: another tab's unknown outcome still leads to the reply", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await page.route("**/owner/send", r => { calls.send.push(r.request().postDataJSON()); });
+  try {
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await until(() => calls.send.length === 1);
+    const clientId = calls.send[0].client_id;
+    state.messages.push({ id: 40, sender: "owner", recipient: "stoat", ts: Date.now() / 1000, content: calls.send[0].content, status: "unknown", attachments: [], client_id: clientId });
+    state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "It did arrive.", status: "delivered", attachments: [] });
+    await otherTabTookIt(page, clientId);
+    await until(() => calls.speak.length > 0, 10000);
+    assert.deepEqual(speakTexts(calls), ["It did arrive."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const answer of ["pending", "none"]) {
+  test(`walkie: an uncertain answer here (${answer}), delivered by another tab: the reply is read`, async () => {
+    const { page, errors, state, calls } = await setup(390);
+    // This tab never learns the outcome: the hub says an earlier attempt is
+    // still being delivered, or the request gets no answer at all.
+    await page.route("**/owner/send", r => {
+      const body = r.request().postDataJSON();
+      calls.send.push(body);
+      if (!state.messages.some(m => m.id === 40)) {
+        state.messages.push({ id: 40, sender: "owner", recipient: "stoat", ts: Date.now() / 1000, content: body.content, status: "pending", attachments: [], client_id: body.client_id });
+      }
+      return answer === "pending"
+        ? r.fulfill({ json: { ok: false, status: "pending", message_id: 40, delivery_error: "an earlier attempt is still being delivered" } })
+        : r.abort("connectionreset");
+    });
+    try {
+      await openWalkie(page);
+      await press(page); await later(450); await lift(page);
+      await page.waitForFunction(() => /Not sent yet/.test(document.querySelector(".walkie-note")?.textContent || ""), null, { timeout: 8000 });
+      assert.equal(await walkieStatus(page).innerText(), "Sending…");
+      const clientId = calls.send[0].client_id;
+      state.messages.find(m => m.id === 40).status = "delivered";
+      state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Delivered after all.", status: "delivered", attachments: [] });
+      await otherTabTookIt(page, clientId);
+      await until(() => calls.speak.length > 0, 10000);
+      assert.deepEqual(speakTexts(calls), ["Delivered after all."]);
+      assert.equal(await page.locator(".walkie-note").count(), 0);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });

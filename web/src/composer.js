@@ -87,7 +87,10 @@ export function editIntoDraft(clientId) {
 const replyKey = r => (r ? `${r.id}\u0000${r.quote || ""}` : "");
 
 
-export function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {} }) {
+// hidden: walkie-talkie mode covers it. It stays mounted, so its draft
+// survives, but its mic button goes: that stops a dictation (its tracks, its
+// transcription and a Send waiting on it), so the two never record at once.
+export function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {}, hidden = false }) {
   const narrow = useMedia(COMPACT_LAYOUT);
   const compact = focused && narrow;
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -263,6 +266,16 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     if (hasContent) send(null, true);
     else setStatus({ tone: "error", message: "No speech heard. Nothing sent." });
   }, [autoSend, ready]);
+  // Walkie mode took over: the mic button unmounts below, which stops the
+  // dictation and drops its words. A Send waiting on them is called off.
+  const wasHidden = useRef(hidden);
+  useEffect(() => {
+    if (hidden && !wasHidden.current && (micBusy || micPhase === "starting" || sendIntent.current)) {
+      dropIntent();
+      setStatus({ tone: "warning", message: "Dictation stopped for walkie-talkie mode. Nothing was sent; the typed draft is kept.", mic: true });
+    }
+    wasHidden.current = hidden;
+  }, [hidden]);
   useEffect(() => {
     if (!sendIntent.current || replyKey(reply) === sentReply.current) return;
     cancelPending();
@@ -293,7 +306,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   </button>`;
   const feedback = status && html`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
   const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-  return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
+  return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
     ${reply && html`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -315,7 +328,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
           else if (e.key === "Escape" && reply) { e.stopPropagation(); cancelReply(); }
         }}
         placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
-      ${micButton}
+      ${!hidden && micButton}
       ${compact && submit}
     </div>
     <${AttachmentPicker} files=${images} controls=${attachments} disabled=${waiting} />

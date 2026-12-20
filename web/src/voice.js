@@ -21,20 +21,24 @@ const autoReadKey = recipient => `agent-swarm:auto-read:${recipient}`;
 
 let statusPromise = null;
 let statusAt = 0;
+let lastStatus = null; // the last answer, so a new component starts with it
 function loadStatus() {
   if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
     statusAt = Date.now();
     statusPromise = fetch("/voice")
       .then(r => (r.ok ? r.json() : null))
-      .catch(() => null);
+      .catch(() => null)
+      .then(s => { lastStatus = s; return s; });
   }
   return statusPromise;
 }
 
 // {stt, tts, voices, default_voice, max_text}, or null while loading or when
-// the hub has no voice routes.
+// the hub has no voice routes. A component that mounts later starts with the
+// last answer, so its voice controls (walkie mode taking over a session)
+// are there in its first render.
 export function useVoiceStatus() {
-  const [status, setStatus] = useState(null);
+  const [status, setStatus] = useState(lastStatus);
   useEffect(() => {
     let live = true;
     loadStatus().then(s => { if (live) setStatus(s); });
@@ -44,7 +48,7 @@ export function useVoiceStatus() {
 }
 
 const browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
-const canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+export const canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
 
 export function chosenVoice(status) {
   const saved = readStored(VOICE_KEY);
@@ -71,6 +75,14 @@ const cache = new Map(); // `${voice}\n${text}` -> blob URL, oldest first
 function setState(next) {
   state = { ...state, ...next };
   changes.dispatchEvent(new Event("change"));
+}
+
+// For code outside Preact (walkie-talkie mode): the player's state now, and
+// a call on every change. Returns the unsubscribe function.
+export const speechState = () => state;
+export function onSpeech(listener) {
+  changes.addEventListener("change", listener);
+  return () => changes.removeEventListener("change", listener);
 }
 
 export function useSpeech() {
@@ -305,7 +317,9 @@ export function SpeechError() {
 
 // Auto-read for one conversation: read each new agent message as it arrives.
 // Turning it on reads nothing old; it starts from the newest message.
-export function useAutoRead(recipient, msgs, status, owner) {
+// `suspended` (walkie-talkie mode, which reads replies itself) pauses it the
+// same way low-bandwidth mode does, without changing the saved choice.
+export function useAutoRead(recipient, msgs, status, owner, suspended = false) {
   const [on, setOn] = useState(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
   const seen = useRef(null);
   useEffect(() => {
@@ -316,7 +330,7 @@ export function useAutoRead(recipient, msgs, status, owner) {
   // Low-bandwidth mode pauses it without changing the saved choice; what
   // arrives meanwhile is passed over, not read later in a burst.
   const low = useLowBandwidth();
-  const active = on && !low;
+  const active = on && !low && !suspended;
   // When the mode turns off, messages sent before that moment are not read,
   // however many polls later they first show up here. The moment is kept on
   // this page's clock and turned into the hub's when messages are checked,
@@ -324,7 +338,7 @@ export function useAutoRead(recipient, msgs, status, owner) {
   const resumedAt = useRef(null);
   const wasLow = useRef(low);
   useEffect(() => {
-    if (low) stopConversation(owner);
+    if (low && !suspended) stopConversation(owner);
     else if (wasLow.current) resumedAt.current = Date.now() / 1000;
     wasLow.current = low;
   }, [low]);
@@ -368,7 +382,7 @@ export function VoicePicker({ status }) {
     </select></label>`;
 }
 
-function pickMime() {
+export function pickMime() {
   for (const type of ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"]) {
     if (MediaRecorder.isTypeSupported?.(type)) return type;
   }
@@ -446,13 +460,10 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     setPhase("idle");
     const send = sendAfter.current;
     sendAfter.current = false;
-    if (!res) onError("Transcription not confirmed: the hub did not answer.");
-    else if (!res.ok) onError(`Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}`);
-    // Only a string is an answer; "" is real silence. Anything else (bad
-    // JSON, a missing or odd field) is a failure, never a reason to send.
-    else if (typeof body?.text !== "string") onError("Could not transcribe: the hub's answer could not be read.");
-    else if (!body.text.trim()) { if (send) onText("", true); else onError("No speech heard."); }
-    else onText(body.text, send);
+    const result = readTranscription(res, body);
+    if (result.error) onError(result.error);
+    else if (!result.text.trim()) { if (send) onText("", true); else onError("No speech heard."); }
+    else onText(result.text, send);
   };
   const start = async () => {
     const mine = ++attempt.current;
@@ -517,4 +528,88 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
     ${phase === "recording" ? html`<span class="rec-dot" aria-hidden="true"></span>${clock}`
       : phase === "transcribing" ? "…" : html`<span aria-hidden="true">🎤</span>`}</button>`;
+}
+
+// What a /voice/transcribe answer says: {text} or {error}. Only a string is
+// an answer; "" is real silence. Anything else (bad JSON, a missing or odd
+// field) is a failure, never a reason to send.
+export function readTranscription(res, body) {
+  if (!res) return { error: "Transcription not confirmed: the hub did not answer." };
+  if (!res.ok) return { error: `Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}` };
+  if (typeof body?.text !== "string") return { error: "Could not transcribe: the hub's answer could not be read." };
+  return { text: body.text };
+}
+
+// Send one recording to the hub's Whisper route: {text}, {error}, or
+// {aborted} when the signal called it off.
+export async function transcribeAudio(blob, signal) {
+  let res = null, body = null;
+  try {
+    res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm" }, body: blob, signal });
+    body = await res.json().catch(() => null);
+  } catch { /* below */ }
+  if (signal?.aborted) return { aborted: true };
+  return readTranscription(res, body);
+}
+
+// Open the mic and start recording, for walkie-talkie mode. Resolves to
+// {stop() -> Promise<Blob | null>, cancel()}. Rejects with a message to show.
+// The tracks are released exactly once, however it ends. An end nobody
+// asked for (a recorder error, or the recorder stopping by itself) discards
+// the audio, releases the mic and calls onFail(message): such audio is
+// never sent. cancel() also works while a stop is under way, so leaving
+// never waits on a stop event that is slow to come.
+export async function openRecording(onFail = () => {}) {
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (error) {
+    throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+  }
+  let released = false;
+  const release = () => { if (!released) { released = true; stream.getTracks().forEach(t => t.stop()); } };
+  const chunks = [];
+  let phase = "recording"; // recording | stopping | done
+  let settle = null;       // resolves the promise stop() returned
+  let stopped = null;
+  const end = blob => { phase = "done"; release(); settle?.(blob); };
+  const lost = message => {
+    const unasked = phase === "recording";
+    chunks.length = 0;
+    end(null);
+    if (unasked) onFail(message);
+  };
+  let recorder;
+  try {
+    const mimeType = pickMime();
+    recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    recorder.ondataavailable = e => { if (phase !== "done" && e.data?.size) chunks.push(e.data); };
+    recorder.onerror = () => { if (phase !== "done") lost("Recording failed. Nothing was sent."); };
+    recorder.onstop = () => {
+      if (phase === "done") return;
+      if (phase === "recording") { lost("Recording stopped unexpectedly. Nothing was sent."); return; }
+      const blob = new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] });
+      end(blob.size ? blob : null);
+    };
+    recorder.start(1000);
+  } catch {
+    release();
+    throw new Error("Could not start recording.");
+  }
+  return {
+    stop() {
+      if (stopped) return stopped;
+      if (phase === "done") return (stopped = Promise.resolve(null));
+      phase = "stopping";
+      stopped = new Promise(resolve => { settle = resolve; });
+      try { if (recorder.state !== "inactive") recorder.stop(); else recorder.onstop(); } catch { end(null); }
+      return stopped;
+    },
+    cancel() {
+      if (phase === "done") return;
+      chunks.length = 0;
+      end(null);
+      try { if (recorder.state !== "inactive") recorder.stop(); } catch { /* already released */ }
+    },
+  };
 }

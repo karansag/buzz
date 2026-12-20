@@ -1,0 +1,176 @@
+// Walkie-talkie mode in a conversation with an agent: one big talk button
+// in place of the message box. Speech goes through the hub's Whisper route
+// and the outbox like a typed message; the agent's replies are read aloud
+// through the hub's voice route. The state machine is in walkie-machine.js.
+//
+// Low-bandwidth mode: replies are still read aloud here, since walkie mode
+// is an explicit request for speech. Polls stay at 10 s, so a reply can take
+// up to 10 s longer to arrive.
+import { html } from "htm/preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { newClientId } from "./shared.js";
+import { enqueue as queueMessage, onSettled } from "./outbox.js";
+import { createWalkie } from "./walkie-machine.js";
+import {
+  MAX_RECORD_SECONDS, canRecord, enqueue as queueSpeech, onSpeech, openRecording, resumeBlocked,
+  speakNow, speechState, stopConversation, stopSpeaking, transcribeAudio, unlockAudio,
+} from "./voice.js";
+
+export const walkieAvailable = voice => !!voice?.stt && canRecord();
+
+// The mode per agent lives outside the components. The first message to an
+// agent turns its lone message box into a thread, which remounts the panel;
+// the new panel takes over the same session. When no panel holds a session
+// one tick after the last one goes (the owner left the page), it ends.
+const modeOn = new Set();     // agents in walkie mode
+const sessions = new Map();   // agent -> state machine
+const holders = new Map();    // agent -> panels mounted
+const modeChanges = new EventTarget();
+const speechKey = recipient => `walkie:${recipient}`;
+
+export function setWalkieMode(recipient, on) {
+  if (on) modeOn.add(recipient);
+  else {
+    modeOn.delete(recipient);
+    sessions.get(recipient)?.exit();
+    sessions.delete(recipient);
+  }
+  modeChanges.dispatchEvent(new Event("change"));
+}
+
+export function useWalkieMode(recipient) {
+  const [, changed] = useState(0);
+  useEffect(() => {
+    const on = () => changed(n => n + 1);
+    modeChanges.addEventListener("change", on);
+    return () => modeChanges.removeEventListener("change", on);
+  }, []);
+  return !!recipient && modeOn.has(recipient);
+}
+
+function hold(recipient) { holders.set(recipient, (holders.get(recipient) || 0) + 1); }
+function letGo(recipient) {
+  holders.set(recipient, (holders.get(recipient) || 1) - 1);
+  setTimeout(() => {
+    if (holders.get(recipient)) return;
+    holders.delete(recipient);
+    if (modeOn.has(recipient)) setWalkieMode(recipient, false);
+  }, 0);
+}
+
+function session(recipient) {
+  let walkie = sessions.get(recipient);
+  if (walkie) return walkie;
+  const owner = speechKey(recipient);
+  walkie = createWalkie({
+    agent: recipient, owner,
+    open: openRecording,
+    transcribe: transcribeAudio,
+    send(text) {
+      const clientId = newClientId();
+      queueMessage({ client_id: clientId, recipient, content: text, attachments: [], text });
+      return clientId;
+    },
+    // Start now, unless a walkie reply is still loading, playing or waiting
+    // for a tap: then queue behind it, so a reply is never cut off by the next.
+    speak(list) {
+      const now = speechState();
+      const busy = now.owner === owner && now.phase !== "idle";
+      list.forEach((m, i) => (i === 0 && !busy ? speakNow(m.id, m.content, owner) : queueSpeech(m.id, m.content, owner)));
+    },
+    resume: resumeBlocked,
+    stopAll: stopSpeaking,
+    stopOwn: () => stopConversation(owner),
+    unlock: unlockAudio,
+    now: () => Date.now(),
+  });
+  sessions.set(recipient, walkie);
+  return walkie;
+}
+
+export function WalkieToggle({ on, toggle }) {
+  return html`<button type="button" class=${`thread-focus walkie-toggle ${on ? "on" : ""}`} aria-pressed=${on}
+    aria-label="Walkie-talkie mode" title=${on ? "Back to the message box" : "Walkie-talkie: talk, and hear the replies"}
+    onClick=${toggle}><span aria-hidden="true">📻</span><span class="focus-label"> walkie</span></button>`;
+}
+
+const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+function statusLine(s, agent) {
+  switch (s.phase) {
+    case "starting": return "Opening the microphone…";
+    case "listening": return s.mode === "tap" ? "Listening… tap to send" : "Listening… release to send";
+    case "transcribing": return "Sending… (transcribing)";
+    case "sending": return "Sending…";
+    case "waiting": return `Waiting for ${agent}…`;
+    case "speaking": return "Speaking…";
+    case "blocked": return `Tap to hear ${agent}'s reply`;
+    default: return "Hold or tap to talk";
+  }
+}
+
+const NO_MESSAGES = [];
+
+// msgs: the conversation's messages (none yet before the first one).
+export function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
+  const machine = useRef(null);
+  if (!machine.current) machine.current = session(recipient);
+  const walkie = machine.current;
+  const [s, setS] = useState(walkie.state());
+  const [seconds, setSeconds] = useState(0);
+  // A layout effect, before the browser can deliver a press; and a press
+  // that still came first is picked up by reading the state once subscribed.
+  useLayoutEffect(() => {
+    hold(recipient);
+    const offState = walkie.subscribe(setS);
+    setS(walkie.state());
+    const offSettled = onSettled(e => walkie.settled(e.detail));
+    const offSpeech = onSpeech(() => walkie.speech(speechState()));
+    return () => { offState(); offSettled(); offSpeech(); letGo(recipient); };
+  }, []);
+  useEffect(() => { walkie.messages(msgs); }, [msgs]);
+  useEffect(() => {
+    if (s.phase !== "listening") return;
+    const tick = () => {
+      const n = Math.floor((Date.now() - s.since) / 1000);
+      setSeconds(n);
+      if (n >= MAX_RECORD_SECONDS) walkie.limit();
+    };
+    tick();
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [s.phase, s.since]);
+  const listening = s.phase === "listening" || s.phase === "starting";
+  const exitHintId = `walkie-exit-hint-${encodeURIComponent(recipient)}`;
+  const busy = s.phase === "transcribing";
+  const label = s.phase === "listening" ? "Stop and send" : s.phase === "blocked" ? `Play ${recipient}'s reply` : `Talk to ${recipient}`;
+  // Pointer events drive hold and tap. Default actions are blocked so a long
+  // press selects no text and opens no menu (iOS), and the press is not
+  // also a click. Keyboard presses arrive as clicks with detail 0.
+  const down = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
+    walkie.press();
+  };
+  return html`<section class=${`walkie ${s.phase}`} aria-label=${`Walkie-talkie with ${recipient}`}>
+    <div class="walkie-status" role="status" aria-live="polite">${statusLine(s, recipient)}${s.phase === "listening" && html` <span class="walkie-clock">${clock(seconds)}</span>`}</div>
+    <button type="button" class=${`walkie-talk ${s.phase} ${s.mode || ""}`} aria-label=${label} aria-pressed=${listening}
+      disabled=${busy}
+      onPointerDown=${down} onPointerUp=${() => walkie.release()} onPointerCancel=${() => walkie.cancelHold()}
+      onTouchStart=${e => e.preventDefault()} onContextMenu=${e => e.preventDefault()}
+      onClick=${e => { if (e.detail === 0) walkie.tap(); }}>
+      <span aria-hidden="true">${s.phase === "listening" ? "■" : s.phase === "blocked" ? "▶" : "🎙"}</span>
+    </button>
+    <div class="walkie-hint">${listening ? html`<button type="button" class="mini walkie-discard" onClick=${() => walkie.discard()}>discard</button>`
+      : "Hold to talk, or tap to start and tap again to send."}</div>
+    ${s.note && html`<p class="walkie-note" role="alert">${s.note}</p>`}
+    ${s.transcript && html`<p class="walkie-said"><b>You:</b> ${s.transcript}</p>`}
+    ${s.reply && html`<p class="walkie-reply"><b>${recipient}:</b> ${s.reply.content}</p>`}
+    <div class="walkie-leave">
+      <button type="button" class="mini walkie-exit" aria-describedby=${exitHintId}
+        onClick=${() => setWalkieMode(recipient, false)}>✕ back to chat</button>
+      <span id=${exitHintId} class="walkie-exit-hint">Leaving drops only an unfinished recording. Messages already sent still go.</span>
+    </div>
+  </section>`;
+}

@@ -1,0 +1,372 @@
+// Walkie-talkie mode's state machine with fake effects.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { HOLD_MS, createWalkie } from "../src/walkie-machine.js";
+
+const tick = () => new Promise(resolve => setTimeout(resolve, 0));
+
+// Fake effects. Every call is logged in order in `log`; the test resolves
+// the mic grant and the transcription when it chooses.
+function rig() {
+  const log = [];
+  const r = { log, clock: 1000, mic: null, words: null, sent: [], spoken: [] };
+  r.recording = { stop: async () => { log.push("stop"); return r.blob === undefined ? new Blob(["x"]) : r.blob; }, cancel: () => log.push("cancel") };
+  r.walkie = createWalkie({
+    agent: "stoat", owner: "owner|stoat",
+    open: onFail => { log.push("open"); r.fail = onFail; return new Promise((resolve, reject) => { r.mic = { resolve: () => resolve(r.recording), reject }; }); },
+    transcribe: (blob, signal) => { log.push("transcribe"); return new Promise(resolve => {
+      r.words = resolve;
+      signal.addEventListener("abort", () => { log.push("abort"); resolve({ aborted: true }); });
+    }); },
+    send: text => { log.push(`send:${text}`); r.sent.push(text); return `c${r.sent.length}`; },
+    speak: list => { log.push(`speak:${list.map(m => m.id).join(",")}`); r.spoken.push(...list.map(m => m.id)); },
+    resume: () => log.push("resume"),
+    stopAll: () => log.push("stopAll"),
+    stopOwn: () => log.push("stopOwn"),
+    unlock: () => log.push("unlock"),
+    now: () => r.clock,
+  });
+  r.phase = () => r.walkie.state().phase;
+  // Hold the button for ms, then let go.
+  r.hold = async (ms = HOLD_MS + 100) => {
+    r.walkie.press(); r.mic.resolve(); await tick();
+    r.clock += ms; r.walkie.release(); await tick();
+  };
+  return r;
+}
+const agent = (id, content = `reply ${id}`) => ({ id, sender: "stoat", recipient: "owner", content });
+const own = (id, content = "mine") => ({ id, sender: "owner", recipient: "stoat", content });
+
+test("hold: record, transcribe, outbox, wait, speak, then idle", async () => {
+  const r = rig();
+  r.walkie.messages([agent(1), own(2)]);
+  assert.equal(r.phase(), "idle");
+  r.walkie.press();
+  assert.equal(r.phase(), "starting");
+  assert.deepEqual(r.log, ["stopAll", "unlock", "open"], "audio is stopped and unlocked within the press");
+  r.mic.resolve(); await tick();
+  assert.equal(r.phase(), "listening");
+  r.clock += HOLD_MS + 100;
+  r.walkie.release(); await tick();
+  assert.equal(r.phase(), "transcribing");
+  r.words({ text: "  please land it " }); await tick();
+  assert.equal(r.phase(), "sending");
+  assert.deepEqual(r.sent, ["please land it"]);
+  assert.equal(r.walkie.state().transcript, "please land it");
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 3 });
+  assert.equal(r.phase(), "waiting");
+  r.walkie.messages([agent(1), own(2), own(3, "please land it")]);
+  assert.equal(r.phase(), "waiting", "the owner's own message is not a reply");
+  r.walkie.messages([agent(1), own(2), own(3), agent(4, "Landed.")]);
+  assert.equal(r.phase(), "speaking");
+  assert.deepEqual(r.spoken, [4]);
+  assert.equal(r.walkie.state().reply.content, "Landed.");
+  r.walkie.speech({ id: 4, phase: "loading", owner: "owner|stoat" });
+  r.walkie.speech({ id: 4, phase: "playing", owner: "owner|stoat" });
+  assert.equal(r.phase(), "speaking");
+  r.walkie.speech({ id: null, phase: "idle", owner: null });
+  assert.equal(r.phase(), "idle");
+  // Later agent messages are read too, while the mode is on.
+  r.walkie.messages([agent(1), own(2), own(3), agent(4), agent(5), agent(6)]);
+  assert.deepEqual(r.spoken, [4, 5, 6]);
+});
+
+test("tap: a short press keeps listening until the next press", async () => {
+  const r = rig();
+  await r.hold(100);
+  assert.equal(r.phase(), "listening");
+  assert.equal(r.walkie.state().mode, "tap");
+  r.clock += 5000;
+  r.walkie.press();
+  assert.equal(r.phase(), "transcribing");
+  r.walkie.release(); // the second press's own release changes nothing
+  await tick();
+  r.words({ text: "hello" }); await tick();
+  assert.deepEqual(r.sent, ["hello"]);
+});
+
+test("a release while the mic is still opening switches to tap", async () => {
+  const r = rig();
+  r.walkie.press();
+  r.clock += 2000; // a permission prompt
+  r.walkie.release();
+  r.mic.resolve(); await tick();
+  assert.equal(r.phase(), "listening");
+  assert.equal(r.walkie.state().mode, "tap");
+});
+
+test("a press the system cancels keeps recording, in tap mode", async () => {
+  const r = rig();
+  r.walkie.press(); r.mic.resolve(); await tick();
+  r.clock += 2000;
+  r.walkie.cancelHold();
+  r.walkie.release();
+  assert.equal(r.phase(), "listening");
+  assert.equal(r.walkie.state().mode, "tap");
+});
+
+test("keyboard: tap starts, tap again sends", async () => {
+  const r = rig();
+  r.walkie.tap(); r.mic.resolve(); await tick();
+  assert.equal(r.walkie.state().mode, "tap");
+  r.walkie.tap();
+  assert.equal(r.phase(), "transcribing");
+});
+
+test("barge-in: a press while a reply plays stops it before recording", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "status?" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 10 });
+  r.walkie.messages([own(10), agent(11, "A long answer…")]);
+  r.walkie.speech({ id: 11, phase: "playing", owner: "owner|stoat" });
+  assert.equal(r.phase(), "speaking");
+  r.log.length = 0;
+  r.walkie.press();
+  assert.deepEqual(r.log, ["stopAll", "unlock", "open"]);
+  r.walkie.speech({ id: null, phase: "idle", owner: null }); // the stop's own notice
+  assert.equal(r.phase(), "starting");
+  r.mic.resolve(); await tick();
+  assert.equal(r.phase(), "listening");
+});
+
+test("a reply that arrives while the owner talks is shown, not read over them", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "one" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 10 });
+  r.walkie.press(); r.mic.resolve(); await tick();
+  r.walkie.messages([own(10), agent(11, "ack")]);
+  assert.equal(r.phase(), "listening");
+  assert.deepEqual(r.spoken, []);
+  assert.equal(r.walkie.state().reply.content, "ack");
+});
+
+test("only agent messages after the owner's own count as replies", async () => {
+  const r = rig();
+  r.walkie.messages([agent(1)]);
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  // Before the hub has it: nothing is a reply yet.
+  r.walkie.messages([agent(1), agent(5)]);
+  assert.deepEqual(r.spoken, []);
+  // Sent as message 7: agent message 5 (sent before it, polled late) is not a reply.
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 7 });
+  assert.deepEqual(r.spoken, []);
+  assert.equal(r.phase(), "waiting");
+  r.walkie.messages([agent(1), agent(5), own(7), agent(8)]);
+  assert.deepEqual(r.spoken, [8]);
+});
+
+test("a reply already in the thread when the outbox reports is read", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.messages([own(7), agent(8)]); // the outbox refreshed first
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 7 });
+  assert.deepEqual(r.spoken, [8]);
+});
+
+test("exit drops the recording, the transcription and the reply", async () => {
+  const listening = rig();
+  listening.walkie.press(); listening.mic.resolve(); await tick();
+  listening.walkie.exit();
+  assert.ok(listening.log.includes("cancel"));
+  assert.ok(listening.log.includes("stopOwn"));
+  assert.equal(listening.phase(), "off");
+  listening.walkie.press();
+  assert.equal(listening.phase(), "off");
+
+  const transcribing = rig();
+  await transcribing.hold();
+  transcribing.walkie.exit();
+  await tick();
+  assert.ok(transcribing.log.includes("abort"));
+  transcribing.words({ text: "late words" }); await tick();
+  assert.deepEqual(transcribing.sent, []);
+
+  const opening = rig();
+  opening.walkie.press();
+  opening.walkie.exit();
+  opening.mic.resolve(); await tick();
+  assert.ok(opening.log.includes("cancel"), "a mic granted after exit is closed at once");
+
+  const speaking = rig();
+  await speaking.hold();
+  speaking.words({ text: "x" }); await tick();
+  speaking.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 1 });
+  speaking.walkie.messages([own(1), agent(2)]);
+  speaking.walkie.exit();
+  assert.equal(speaking.log.at(-1), "stopOwn");
+  speaking.walkie.messages([own(1), agent(2), agent(3)]);
+  assert.deepEqual(speaking.spoken, [2], "nothing is read after exit");
+});
+
+test("silence, a failed transcription and an empty recording send nothing", async () => {
+  const silent = rig();
+  await silent.hold();
+  silent.words({ text: "   " }); await tick();
+  assert.deepEqual(silent.sent, []);
+  assert.equal(silent.phase(), "idle");
+  assert.match(silent.walkie.state().note, /No speech heard/);
+
+  const failed = rig();
+  await failed.hold();
+  failed.words({ error: "Could not transcribe: HTTP 503" }); await tick();
+  assert.deepEqual(failed.sent, []);
+  assert.match(failed.walkie.state().note, /HTTP 503/);
+
+  const empty = rig();
+  empty.blob = null;
+  await empty.hold();
+  assert.deepEqual(empty.sent, []);
+  assert.match(empty.walkie.state().note, /Nothing was recorded/);
+
+  const denied = rig();
+  denied.walkie.press();
+  denied.mic.reject(new Error("Microphone permission was denied."));
+  await tick();
+  assert.equal(denied.phase(), "idle");
+  assert.match(denied.walkie.state().note, /denied/);
+});
+
+test("discard throws the recording away", async () => {
+  const r = rig();
+  await r.hold(100);
+  r.walkie.discard();
+  assert.ok(r.log.includes("cancel"));
+  assert.equal(r.phase(), "idle");
+  assert.deepEqual(r.sent, []);
+});
+
+test("outbox failures: transient keeps waiting, refused gives up", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "a" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: false, kind: "transient", reason: "no answer from the hub" });
+  assert.equal(r.phase(), "sending");
+  assert.match(r.walkie.state().note, /will try again/);
+  r.walkie.settled({ clientId: "other", ok: false, kind: "refused", reason: "x" });
+  assert.equal(r.phase(), "sending", "another message's outcome is not ours");
+  r.walkie.settled({ clientId: "c1", ok: false, kind: "refused", reason: "message too long" });
+  assert.equal(r.phase(), "idle");
+  assert.match(r.walkie.state().note, /Not sent: message too long/);
+});
+
+test("a reply the browser holds back waits for a tap", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "a" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 1 });
+  r.walkie.messages([own(1), agent(2)]);
+  r.walkie.speech({ id: 2, phase: "blocked", owner: "owner|stoat" });
+  assert.equal(r.phase(), "blocked");
+  r.log.length = 0;
+  r.walkie.press();
+  assert.deepEqual(r.log, ["resume"]);
+  r.walkie.speech({ id: 2, phase: "playing", owner: "owner|stoat" });
+  assert.equal(r.phase(), "speaking");
+});
+
+test("several replies play in turn without dropping to idle between them", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "a" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 1 });
+  r.walkie.messages([own(1), agent(2), agent(3)]);
+  assert.deepEqual(r.spoken, [2, 3]);
+  r.walkie.speech({ id: 2, phase: "playing", owner: "owner|stoat" });
+  r.walkie.speech({ id: null, phase: "idle", owner: null });
+  r.walkie.speech({ id: 3, phase: "loading", owner: "owner|stoat" });
+  assert.equal(r.phase(), "speaking");
+  // Another conversation's audio does not count as ours.
+  r.walkie.speech({ id: 3, phase: "playing", owner: "owner|otter" });
+  assert.equal(r.phase(), "idle");
+});
+
+test("the hub's row for our message settles it, whichever tab sent it", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  assert.equal(r.phase(), "sending");
+  // Another tab sent it: no settle here, but the row arrives with our client id.
+  r.walkie.messages([{ ...own(7, "go"), client_id: "other", status: "delivered" }]);
+  assert.equal(r.phase(), "sending", "someone else's message is not ours");
+  r.walkie.messages([{ ...own(7, "go"), client_id: "c1", status: "pending" }]);
+  assert.equal(r.phase(), "sending", "not delivered yet");
+  r.walkie.messages([{ ...own(7, "go"), client_id: "c1", status: "delivered" }, agent(8)]);
+  assert.deepEqual(r.spoken, [8]);
+});
+
+test("leaving while the stop is still under way cancels the recording", async () => {
+  const r = rig();
+  let release;
+  r.recording.stop = () => { r.log.push("stop"); return new Promise(resolve => { release = resolve; }); };
+  r.walkie.press(); r.mic.resolve(); await tick();
+  r.clock += HOLD_MS + 100;
+  r.walkie.release(); await tick();
+  assert.equal(r.phase(), "transcribing");
+  r.walkie.exit();
+  assert.ok(r.log.includes("cancel"), "the mic is released without waiting for the stop");
+  release(new Blob(["late"])); await tick();
+  assert.equal(r.log.includes("transcribe"), false);
+});
+
+test("a recording that ends by itself is dropped, and the next press starts afresh", async () => {
+  const r = rig();
+  r.walkie.press(); r.mic.resolve(); await tick();
+  r.fail("Recording failed. Nothing was sent.");
+  assert.equal(r.phase(), "idle");
+  assert.match(r.walkie.state().note, /Nothing was sent/);
+  r.walkie.press();
+  assert.equal(r.phase(), "starting", "a new recording, not a stop of the dead one");
+  r.mic.resolve(); await tick();
+  assert.equal(r.phase(), "listening");
+  assert.deepEqual(r.sent, []);
+  // Failing before the recording reached the machine.
+  const early = rig();
+  early.walkie.press();
+  early.fail("Recording failed. Nothing was sent.");
+  early.mic.resolve(); await tick();
+  assert.equal(early.phase(), "idle");
+  assert.ok(early.log.includes("cancel"));
+});
+
+test("a new reply keeps a blocked reply blocked", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "a" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 1 });
+  r.walkie.messages([own(1), agent(2)]);
+  r.walkie.speech({ id: 2, phase: "blocked", owner: "owner|stoat" });
+  r.walkie.messages([own(1), agent(2), agent(3)]);
+  assert.equal(r.phase(), "blocked");
+  assert.deepEqual(r.spoken, [2, 3]);
+});
+
+test("a message this tab saw fail, then another tab delivered, settles from the hub's row", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: false, kind: "offline", reason: "offline" });
+  assert.equal(r.phase(), "idle");
+  assert.match(r.walkie.state().note, /Not sent: offline/);
+  r.walkie.messages([{ ...own(40, "go"), client_id: "c1", status: "failed" }]);
+  assert.match(r.walkie.state().note, /Not sent/, "still failed on the hub");
+  r.walkie.messages([{ ...own(40, "go"), client_id: "c1", status: "delivered" }]);
+  assert.equal(r.phase(), "waiting");
+  assert.equal(r.walkie.state().note, "", "the stale failure note is gone");
+  r.walkie.messages([{ ...own(40, "go"), client_id: "c1", status: "delivered" }, agent(41)]);
+  assert.deepEqual(r.spoken, [41]);
+});
+
+test("another tab's unknown outcome settles too, with a note", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.messages([{ ...own(40, "go"), client_id: "c1", status: "unknown" }]);
+  assert.equal(r.phase(), "waiting");
+  assert.match(r.walkie.state().note, /Outcome unknown/);
+  r.walkie.messages([{ ...own(40, "go"), client_id: "c1", status: "unknown" }, agent(41)]);
+  assert.deepEqual(r.spoken, [41]);
+});
