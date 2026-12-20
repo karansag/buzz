@@ -28,8 +28,14 @@ const holders = new Map();    // agent -> panels mounted
 const modeChanges = new EventTarget();
 const speechKey = recipient => `walkie:${recipient}`;
 
+// Called from the toggle's click. Turning the mode on unlocks audio for the
+// replies there, inside that tap and before any mic is open, not in the
+// talk button's press (see press in walkie-machine.js). Only when the
+// player is idle: the unlock takes over the shared element, which would
+// lose a message still loading or waiting for "tap to play" (that tap
+// unlocks audio by itself).
 export function setWalkieMode(recipient, on) {
-  if (on) modeOn.add(recipient);
+  if (on) { modeOn.add(recipient); if (speechState().phase === "idle") unlockAudio(); }
   else {
     modeOn.delete(recipient);
     sessions.get(recipient)?.exit();
@@ -79,9 +85,8 @@ function session(recipient) {
       list.forEach((m, i) => (i === 0 && !busy ? speakNow(m.id, m.content, owner) : queueSpeech(m.id, m.content, owner)));
     },
     resume: resumeBlocked,
-    stopAll: stopSpeaking,
+    stopAll: () => { if (speechState().phase !== "idle") stopSpeaking(); },
     stopOwn: () => stopConversation(owner),
-    unlock: unlockAudio,
     now: () => Date.now(),
   });
   sessions.set(recipient, walkie);

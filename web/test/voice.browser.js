@@ -22,15 +22,25 @@ after(async () => {
 // the recorder fail ("ctor" or "start"), __stopThrow makes stop() throw, __playMs sets how long audio plays,
 // __blockPlay refuses playback like an autoplay policy, __holdStop keeps the
 // recorder's stop event until __releaseStop(). __recorder is the latest
-// recorder. A track counts in __micStops once, like a real one.
+// recorder. A track counts in __micStops once, like a real one; __track is
+// the latest, an EventTarget, so a test can fire "mute" on it. __audioLog
+// lists, in order, what touches the audio session: mic opens, plays (silent
+// or not), pauses and speechSynthesis calls.
 function stubs() {
-  Object.assign(window, { __plays: [], __micStops: 0, __recStarts: 0, __pauses: 0, __audioUrls: 0, __revoked: 0 });
+  Object.assign(window, { __plays: [], __micStops: 0, __recStarts: 0, __pauses: 0, __audioUrls: 0, __revoked: 0, __audioLog: [] });
   const stream = () => {
     let ended = false;
-    const track = { stop: () => { if (!ended) { ended = true; window.__micStops++; } } };
+    const track = new EventTarget();
+    track.stop = () => { if (!ended) { ended = true; window.__micStops++; } };
+    window.__track = track;
     return { getTracks: () => [track] };
   };
-  navigator.mediaDevices.getUserMedia = () => window.__holdMic
+  if (typeof speechSynthesis !== "undefined") {
+    const synth = speechSynthesis, speak = synth.speak.bind(synth), cancel = synth.cancel.bind(synth);
+    synth.speak = u => { window.__audioLog.push("synth-speak"); return speak(u); };
+    synth.cancel = () => { window.__audioLog.push("synth-cancel"); return cancel(); };
+  }
+  navigator.mediaDevices.getUserMedia = () => (window.__audioLog.push("mic"), window.__holdMic)
     ? new Promise(resolve => { window.__releaseMic = () => resolve(stream()); })
     : Promise.resolve(stream());
   window.MediaRecorder = class {
@@ -67,12 +77,13 @@ function stubs() {
   });
   HTMLMediaElement.prototype.play = function () {
     window.__plays.push(this.src);
+    window.__audioLog.push(window.__silent.has(this.src) ? "play-silent" : "play");
     if (window.__blockPlay) return Promise.reject(new DOMException("needs a tap", "NotAllowedError"));
     clearTimeout(this.__timer);
     this.__timer = setTimeout(() => this.onended?.(), window.__playMs ?? 50);
     return Promise.resolve();
   };
-  HTMLMediaElement.prototype.pause = function () { window.__pauses++; clearTimeout(this.__timer); };
+  HTMLMediaElement.prototype.pause = function () { window.__pauses++; window.__audioLog.push("pause"); clearTimeout(this.__timer); };
 }
 
 async function setup(width, voice = { stt: true, tts: true }) {
@@ -86,7 +97,7 @@ async function setup(width, voice = { stt: true, tts: true }) {
   state.messages.push({ id: 3, sender: "stoat", recipient: "owner", ts: now,
     content: "Done. See [the PR](https://example.com/pr/1).\n\n```bash\nnpm test\n```\n\nNext I land it 🎉", status: "delivered", attachments: [] });
   await mock(page, state);
-  const calls = { speak: [], transcribe: [], send: [] };
+  const calls = { speak: [], transcribe: [], send: [], recordings: [] };
   await page.route("**/voice", r => r.fulfill({ json: {
     voices: ["eve", "ara", "rex"], default_voice: "eve", max_text: 5000, max_audio_bytes: 10485760, ...voice } }));
   const control = {
@@ -100,6 +111,7 @@ async function setup(width, voice = { stt: true, tts: true }) {
   });
   await page.route("**/voice/transcribe", async r => {
     calls.transcribe.push({ type: r.request().headers()["content-type"], body: r.request().postData() });
+    calls.recordings.push(r.request().headers());
     const answer = await control.transcribe();
     try { await r.fulfill(answer); } catch { /* the page aborted it */ }
   });
@@ -1435,3 +1447,129 @@ for (const answer of ["pending", "none"]) {
     } finally { await page.close(); }
   });
 }
+
+// #1056: on iPhone Safari, walkie recordings came out under a second long,
+// while Dictate worked. Each press played the silent unlock sound and called
+// speechSynthesis just as the mic opened; Dictate does neither. Now the
+// mode's toggle unlocks audio, and a press touches nothing but the mic.
+test("walkie: audio is unlocked by the toggle, and a press touches only the mic", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls, ["Heard you."]);
+  try {
+    await openWalkie(page);
+    const unlocked = await page.evaluate(() => window.__audioLog.splice(0));
+    assert.ok(unlocked.includes("play-silent"), `the toggle's tap unlocks audio: ${unlocked}`);
+    assert.ok(!unlocked.includes("mic"));
+    // Read while the mic is open: the press and the recording.
+    const turn = async () => {
+      await press(page);
+      await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening"));
+      await later(450);
+      const log = await page.evaluate(() => window.__audioLog.splice(0));
+      await lift(page);
+      return log;
+    };
+    assert.deepEqual(await turn(), ["mic"], "nothing plays or speaks as the mic opens");
+    // The reply is read, then the next turn: again only the mic.
+    await until(() => calls.speak.length === 1);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Hold or tap to talk", null, { timeout: 8000 });
+    await page.evaluate(() => window.__audioLog.splice(0));
+    assert.deepEqual(await turn(), ["mic"]);
+    await until(() => calls.transcribe.length === 2);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: barge-in pauses the reply, then opens the mic, with no unlock sound", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls, ["A long reply."]);
+  try {
+    await page.addInitScript(() => { window.__playMs = 5000; });
+    await openWalkie(page);
+    await press(page); await later(450); await lift(page);
+    await page.waitForFunction(() => window.__audioLog.includes("play"), null, { timeout: 8000 }); // the reply is playing
+    await page.evaluate(() => window.__audioLog.splice(0));
+    await press(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening"));
+    const log = await page.evaluate(() => window.__audioLog.splice(0));
+    assert.equal(log.at(-1), "mic");
+    assert.ok(log.includes("pause"), `the reply is stopped: ${log}`);
+    assert.ok(!log.includes("play-silent") && !log.includes("play") && !log.includes("synth-speak"), `nothing plays: ${log}`);
+    assert.ok(!log.includes("synth-cancel"), `the browser voice was idle, so it is left alone: ${log}`);
+    await lift(page);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie and Dictate tell the hub how long the recording ran and if the mic was muted", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  await walkieHub(page, state, calls);
+  try {
+    await openWalkie(page);
+    await press(page);
+    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening"));
+    await later(700);
+    await page.evaluate(() => window.__track.dispatchEvent(new Event("mute")));
+    await lift(page);
+    await until(() => calls.transcribe.length === 1);
+    const h = calls.recordings[0];
+    assert.ok(Number(h["x-recording-ms"]) >= 600, `clock time: ${h["x-recording-ms"]}`);
+    assert.equal(h["x-recording-chunks"], "1");
+    assert.equal(h["x-recording-muted"], "1");
+    // Dictate in the message box sends the same.
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.getByRole("button", { name: "Dictate a message" }).click();
+    await page.waitForFunction(() => window.__recStarts === 2);
+    await later(300);
+    await page.getByRole("button", { name: "Stop dictation" }).click();
+    await until(() => calls.transcribe.length === 2);
+    const d = calls.recordings[1];
+    assert.ok(Number(d["x-recording-ms"]) >= 200, `clock time: ${d["x-recording-ms"]}`);
+    assert.equal(d["x-recording-muted"], "0");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// Entering walkie mode unlocks audio only when the player is idle: the
+// unlock takes over the shared element, so it would drop a message still
+// loading or waiting for "tap to play" (#1060).
+test("walkie: entering keeps a message waiting for 'tap to play'", async () => {
+  const { page, errors, calls } = await setup(390);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.evaluate(() => { window.__blockPlay = true; });
+    await page.getByRole("button", { name: "Read message 3 aloud" }).click();
+    await page.locator(".msg-speak.blocked").waitFor();
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.locator(".walkie").waitFor();
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.locator(".walkie").waitFor({ state: "detached" });
+    await page.evaluate(() => { window.__blockPlay = false; window.__audioLog.splice(0); });
+    await page.locator(".msg-speak.blocked").click();
+    await page.waitForFunction(() => window.__audioLog.includes("play"));
+    // It plays to the end and the button is ready again.
+    await page.waitForFunction(() => document.querySelector('[aria-label="Read message 3 aloud"]')?.textContent.includes("listen"));
+    assert.equal(calls.speak.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: entering keeps a message that is still loading", async () => {
+  const { page, errors, calls, control } = await setup(390);
+  let answer;
+  control.speak = () => new Promise(resolve => { answer = resolve; });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.getByRole("button", { name: "Read message 3 aloud" }).click();
+    await until(() => calls.speak.length === 1);
+    await page.evaluate(() => window.__audioLog.splice(0)); // the listen tap's own unlock
+    await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
+    await page.locator(".walkie").waitFor();
+    assert.ok(!(await page.evaluate(() => window.__audioLog)).includes("play-silent"), "no unlock over the loading message");
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    answer({ body: "ID3fake", contentType: "audio/mpeg" });
+    await page.waitForFunction(() => window.__audioLog.includes("play"));
+    await page.waitForFunction(() => document.querySelector('[aria-label="Read message 3 aloud"]')?.textContent.includes("listen"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

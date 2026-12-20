@@ -150,7 +150,10 @@ function halt() {
   inflight?.abort();
   inflight = null;
   audio?.pause();
-  if (browserVoice()) speechSynthesis.cancel();
+  // Only when the browser voice has something: on iOS any speechSynthesis
+  // call can take over the audio session, and a press calls this just
+  // before it opens the mic.
+  if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
 }
 
 // The current item is over (played, failed or empty): go on to the next.
@@ -382,6 +385,26 @@ export function VoicePicker({ status }) {
     </select></label>`;
 }
 
+// What the hub logs about each recording, so a cut-short recording can be
+// told from a short press next time: how long it ran by the clock, in how
+// many chunks, and how often the phone muted the mic meanwhile (iOS mutes
+// it when something else takes the audio session).
+function recordingStats(stream) {
+  const stats = { began: 0, ms: 0, chunks: 0, muted: 0 };
+  stream.getTracks().forEach(t => t.addEventListener?.("mute", () => { stats.muted++; }));
+  return stats;
+}
+
+function recordingHeaders(blob) {
+  const r = blob.recording;
+  return r ? { "x-recording-ms": String(r.ms), "x-recording-chunks": String(r.chunks), "x-recording-muted": String(r.muted) } : {};
+}
+
+function labelled(blob, stats) {
+  blob.recording = { ms: stats.ms, chunks: stats.chunks, muted: stats.muted };
+  return blob;
+}
+
 export function pickMime() {
   for (const type of ["audio/webm;codecs=opus", "audio/mp4", "audio/webm", "audio/ogg;codecs=opus"]) {
     if (MediaRecorder.isTypeSupported?.(type)) return type;
@@ -437,6 +460,7 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     const r = rec.current;
     if (!r || r.stopping) return; // a second tap before onstop is not a failure
     r.stopping = true;
+    r.stats.ms = Math.round(performance.now() - r.stats.began);
     clearInterval(r.timer);
     try {
       if (r.recorder.state !== "inactive") r.recorder.stop();
@@ -452,7 +476,7 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     upload.current = controller;
     let res = null, body = null;
     try {
-      res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm" }, body: blob, signal: controller.signal });
+      res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm", ...recordingHeaders(blob) }, body: blob, signal: controller.signal });
       body = await res.json().catch(() => null);
     } catch { /* below */ }
     if (upload.current === controller) upload.current = null;
@@ -478,23 +502,24 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     }
     // The composer went away while the phone asked for permission.
     if (!mounted.current || mine !== attempt.current) { stream.getTracks().forEach(t => t.stop()); return; }
-    const r = { recorder: null, stream, timer: null, cancelled: false };
+    const r = { recorder: null, stream, timer: null, cancelled: false, stats: recordingStats(stream) };
     const chunks = [];
     try {
       const mimeType = pickMime();
       r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-      r.recorder.ondataavailable = e => { if (e.data?.size) chunks.push(e.data); };
+      r.recorder.ondataavailable = e => { if (e.data?.size) { chunks.push(e.data); r.stats.chunks++; } };
       r.recorder.onerror = () => { r.cancelled = true; release(r); fail("Recording failed."); };
       r.recorder.onstop = () => {
         release(r);
         if (r.cancelled || !mounted.current || mine !== attempt.current) return;
         const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
-        const blob = new Blob(chunks, { type });
+        const blob = labelled(new Blob(chunks, { type }), r.stats);
         if (!blob.size) { fail("Nothing was recorded."); return; }
         transcribe(blob, mine);
       };
       rec.current = r;
       r.recorder.start(1000);
+      r.stats.began = performance.now();
     } catch {
       release(r);
       fail("Could not start recording.");
@@ -545,7 +570,7 @@ export function readTranscription(res, body) {
 export async function transcribeAudio(blob, signal) {
   let res = null, body = null;
   try {
-    res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm" }, body: blob, signal });
+    res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm", ...recordingHeaders(blob) }, body: blob, signal });
     body = await res.json().catch(() => null);
   } catch { /* below */ }
   if (signal?.aborted) return { aborted: true };
@@ -569,6 +594,7 @@ export async function openRecording(onFail = () => {}) {
   let released = false;
   const release = () => { if (!released) { released = true; stream.getTracks().forEach(t => t.stop()); } };
   const chunks = [];
+  const stats = recordingStats(stream);
   let phase = "recording"; // recording | stopping | done
   let settle = null;       // resolves the promise stop() returned
   let stopped = null;
@@ -583,15 +609,16 @@ export async function openRecording(onFail = () => {}) {
   try {
     const mimeType = pickMime();
     recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-    recorder.ondataavailable = e => { if (phase !== "done" && e.data?.size) chunks.push(e.data); };
+    recorder.ondataavailable = e => { if (phase !== "done" && e.data?.size) { chunks.push(e.data); stats.chunks++; } };
     recorder.onerror = () => { if (phase !== "done") lost("Recording failed. Nothing was sent."); };
     recorder.onstop = () => {
       if (phase === "done") return;
       if (phase === "recording") { lost("Recording stopped unexpectedly. Nothing was sent."); return; }
-      const blob = new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] });
+      const blob = labelled(new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] }), stats);
       end(blob.size ? blob : null);
     };
     recorder.start(1000);
+    stats.began = performance.now();
   } catch {
     release();
     throw new Error("Could not start recording.");
@@ -601,6 +628,7 @@ export async function openRecording(onFail = () => {}) {
       if (stopped) return stopped;
       if (phase === "done") return (stopped = Promise.resolve(null));
       phase = "stopping";
+      stats.ms = Math.round(performance.now() - stats.began);
       stopped = new Promise(resolve => { settle = resolve; });
       try { if (recorder.state !== "inactive") recorder.stop(); else recorder.onstop(); } catch { end(null); }
       return stopped;

@@ -86,6 +86,26 @@ for _name in HTTP_LOGGERS:
         _logger.addFilter(_QUIET_FILTER)
 
 
+# One line per transcription in the hub's log: the upload's size and type
+# and what the browser says about the recording (clock time, chunks, times
+# the phone muted the mic), never the words. #1056 had only access lines,
+# which could not tell a cut-short recording from a short press. App
+# loggers print warnings only here, so this goes through uvicorn's logger.
+server_log = logging.getLogger("uvicorn.error")
+
+
+def _header_number(request: Request, name: str) -> str:
+    value = request.headers.get(name, "")
+    return value if value.isascii() and value.isdigit() and len(value) <= 9 else "?"
+
+
+def recording_note(request: Request, size: int, outcome: str) -> str:
+    kind = "".join(c for c in request.headers.get("content-type", "")[:60] if c.isprintable()) or "?"
+    return (f"transcribe: {size} bytes {kind}, recorded {_header_number(request, 'x-recording-ms')} ms"
+            f" in {_header_number(request, 'x-recording-chunks')} chunks,"
+            f" mic muted {_header_number(request, 'x-recording-muted')}x; {outcome}")
+
+
 def whisper_url() -> str:
     return os.environ.get("AGENT_SWARM_WHISPER_URL", "").strip() or WHISPER_URL
 
@@ -296,8 +316,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if not audio:
                 raise _error("empty recording", 422)
             ext, mime = audio_format(request.headers.get("content-type", ""))
-            text = await _until_done(request, _transcribe(audio, f"speech.{ext}", mime),
-                                     TRANSCRIBE_TIMEOUT, "speech to text")
+            outcome = "failed"
+            try:
+                text = await _until_done(request, _transcribe(audio, f"speech.{ext}", mime),
+                                         TRANSCRIBE_TIMEOUT, "speech to text")
+                outcome = f"{len(text)} characters back"
+            finally:
+                server_log.info("%s", recording_note(request, len(audio), outcome))
         return {"text": text}
 
     @app.post("/voice/speak")

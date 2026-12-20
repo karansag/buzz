@@ -23,7 +23,6 @@ function rig() {
     resume: () => log.push("resume"),
     stopAll: () => log.push("stopAll"),
     stopOwn: () => log.push("stopOwn"),
-    unlock: () => log.push("unlock"),
     now: () => r.clock,
   });
   r.phase = () => r.walkie.state().phase;
@@ -43,7 +42,7 @@ test("hold: record, transcribe, outbox, wait, speak, then idle", async () => {
   assert.equal(r.phase(), "idle");
   r.walkie.press();
   assert.equal(r.phase(), "starting");
-  assert.deepEqual(r.log, ["stopAll", "unlock", "open"], "audio is stopped and unlocked within the press");
+  assert.deepEqual(r.log, ["stopAll", "open"], "a press stops the reply and opens the mic, nothing else");
   r.mic.resolve(); await tick();
   assert.equal(r.phase(), "listening");
   r.clock += HOLD_MS + 100;
@@ -123,7 +122,7 @@ test("barge-in: a press while a reply plays stops it before recording", async ()
   assert.equal(r.phase(), "speaking");
   r.log.length = 0;
   r.walkie.press();
-  assert.deepEqual(r.log, ["stopAll", "unlock", "open"]);
+  assert.deepEqual(r.log, ["stopAll", "open"]);
   r.walkie.speech({ id: null, phase: "idle", owner: null }); // the stop's own notice
   assert.equal(r.phase(), "starting");
   r.mic.resolve(); await tick();

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+import types
 
 import httpx
 import pytest
@@ -115,7 +116,36 @@ def test_transcribe_caps_the_bytes_read_not_the_declared_length(hub, upstream, m
     assert owner(hub).post("/voice/transcribe", content=b"", headers={"content-type": "audio/webm"}).status_code == 422
 
 
-def test_transcribe_says_when_whisper_is_down(hub, monkeypatch):
+def test_transcribe_logs_the_recording_not_the_words(hub, upstream, caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    r = owner(hub).post("/voice/transcribe", content=b"x" * 25000, headers={
+        "content-type": "audio/webm;codecs=opus", "x-recording-ms": "9840",
+        "x-recording-chunks": "10", "x-recording-muted": "1"})
+    assert r.status_code == 200
+    lines = [rec.getMessage() for rec in caplog.records if rec.name == "uvicorn.error"]
+    assert lines == ["transcribe: 25000 bytes audio/webm;codecs=opus, recorded 9840 ms in 10 chunks,"
+                     " mic muted 1x; 14 characters back"]
+    assert "Ship it" not in lines[0]
+    # Missing or odd numbers show as "?"; the type is cut short and printable.
+    caplog.clear()
+    owner(hub).post("/voice/transcribe", content=b"audio", headers={
+        "content-type": "audio/webm\x07" + "y" * 100, "x-recording-ms": "-5",
+        })
+    line = [rec.getMessage() for rec in caplog.records if rec.name == "uvicorn.error"][0]
+    assert "recorded ? ms in ? chunks, mic muted ?x" in line and "\x07" not in line and "y" * 60 not in line
+
+
+@pytest.mark.parametrize("value, shown", [
+    ("9840", "9840"), ("", "?"), ("-5", "?"), ("1e3", "?"), ("1234567890", "?"),
+    ("\u00b2", "?"), ("\u0663", "?"),  # superscript two, Arabic-Indic three: isdigit() but not ASCII
+])
+def test_recording_numbers_are_plain_decimals(value, shown):
+    request = types.SimpleNamespace(headers={"x-recording-ms": value})
+    assert voice._header_number(request, "x-recording-ms") == shown
+
+
+def test_transcribe_says_when_whisper_is_down(hub, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
     def down(request):
         raise httpx.ConnectError("refused", request=request)
 
@@ -124,6 +154,7 @@ def test_transcribe_says_when_whisper_is_down(hub, monkeypatch):
                         lambda **kw: client_type(transport=httpx.MockTransport(down), **kw))
     r = owner(hub).post("/voice/transcribe", content=b"audio", headers={"content-type": "audio/webm"})
     assert r.status_code == 503 and r.json()["detail"]["error"] == "speech to text is not running"
+    assert any(rec.getMessage().endswith("; failed") for rec in caplog.records if rec.name == "uvicorn.error")
 
 
 def test_speak_returns_mp3_from_xai(hub, upstream, keyed):

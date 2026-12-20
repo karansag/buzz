@@ -25,9 +25,8 @@ export const HOLD_MS = 350;
 //   send(text)            -> client id of the outbox message
 //   speak(messages)       read these agent messages aloud, in order
 //   resume()              play a reply the browser held back for a tap
-//   stopAll()             silence the player (barge-in)
+//   stopAll()             silence the player if it is busy (barge-in)
 //   stopOwn()             silence and drop this conversation's audio (exit)
-//   unlock()              unlock audio from within the press (iOS)
 //   now()                 ms clock
 export function createWalkie(deps) {
   let s = { phase: "idle", mode: null, since: 0, transcript: "", reply: null, note: "" };
@@ -111,8 +110,11 @@ export function createWalkie(deps) {
       if (off() || s.phase === "starting" || s.phase === "transcribing") return;
       if (s.phase === "listening") { if (s.mode === "tap") finish(); return; }
       if (s.phase === "blocked") { deps.resume(); return; }
-      deps.stopAll(); // barge-in: never record over the reply
-      deps.unlock();
+      // Barge-in: never record over the reply. Nothing else touches audio
+      // here: on iOS, playing a sound (even the silent unlock) or using
+      // speechSynthesis as the mic opens cut walkie recordings to under a
+      // second (#1056), so audio is unlocked when the mode is entered.
+      deps.stopAll();
       begin();
     },
 

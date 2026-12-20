@@ -15096,7 +15096,7 @@ function halt() {
 	inflight?.abort();
 	inflight = null;
 	audio?.pause();
-	if (browserVoice()) speechSynthesis.cancel();
+	if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
 }
 function advance(mine) {
 	if (mine !== generation) return;
@@ -15350,6 +15350,34 @@ function VoicePicker({ status }) {
       ${status.voices.map((v) => m$1`<option key=${v} value=${v}>${v}</option>`)}
     </select></label>`;
 }
+function recordingStats(stream) {
+	const stats = {
+		began: 0,
+		ms: 0,
+		chunks: 0,
+		muted: 0
+	};
+	stream.getTracks().forEach((t) => t.addEventListener?.("mute", () => {
+		stats.muted++;
+	}));
+	return stats;
+}
+function recordingHeaders(blob) {
+	const r = blob.recording;
+	return r ? {
+		"x-recording-ms": String(r.ms),
+		"x-recording-chunks": String(r.chunks),
+		"x-recording-muted": String(r.muted)
+	} : {};
+}
+function labelled(blob, stats) {
+	blob.recording = {
+		ms: stats.ms,
+		chunks: stats.chunks,
+		muted: stats.muted
+	};
+	return blob;
+}
 function pickMime() {
 	for (const type of [
 		"audio/webm;codecs=opus",
@@ -15408,6 +15436,7 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 		const r = rec.current;
 		if (!r || r.stopping) return;
 		r.stopping = true;
+		r.stats.ms = Math.round(performance.now() - r.stats.began);
 		clearInterval(r.timer);
 		try {
 			if (r.recorder.state !== "inactive") r.recorder.stop();
@@ -15428,7 +15457,10 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 		try {
 			res = await fetch("/voice/transcribe", {
 				method: "POST",
-				headers: { "content-type": blob.type || "audio/webm" },
+				headers: {
+					"content-type": blob.type || "audio/webm",
+					...recordingHeaders(blob)
+				},
 				body: blob,
 				signal: controller.signal
 			});
@@ -15464,14 +15496,18 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 			recorder: null,
 			stream,
 			timer: null,
-			cancelled: false
+			cancelled: false,
+			stats: recordingStats(stream)
 		};
 		const chunks = [];
 		try {
 			const mimeType = pickMime();
 			r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
 			r.recorder.ondataavailable = (e) => {
-				if (e.data?.size) chunks.push(e.data);
+				if (e.data?.size) {
+					chunks.push(e.data);
+					r.stats.chunks++;
+				}
 			};
 			r.recorder.onerror = () => {
 				r.cancelled = true;
@@ -15482,7 +15518,7 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 				release(r);
 				if (r.cancelled || !mounted.current || mine !== attempt.current) return;
 				const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
-				const blob = new Blob(chunks, { type });
+				const blob = labelled(new Blob(chunks, { type }), r.stats);
 				if (!blob.size) {
 					fail("Nothing was recorded.");
 					return;
@@ -15491,6 +15527,7 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
 			};
 			rec.current = r;
 			r.recorder.start(1e3);
+			r.stats.began = performance.now();
 		} catch {
 			release(r);
 			fail("Could not start recording.");
@@ -15535,7 +15572,10 @@ async function transcribeAudio(blob, signal) {
 	try {
 		res = await fetch("/voice/transcribe", {
 			method: "POST",
-			headers: { "content-type": blob.type || "audio/webm" },
+			headers: {
+				"content-type": blob.type || "audio/webm",
+				...recordingHeaders(blob)
+			},
 			body: blob,
 			signal
 		});
@@ -15559,6 +15599,7 @@ async function openRecording(onFail = () => {}) {
 		}
 	};
 	const chunks = [];
+	const stats = recordingStats(stream);
 	let phase = "recording";
 	let settle = null;
 	let stopped = null;
@@ -15578,7 +15619,10 @@ async function openRecording(onFail = () => {}) {
 		const mimeType = pickMime();
 		recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
 		recorder.ondataavailable = (e) => {
-			if (phase !== "done" && e.data?.size) chunks.push(e.data);
+			if (phase !== "done" && e.data?.size) {
+				chunks.push(e.data);
+				stats.chunks++;
+			}
 		};
 		recorder.onerror = () => {
 			if (phase !== "done") lost("Recording failed. Nothing was sent.");
@@ -15589,10 +15633,11 @@ async function openRecording(onFail = () => {}) {
 				lost("Recording stopped unexpectedly. Nothing was sent.");
 				return;
 			}
-			const blob = new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] });
+			const blob = labelled(new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] }), stats);
 			end(blob.size ? blob : null);
 		};
 		recorder.start(1e3);
+		stats.began = performance.now();
 	} catch {
 		release();
 		throw new Error("Could not start recording.");
@@ -15602,6 +15647,7 @@ async function openRecording(onFail = () => {}) {
 			if (stopped) return stopped;
 			if (phase === "done") return stopped = Promise.resolve(null);
 			phase = "stopping";
+			stats.ms = Math.round(performance.now() - stats.began);
 			stopped = new Promise((resolve) => {
 				settle = resolve;
 			});
@@ -17034,7 +17080,6 @@ function createWalkie(deps) {
 				return;
 			}
 			deps.stopAll();
-			deps.unlock();
 			begin();
 		},
 		release() {
@@ -17156,8 +17201,10 @@ var holders = /* @__PURE__ */ new Map();
 var modeChanges = new EventTarget();
 var speechKey = (recipient) => `walkie:${recipient}`;
 function setWalkieMode(recipient, on) {
-	if (on) modeOn.add(recipient);
-	else {
+	if (on) {
+		modeOn.add(recipient);
+		if (speechState().phase === "idle") unlockAudio();
+	} else {
 		modeOn.delete(recipient);
 		sessions.get(recipient)?.exit();
 		sessions.delete(recipient);
@@ -17210,9 +17257,10 @@ function session(recipient) {
 			list.forEach((m, i) => i === 0 && !busy ? speakNow(m.id, m.content, owner) : enqueue(m.id, m.content, owner));
 		},
 		resume: resumeBlocked,
-		stopAll: stopSpeaking,
+		stopAll: () => {
+			if (speechState().phase !== "idle") stopSpeaking();
+		},
 		stopOwn: () => stopConversation(owner),
-		unlock: unlockAudio,
 		now: () => Date.now()
 	});
 	sessions.set(recipient, walkie);
