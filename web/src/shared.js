@@ -107,6 +107,15 @@ export function stamp(ts, now = Date.now() / 1000, locale = []) {
 }
 // Where a status line came from: the agent said it, or its harness put it in
 // the tmux pane title.
+// Status lines from two sources (the poll's newest few, and a fetch of all
+// that are kept), once each, newest first.
+export function mergeLines(...lists) {
+  const seen = new Set();
+  return lists.flat().filter(s => {
+    const key = `${s.ts} ${s.source} ${s.text}`;
+    return !seen.has(key) && seen.add(key);
+  }).sort((a, b) => b.ts - a.ts);
+}
 export const SUMMARY_SOURCE = { owner: "noted by you", agent: "said by the agent", title: "from its pane title" };
 
 // "1 msg", "3 msgs"; pass `many` for an irregular plural.

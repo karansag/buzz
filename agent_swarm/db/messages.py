@@ -300,7 +300,7 @@ def fetch_messages(
         rows = _conversation_page(conn, user_id, "<", _NO_ID_LIMIT, limit)
     else:
         rows = conn.execute(
-            "SELECT * FROM messages ORDER BY ts DESC LIMIT ?", (limit,)
+            "SELECT * FROM messages ORDER BY ts DESC, id DESC LIMIT ?", (limit,)
         ).fetchall()
     return _messages(conn, rows)
 

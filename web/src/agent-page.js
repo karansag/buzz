@@ -4,9 +4,10 @@ import { OwnerNote } from "./owner-note.js";
 import { useAgentHistory } from "./agent-history.js";
 import { useConversationSearch, ConversationSearchBar } from "./conversation-search.js";
 import { ModelLabel } from "./model-label.js";
+import { useKeptLines } from "./kept-lines.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { STATE, agentStatus, Bee, MachineBadge, rel, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
+import { STATE, agentStatus, Bee, MachineBadge, rel, mergeLines, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
 import { BoardLink } from "./board.js";
 import { historyHash } from "./history.js";
 import { stepTeammate, teammates } from "./teammates.js";
@@ -20,20 +21,32 @@ import { TeamMate } from "./team-bees.js";
 import { Scope } from "./terminal.js";
 import { gapLabel, setSwitchCarry, switchCarry, Thread } from "./thread.js";
 
-// What the agent is doing now, then what it did before, newest first.
-function Doing({ summaries, now }) {
+// What the agent is doing now, then what it did before, newest first. The
+// poll carries the newest few lines and the count; opening "earlier updates"
+// fetches the rest.
+function Doing({ user, summaries, total = summaries.length, now }) {
+  const [open, setOpen] = useState(false);
+  const key = `${total}|${summaries.map(s => `${s.ts} ${s.source}`).join(",")}`;
+  const kept = useKeptLines(user, key, open && total > summaries.length);
   if (summaries.length === 0) {
     return html`<div class="doing-box empty-doing">No status yet. Agents post one with
       <code>buzz status "working on …"</code>; Claude Code and Codex pane titles
       show up here too.</div>`;
   }
-  const cur = summaries.find(s => s.source !== "owner");
-  const past = summaries.filter(s => s !== cur).slice(0, 19);
+  // Older lines fetched before the newest poll may miss lines between the
+  // two: show them only once a fetch has caught up with the poll.
+  const lines = kept.fresh ? mergeLines(summaries, kept.lines) : summaries;
+  const cur = lines.find(s => s.source !== "owner");
+  const past = lines.filter(s => s !== cur).slice(0, 19);
+  const earlier = Math.min(19, Math.max(past.length, total - (cur ? 1 : 0)));
   const line = (s) => html`<span class="src" title=${SUMMARY_SOURCE[s.source] || s.source}>${s.source === "owner" ? "📌" : s.source === "agent" ? "✎" : "▭"}</span>`;
   return html`<div class="doing-box">
     ${cur && html`<div class="now">${line(cur)} ${cur.text} <span class="age">· ${rel(cur.ts, now)}</span></div>`}
-    ${past.length > 0 && html`<details class="status-history"><summary>${past.length} earlier ${past.length === 1 ? "update" : "updates"}</summary><ol class="past">
+    ${earlier > 0 && html`<details class="status-history" onToggle=${e => setOpen(e.currentTarget.open)}><summary>${earlier} earlier ${earlier === 1 ? "update" : "updates"}</summary><ol class="past">
       ${past.map(s => html`<li>${line(s)} ${s.source === "owner" ? (s.text ? `you noted: ${s.text}` : "you cleared your note") : s.text} <span class="age">· ${rel(s.ts, now)}</span></li>`)}
+      ${past.length < earlier && (kept.failed
+        ? html`<li class="loading-older" role="status">Could not load older updates. <button type="button" class="h-more" onClick=${kept.retry}>try again</button></li>`
+        : html`<li class="loading-older" role="status">Loading older updates…</li>`)}
     </ol></details>`}
   </div>`;
 }
@@ -180,7 +193,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
     </div>
     ${service ? html`<h1>${user}</h1>` : archived ? html`<h1>${retiredLabel(archived)}</h1>
-      <${Doing} summaries=${archived.summaries || []} now=${state.now} />` : html`<div class="fhead">
+      <${Doing} key=${archived.archive_id} user=${archived.archive_id} summaries=${archived.summaries || []} total=${archived.summary_total} now=${state.now} />` : html`<div class="fhead">
       <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
       <div class="who">
         <div class="nm">${user}<${Crown} teams=${state.teams} user=${user} word=${true} teamName=${true} /><span class=${`status ${st.cls}`} title=${st.word}></span></div>
@@ -204,7 +217,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       </div>
     </div>
     <h2>status updates</h2>
-    <${Doing} summaries=${r.summaries || []} now=${state.now} />
+    <${Doing} key=${user} user=${user} summaries=${r.summaries || []} total=${r.summary_total} now=${state.now} />
     <${OwnerNote} key=${user} agent=${r} refresh=${refresh} />
     <${Scope} key=${user} user=${user} />`}
     <h2>conversations ${hasOwnerThread && html`<span class="count">· 1</span>`}</h2>

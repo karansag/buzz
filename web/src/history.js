@@ -2,8 +2,9 @@ import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
-import { Avatar, SUMMARY_SOURCE, focusHash, hue, rel, retiredLabel } from "./shared.js";
+import { Avatar, SUMMARY_SOURCE, focusHash, hue, mergeLines, rel, retiredLabel } from "./shared.js";
 import { api, patchTask } from "./api.js";
+import { useKeptLines } from "./kept-lines.js";
 import { TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
 import { agentChips } from "./agent-chips.js";
 import { TaskStatusActions } from "./task-status.js";
@@ -267,10 +268,18 @@ export function HistoryView({ state, refresh }) {
   }, [allTasks, state.tasks, state.teams, s.teamId]);
   const archives = new Map((state.retired_agents || []).map(r => [r.archive_id, retiredLabel(r)]));
   const agentLabel = (id) => archives.get(id) || id;
-  const lines = useMemo(() => statusRecords([
+  // The poll carries each agent's newest few status lines; search them all.
+  // Fetch every kept line again when the poll's lines change, at most every
+  // 15 s; until then the older fetch fills in what the poll lacks.
+  const speakers = useMemo(() => [
     ...state.recipients,
     ...(state.retired_agents || []).map(r => ({ ...r, user_id: r.archive_id })),
-  ]), [state.recipients, state.retired_agents]);
+  ], [state.recipients, state.retired_agents]);
+  const linesKey = speakers.map(r => `${r.user_id}:${r.summary_total}:${r.summaries?.[0]?.ts}`).join(",");
+  const kept = useKeptLines(null, linesKey, true, 15000);
+  const lines = useMemo(() => statusRecords(speakers.map(r => kept.lines?.[r.user_id]
+    ? { ...r, summaries: mergeLines(r.summaries || [], kept.lines[r.user_id]) } : r)),
+  [speakers, kept.lines]);
   const terms = parseQuery(s.q);
   const re = markPattern(terms);
   const picked = pickedTask(terms, tasks);
@@ -346,6 +355,8 @@ export function HistoryView({ state, refresh }) {
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
+    ${withLines && kept.failed && html`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
+      <button type="button" class="h-more" onClick=${kept.retry}>try again</button></p>`}
     <div class="h-agents">
       <span class="h-label">${terms.length ? "who worked on this" : "by agent"}</span>
       ${agents.length === 0

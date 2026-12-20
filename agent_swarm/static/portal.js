@@ -762,6 +762,13 @@ function stamp(ts, now = Date.now() / 1e3, locale = []) {
 		full
 	};
 }
+function mergeLines(...lists) {
+	const seen = /* @__PURE__ */ new Set();
+	return lists.flat().filter((s) => {
+		const key = `${s.ts} ${s.source} ${s.text}`;
+		return !seen.has(key) && seen.add(key);
+	}).sort((a, b) => b.ts - a.ts);
+}
 var SUMMARY_SOURCE = {
 	owner: "noted by you",
 	agent: "said by the agent",
@@ -10553,6 +10560,56 @@ function usePoll(tick, ms, deps = [], { visible = false } = {}) {
 	]);
 }
 //#endregion
+//#region web/src/state-delta.js
+var UNKNOWN_ACTIVITY = Object.freeze({
+	status: "unknown",
+	detail: null,
+	error: null,
+	since: null,
+	context: null
+});
+function haveHeader(last) {
+	if (!last?.boot || !last.raw) return null;
+	const parts = [`boot:${last.boot}`];
+	if (last.raw.messages) parts.push(`rev:${Math.max(0, ...last.raw.messages.map((m) => m.rev || 0))}`);
+	for (const [key, stamp] of Object.entries(last.stamps || {})) if (key in last.raw) parts.push(`${key}:${stamp}`);
+	return parts.join(",");
+}
+function rebuildMessages(held, delta) {
+	const { window, items } = delta && typeof delta === "object" ? delta : {};
+	const pair = (p) => Array.isArray(p) && p.length === 2 && Number.isInteger(p[0]) && Number.isInteger(p[1]);
+	if (!Array.isArray(held) || !Array.isArray(window) || !window.every(pair) || !Array.isArray(items) || !items.every((m) => m && Number.isInteger(m.id))) return null;
+	const fresh = new Map(items.map((m) => [m.id, m]));
+	const old = new Map(held.map((m) => [m.id, m]));
+	const out = [];
+	for (const [id, rev] of window) {
+		const m = fresh.get(id) ?? old.get(id);
+		if (!m || m.rev !== rev) return null;
+		out.push(m);
+	}
+	return out;
+}
+function applyState(reply, last) {
+	const { messages_delta: delta, ...s } = reply;
+	const same = !!last && last.boot === reply.boot;
+	const prev = same ? last.raw || {} : {};
+	const was = same ? last.stamps || {} : {};
+	const raw = {};
+	for (const [key, stamp] of Object.entries(s.stamps || {})) if (key in s) raw[key] = s[key];
+	else if (was[key] === stamp && key in prev) raw[key] = prev[key];
+	else if (key === "messages" && delta) {
+		raw.messages = rebuildMessages(prev.messages, delta);
+		if (!raw.messages) return null;
+	} else return null;
+	Object.assign(s, raw);
+	s.raw = raw;
+	if (raw.activity && raw.recipients) s.recipients = prev.recipients === raw.recipients && prev.activity === raw.activity ? last.recipients : raw.recipients.map((r) => ({
+		...r,
+		activity: raw.activity[r.user_id] ?? UNKNOWN_ACTIVITY
+	}));
+	return s;
+}
+//#endregion
 //#region web/src/use-media.js
 var COMPACT_LAYOUT = "(max-width: 1000px), (max-width: 1200px) and (pointer: coarse)";
 function useMedia(query) {
@@ -12482,6 +12539,57 @@ function BoardView({ teamId, postId, view, teams, now, tasksView, onCreateTask }
   </section>`;
 }
 //#endregion
+//#region web/src/kept-lines.js
+function useKeptLines(user, key, enabled, gapMs = 0) {
+	const [got, setGot] = d({
+		lines: null,
+		key: null,
+		attempt: 0,
+		failed: false
+	});
+	const [attempt, setAttempt] = d(0);
+	const lastFetch = A(0);
+	h(() => {
+		if (!enabled || got.key === key && got.attempt === attempt) return;
+		let live = true;
+		const timer = setTimeout(() => {
+			lastFetch.current = Date.now();
+			api(user == null ? "/api/summaries" : `/api/summaries?user=${encodeURIComponent(user)}`).then(({ ok, body }) => {
+				if (!live) return;
+				const all = ok && body?.summaries && typeof body.summaries === "object" ? body.summaries : null;
+				const lines = all && (user == null ? all : Array.isArray(all[user]) ? all[user] : []);
+				setGot((prev) => lines ? {
+					lines,
+					key,
+					attempt,
+					failed: false
+				} : {
+					...prev,
+					key,
+					attempt,
+					failed: true
+				});
+			});
+		}, attempt !== got.attempt ? 0 : Math.max(0, lastFetch.current + gapMs - Date.now()));
+		return () => {
+			live = false;
+			clearTimeout(timer);
+		};
+	}, [
+		enabled,
+		key,
+		attempt,
+		user
+	]);
+	const current = got.key === key && got.attempt === attempt;
+	return {
+		lines: got.lines,
+		fresh: current && !got.failed,
+		failed: current && got.failed,
+		retry: () => setAttempt((a) => a + 1)
+	};
+}
+//#endregion
 //#region web/src/task-details.js
 var fmtDate = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleString([], {
 	month: "short",
@@ -12968,10 +13076,15 @@ function HistoryView({ state, refresh }) {
 	]);
 	const archives = new Map((state.retired_agents || []).map((r) => [r.archive_id, retiredLabel(r)]));
 	const agentLabel = (id) => archives.get(id) || id;
-	const lines = T(() => statusRecords([...state.recipients, ...(state.retired_agents || []).map((r) => ({
+	const speakers = T(() => [...state.recipients, ...(state.retired_agents || []).map((r) => ({
 		...r,
 		user_id: r.archive_id
-	}))]), [state.recipients, state.retired_agents]);
+	}))], [state.recipients, state.retired_agents]);
+	const kept = useKeptLines(null, speakers.map((r) => `${r.user_id}:${r.summary_total}:${r.summaries?.[0]?.ts}`).join(","), true, 15e3);
+	const lines = T(() => statusRecords(speakers.map((r) => kept.lines?.[r.user_id] ? {
+		...r,
+		summaries: mergeLines(r.summaries || [], kept.lines[r.user_id])
+	} : r)), [speakers, kept.lines]);
 	const terms = parseQuery(s.q);
 	const re = markPattern(terms);
 	const picked = pickedTask(terms, tasks);
@@ -13042,6 +13155,8 @@ function HistoryView({ state, refresh }) {
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
+    ${withLines && kept.failed && m$1`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
+      <button type="button" class="h-more" onClick=${kept.retry}>try again</button></p>`}
     <div class="h-agents">
       <span class="h-label">${terms.length ? "who worked on this" : "by agent"}</span>
       ${agents.length === 0 ? m$1`<span class="h-noagent">nobody</span>` : agents.map(([a, n]) => m$1`<button type="button" key=${a}
@@ -16984,17 +17099,22 @@ function OutboxControls({ item }) {
 }
 //#endregion
 //#region web/src/agent-page.js
-function Doing({ summaries, now }) {
+function Doing({ user, summaries, total = summaries.length, now }) {
+	const [open, setOpen] = d(false);
+	const kept = useKeptLines(user, `${total}|${summaries.map((s) => `${s.ts} ${s.source}`).join(",")}`, open && total > summaries.length);
 	if (summaries.length === 0) return m$1`<div class="doing-box empty-doing">No status yet. Agents post one with
       <code>buzz status "working on …"</code>; Claude Code and Codex pane titles
       show up here too.</div>`;
-	const cur = summaries.find((s) => s.source !== "owner");
-	const past = summaries.filter((s) => s !== cur).slice(0, 19);
+	const lines = kept.fresh ? mergeLines(summaries, kept.lines) : summaries;
+	const cur = lines.find((s) => s.source !== "owner");
+	const past = lines.filter((s) => s !== cur).slice(0, 19);
+	const earlier = Math.min(19, Math.max(past.length, total - (cur ? 1 : 0)));
 	const line = (s) => m$1`<span class="src" title=${SUMMARY_SOURCE[s.source] || s.source}>${s.source === "owner" ? "📌" : s.source === "agent" ? "✎" : "▭"}</span>`;
 	return m$1`<div class="doing-box">
     ${cur && m$1`<div class="now">${line(cur)} ${cur.text} <span class="age">· ${rel(cur.ts, now)}</span></div>`}
-    ${past.length > 0 && m$1`<details class="status-history"><summary>${past.length} earlier ${past.length === 1 ? "update" : "updates"}</summary><ol class="past">
+    ${earlier > 0 && m$1`<details class="status-history" onToggle=${(e) => setOpen(e.currentTarget.open)}><summary>${earlier} earlier ${earlier === 1 ? "update" : "updates"}</summary><ol class="past">
       ${past.map((s) => m$1`<li>${line(s)} ${s.source === "owner" ? s.text ? `you noted: ${s.text}` : "you cleared your note" : s.text} <span class="age">· ${rel(s.ts, now)}</span></li>`)}
+      ${past.length < earlier && (kept.failed ? m$1`<li class="loading-older" role="status">Could not load older updates. <button type="button" class="h-more" onClick=${kept.retry}>try again</button></li>` : m$1`<li class="loading-older" role="status">Loading older updates…</li>`)}
     </ol></details>`}
   </div>`;
 }
@@ -17129,7 +17249,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
       ${crew && m$1`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
     </div>
     ${service ? m$1`<h1>${user}</h1>` : archived ? m$1`<h1>${retiredLabel(archived)}</h1>
-      <${Doing} summaries=${archived.summaries || []} now=${state.now} />` : m$1`<div class="fhead">
+      <${Doing} key=${archived.archive_id} user=${archived.archive_id} summaries=${archived.summaries || []} total=${archived.summary_total} now=${state.now} />` : m$1`<div class="fhead">
       <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
       <div class="who">
         <div class="nm">${user}<${Crown} teams=${state.teams} user=${user} word=${true} teamName=${true} /><span class=${`status ${st.cls}`} title=${st.word}></span></div>
@@ -17153,7 +17273,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
       </div>
     </div>
     <h2>status updates</h2>
-    <${Doing} summaries=${r.summaries || []} now=${state.now} />
+    <${Doing} key=${user} user=${user} summaries=${r.summaries || []} total=${r.summary_total} now=${state.now} />
     <${OwnerNote} key=${user} agent=${r} refresh=${refresh} />
     <${Scope} key=${user} user=${user} />`}
     <h2>conversations ${hasOwnerThread && m$1`<span class="count">· 1</span>`}</h2>
@@ -17210,6 +17330,7 @@ function MachineBar({ state, machine, selectMachine }) {
     ${machine !== null && m$1`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}
   </section>`;
 }
+var HIDDEN_POLL_MS = 1e4;
 var CLOCK_REFRESH_MS = 3e4;
 function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
 	return m$1`<div>
@@ -17462,13 +17583,18 @@ function App() {
 		}
 		job.generation++;
 		job.inFlight = (async () => {
+			let retried = false;
 			do {
 				job.queued = false;
 				const generation = job.generation;
 				try {
+					const have = haveHeader(job.shown?.state);
 					const r = await api("/api/state", {
 						cache: "no-store",
-						headers: job.shown?.etag ? { "If-None-Match": job.shown.etag } : {}
+						headers: {
+							...job.shown?.etag ? { "If-None-Match": job.shown.etag } : {},
+							...have ? { "X-State-Have": have } : {}
+						}
 					});
 					if (r.status === 304) {
 						if (!job.active || generation !== job.generation) continue;
@@ -17484,10 +17610,16 @@ function App() {
 						continue;
 					}
 					if (!r.ok || !r.body) throw new Error("Snapshot unavailable");
-					const s = r.body;
 					if (!job.active || generation !== job.generation) continue;
-					const last = job.shown?.state;
-					for (const [key, stamp] of Object.entries(s.stamps || {})) if (last?.stamps?.[key] === stamp) s[key] = last[key];
+					const s = applyState(r.body, job.shown?.state);
+					if (!s) {
+						job.shown = null;
+						if (!retried) {
+							retried = true;
+							job.queued = true;
+						}
+						continue;
+					}
 					job.shown = {
 						state: s,
 						etag: r.headers.get("ETag"),
@@ -17523,7 +17655,21 @@ function App() {
 		});
 		return job.inFlight;
 	};
-	usePoll(() => poll(false), POLL_MS$1);
+	const hiddenPoll = A(0);
+	usePoll(() => {
+		if (document.hidden) {
+			if (!(!!globalThis.__TAURI__?.core?.invoke || globalThis.Notification?.permission === "granted") || Date.now() - hiddenPoll.current < HIDDEN_POLL_MS) return;
+			hiddenPoll.current = Date.now();
+		}
+		poll(false);
+	}, POLL_MS$1);
+	h(() => {
+		const shown = () => {
+			if (!document.hidden) poll(false);
+		};
+		document.addEventListener("visibilitychange", shown);
+		return () => document.removeEventListener("visibilitychange", shown);
+	}, []);
 	h(() => {
 		startOutbox(() => poll());
 	}, []);

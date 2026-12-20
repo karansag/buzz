@@ -68,3 +68,26 @@ def summaries_by_user(conn: sqlite3.Connection, per_user: int = 5) -> dict[str, 
             {"text": r["text"], "source": r["source"], "ts": r["ts"]}
         )
     return out
+
+
+def latest_summaries(conn: sqlite3.Connection, per_user: int) -> tuple[dict[str, list[dict]], dict[str, int]]:
+    """Each agent's newest `per_user` summaries, newest first, and how many it has.
+
+    The agent's newest own line (not an owner note) is always included, even
+    when owner notes push it past `per_user`: the dashboard shows it as what
+    the agent is doing now.
+    """
+    rows = conn.execute(
+        "SELECT user_id, text, source, ts, total FROM ("
+        "SELECT *, ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY ts DESC, id DESC) AS n, "
+        "ROW_NUMBER() OVER (PARTITION BY user_id, source = 'owner' ORDER BY ts DESC, id DESC) AS k, "
+        "COUNT(*) OVER (PARTITION BY user_id) AS total FROM summaries) "
+        "WHERE n <= ? OR (k = 1 AND source != 'owner') ORDER BY user_id, ts DESC, id DESC",
+        (per_user,),
+    ).fetchall()
+    lines: dict[str, list[dict]] = {}
+    totals: dict[str, int] = {}
+    for r in rows:
+        lines.setdefault(r["user_id"], []).append({"text": r["text"], "source": r["source"], "ts": r["ts"]})
+        totals[r["user_id"]] = r["total"]
+    return lines, totals

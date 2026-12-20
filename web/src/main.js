@@ -5,6 +5,7 @@ import { html, render } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { usePoll } from "./use-poll.js";
+import { applyState, haveHeader } from "./state-delta.js";
 import { POLL_MS, IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
@@ -46,6 +47,8 @@ function MachineBar({ state, machine, selectMachine }) {
   </section>`;
 }
 
+// How often a hidden tab that can notify still polls.
+const HIDDEN_POLL_MS = 10000;
 // How often a quiet dashboard (every poll 304) still moves its clock on.
 const CLOCK_REFRESH_MS = 30000;
 
@@ -288,13 +291,21 @@ function App() {
     }
     job.generation++;
     job.inFlight = (async () => {
+      // One immediate full refetch per poll when a reply cannot be used;
+      // past that, the next timer tick tries again.
+      let retried = false;
       do {
         job.queued = false;
         const generation = job.generation;
         try {
-          // The hub answers 304 when nothing changed since the state shown.
+          // The hub answers 304 when nothing changed since the state shown,
+          // and otherwise sends only the sections that changed.
+          const have = haveHeader(job.shown?.state);
           const r = await api("/api/state", {
-            cache: "no-store", headers: job.shown?.etag ? { "If-None-Match": job.shown.etag } : {},
+            cache: "no-store", headers: {
+              ...(job.shown?.etag ? { "If-None-Match": job.shown.etag } : {}),
+              ...(have ? { "X-State-Have": have } : {}),
+            },
           });
           if (r.status === 304) {
             if (!job.active || generation !== job.generation) continue;
@@ -308,13 +319,14 @@ function App() {
             continue;
           }
           if (!r.ok || !r.body) throw new Error("Snapshot unavailable");
-          const s = r.body;
           if (!job.active || generation !== job.generation) continue;
-          // A section whose stamp did not change keeps its old object, so
-          // views memoized on it do not recompute.
-          const last = job.shown?.state;
-          for (const [key, stamp] of Object.entries(s.stamps || {}))
-            if (last?.stamps?.[key] === stamp) s[key] = last[key];
+          const s = applyState(r.body, job.shown?.state);
+          if (!s) {
+            // The reply leaned on a copy this page does not hold: start over.
+            job.shown = null;
+            if (!retried) { retried = true; job.queued = true; }
+            continue;
+          }
           job.shown = { state: s, etag: r.headers.get("ETag"), at: Date.now(), skew: s.now - Date.now() / 1000 };
           const st = seen.current;
           const maxId = Math.max(st.maxId, ...s.messages.map(m => m.id), 0);
@@ -356,7 +368,23 @@ function App() {
     });
     return job.inFlight;
   };
-  usePoll(() => poll(false), POLL_MS);
+  // A hidden tab stops polling, and polls at once when shown again. While
+  // it can raise a desktop notification (the Mac app, or a browser that
+  // allowed them) it keeps a slow poll, so new messages still alert.
+  const hiddenPoll = useRef(0);
+  usePoll(() => {
+    if (document.hidden) {
+      const notifies = !!globalThis.__TAURI__?.core?.invoke || globalThis.Notification?.permission === "granted";
+      if (!notifies || Date.now() - hiddenPoll.current < HIDDEN_POLL_MS) return;
+      hiddenPoll.current = Date.now();
+    }
+    poll(false);
+  }, POLL_MS);
+  useEffect(() => {
+    const shown = () => { if (!document.hidden) poll(false); };
+    document.addEventListener("visibilitychange", shown);
+    return () => document.removeEventListener("visibilitychange", shown);
+  }, []);
   // The outbox sends from this tab; a reconnect retries what failed while
   // the hub was away, and a returning agent gets what it missed.
   useEffect(() => { startOutbox(() => poll()); }, []);

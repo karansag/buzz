@@ -53,6 +53,7 @@ from .supervisor import (  # noqa: F401
 from .summaries import (  # noqa: F401
     SUMMARY_HISTORY,
     record_summary,
+    latest_summaries,
     set_owner_note,
     summaries_by_user,
 )

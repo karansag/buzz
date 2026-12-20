@@ -63,7 +63,10 @@ CREATE TABLE IF NOT EXISTS messages (
     client_id   TEXT,
     -- The handle the sender named, kept as it was: renames move `recipient`
     -- only, so a retry under a client id is matched against this.
-    requested_recipient TEXT
+    requested_recipient TEXT,
+    -- Bumped from counters.message_rev by the triggers below on every insert
+    -- and update, so /api/state can send only the messages that changed.
+    rev         INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_ts
@@ -79,6 +82,39 @@ CREATE INDEX IF NOT EXISTS idx_messages_sender_recipient_ts ON messages(sender, 
 CREATE INDEX IF NOT EXISTS idx_messages_recipient_sender_ts ON messages(recipient, sender, ts);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client
     ON messages(sender, client_id) WHERE client_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL;
+
+-- Counters that only go up. message_rev stamps message rows: a changed row
+-- gets the next value, so "rev > N" is every row changed since a poll saw N.
+-- A plain MAX(rev) + 1 would reuse a number once its row was deleted.
+CREATE TABLE IF NOT EXISTS counters (
+    name        TEXT PRIMARY KEY,
+    value       INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO counters(name, value) VALUES('message_rev', 0);
+CREATE TRIGGER IF NOT EXISTS messages_rev_insert AFTER INSERT ON messages BEGIN
+    UPDATE counters SET value = value + 1 WHERE name = 'message_rev';
+    UPDATE messages SET rev = (SELECT value FROM counters WHERE name = 'message_rev') WHERE id = NEW.id;
+END;
+-- Any update but the trigger's own (which changes rev) bumps the row. A
+-- reply shows its parent's sender and text, so a change to those bumps the
+-- replies too. The triggers' own updates set rev to a fresh counter value,
+-- so the WHEN guard keeps them from firing messages_rev_update again.
+CREATE TRIGGER IF NOT EXISTS messages_rev_update AFTER UPDATE ON messages
+WHEN NEW.rev IS OLD.rev BEGIN
+    UPDATE counters SET value = value + 1 WHERE name = 'message_rev';
+    UPDATE messages SET rev = (SELECT value FROM counters WHERE name = 'message_rev') WHERE id = NEW.id;
+END;
+-- A reply whose parent is deleted (retention) loses its preview: bump it too.
+CREATE TRIGGER IF NOT EXISTS messages_rev_parent_gone AFTER DELETE ON messages BEGIN
+    UPDATE counters SET value = value + 1 WHERE name = 'message_rev';
+    UPDATE messages SET rev = (SELECT value FROM counters WHERE name = 'message_rev') WHERE reply_to = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_rev_parent AFTER UPDATE OF sender, content ON messages
+WHEN NEW.sender IS NOT OLD.sender OR NEW.content IS NOT OLD.content BEGIN
+    UPDATE counters SET value = value + 1 WHERE name = 'message_rev';
+    UPDATE messages SET rev = (SELECT value FROM counters WHERE name = 'message_rev') WHERE reply_to = NEW.id;
+END;
 
 CREATE TABLE IF NOT EXISTS tasks (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +255,7 @@ ADDED_COLUMNS = (
     ("recipients", "effort", "TEXT"),
     ("recipients", "effort_pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "requested_recipient", "TEXT"),
+    ("messages", "rev", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 

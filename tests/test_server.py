@@ -423,7 +423,7 @@ def test_restart_wait_does_not_hold_a_worker_thread(client, tmp_path, monkeypatc
 def test_state_defaults_activity_to_unknown_without_monitor_data(client):
     user = register(client, "0:0.0")
     state = client.get("/api/state").json()
-    act = next(r["activity"] for r in state["recipients"] if r["user_id"] == user)
+    act = state["activity"][user]
     assert act == {"status": "unknown", "detail": None, "error": None, "since": None, "context": None}
 
 
@@ -435,7 +435,7 @@ def test_state_carries_seeded_activity(client):
         "notified": True, "context": {"percent": 55.0, "window": None},
     }
     state = client.get("/api/state").json()
-    act = next(r["activity"] for r in state["recipients"] if r["user_id"] == user)
+    act = state["activity"][user]
     assert act == {
         "status": "needs_attention",
         "detail": "Do you want to proceed?",
@@ -2175,7 +2175,7 @@ def test_a_node_that_cannot_observe_its_tmux_is_unavailable_not_empty(client):
     assert peek.status_code == 200
     asyncio.run(client.app.state.hub.monitor_tick())
     state = client.get("/api/state").json()
-    assert next(r for r in state["recipients"] if r["user_id"] == "puffin")["activity"]["status"] == "stopped"
+    assert state["activity"]["puffin"]["status"] == "stopped"
 
 
 def test_a_failing_capture_does_not_end_the_monitor_tick(client):
@@ -2187,7 +2187,7 @@ def test_a_failing_capture_does_not_end_the_monitor_tick(client):
     register(client, "0:0.0", "puffin", node="macbook")
     register(client, "0:1.0", "otter")
     asyncio.run(client.app.state.hub.monitor_tick())
-    by_user = {r["user_id"]: r["activity"]["status"] for r in client.get("/api/state").json()["recipients"]}
+    by_user = {u: a["status"] for u, a in client.get("/api/state").json()["activity"].items()}
     assert by_user["puffin"] == "unknown"  # alive, but nothing could be read
     assert by_user["otter"] == "working"
 
@@ -2209,8 +2209,7 @@ def test_monitor_flags_an_agent_stopped_by_an_error(client):
         "status": "idle", "detail": None, "error": None, "since": 0.0, "notified": False,
     }
     asyncio.run(client.app.state.hub.monitor_tick())
-    act = next(r["activity"] for r in client.get("/api/state").json()["recipients"]
-               if r["user_id"] == "skink")
+    act = client.get("/api/state").json()["activity"]["skink"]
     assert act["status"] == "idle" and act["error"] == "■ You've hit your usage limit."
     assert asked == [True]  # one capture, with colors
 
@@ -2429,7 +2428,11 @@ def test_owner_note_persists_and_is_visible_to_agent(client):
     for i in range(25):
         c.post('/status', json={'tmux_pane':'0:0.0','text':f'progress {i}'})
     assert agent()['owner_note'] == 'persistent assignment'
-    assert len(agent()['summaries']) == 20
+    # The poll carries the newest three lines and the count; the rest are a fetch away.
+    assert [s['text'] for s in agent()['summaries']] == ['progress 24', 'progress 23', 'progress 22']
+    assert agent()['summary_total'] == 20
+    kept = c.get('/api/summaries', params={'user': 'jax'}).json()['summaries']['jax']
+    assert len(kept) == 20 and kept[0]['text'] == 'progress 24'
 
 
 def test_reply_links_preview_and_delivery_note(client):
@@ -2659,5 +2662,5 @@ def test_the_monitor_reads_all_panes_at_once(client, monkeypatch):
     monkeypatch.setattr(tmux, "capture_pane", capture)
     asyncio.run(client.app.state.hub.monitor_tick())
     assert not together.broken
-    activity = {r["user_id"]: r["activity"] for r in client.get("/api/state").json()["recipients"]}
+    activity = client.get("/api/state").json()["activity"]
     assert len(activity) == 2 and all(a and a["status"] != "stopped" for a in activity.values())

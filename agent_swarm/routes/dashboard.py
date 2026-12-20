@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import secrets
 import time
+from urllib.parse import parse_qs
 from pathlib import Path
 
 import anyio
@@ -25,8 +28,70 @@ STATE_DONE_TASK_AGE = 24 * 3600
 STATE_MIN_DONE_TASKS = 20
 
 
+# /api/state carries this many status lines per agent (plus its current one);
+# GET /api/summaries has the rest.
+STATE_SUMMARIES = 3
+
+# Hashed bundle URLs (/static/portal.js?v=<digest>) never change, so a browser
+# may keep them for a year. The page itself is no-store and names the digest.
+PORTAL_ASSETS = ("portal.js", "portal.css")
+IMMUTABLE = "public, max-age=31536000, immutable"
+_digests: dict[str, tuple[int, int, str]] = {}
+
+
+def asset_digest(name: str) -> str:
+    """The first 16 hex digits of the bundle file's sha256, cached by mtime and size."""
+    path = PORTAL_STATIC_PATH / name
+    st = path.stat()
+    cached = _digests.get(name)
+    if cached is None or cached[:2] != (st.st_mtime_ns, st.st_size):
+        cached = (st.st_mtime_ns, st.st_size, hashlib.sha256(path.read_bytes()).hexdigest()[:16])
+        _digests[name] = cached
+    return cached[2]
+
+
+class PortalStatic(StaticFiles):
+    """Static files; the bundle at its current hashed URL is cached as immutable."""
+
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        response = super().file_response(full_path, stat_result, scope, status_code)
+        name = Path(full_path).name
+        if name in PORTAL_ASSETS and parse_qs(scope.get("query_string", b"").decode(), keep_blank_values=True).get("v") == [asset_digest(name)]:
+            response.headers["Cache-Control"] = IMMUTABLE
+        return response
+
+
+_HAVE_VALUE = {"boot": re.compile(r"[0-9a-f]{8}"), "rev": re.compile(r"[0-9]{1,15}")}
+_STAMP = re.compile(r"[0-9a-f]{16}")
+
+
+def _have(header: str, sections) -> dict[str, str | int]:
+    """Parse X-State-Have: "boot:…,rev:…,key:stamp,…".
+
+    Anything unexpected (an unknown or repeated key, a value of the wrong
+    shape, an oversized header) yields {}: the page gets a full snapshot.
+    rev comes back as an int.
+    """
+    out: dict[str, str | int] = {}
+    if len(header) > 4096:
+        return {}
+    for part in header.split(","):
+        key, sep, value = part.strip().partition(":")
+        pattern = _HAVE_VALUE.get(key) or (_STAMP if key in sections else None)
+        if not sep or pattern is None or key in out or not pattern.fullmatch(value):
+            return {}
+        out[key] = int(value) if key == "rev" else value
+    return out
+
+
+def _etag_matches(header: str, etag: str) -> bool:
+    return etag in (token.strip() for token in header.split(","))
+
+
 def register_routes(app: FastAPI, hub: Hub) -> None:
-    app.mount("/static", StaticFiles(directory=PORTAL_STATIC_PATH), name="portal-static")
+    app.mount("/static", PortalStatic(directory=PORTAL_STATIC_PATH), name="portal-static")
+    # Changes on every start: a page that saw another boot takes a full snapshot.
+    boot = secrets.token_hex(4)
 
     @app.get("/health")
     def health():
@@ -37,24 +102,33 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         # Asset filenames are stable across builds. Version their URLs by
         # content so a normal refresh cannot reuse an older JS/CSS bundle.
         page = PORTAL_PATH.read_text()
-        for name in ("portal.js", "portal.css"):
-            digest = hashlib.sha256((PORTAL_STATIC_PATH / name).read_bytes()).hexdigest()[:16]
-            page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={digest}"')
+        for name in PORTAL_ASSETS:
+            page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={asset_digest(name)}"')
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/state")
     def state(request: Request, _: None = Depends(hub.require_owner)):
         """The dashboard's poll: everything it shows, by section.
 
-        Each section carries a stamp (a hash of its JSON), so the page can
-        keep an unchanged section as it was, and the whole body has an ETag:
+        Each section carries a stamp (a hash of its JSON). The page names the
+        stamps it holds in X-State-Have ("recipients:ab12,...", plus "boot:"
+        and "rev:"), and the body leaves out every section it already has.
+        Messages come as a delta when the page has an older copy: the rows
+        changed since its newest rev, and the window's [id, rev] pairs, so it
+        can rebuild the list and check it. A page from another boot, or one
+        that sends nothing, gets every section. The whole body has an ETag:
         a poll that sends it back gets 304 when nothing changed. "now" is
         left out of both; it changes every time.
         """
         now = time.time()
-        # All summaries that are kept, so the history search finds older lines too.
-        summaries = db.summaries_by_user(hub.conn, db.SUMMARY_HISTORY)
+        summaries, totals = db.latest_summaries(hub.conn, STATE_SUMMARIES)
         recipients = hub.recipients_with_activity(summaries)
+        # Activity changes every few seconds; as its own section it does not
+        # resend the roster.
+        activity = {}
+        for r in recipients:
+            activity[r["user_id"]] = r.pop("activity")
+            r["summary_total"] = totals.get(r["user_id"], 0)
         msgs = db.fetch_messages(hub.conn, None, 300)
         msgs.reverse()  # oldest first for thread rendering
         enrolled = db.list_nodes(hub.conn)
@@ -69,9 +143,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             team["board_unread"] = boards.unread_count(hub.conn, team["id"], OWNER)
         sections = {
             "recipients": recipients,
+            "activity": activity,
             "retired_agents": [
                 {"archive_id": r["archive_id"], "original_id": r["original_id"],
-                 "retired_at": r["retired_at"], "summaries": summaries.get(r["archive_id"], [])}
+                 "retired_at": r["retired_at"], "summaries": summaries.get(r["archive_id"], []),
+                 "summary_total": totals.get(r["archive_id"], 0)}
                 for r in db.retired_agents(hub.conn)
             ],
             "nodes": [local, *enrolled],
@@ -87,15 +163,42 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         }
         encoded = {key: json_bytes(value) for key, value in sections.items()}
         stamps = {key: hashlib.blake2b(raw, digest_size=8).hexdigest() for key, raw in encoded.items()}
-        etag = '"' + hashlib.blake2b(orjson.dumps(stamps), digest_size=12).hexdigest() + '"'
+        etag = '"' + hashlib.blake2b(boot.encode() + orjson.dumps(stamps), digest_size=12).hexdigest() + '"'
         headers = {"ETag": etag, "Cache-Control": "no-store"}
-        if etag in request.headers.get("if-none-match", ""):
+        claims = request.headers.getlist("x-state-have")
+        claim = claims[0] if claims else None
+        # More than one claim is ambiguous: answer as if the page held nothing.
+        have = _have(claim, stamps) if len(claims) == 1 else {}
+        if have.get("boot") != boot:
+            have = {}
+        newest = max((m["rev"] for m in msgs), default=0)
+        # With X-State-Have, 304 also needs the page to hold every section
+        # as it is now; an ETag alone could pair with a stale claim.
+        holds_all = have.get("rev") == newest and all(have.get(k) == v for k, v in stamps.items())
+        if _etag_matches(request.headers.get("if-none-match", ""), etag) and (claim is None or holds_all):
             return Response(status_code=304, headers=headers)
-        body = b",".join(
-            [b'{"now":' + orjson.dumps(now), b'"stamps":' + orjson.dumps(stamps)]
-            + [orjson.dumps(key) + b":" + raw for key, raw in encoded.items()]
-        ) + b"}"
-        return Response(body, media_type="application/json", headers=headers)
+        parts = [b'{"now":' + orjson.dumps(now), b'"boot":' + orjson.dumps(boot),
+                 b'"stamps":' + orjson.dumps(stamps)]
+        # A rev that contradicts the messages it claims (newer than any row,
+        # or not the newest of a current copy) gets the messages whole.
+        rev_ok = "rev" in have and (have["rev"] == newest or (have["rev"] < newest and have.get("messages") != stamps["messages"]))
+        for key, raw in encoded.items():
+            if have.get(key) == stamps[key] and (key != "messages" or rev_ok):
+                continue
+            if key == "messages" and "messages" in have and rev_ok:
+                after = have["rev"]
+                delta = {"window": [[m["id"], m["rev"]] for m in msgs],
+                         "items": [m for m in msgs if m["rev"] > after]}
+                parts.append(b'"messages_delta":' + json_bytes(delta))
+                continue
+            parts.append(orjson.dumps(key) + b":" + raw)
+        return Response(b",".join(parts) + b"}", media_type="application/json", headers=headers)
+
+    @app.get("/api/summaries")
+    def summaries(user: str | None = None, _: None = Depends(hub.require_owner)):
+        """Every kept status line, newest first, by agent (or one agent's)."""
+        lines = db.summaries_by_user(hub.conn, db.SUMMARY_HISTORY)
+        return {"summaries": {user: lines.get(user, [])} if user is not None else lines}
 
     # Response headers worth passing back from a tab's page. The body arrives
     # decoded, so length and encoding are the hub's to set.

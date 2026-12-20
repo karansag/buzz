@@ -232,3 +232,31 @@ test('words match titles first, then notes, and short words stay whole', async (
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test('a failed fetch of older status lines says so and can be tried again', async () => {
+  const state = historyState();
+  const user = state.recipients[0].user_id;
+  const { page, errors } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  await mock(page, state);
+  let failing = true;
+  await page.route('**/api/summaries', route => failing
+    ? route.fulfill({ status: 500, json: { detail: { error: 'boom' } } })
+    : route.fulfill({ json: { summaries: { [user]: [
+      { text: 'working on #310 search', ts: state.now, source: 'agent' },
+      { text: 'older #310 search note', ts: state.now - 500, source: 'agent' }] } } }));
+  const notice = page.locator('.h-lines-failed');
+  try {
+    await page.goto(base + '#/tasks');
+    await page.waitForSelector('.h-search');
+    await search(page, '310 search', ['#310', '#312']);
+    await page.getByRole('button', { name: /^status lines/ }).click();
+    await notice.waitFor();
+    assert.match(await notice.innerText(), /Could not load older status lines/);
+    assert.equal(await page.locator('.htile.status-line').count(), 1);
+    failing = false;
+    await notice.getByRole('button', { name: 'try again' }).click();
+    await page.waitForFunction(() => document.querySelectorAll('.htile.status-line').length === 2);
+    assert.equal(await notice.count(), 0);
+    assert.deepEqual(errors.filter(e => !/500/.test(e)), []);
+  } finally { await page.close(); }
+});

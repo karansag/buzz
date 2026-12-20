@@ -206,3 +206,134 @@ test('an unchanged state answers 304 and the page keeps what it shows', async ()
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+// What the hub sends for the fixture: every section stamped, activity on its own.
+function hubState(state, boot = 'b1') {
+  const activity = Object.fromEntries(state.recipients.map(r => [r.user_id, r.activity]));
+  const recipients = state.recipients.map(({ activity: _, ...r }) => r);
+  const messages = state.messages.map((m, i) => ({ ...m, rev: i + 1 }));
+  const sections = { recipients, activity, nodes: state.nodes, teams: state.teams, tasks: state.tasks, messages };
+  return { now: state.now, boot, stamps: Object.fromEntries(Object.keys(sections).map(k => [k, `${k}-1`])), ...sections };
+}
+
+test('the page names what it holds, rebuilds deltas, and starts over when one does not fit', async () => {
+  const {page,state,errors} = await setup(1440,900,false);
+  const full = hubState(state);
+  const have = [];
+  const replies = [
+    // Activity changes alone: stoat now needs attention.
+    () => ({ now: full.now, boot: 'b1', stamps: { ...full.stamps, activity: 'activity-2' },
+             activity: { ...full.activity, stoat: { status: 'needs_attention', detail: 'Proceed?' } } }),
+    // One message changed status and one is new; the rest come from the copy held.
+    () => ({ now: full.now, boot: 'b1', stamps: { ...full.stamps, activity: 'activity-2', messages: 'messages-2' },
+             messages_delta: { window: [[1, 1], [2, 5], [3, 6]], items: [
+               { ...full.messages[1], rev: 5, status: 'delivered' },
+               { id: 3, rev: 6, sender: 'stoat', recipient: 'owner', content: 'Delta row arrived.', ts: full.now, status: 'delivered', attachments: [] }] } }),
+    // A window naming a row the page never saw: it must ask for everything.
+    () => ({ now: full.now, boot: 'b1', stamps: { ...full.stamps, messages: 'messages-3' },
+             messages_delta: { window: [[99, 9]], items: [] } }),
+  ];
+  await page.route('**/api/state', route => {
+    have.push(route.request().headers()['x-state-have'] || null);
+    const next = have.length > 1 && replies.shift();
+    return route.fulfill({ json: next ? next() : full });
+  });
+  try {
+    await page.goto(base+'#/agent/stoat');
+    await page.locator('.fhead .meta').filter({hasText:'needs attention'}).waitFor();
+    await page.getByText('Delta row arrived.').first().waitFor();
+    await page.waitForTimeout(2500);
+    assert.equal(have[0], null);
+    assert.match(have[1], /^boot:b1,rev:2,recipients:recipients-1,activity:activity-1,/);
+    assert.match(have[2], /rev:2,.*activity:activity-2.*messages:messages-1/);
+    assert.match(have[3], /rev:6,.*messages:messages-2/);
+    // The delta did not fit: the next request names nothing.
+    assert.equal(have[4], null, JSON.stringify(have));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a hidden tab stops polling and polls at once when shown again', async () => {
+  const {page,errors} = await setup(1440,900,false);
+  const polls = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/state') polls.push(Date.now()); });
+  const visibility = hidden => page.evaluate(h => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  try {
+    await page.goto(base+'#/');
+    await page.locator('.hive, .roster').first().waitFor();
+    await visibility(true);
+    await page.waitForTimeout(300);
+    const before = polls.length;
+    await page.waitForTimeout(4500);
+    assert.equal(polls.length, before, 'a hidden tab without notifications polled');
+    const shownAt = Date.now();
+    await visibility(false);
+    await page.waitForTimeout(500);
+    assert.equal(polls.length, before + 1);
+    assert.ok(polls.at(-1) - shownAt < 500);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a reply the page cannot use costs one immediate refetch, then waits for the next poll', async () => {
+  const {page,state,errors} = await setup(1440,900,false);
+  const full = hubState(state);
+  let n = 0;
+  await page.route('**/api/state', route => {
+    n++;
+    // After the first snapshot every reply leans on a section the page lacks.
+    return route.fulfill({ json: n === 1 ? full : { now: full.now, boot: 'b1', stamps: { ...full.stamps, pins: 'pins-1' } } });
+  });
+  try {
+    await page.goto(base+'#/');
+    await page.locator('.hive, .roster').first().waitFor();
+    const start = n;
+    await page.waitForTimeout(4200);
+    // Two or three timer polls, each with at most one retry: not a storm.
+    assert.ok(n - start <= 6, `requests in 4.2 s: ${n - start}`);
+    assert.ok(n - start >= 2, `requests in 4.2 s: ${n - start}`);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('earlier updates catch up with lines that arrive later, and say so when the fetch fails', async () => {
+  const {page,state,errors} = await setup(1440,900,false);
+  const stoat = state.recipients.find(r => r.user_id === 'stoat');
+  // The hub keeps lines 1..n; the poll carries the newest three and the count.
+  let kept = [];
+  const grow = n => {
+    kept = Array.from({ length: n }, (_, i) => ({ text: `line ${n - i}`, ts: state.now - 100 + (n - i), source: 'agent' }));
+    stoat.summaries = kept.slice(0, 3);
+    stoat.summary_total = n;
+  };
+  let failing = false;
+  await page.route('**/api/summaries?*', route => failing
+    ? route.fulfill({ status: 500, json: { detail: { error: 'boom' } } })
+    : route.fulfill({ json: { summaries: { stoat: kept } } }));
+  const items = () => page.locator('.status-history li:not(.loading-older)').allInnerTexts();
+  try {
+    grow(4);
+    await page.goto(base+'#/agent/stoat');
+    await page.locator('.status-history summary').click();
+    await page.waitForFunction(() => document.querySelectorAll('.status-history li:not(.loading-older)').length === 3);
+    assert.deepEqual((await items()).map(t => t.split(' ·')[0].replace(/^\S+ /, '')), ['line 3', 'line 2', 'line 1']);
+    // Five more lines arrive; the list refetches instead of leaving 4..6 out.
+    grow(9);
+    await page.locator('.status-history summary').filter({ hasText: '8 earlier' }).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll('.status-history li:not(.loading-older)').length === 8);
+    assert.deepEqual((await items()).map(t => t.split(' ·')[0].replace(/^\S+ /, '')),
+      ['line 8', 'line 7', 'line 6', 'line 5', 'line 4', 'line 3', 'line 2', 'line 1']);
+    // A failed fetch says so and offers a retry, instead of loading forever.
+    failing = true;
+    grow(12);
+    await page.locator('.status-history .loading-older').filter({ hasText: 'Could not load older updates' }).waitFor();
+    failing = false;
+    await page.locator('.status-history .loading-older button').click();
+    await page.waitForFunction(() => document.querySelectorAll('.status-history li:not(.loading-older)').length === 11);
+    assert.equal(await page.locator('.status-history .loading-older').count(), 0);
+    assert.deepEqual(errors.filter(e => !/500/.test(e)), []);
+  } finally { await page.close(); }
+});
