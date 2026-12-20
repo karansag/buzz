@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { POLL_MS } from "./shared.js";
 import { api } from "./api.js";
 import { usePoll } from "./use-poll.js";
+import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { addSpan, gapsOf, spanOf } from "./history-spans.js";
 
 const PAGE = 300;
@@ -177,8 +177,9 @@ export function useAgentHistory(user, returnState = null) {
       if (returnState) Object.assign(returnState, { spans, newest });
     };
   }, [user]);
-  // The effect above installs this run's poll; it runs now and every POLL_MS.
-  usePoll(() => commands.current.poll(), POLL_MS, [user]);
+  // The effect above installs this run's poll; it runs now and every 2 s (10 s in low-bandwidth mode).
+  const low = useLowBandwidth();
+  usePoll(() => commands.current.poll(), pollMs(low), [user]);
   if (returnState) returnState.history = { ...history, busy: false };
   return {
     ...history,

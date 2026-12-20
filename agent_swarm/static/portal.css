@@ -1500,3 +1500,26 @@ dialog.page-dialog.agent-menu { width: min(340px, calc(100vw - 32px)); }
     min-height: 44px; padding: 0 14px; border-radius: 22px; font-size: 12px; line-height: 1;
   }
 }
+
+/* Low-bandwidth mode: the header switch, images waiting for a tap, the
+   terminal's refresh, and auto-read paused. */
+header.top .low-bandwidth {
+  min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: none; color: var(--cream-dim); font: inherit; cursor: pointer; white-space: nowrap;
+}
+header.top .low-bandwidth.on { border-color: var(--honey-dim); color: var(--honey); background: rgba(242,169,59,.1); }
+@media (pointer: coarse) { header.top .low-bandwidth { min-height: 44px; } }
+@media (max-width: 600px) { header.top .right > .low-bandwidth { order: 1; border-radius: 22px; } }
+.image-deferred {
+  display: inline-flex; align-items: center; gap: 12px; padding: 8px 10px; font-size: 12px;
+  border: 1px dashed var(--honey-dim); border-radius: 6px; color: var(--cream-dim);
+}
+.image-deferred .load-image {
+  border: 1px solid var(--honey-dim); border-radius: 6px; background: rgba(242,169,59,.08);
+  color: var(--cream); padding: 4px 10px; font: inherit; cursor: pointer;
+}
+.image-deferred .load-image::before { content: "🖼 "; }
+.image-deferred a { color: var(--cream-dim); }
+@media (pointer: coarse) { .image-deferred .load-image { min-height: 44px; padding: 0 14px; } .image-deferred a { padding: 12px 4px; } }
+.scope .scope-refresh { margin-left: 8px; }
+.thread-focus.auto-read.paused { opacity: .7; border-style: dashed; }

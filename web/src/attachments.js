@@ -1,6 +1,7 @@
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
+import { useLowBandwidth } from "./low-bandwidth.js";
 
 export const attachmentLabel = name => name.includes(".file.") ? name.slice(name.indexOf(".file.") + 6) : "Image";
 export const isImage = name => /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name);
@@ -67,8 +68,20 @@ export function useAttachments(files, setFiles, setStatus, scope) {
 
 // An image shows as its small preview (the hub's thumbnail, or the original
 // when it has none); the link opens the full file.
+// Images the owner asked to see in low-bandwidth mode, for this page's life.
+const revealed = new Set();
+
 export function AttachmentLink({ name }) {
   const [missing, setMissing] = useState(false);
+  const low = useLowBandwidth();
+  const [, reveal] = useState(0);
+  if (low && isImage(name) && !revealed.has(name) && !missing) {
+    return html`<span class="image-deferred">
+      <button type="button" class="mini load-image" onClick=${() => { revealed.add(name); reveal(n => n + 1); }}
+        title="Low-bandwidth mode: load this image's preview">load image</button>
+      <a href=${`/attachments/${name}`} target="_blank" rel="noopener" title="Open the full image">open ↗</a>
+    </span>`;
+  }
   // The preview failed; the full file may still be there, so keep its link.
   if (missing) return html`<a class="image-link image-expired" href=${`/attachments/${name}`} target="_blank" rel="noopener">Preview unavailable · open image</a>`;
   return html`<a class=${isImage(name) ? "image-link" : "file-link"} href=${`/attachments/${name}`} target="_blank" rel="noopener" title=${isImage(name) ? "Open image" : `Download ${attachmentLabel(name)}`}>

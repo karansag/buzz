@@ -7,6 +7,8 @@ import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { errorText } from "./api.js";
 import { readStored, writeStored } from "./storage.js";
+import { useLowBandwidth } from "./low-bandwidth.js";
+import { hubAheadAtMost } from "./hub-clock.js";
 import { speechText } from "./speech-text.js";
 
 const STATUS_TTL_MS = 60_000;
@@ -311,14 +313,31 @@ export function useAutoRead(recipient, msgs, status, owner) {
     seen.current = null;
   }, [recipient]);
   const available = !!status && (status.tts || browserVoice());
+  // Low-bandwidth mode pauses it without changing the saved choice; what
+  // arrives meanwhile is passed over, not read later in a burst.
+  const low = useLowBandwidth();
+  const active = on && !low;
+  // When the mode turns off, messages sent before that moment are not read,
+  // however many polls later they first show up here. The moment is kept on
+  // this page's clock and turned into the hub's when messages are checked,
+  // with the tightest bound known by then.
+  const resumedAt = useRef(null);
+  const wasLow = useRef(low);
+  useEffect(() => {
+    if (low) stopConversation(owner);
+    else if (wasLow.current) resumedAt.current = Date.now() / 1000;
+    wasLow.current = low;
+  }, [low]);
   useEffect(() => {
     const ids = msgs.filter(m => typeof m.id === "number").map(m => m.id);
     const newest = ids.length ? Math.max(...ids) : 0;
-    if (!on || !available || seen.current === null) { seen.current = Math.max(seen.current ?? 0, newest); return; }
-    const fresh = msgs.filter(m => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content);
+    if (!active || !available || seen.current === null) { seen.current = Math.max(seen.current ?? 0, newest); return; }
+    const cutoff = resumedAt.current === null ? null : resumedAt.current + hubAheadAtMost();
+    const fresh = msgs.filter(m => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content
+      && !(cutoff !== null && m.ts < cutoff));
     seen.current = Math.max(seen.current, newest);
     fresh.sort((x, y) => x.id - y.id).forEach(m => enqueue(m.id, m.content, owner));
-  }, [msgs, on, available]);
+  }, [msgs, active, available]);
   // Leaving the conversation stops its sound and its queue.
   useEffect(() => () => stopConversation(owner), [owner]);
   const toggle = () => {
@@ -327,14 +346,16 @@ export function useAutoRead(recipient, msgs, status, owner) {
     writeStored(autoReadKey(recipient), next ? "1" : null);
     setOn(next);
   };
-  return { on, toggle, available: available && !!recipient };
+  return { on, paused: on && low, toggle, available: available && !!recipient };
 }
 
 export function AutoReadToggle({ auto }) {
   if (!auto.available) return null;
-  return html`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""}`} aria-pressed=${auto.on}
-    aria-label="Read new messages aloud" title=${auto.on ? "Stop reading new messages aloud" : "Read new messages aloud"}
-    onClick=${auto.toggle}><span aria-hidden="true">${auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read</span></button>`;
+  const title = auto.paused ? "Low-bandwidth mode pauses auto-read. Tap to turn auto-read off."
+    : auto.on ? "Stop reading new messages aloud" : "Read new messages aloud";
+  return html`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""} ${auto.paused ? "paused" : ""}`} aria-pressed=${auto.on}
+    aria-label="Read new messages aloud" title=${title}
+    onClick=${auto.toggle}><span aria-hidden="true">${auto.paused ? "⏸" : auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read${auto.paused ? " paused" : ""}</span></button>`;
 }
 
 export function VoicePicker({ status }) {

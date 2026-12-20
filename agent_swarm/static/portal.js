@@ -9834,6 +9834,56 @@ function highlightBoardMentions(markup, members) {
 	return root.innerHTML;
 }
 //#endregion
+//#region web/src/low-bandwidth.js
+var LOW_BANDWIDTH_KEY = "agent-swarm:low-bandwidth";
+var LOW_POLL_MS = 1e4;
+var events$1 = new EventTarget();
+var unsaved$1 = null;
+function lowBandwidthFrom(stored, saveData) {
+	if (stored === "1") return true;
+	if (stored === "0") return false;
+	return saveData === true;
+}
+var isLowBandwidth = () => unsaved$1 ?? lowBandwidthFrom(readStored("agent-swarm:low-bandwidth"), globalThis.navigator?.connection?.saveData);
+function setLowBandwidth(on) {
+	try {
+		localStorage.setItem(LOW_BANDWIDTH_KEY, on ? "1" : "0");
+		unsaved$1 = null;
+	} catch {
+		unsaved$1 = on;
+	}
+	events$1.dispatchEvent(new Event("change"));
+}
+var pollMs = (low) => low ? LOW_POLL_MS : POLL_MS$1;
+function useLowBandwidth() {
+	const [low, setLow] = d(isLowBandwidth);
+	h(() => {
+		const update = () => setLow(isLowBandwidth());
+		const stored = (e) => {
+			if (e.key === "agent-swarm:low-bandwidth" || e.key === null) {
+				unsaved$1 = null;
+				update();
+			}
+		};
+		const connection = globalThis.navigator?.connection;
+		events$1.addEventListener("change", update);
+		addEventListener("storage", stored);
+		connection?.addEventListener?.("change", update);
+		update();
+		return () => {
+			events$1.removeEventListener("change", update);
+			removeEventListener("storage", stored);
+			connection?.removeEventListener?.("change", update);
+		};
+	}, []);
+	return low;
+}
+function LowBandwidthToggle() {
+	const low = useLowBandwidth();
+	return m$1`<button type="button" class=${`low-bandwidth ${low ? "on" : ""}`} aria-pressed=${low}
+    aria-label="Low-bandwidth mode" title=${low ? "Low-bandwidth mode is on: polls every 10 s, images and the terminal load on tap, no auto-read. Tap to turn off." : "Turn on low-bandwidth mode: poll every 10 s, load images and the terminal on tap, pause auto-read."} onClick=${() => setLowBandwidth(!low)}>low data</button>`;
+}
+//#endregion
 //#region web/src/attachments.js
 var attachmentLabel = (name) => name.includes(".file.") ? name.slice(name.indexOf(".file.") + 6) : "Image";
 var isImage = (name) => /^[a-f0-9]{64}\.(png|jpg|gif|webp)$/.test(name);
@@ -9926,8 +9976,19 @@ function useAttachments(files, setFiles, setStatus, scope) {
 		}
 	};
 }
+var revealed = /* @__PURE__ */ new Set();
 function AttachmentLink({ name }) {
 	const [missing, setMissing] = d(false);
+	const low = useLowBandwidth();
+	const [, reveal] = d(0);
+	if (low && isImage(name) && !revealed.has(name) && !missing) return m$1`<span class="image-deferred">
+      <button type="button" class="mini load-image" onClick=${() => {
+		revealed.add(name);
+		reveal((n) => n + 1);
+	}}
+        title="Low-bandwidth mode: load this image's preview">load image</button>
+      <a href=${`/attachments/${name}`} target="_blank" rel="noopener" title="Open the full image">open ↗</a>
+    </span>`;
 	if (missing) return m$1`<a class="image-link image-expired" href=${`/attachments/${name}`} target="_blank" rel="noopener">Preview unavailable · open image</a>`;
 	return m$1`<a class=${isImage(name) ? "image-link" : "file-link"} href=${`/attachments/${name}`} target="_blank" rel="noopener" title=${isImage(name) ? "Open image" : `Download ${attachmentLabel(name)}`}>
     ${isImage(name) ? m$1`<img src=${`/attachments/${name}/thumb`} alt="Attached image" loading="lazy" decoding="async" onError=${() => setMissing(true)} />` : m$1`<span aria-hidden="true">▤</span> ${attachmentLabel(name)} <span aria-hidden="true">↓</span>`}
@@ -10558,6 +10619,25 @@ function usePoll(tick, ms, deps = [], { visible = false } = {}) {
 		visible,
 		...deps
 	]);
+}
+//#endregion
+//#region web/src/hub-clock.js
+var RECENT_MS = 600 * 1e3;
+var samples = [];
+function noteHubClock(hubNow, sentAtMs) {
+	if (typeof hubNow !== "number" || !Number.isFinite(hubNow)) return;
+	const now = Date.now();
+	samples = [...samples.filter((s) => now - s.at < RECENT_MS), {
+		at: now,
+		ahead: hubNow - sentAtMs / 1e3
+	}].slice(-30);
+}
+function hubAheadAtMost() {
+	if (!samples.length) return 0;
+	const now = Date.now();
+	const newest = samples[samples.length - 1];
+	const recent = samples.filter((s) => s === newest || now - s.at < RECENT_MS);
+	return Math.min(...recent.map((s) => s.ahead));
 }
 //#endregion
 //#region web/src/state-delta.js
@@ -13545,7 +13625,7 @@ function useAgentHistory(user, returnState = null) {
 			});
 		};
 	}, [user]);
-	usePoll(() => commands.current.poll(), POLL_MS$1, [user]);
+	usePoll(() => commands.current.poll(), pollMs(useLowBandwidth()), [user]);
 	if (returnState) returnState.history = {
 		...history,
 		busy: false
@@ -14095,10 +14175,25 @@ function Scope({ user }) {
 		setData(null);
 		pinned.current = true;
 	}, [user, open]);
-	usePoll(async (signal) => {
+	const low = useLowBandwidth();
+	const [snapshot, setSnapshot] = d(0);
+	const capture = async (signal) => {
 		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
 		if (!signal.aborted && body) setData(body);
-	}, open ? PEEK_MS : null, [user]);
+	};
+	usePoll(capture, open && !low ? PEEK_MS : null, [user]);
+	h(() => {
+		if (!open || !low) return;
+		const controller = new AbortController();
+		capture(controller.signal);
+		return () => controller.abort();
+	}, [
+		user,
+		open,
+		low,
+		snapshot
+	]);
+	const refresh = () => setSnapshot((n) => n + 1);
 	h(() => {
 		const pre = preRef.current;
 		if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
@@ -14116,7 +14211,13 @@ function Scope({ user }) {
     <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
       <span class="t">terminal</span><kbd>${shortcut}</kbd>
       <span>${data ? data.pane_label : ""}</span>
-      <span style="margin-left:auto">${open ? "live capture · 2s" : "show terminal"}</span>
+      <span style="margin-left:auto">${!open ? "show terminal" : low ? "snapshot · low data" : "live capture · 2s"}</span>
+      ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
+        title="Take a new snapshot of the terminal" onClick=${(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		refresh();
+	}}>↻ refresh</button>`}
       <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
         onClick=${(e) => {
 		e.preventDefault();
@@ -14125,7 +14226,9 @@ function Scope({ user }) {
 	}}>${full ? "⤡ exit" : "⤢ full"}</button>
     </summary>
     ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}>${data ? terminalRuns(data.text) : "capturing pane…"}</pre>`}
-    <${TerminalInput} user=${user} />
+    <${TerminalInput} user=${user} onSent=${() => {
+		if (low) setTimeout(refresh, 400);
+	}} />
   </details>`;
 }
 var TERMINAL_KEYS = [
@@ -14177,7 +14280,7 @@ function InterruptAgent({ r }) {
     ${message && m$1`<span role="status">${message}</span>`}
   </span>`;
 }
-function TerminalInput({ user }) {
+function TerminalInput({ user, onSent }) {
 	const [text, setText] = d("");
 	const [busy, setBusy] = d(false);
 	const [status, setStatus] = d("");
@@ -14194,6 +14297,7 @@ function TerminalInput({ user }) {
 			setStatus(res.error);
 			return false;
 		}
+		onSent?.();
 		return true;
 	};
 	const submit = async (e) => {
@@ -15176,19 +15280,29 @@ function useAutoRead(recipient, msgs, status, owner) {
 		seen.current = null;
 	}, [recipient]);
 	const available = !!status && (status.tts || browserVoice());
+	const low = useLowBandwidth();
+	const active = on && !low;
+	const resumedAt = A(null);
+	const wasLow = A(low);
+	h(() => {
+		if (low) stopConversation(owner);
+		else if (wasLow.current) resumedAt.current = Date.now() / 1e3;
+		wasLow.current = low;
+	}, [low]);
 	h(() => {
 		const ids = msgs.filter((m) => typeof m.id === "number").map((m) => m.id);
 		const newest = ids.length ? Math.max(...ids) : 0;
-		if (!on || !available || seen.current === null) {
+		if (!active || !available || seen.current === null) {
 			seen.current = Math.max(seen.current ?? 0, newest);
 			return;
 		}
-		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content);
+		const cutoff = resumedAt.current === null ? null : resumedAt.current + hubAheadAtMost();
+		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content && !(cutoff !== null && m.ts < cutoff));
 		seen.current = Math.max(seen.current, newest);
 		fresh.sort((x, y) => x.id - y.id).forEach((m) => enqueue(m.id, m.content, owner));
 	}, [
 		msgs,
-		on,
+		active,
 		available
 	]);
 	h(() => () => stopConversation(owner), [owner]);
@@ -15201,15 +15315,17 @@ function useAutoRead(recipient, msgs, status, owner) {
 	};
 	return {
 		on,
+		paused: on && low,
 		toggle,
 		available: available && !!recipient
 	};
 }
 function AutoReadToggle({ auto }) {
 	if (!auto.available) return null;
-	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""}`} aria-pressed=${auto.on}
-    aria-label="Read new messages aloud" title=${auto.on ? "Stop reading new messages aloud" : "Read new messages aloud"}
-    onClick=${auto.toggle}><span aria-hidden="true">${auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read</span></button>`;
+	const title = auto.paused ? "Low-bandwidth mode pauses auto-read. Tap to turn auto-read off." : auto.on ? "Stop reading new messages aloud" : "Read new messages aloud";
+	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""} ${auto.paused ? "paused" : ""}`} aria-pressed=${auto.on}
+    aria-label="Read new messages aloud" title=${title}
+    onClick=${auto.toggle}><span aria-hidden="true">${auto.paused ? "⏸" : auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read${auto.paused ? " paused" : ""}</span></button>`;
 }
 function VoicePicker({ status }) {
 	const [, changed] = d(0);
@@ -17589,6 +17705,7 @@ function App() {
 				const generation = job.generation;
 				try {
 					const have = haveHeader(job.shown?.state);
+					const sentAt = Date.now();
 					const r = await api("/api/state", {
 						cache: "no-store",
 						headers: {
@@ -17610,6 +17727,7 @@ function App() {
 						continue;
 					}
 					if (!r.ok || !r.body) throw new Error("Snapshot unavailable");
+					noteHubClock(r.body.now, sentAt);
 					if (!job.active || generation !== job.generation) continue;
 					const s = applyState(r.body, job.shown?.state);
 					if (!s) {
@@ -17662,7 +17780,7 @@ function App() {
 			hiddenPoll.current = Date.now();
 		}
 		poll(false);
-	}, POLL_MS$1);
+	}, pollMs(useLowBandwidth()));
 	h(() => {
 		const shown = () => {
 			if (!document.hidden) poll(false);
@@ -17761,6 +17879,7 @@ function App() {
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
+      <${LowBandwidthToggle} />
       <${Clock} />
       ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}

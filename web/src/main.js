@@ -5,8 +5,10 @@ import { html, render } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { usePoll } from "./use-poll.js";
+import { noteHubClock } from "./hub-clock.js";
+import { LowBandwidthToggle, pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
-import { POLL_MS, IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
+import { IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { HiveView } from "./hive.js";
@@ -301,6 +303,7 @@ function App() {
           // The hub answers 304 when nothing changed since the state shown,
           // and otherwise sends only the sections that changed.
           const have = haveHeader(job.shown?.state);
+          const sentAt = Date.now();
           const r = await api("/api/state", {
             cache: "no-store", headers: {
               ...(job.shown?.etag ? { "If-None-Match": job.shown.etag } : {}),
@@ -319,6 +322,7 @@ function App() {
             continue;
           }
           if (!r.ok || !r.body) throw new Error("Snapshot unavailable");
+          noteHubClock(r.body.now, sentAt);
           if (!job.active || generation !== job.generation) continue;
           const s = applyState(r.body, job.shown?.state);
           if (!s) {
@@ -372,6 +376,7 @@ function App() {
   // it can raise a desktop notification (the Mac app, or a browser that
   // allowed them) it keeps a slow poll, so new messages still alert.
   const hiddenPoll = useRef(0);
+  const low = useLowBandwidth();
   usePoll(() => {
     if (document.hidden) {
       const notifies = !!globalThis.__TAURI__?.core?.invoke || globalThis.Notification?.permission === "granted";
@@ -379,7 +384,7 @@ function App() {
       hiddenPoll.current = Date.now();
     }
     poll(false);
-  }, POLL_MS);
+  }, pollMs(low));
   useEffect(() => {
     const shown = () => { if (!document.hidden) poll(false); };
     document.addEventListener("visibilitychange", shown);
@@ -486,6 +491,7 @@ function App() {
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <${EnableNotifications} />
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
+      <${LowBandwidthToggle} />
       <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}

@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PEEK_MS, IS_MAC, platformModifier } from "./shared.js";
 import { api, controlRequest } from "./api.js";
 import { usePoll } from "./use-poll.js";
+import { useLowBandwidth } from "./low-bandwidth.js";
 import { onFullTerminal, takeFullTerminal } from "./full-terminal.js";
 import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
 
@@ -83,10 +84,22 @@ export function Scope({ user }) {
     setData(null);
     pinned.current = true;
   }, [user, open]);
-  usePoll(async signal => {
+  // Low-bandwidth mode takes one snapshot when it opens, then one per tap
+  // on refresh or per line sent, instead of a capture every 2 s.
+  const low = useLowBandwidth();
+  const [snapshot, setSnapshot] = useState(0);
+  const capture = async signal => {
     const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
     if (!signal.aborted && body) setData(body);
-  }, open ? PEEK_MS : null, [user]);
+  };
+  usePoll(capture, open && !low ? PEEK_MS : null, [user]);
+  useEffect(() => {
+    if (!open || !low) return;
+    const controller = new AbortController();
+    capture(controller.signal);
+    return () => controller.abort();
+  }, [user, open, low, snapshot]);
+  const refresh = () => setSnapshot(n => n + 1);
   useEffect(() => {
     const pre = preRef.current;
     if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
@@ -101,7 +114,9 @@ export function Scope({ user }) {
     <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
       <span class="t">terminal</span><kbd>${shortcut}</kbd>
       <span>${data ? data.pane_label : ""}</span>
-      <span style="margin-left:auto">${open ? "live capture · 2s" : "show terminal"}</span>
+      <span style="margin-left:auto">${!open ? "show terminal" : low ? "snapshot · low data" : "live capture · 2s"}</span>
+      ${open && low && html`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
+        title="Take a new snapshot of the terminal" onClick=${e => { e.preventDefault(); e.stopPropagation(); refresh(); }}>↻ refresh</button>`}
       <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
         onClick=${e => { e.preventDefault(); e.stopPropagation(); showFull(!full); }}>${full ? "⤡ exit" : "⤢ full"}</button>
     </summary>
@@ -110,7 +125,7 @@ export function Scope({ user }) {
       : html`<pre ref=${preRef} onScroll=${onScroll}>${data
           ? terminalRuns(data.text)
           : "capturing pane…"}</pre>`}
-    <${TerminalInput} user=${user} />
+    <${TerminalInput} user=${user} onSent=${() => { if (low) setTimeout(refresh, 400); }} />
   </details>`;
 }
 
@@ -167,7 +182,7 @@ export function InterruptAgent({ r }) {
 // Types straight into the agent's pane, as if at its keyboard: `/fast`,
 // `/model sonnet`. Unlike the conversation thread, nothing is wrapped as a
 // message and no reply is expected.
-function TerminalInput({ user }) {
+function TerminalInput({ user, onSent }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -178,6 +193,7 @@ function TerminalInput({ user }) {
     setBusy(false);
     if (!res.status) { setStatus("The hub did not answer. Please try again."); return false; }
     if (!res.ok) { setStatus(res.error); return false; }
+    onSent?.();
     return true;
   };
   const submit = async (e) => {

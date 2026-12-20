@@ -744,3 +744,109 @@ test("tapping a blocked auto-read message keeps the rest of the burst", async ()
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test("low-bandwidth mode pauses auto-read but keeps the choice and the speaker button", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  // The hub stamps each reply with its own running clock.
+  await page.route("**/api/state", r => r.fulfill({ json: { ...state, now: Date.now() / 1000 } }));
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("agent-swarm:auto-read:stoat", "1");
+    localStorage.setItem("agent-swarm:low-bandwidth", "1");
+  });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    const toggle = page.getByRole("button", { name: "Read new messages aloud" });
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+    assert.match(await toggle.getAttribute("title"), /Low-bandwidth mode pauses auto-read/);
+    assert.match(await toggle.getAttribute("class"), /\bpaused\b/);
+    assert.equal(await toggle.innerText(), "⏸");
+    state.messages.push({ id: 20, sender: "stoat", recipient: "owner", ts: now + 5, content: "While paused.", status: "delivered", attachments: [] });
+    await page.waitForFunction(() => document.querySelector('[data-message-id="20"]'), null, { timeout: 15000 });
+    await page.waitForTimeout(500);
+    assert.deepEqual(calls.speak, [], "nothing read automatically");
+    assert.equal(await page.evaluate(() => localStorage.getItem("agent-swarm:auto-read:stoat")), "1");
+    // The speaker button on a message still reads it.
+    await page.getByRole("button", { name: "Read message 20 aloud" }).click();
+    await page.waitForFunction(() => window.__plays.length > 0);
+    assert.deepEqual(calls.speak.map(c => c.text), ["While paused."]);
+    // Off again: auto-read resumes with the next message, without the backlog.
+    await page.getByRole("button", { name: "Low-bandwidth mode" }).click();
+    await page.waitForFunction(() => !document.querySelector(".auto-read.paused"));
+    assert.equal(await toggle.innerText(), "🔊");
+    await page.waitForTimeout(300); // sent a moment after resuming
+    state.messages.push({ id: 21, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "After.", status: "delivered", attachments: [] });
+    await page.waitForFunction(() => document.querySelector('[data-message-id="21"]'), null, { timeout: 15000 });
+    for (const end = Date.now() + 5000; calls.speak.length < 2 && Date.now() < end;) await page.waitForTimeout(100);
+    assert.deepEqual(calls.speak.map(c => c.text), ["While paused.", "After."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("turning low-bandwidth mode off does not read what arrived while it was on", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  // The hub stamps each reply with its own running clock.
+  await page.route("**/api/state", r => r.fulfill({ json: { ...state, now: Date.now() / 1000 } }));
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("seeded")) return;
+    sessionStorage.setItem("seeded", "1");
+    localStorage.setItem("agent-swarm:auto-read:stoat", "1");
+    localStorage.setItem("agent-swarm:low-bandwidth", "1");
+  });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.getByRole("button", { name: "Read new messages aloud" }).waitFor();
+    await page.waitForTimeout(500);
+    // Sent while paused, and not yet polled (polls are 10 s apart).
+    state.messages.push({ id: 30, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Sent while paused.", status: "delivered", attachments: [] });
+    await page.waitForTimeout(200);
+    await page.getByRole("button", { name: "Low-bandwidth mode" }).click();
+    // The poll right after turning it off brings it in: shown, not read.
+    await page.waitForFunction(() => document.querySelector('[data-message-id="30"]'), null, { timeout: 5000 });
+    await page.waitForTimeout(800);
+    assert.deepEqual(calls.speak, []);
+    // A message sent after that is read as usual.
+    state.messages.push({ id: 31, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Sent after.", status: "delivered", attachments: [] });
+    for (const end = Date.now() + 8000; calls.speak.length < 1 && Date.now() < end;) await page.waitForTimeout(100);
+    assert.deepEqual(calls.speak.map(c => c.text), ["Sent after."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const slowFirst of [false, true]) {
+  test(`resuming after the overview, a message sent just before is not read${slowFirst ? " (slow first state)" : ""}`, async () => {
+    const { page, errors, state, calls } = await setup(390);
+    // The hub stamps each reply with its own time; the first can be slow.
+    let replies = 0;
+    await page.route("**/api/state", async r => {
+      if (slowFirst && replies++ === 0) await new Promise(resolve => setTimeout(resolve, 1300));
+      await r.fulfill({ json: { ...state, now: Date.now() / 1000 } });
+    });
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      localStorage.setItem("agent-swarm:auto-read:stoat", "1");
+      localStorage.setItem("agent-swarm:low-bandwidth", "1");
+    });
+    try {
+      await page.goto(base + "#/");
+      await page.getByRole("button", { name: "Low-bandwidth mode" }).waitFor();
+      await page.waitForTimeout(2000); // the state shown is now 2 s old
+      await page.evaluate(() => { location.hash = "#/agent/stoat"; });
+      await page.getByRole("button", { name: "Read new messages aloud" }).waitFor();
+      state.messages.push({ id: 40, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Just before.", status: "delivered", attachments: [] });
+      await page.waitForTimeout(350);
+      await page.getByRole("button", { name: "Low-bandwidth mode" }).click();
+      const resumed = Date.now();
+      await page.waitForFunction(() => document.querySelector('[data-message-id="40"]'), null, { timeout: 5000 });
+      // Sent 800 ms after resuming, stamped with the hub's real time.
+      await page.waitForTimeout(Math.max(0, resumed + 800 - Date.now()));
+      state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Just after.", status: "delivered", attachments: [] });
+      for (const end = Date.now() + 8000; calls.speak.length < 1 && Date.now() < end;) await page.waitForTimeout(100);
+      assert.deepEqual(calls.speak.map(c => c.text), ["Just after."], "the message from before resuming stays unread; the one after plays");
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
