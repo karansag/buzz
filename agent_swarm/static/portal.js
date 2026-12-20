@@ -9921,9 +9921,9 @@ function useAttachments(files, setFiles, setStatus, scope) {
 }
 function AttachmentLink({ name }) {
 	const [missing, setMissing] = d(false);
-	if (missing) return m$1`<span class="image-expired">Attachment unavailable</span>`;
+	if (missing) return m$1`<a class="image-link image-expired" href=${`/attachments/${name}`} target="_blank" rel="noopener">Preview unavailable · open image</a>`;
 	return m$1`<a class=${isImage(name) ? "image-link" : "file-link"} href=${`/attachments/${name}`} target="_blank" rel="noopener" title=${isImage(name) ? "Open image" : `Download ${attachmentLabel(name)}`}>
-    ${isImage(name) ? m$1`<img src=${`/attachments/${name}`} alt="Attached image" loading="lazy" onError=${() => setMissing(true)} />` : m$1`<span aria-hidden="true">▤</span> ${attachmentLabel(name)} <span aria-hidden="true">↓</span>`}
+    ${isImage(name) ? m$1`<img src=${`/attachments/${name}/thumb`} alt="Attached image" loading="lazy" decoding="async" onError=${() => setMissing(true)} />` : m$1`<span aria-hidden="true">▤</span> ${attachmentLabel(name)} <span aria-hidden="true">↓</span>`}
   </a>`;
 }
 function AttachmentList({ files = [] }) {

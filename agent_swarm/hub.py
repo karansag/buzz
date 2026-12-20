@@ -632,6 +632,7 @@ class Hub:
         images = attachments.sweep(
             self.attachments_root, db.attachment_last_used(self.conn), now, self.retention
         )
+        attachments.sweep_thumbnails(self.attachments_root, now)
         if messages or images:
             log.info("cleanup removed %d message(s), %d image(s)", messages, len(images))
         return {"messages": messages, "images": images}

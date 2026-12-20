@@ -65,11 +65,14 @@ export function useAttachments(files, setFiles, setStatus, scope) {
   };
 }
 
+// An image shows as its small preview (the hub's thumbnail, or the original
+// when it has none); the link opens the full file.
 export function AttachmentLink({ name }) {
   const [missing, setMissing] = useState(false);
-  if (missing) return html`<span class="image-expired">Attachment unavailable</span>`;
+  // The preview failed; the full file may still be there, so keep its link.
+  if (missing) return html`<a class="image-link image-expired" href=${`/attachments/${name}`} target="_blank" rel="noopener">Preview unavailable · open image</a>`;
   return html`<a class=${isImage(name) ? "image-link" : "file-link"} href=${`/attachments/${name}`} target="_blank" rel="noopener" title=${isImage(name) ? "Open image" : `Download ${attachmentLabel(name)}`}>
-    ${isImage(name) ? html`<img src=${`/attachments/${name}`} alt="Attached image" loading="lazy" onError=${() => setMissing(true)} />`
+    ${isImage(name) ? html`<img src=${`/attachments/${name}/thumb`} alt="Attached image" loading="lazy" decoding="async" onError=${() => setMissing(true)} />`
       : html`<span aria-hidden="true">▤</span> ${attachmentLabel(name)} <span aria-hidden="true">↓</span>`}
   </a>`;
 }

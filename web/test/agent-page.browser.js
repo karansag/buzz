@@ -266,15 +266,51 @@ test('an image an agent attaches shows under its message, like the owner\'s', as
   const { page, state, errors } = await setup(1500, 900, false);
   const name = 'a'.repeat(64) + '.png';
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
-  await page.route(`**/attachments/${name}`, r => r.fulfill({ body: png, contentType: 'image/png' }));
+  const fetched = [];
+  await page.route(/\/attachments\//, r => {
+    fetched.push(new URL(r.request().url()).pathname);
+    return r.fulfill({ body: png, contentType: 'image/png' });
+  });
   state.messages.push({ id: 62, sender: 'stoat', recipient: 'owner', ts: state.now, status: 'delivered',
     content: 'the litter box', attachments: [name] });
   try {
     await page.goto(base + '#/agent/stoat');
     const image = page.locator('.thread .msg', { hasText: 'the litter box' }).locator('.msg-images img');
     await image.waitFor();
-    assert.equal(await image.getAttribute('src'), `/attachments/${name}`);
+    // The thread loads the small preview only; the full file waits for a tap.
+    assert.equal(await image.getAttribute('src'), `/attachments/${name}/thumb`);
+    assert.equal(await image.getAttribute('loading'), 'lazy');
+    assert.equal(await image.getAttribute('decoding'), 'async');
     assert.equal(await image.evaluate(img => img.complete && img.naturalWidth), 1);
+    assert.deepEqual(fetched.filter(path => path.includes(name)), [`/attachments/${name}/thumb`]);
+    assert.ok(fetched.every(path => path.endsWith('/thumb')), fetched.join());
+    const link = page.locator('.thread .msg', { hasText: 'the litter box' }).locator('a.image-link');
+    assert.equal(await link.getAttribute('href'), `/attachments/${name}`);
+    assert.equal(await link.getAttribute('target'), '_blank');
+    // A new tab is outside the page's routes: serve the full file for it.
+    await page.context().route(`**/attachments/${name}`, r => {
+      fetched.push(new URL(r.request().url()).pathname);
+      return r.fulfill({ body: png, contentType: 'image/png' });
+    });
+    const [full] = await Promise.all([page.waitForEvent('popup'), image.click()]);
+    await full.waitForURL(url => url.pathname === `/attachments/${name}`);
+    assert.equal(fetched.at(-1), `/attachments/${name}`);
+    await full.close();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+test('a preview that fails to load still links to the full image', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const name = 'c'.repeat(64) + '.png';
+  await page.route(`**/attachments/${name}/thumb`, r => r.fulfill({ status: 500, body: 'boom' }));
+  state.messages.push({ id: 63, sender: 'stoat', recipient: 'owner', ts: state.now, status: 'delivered',
+    content: 'the broken preview', attachments: [name] });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const link = page.locator('.thread .msg', { hasText: 'the broken preview' }).locator('a.image-link');
+    await link.filter({ hasText: 'Preview unavailable' }).waitFor();
+    assert.equal(await link.getAttribute('href'), `/attachments/${name}`);
+    assert.equal(await link.getAttribute('target'), '_blank');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

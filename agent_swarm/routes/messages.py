@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db, service_credentials
 from ..db import messages as message_store, services
 from ..hub import ActorFields, Hub, OWNER, read_json
+
+log = logging.getLogger(__name__)
 
 
 class PinReq(BaseModel):
@@ -297,6 +300,36 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "url": f"/attachments/{name}",
             "path": str(hub.attachments_root / name),
         }
+
+    # One decode at a time. Waiters wait here, on the event loop, not in a
+    # worker thread, so a queue of previews never starves other requests.
+    decoding = asyncio.Lock()
+
+    @app.get("/attachments/{name}/thumb")
+    async def attachments_thumb(name: str):
+        """A small preview of an image attachment (same access as the file).
+        Images that have none (GIFs, small or undecodable ones) get the
+        original; other files have no preview."""
+        if attachments.resolve(hub.attachments_root, name) is None or not attachments.is_image(name):
+            raise HTTPException(status_code=404, detail={"error": "no preview for this attachment"})
+        root = hub.attachments_root
+        try:
+            thumb = await asyncio.to_thread(attachments.cached_thumbnail, root, name)
+            if thumb == attachments.MISS:
+                async with decoding:
+                    # Again under the lock: the request ahead may have made it.
+                    thumb = await asyncio.to_thread(attachments.cached_thumbnail, root, name)
+                    if thumb == attachments.MISS:
+                        thumb = await asyncio.to_thread(attachments.make_thumbnail, root, name)
+        except OSError:
+            log.exception("thumbnail of %s failed; serving the original", name)
+            thumb = None
+        if thumb is None:
+            return attachments_get(name)
+        return Response(thumb, media_type="image/webp", headers={
+            "Cache-Control": "private, max-age=31536000, immutable",
+            "X-Content-Type-Options": "nosniff",
+        })
 
     @app.get("/attachments/{name}")
     def attachments_get(name: str):
