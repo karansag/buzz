@@ -11,6 +11,7 @@ import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { MicButton, VoicePicker, insertWords, useVoiceStatus } from "./voice.js";
+import { heldEnter, useRetryPause } from "./one-press.js";
 
 // Send one owner message and say what the hub's answer proves. Null when
 // the hub does not answer at all.
@@ -120,6 +121,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   // The reply the owner saw when pressing Send. If it changes before the
   // words arrive, the send is called off rather than going to another message.
   const sentReply = useRef("");
+  const pause = useRetryPause(); // after a failed dictation
   const dropIntent = () => { sendIntent.current = false; setAwaitingMic(false); setAutoSend(false); };
   // Call off a pending send: the words still land in the draft, unsent.
   const cancelPending = () => { mic.current?.cancelSend(); dropIntent(); };
@@ -128,7 +130,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const draftKey = draftKeyFor(recipient);
   // A failed upload calls off a pending send, so the message never goes
   // without its file and the upload's error stays on screen.
-  const attachments = useAttachments(images, setImages, message => {
+  const attachments = useAttachments(images, pause.edit(setImages), message => {
     if (sendIntent.current) cancelPending();
     setStatus({ tone: "error", message });
   }, draftKey);
@@ -143,6 +145,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     loadDraft();
     setStatus(null);
     cursor.current = null;
+    pause.clear(); // the failure was another thread's
     dropIntent();
     // An outbox message edited back into this draft (editIntoDraft). A send
     // waiting on the mic is called off: the owner is editing, not sending.
@@ -154,6 +157,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
       }
       // Into what the composer holds now, which may be newer than storage.
       const { item } = e.detail;
+      pause.clear();
       setText(t => joinText(t, item.text ?? item.content));
       setImages(i => joinImages(i, item.attachments));
       setDraftReply(r => r || item.reply || null);
@@ -213,19 +217,23 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const ready = uploading === 0;
   // While the browser asks for the mic, Send waits: a recording is coming.
   const waiting = awaitingMic || autoSend;
-  const canSend = ready && !waiting && micPhase !== "starting" && (hasContent || micBusy);
+  const sendable = phase => ready && !waiting && phase !== "starting" && (hasContent || phase !== "idle");
+  const canSend = sendable(micPhase);
   const send = async (e, auto = false) => {
     e?.preventDefault();
     if (!auto) {
-      if (!canSend || sendIntent.current) return;
-      if (micBusy) {
+      // Ask the mic itself: micPhase lags a paint behind it, and a Send just
+      // after the mic would go with the typed text alone.
+      const phase = mic.current?.phase() ?? "idle";
+      if (!sendable(phase) || sendIntent.current || pause.on()) return;
+      if (phase !== "idle") {
         // Mark the send first: finish() can fail at once, and its error
         // must be what clears it.
         sendIntent.current = true;
         sentReply.current = replyKey(reply);
         setAwaitingMic(true);
         setStatus({ tone: "pending", message: "transcribing, then sending…", mic: true });
-        if (mic.current?.finish()) return;
+        if (mic.current.finish()) return;
         // The recording had already ended: send what is in the draft.
         dropIntent();
         setStatus(null);
@@ -264,8 +272,10 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     dropIntent();
     if (replyKey(reply) !== sentReply.current) { replyChanged(); return; }
     if (hasContent) send(null, true);
-    else setStatus({ tone: "error", message: "No speech heard. Nothing sent." });
+    else { pause.start(); setStatus({ tone: "error", message: "No speech heard. Nothing sent." }); }
   }, [autoSend, ready]);
+  // Answering another message, or none, is an edit too.
+  useLayoutEffect(() => { pause.clear(); }, [replyKey(reply)]);
   // Walkie mode took over: the mic button unmounts below, which stops the
   // dictation and drops its words. A Send waiting on them is called off.
   const wasHidden = useRef(hidden);
@@ -297,14 +307,14 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   // drops a transcription still on its way, so nothing reaches the new thread.
   const micButton = html`<${MicButton} key=${recipient} status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
-    onError=${message => { dropIntent(); setStatus({ tone: "error", message, mic: true }); }} />`;
+    onError=${message => { pause.start(); dropIntent(); setStatus({ tone: "error", message, mic: true }); }} />`;
   const submit = html`<button class="act" type="submit" disabled=${!canSend}
     title=${micBusy && !waiting ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
     ${waiting ? "transcribing…" : uploading ? "uploading…" : "send"}
   </button>`;
   const feedback = status && html`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
   const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-  return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
+  return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter} ...${waiting ? {} : attachments.dropProps}>
     ${reply && html`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -315,7 +325,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
         onClick=${() => setOptionsOpen(v => !v)}>${optionsOpen ? "×" : "+"}</button>`
         : html`<span class="mark">❯</span>`}
       <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2} readOnly=${waiting}
-        onInput=${e => setText(e.target.value)}
+        onInput=${e => pause.edit(setText)(e.target.value)}
         onBlur=${e => { cursor.current = e.target.selectionEnd; }}
         onPaste=${waiting ? undefined : attachments.onPaste}
         onKeyDown=${e => {

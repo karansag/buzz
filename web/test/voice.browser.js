@@ -5,6 +5,7 @@ import { before, after, test } from "node:test";
 import { preview } from "vite";
 import { chromium } from "playwright";
 import { fixture, image, mock, now } from "./fixtures/mobile-state.js";
+import { TWICE } from "./fixtures/press-twice.js";
 import { stubs } from "./fixtures/voice-stubs.js";
 
 let browser, server, base;
@@ -56,6 +57,7 @@ async function setup(width, voice = { stt: true, tts: true }) {
   return { page, errors, state, calls, control };
 }
 
+const RETRY_MS = 1100; // past the pause after a failure (one-press.js)
 const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Start dictating in stoat's thread. Returns the composer and its Send button.
@@ -70,8 +72,11 @@ async function dictate(page, typed = "") {
 
 // A transcription the test answers when it chooses.
 function holdTranscription(control) {
+  // The page says "transcribing" before the request reaches the route, so an
+  // answer given early waits for it.
   const held = {};
-  control.transcribe = () => new Promise(resolve => { held.answer = resolve; });
+  const answered = new Promise(resolve => { held.answer = resolve; });
+  control.transcribe = () => answered;
   return held;
 }
 
@@ -207,6 +212,163 @@ test("Send waits while the browser asks for the mic", async () => {
   } finally { await page.close(); }
 });
 
+for (const how of ["Send", "Enter"]) for (const answer of ["granted", "denied"]) {
+  test(`${how} straight after the mic sends nothing while the browser asks; ${answer} after`, async () => {
+    const { page, errors, calls } = await setup(1280);
+    try {
+      await page.goto(base + "#/agent/stoat");
+      const composer = page.locator(".thread .composer");
+      const box = composer.locator("textarea"), submit = composer.locator("button[type=submit]");
+      await box.fill("Typed first");
+      await page.evaluate(() => { window.__holdMic = true; });
+      await submit.scrollIntoViewIfNeeded(); // raw mouse clicks do not scroll
+      const at = async l => { const b = await l.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+      const mic = await at(composer.getByRole("button", { name: "Dictate a message" })), go = await at(submit);
+      // Two real clicks, with nothing awaited between them. For Enter, the
+      // mic is clicked just before the box sees the real key.
+      if (how === "Send") await Promise.all([page.mouse.click(...mic), page.mouse.click(...go)]);
+      else {
+        await box.evaluate(el => addEventListener("keydown", () => el.closest("form").querySelector(".mic").click(), { capture: true, once: true }));
+        await box.press("Enter");
+      }
+      await page.waitForFunction(() => window.__releaseMic);
+      await later(300);
+      assert.deepEqual(calls.send, []);
+      assert.equal(await box.inputValue(), "Typed first");
+      if (answer === "denied") {
+        await page.evaluate(() => window.__denyMic());
+        await composer.locator(".compose-status.error").filter({ hasText: "Microphone permission was denied." }).waitFor();
+        await later(200);
+        assert.deepEqual(calls.send, [], "a denied mic sends nothing by itself");
+        await later(RETRY_MS);
+        assert.equal(await box.inputValue(), "Typed first");
+        assert.equal(calls.transcribe.length, 0);
+      } else {
+        await page.evaluate(() => window.__releaseMic());
+        await composer.getByRole("button", { name: "Stop dictation" }).waitFor();
+        await later(200);
+        assert.deepEqual(calls.send, [], "the early press is not remembered");
+      }
+      if (how === "Send") await submit.click(); else await box.press("Enter");
+      await page.waitForFunction(() => document.querySelector(".compose-status")?.textContent === "delivered");
+      await later(200);
+      assert.deepEqual(calls.send.map(m => m.content), [answer === "granted" ? "Typed first please land it" : "Typed first"]);
+      assert.equal(calls.transcribe.length, answer === "granted" ? 1 : 0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+const contents = calls => calls.send.map(m => m.content);
+
+// With typed text, silence still sends it once (as before); that is no error.
+for (const [how, twice] of Object.entries(TWICE)) for (const [what, typed, sent, arrange] of [
+  ["a transcription that fails at once", "Typed first", [], c => { c.transcribe = async () => ({ status: 502, json: { detail: "down" } }); }],
+  ["empty words after typed text", "Typed first", ["Typed first"], c => { c.transcribe = async () => ({ json: { text: "" } }); }],
+  ["empty words alone", "", [], c => { c.transcribe = async () => ({ json: { text: "" } }); }],
+  ["a recorder whose stop() throws", "Typed first", [], (c, page) => page.evaluate(() => { window.__stopThrow = true; })],
+]) {
+  test(`${how} on Send after ${what} sends ${sent.length ? "once" : "nothing"}`, async () => {
+    const { page, errors, calls, control } = await setup(how === "double tap" ? 390 : 1280);
+    try {
+      const { composer, submit } = await dictate(page, typed);
+      const box = composer.locator("textarea");
+      await arrange(control, page);
+      await twice(page, submit, box);
+      await later(300);
+      assert.deepEqual(contents(calls), sent);
+      if (!sent.length) {
+        await composer.locator(".compose-status.error").waitFor();
+        assert.equal(await box.inputValue(), typed);
+        // A later, separate press sends the draft.
+        await later(RETRY_MS);
+        if (!typed) await box.fill("Typed after");
+        await submit.click();
+        await later(300);
+        assert.deepEqual(contents(calls), [typed || "Typed after"]);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+// A press after an edit is a new message, not the second half of a gesture.
+for (const [edit, press] of [["new text", "Enter"], ["new text", "click"], ["a file added", "click"], ["a file removed", "click"], ["a reply", "click"], ["the reply dropped", "click"]]) {
+  test(`Send after a failed dictation and ${edit} goes at once: ${press}`, async () => {
+    const { page, errors, calls, control } = await setup(1280);
+    control.transcribe = async () => ({ status: 502, json: { detail: "down" } });
+    const file = "c".repeat(64) + ".file.notes.txt";
+    await page.route("**/attachments", r => (r.request().method() === "POST" ? r.fulfill({ json: { name: file } }) : r.fallback()));
+    if (edit === "a file removed") await page.addInitScript(img => localStorage.setItem("agent-swarm:draft:stoat:thread",
+      JSON.stringify({ text: "Typed first", images: [img] })), image);
+    try {
+      const { composer, submit } = await dictate(page, "Typed first");
+      const box = composer.locator("textarea");
+      if (edit === "the reply dropped") await page.getByRole("button", { name: "Reply to message 3" }).click();
+      await submit.click();
+      await composer.locator(".compose-status.error").waitFor();
+      if (edit === "new text") await box.fill("New message");
+      if (edit === "a file added") {
+        await composer.locator("input[type=file]").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+        await composer.locator(".compose-image").waitFor();
+      }
+      if (edit === "a file removed") await composer.locator(".compose-image .remove").click();
+      if (edit === "a reply") await page.getByRole("button", { name: "Reply to message 3" }).click();
+      if (edit === "the reply dropped") await composer.getByRole("button", { name: "Cancel reply" }).click();
+      if (press === "Enter") await box.press("Enter"); else await submit.click();
+      await later(400);
+      assert.equal(calls.send.length, 1);
+      const [sent] = calls.send;
+      assert.equal(sent.content, edit === "new text" ? "New message" : "Typed first");
+      assert.deepEqual(sent.attachments, edit === "a file added" ? [file] : []);
+      assert.equal(sent.reply_to, edit === "a reply" ? 3 : null);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("Enter held on the Send button past the pause after a failure sends nothing", async () => {
+  const { page, errors, calls, control } = await setup(1280);
+  control.transcribe = async () => ({ status: 502, json: { detail: "down" } });
+  try {
+    const { composer, submit } = await dictate(page, "Typed first");
+    await submit.focus();
+    await page.keyboard.down("Enter");
+    await composer.locator(".compose-status.error").waitFor();
+    await later(RETRY_MS);
+    await submit.focus();
+    for (let i = 0; i < 5; i++) await page.keyboard.down("Enter"); // still held: these repeat
+    await page.keyboard.up("Enter");
+    await later(200);
+    assert.deepEqual(calls.send, []);
+    assert.equal(await composer.locator("textarea").inputValue(), "Typed first");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const [how, twice] of Object.entries(TWICE)) {
+  test(`typed text only: ${how} sends once, and two quick messages both go`, async () => {
+    const { page, errors, calls } = await setup(how === "double tap" ? 390 : 1280);
+    try {
+      await page.goto(base + "#/agent/stoat");
+      const composer = page.locator(".thread .composer");
+      const box = composer.locator("textarea");
+      await box.fill("Once");
+      await twice(page, composer.locator("button[type=submit]"), box);
+      await later(300);
+      assert.deepEqual(contents(calls), ["Once"]);
+      // No pause between the two: only a failure starts one.
+      await box.fill("One"); await box.press("Enter");
+      await box.fill("Two"); await box.press("Enter");
+      for (let i = 0; i < 50 && calls.send.length < 3; i++) await later(100);
+      await later(200);
+      assert.deepEqual(contents(calls), ["Once", "One", "Two"]);
+      assert.equal(new Set(calls.send.map(m => m.client_id)).size, 3);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
 test("the draft is locked while it waits to send", async () => {
   const { page, errors, calls, control } = await setup(1280);
   const held = holdTranscription(control);
@@ -276,7 +438,7 @@ test("a recorder whose stop() throws leaves Send usable", async () => {
     assert.equal(await submit.isEnabled(), true);
     assert.equal(await composer.locator("textarea").getAttribute("readonly"), null);
     assert.equal(await page.evaluate(() => window.__micStops), 1);
-    await later(200);
+    await later(RETRY_MS); // a retry is a new press, after the pause
     assert.deepEqual(calls.send, []);
     await page.evaluate(() => { window.__stopThrow = false; });
     await submit.click();

@@ -15708,6 +15708,29 @@ async function openRecording(onFail = () => {}, signal = null) {
 	};
 }
 //#endregion
+//#region web/src/one-press.js
+var RETRY_AFTER_MS = 1e3;
+function useRetryPause() {
+	const failedAt = A(-Infinity);
+	const clear = () => {
+		failedAt.current = -Infinity;
+	};
+	return {
+		start: () => {
+			failedAt.current = performance.now();
+		},
+		clear,
+		edit: (set) => (value) => {
+			clear();
+			set(value);
+		},
+		on: () => performance.now() - failedAt.current < RETRY_AFTER_MS
+	};
+}
+var heldEnter = (e) => {
+	if (e.key === "Enter" && e.repeat && !e.shiftKey) e.preventDefault();
+};
+//#endregion
 //#region web/src/composer.js
 async function ownerSend(message) {
 	const res = await api("/owner/send", { json: message });
@@ -15798,6 +15821,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const [autoSend, setAutoSend] = d(false);
 	const sendIntent = A(false);
 	const sentReply = A("");
+	const pause = useRetryPause();
 	const dropIntent = () => {
 		sendIntent.current = false;
 		setAwaitingMic(false);
@@ -15812,7 +15836,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		message: "The reply changed, so nothing was sent. The words stay in the draft."
 	});
 	const draftKey = draftKeyFor(recipient);
-	const attachments = useAttachments(images, setImages, (message) => {
+	const attachments = useAttachments(images, pause.edit(setImages), (message) => {
 		if (sendIntent.current) cancelPending();
 		setStatus({
 			tone: "error",
@@ -15830,6 +15854,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		loadDraft();
 		setStatus(null);
 		cursor.current = null;
+		pause.clear();
 		dropIntent();
 		const reload = (e) => {
 			if (e.detail.key !== draftKey) return;
@@ -15841,6 +15866,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 				});
 			}
 			const { item } = e.detail;
+			pause.clear();
 			setText((t) => joinText(t, item.text ?? item.content));
 			setImages((i) => joinImages(i, item.attachments));
 			setDraftReply((r) => r || item.reply || null);
@@ -15911,12 +15937,14 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const micBusy = micPhase === "recording" || micPhase === "transcribing";
 	const ready = uploading === 0;
 	const waiting = awaitingMic || autoSend;
-	const canSend = ready && !waiting && micPhase !== "starting" && (hasContent || micBusy);
+	const sendable = (phase) => ready && !waiting && phase !== "starting" && (hasContent || phase !== "idle");
+	const canSend = sendable(micPhase);
 	const send = async (e, auto = false) => {
 		e?.preventDefault();
 		if (!auto) {
-			if (!canSend || sendIntent.current) return;
-			if (micBusy) {
+			const phase = mic.current?.phase() ?? "idle";
+			if (!sendable(phase) || sendIntent.current || pause.on()) return;
+			if (phase !== "idle") {
 				sendIntent.current = true;
 				sentReply.current = replyKey(reply);
 				setAwaitingMic(true);
@@ -15925,7 +15953,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 					message: "transcribing, then sending…",
 					mic: true
 				});
-				if (mic.current?.finish()) return;
+				if (mic.current.finish()) return;
 				dropIntent();
 				setStatus(null);
 			}
@@ -15975,11 +16003,17 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			return;
 		}
 		if (hasContent) send(null, true);
-		else setStatus({
-			tone: "error",
-			message: "No speech heard. Nothing sent."
-		});
+		else {
+			pause.start();
+			setStatus({
+				tone: "error",
+				message: "No speech heard. Nothing sent."
+			});
+		}
 	}, [autoSend, ready]);
+	_(() => {
+		pause.clear();
+	}, [replyKey(reply)]);
 	const wasHidden = A(hidden);
 	h(() => {
 		if (hidden && !wasHidden.current && (micBusy || micPhase === "starting" || sendIntent.current)) {
@@ -16010,6 +16044,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const micButton = m$1`<${MicButton} key=${recipient} status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
     onError=${(message) => {
+		pause.start();
 		dropIntent();
 		setStatus({
 			tone: "error",
@@ -16023,7 +16058,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
   </button>`;
 	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
 	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} ...${waiting ? {} : attachments.dropProps}>
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter} ...${waiting ? {} : attachments.dropProps}>
     ${reply && m$1`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -16033,7 +16068,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
         aria-expanded=${optionsOpen} aria-controls=${optionsId}
         onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
       <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2} readOnly=${waiting}
-        onInput=${(e) => setText(e.target.value)}
+        onInput=${(e) => pause.edit(setText)(e.target.value)}
         onBlur=${(e) => {
 		cursor.current = e.target.selectionEnd;
 	}}
@@ -16172,7 +16207,6 @@ function useDictation(setText) {
 		}
 	};
 }
-var RETRY_AFTER_MS = 1e3;
 var CREATE_TIMEOUT_MS = 2e4;
 function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
 	const dialog = A(null);
@@ -16186,7 +16220,8 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 	const [files, setFiles] = d(Array.isArray(draft.files) ? draft.files.filter((f) => typeof f === "string") : []);
 	const [status, setStatus] = d("");
 	const [busy, setBusy] = d(false);
-	const attachments = useAttachments(files, setFiles, setStatus, draftKey);
+	const pause = useRetryPause();
+	const attachments = useAttachments(files, pause.edit(setFiles), setStatus, draftKey);
 	const voice = useVoiceStatus();
 	const titleMic = useDictation(setTitle);
 	const detailsMic = useDictation(setDescription);
@@ -16194,10 +16229,9 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 	const [pending, setPending] = d(null);
 	const underway = A(false);
 	const posting = A(false);
-	const failedAt = A(-Infinity);
 	const failed = () => {
 		underway.current = false;
-		failedAt.current = performance.now();
+		pause.start();
 	};
 	const [openedAt] = d(() => location.hash);
 	h(() => {
@@ -16237,7 +16271,7 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		e.preventDefault();
 		const live = [titleMic, detailsMic].find((m) => (m.mic.current?.phase() ?? "idle") !== "idle");
 		if (!creatable(live, live?.mic.current.phase()) || underway.current) return;
-		if (performance.now() - failedAt.current < RETRY_AFTER_MS) return;
+		if (pause.on()) return;
 		underway.current = true;
 		if (live) {
 			setPending("words");
@@ -16323,23 +16357,20 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		if (phase === "starting") setMicNote("");
 	}}
     onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
-	const heldEnter = (e) => {
-		if (e.key === "Enter" && e.repeat && !e.shiftKey) e.preventDefault();
-	};
 	const form = m$1`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && m$1`<div class="task-compose-heading">New task</div>`}
     <div class="task-field">
-      <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${(e) => setTitle(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste} required=${active !== titleMic} />
+      <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${(e) => pause.edit(setTitle)(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste} required=${active !== titleMic} />
       ${micButton(titleMic, "the title")}
     </div>
-    <div class="task-field"><textarea ref=${detailsMic.field} aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} readOnly=${!!pending} onInput=${(e) => setDescription(e.target.value)} onBlur=${detailsMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste}
+    <div class="task-field"><textarea ref=${detailsMic.field} aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} readOnly=${!!pending} onInput=${(e) => pause.edit(setDescription)(e.target.value)} onBlur=${detailsMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste}
       onKeyDown=${(e) => {
 		if (e.key === "Enter" && !e.repeat && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e);
 	}} />
       ${micButton(detailsMic, "the details")}
     </div>
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${locked} />
-    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${(e) => setAssignee(e.target.value)}>
+    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${(e) => pause.edit(setAssignee)(e.target.value)}>
       <option value="">Unassigned</option>
       ${!targetExists && m$1`<option value=${assignee} disabled>${assignee} (unavailable)</option>`}
       ${teams.length > 0 && m$1`<optgroup label="Teams">${teams.map((t) => m$1`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>`}

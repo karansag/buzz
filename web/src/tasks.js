@@ -16,6 +16,7 @@ import { Crown, queenSuffix, queenTeam, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { TaskOpener, commentSummary } from "./task-details.js";
 import { MicButton, canRecord, insertWords, useVoiceStatus } from "./voice.js";
+import { heldEnter, useRetryPause } from "./one-press.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const holder = taskHolder(t, teams, agentIds);
@@ -119,10 +120,6 @@ function useDictation(setText) {
   return { field, mic, phase, setPhase, insert, onBlur: e => { cursor.current = e.target.selectionEnd; } };
 }
 
-// After a failure, Create does nothing for this long. The second click of a
-// double-click (or tap, or key press) can land just after the error, before
-// anyone could read it; a retry must be a new press.
-const RETRY_AFTER_MS = 1000;
 // How long a create waits for the hub's whole answer. The form is locked
 // meanwhile, so a hub that never answers must not hold it for good.
 const CREATE_TIMEOUT_MS = 20_000;
@@ -144,7 +141,8 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   const [files, setFiles] = useState(Array.isArray(draft.files) ? draft.files.filter(f => typeof f === "string") : []);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
-  const attachments = useAttachments(files, setFiles, setStatus, draftKey);
+  const pause = useRetryPause();
+  const attachments = useAttachments(files, pause.edit(setFiles), setStatus, draftKey);
   const voice = useVoiceStatus();
   const titleMic = useDictation(setTitle);
   const detailsMic = useDictation(setDescription);
@@ -162,8 +160,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   // answers or the wait times out, so the outcome shows and the draft
   // cannot be created twice.
   const posting = useRef(false);
-  const failedAt = useRef(-Infinity);
-  const failed = () => { underway.current = false; failedAt.current = performance.now(); };
+  const failed = () => { underway.current = false; pause.start(); };
   // The address it was opened at: the event for the change that led here can
   // still be on its way (Alt+] and then Alt+T), and must not close it.
   const [openedAt] = useState(() => location.hash);
@@ -197,7 +194,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
     // this form's own state yet.
     const live = [titleMic, detailsMic].find(m => (m.mic.current?.phase() ?? "idle") !== "idle");
     if (!creatable(live, live?.mic.current.phase()) || underway.current) return;
-    if (performance.now() - failedAt.current < RETRY_AFTER_MS) return;
+    if (pause.on()) return;
     underway.current = true;
     if (live) {
       // Mark it first: finish() can fail at once, and its error clears this.
@@ -263,20 +260,18 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
     disabled=${locked || (!!active && active !== mic)} handle=${mic.mic}
     onPhase=${phase => { mic.setPhase(phase); if (phase === "starting") setMicNote(""); }}
     onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
-  // A held Enter repeats, in a field or on a button: only the first press counts.
-  const heldEnter = e => { if (e.key === "Enter" && e.repeat && !e.shiftKey) e.preventDefault(); };
   const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && html`<div class="task-compose-heading">New task</div>`}
     <div class="task-field">
-      <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${e => setTitle(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste} required=${active !== titleMic} />
+      <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${e => pause.edit(setTitle)(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste} required=${active !== titleMic} />
       ${micButton(titleMic, "the title")}
     </div>
-    <div class="task-field"><textarea ref=${detailsMic.field} aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} readOnly=${!!pending} onInput=${e => setDescription(e.target.value)} onBlur=${detailsMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste}
+    <div class="task-field"><textarea ref=${detailsMic.field} aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} readOnly=${!!pending} onInput=${e => pause.edit(setDescription)(e.target.value)} onBlur=${detailsMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste}
       onKeyDown=${e => { if (e.key === "Enter" && !e.repeat && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e); }} />
       ${micButton(detailsMic, "the details")}
     </div>
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${locked} />
-    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${e => setAssignee(e.target.value)}>
+    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${e => pause.edit(setAssignee)(e.target.value)}>
       <option value="">Unassigned</option>
       ${!targetExists && html`<option value=${assignee} disabled>${assignee} (unavailable)</option>`}
       ${teams.length > 0 && html`<optgroup label="Teams">${teams.map(t => html`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>`}

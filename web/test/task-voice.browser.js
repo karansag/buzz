@@ -6,12 +6,13 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { launch, openPage } from "./fixtures/browser.js";
 import { mock } from "./fixtures/mobile-state.js";
+import { TWICE } from "./fixtures/press-twice.js";
 import { stubs } from "./fixtures/voice-stubs.js";
 
 let browser, base;
 launch(started => ({ browser, base } = started));
 
-const RETRY_MS = 1100; // past the pause after a failure (tasks.js)
+const RETRY_MS = 1100; // past the pause after a failure (one-press.js)
 const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 const TITLE = "Dictate the title", DETAILS = "Dictate the details", STOP = "Stop dictation";
 
@@ -53,8 +54,11 @@ async function openForm(page, where = "popup") {
 }
 
 function holdTranscription(control) {
+  // The page says "transcribing" before the request reaches the route, so an
+  // answer given early waits for it.
   const held = {};
-  control.transcribe = () => new Promise(resolve => { held.answer = resolve; });
+  const answered = new Promise(resolve => { held.answer = resolve; });
+  control.transcribe = () => answered;
   return held;
 }
 
@@ -255,25 +259,6 @@ test("leaving the board while recording frees the mic", async () => {
   } finally { await page.close(); }
 });
 
-// Press Create twice, 90 ms apart, as one gesture.
-const TWICE = {
-  "double-click": async (page, submit) => {
-    const box = await submit.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
-    await page.mouse.click(x, y); await later(90); await page.mouse.click(x, y, { clickCount: 2 });
-  },
-  "double tap": async (page, submit) => {
-    const box = await submit.boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2;
-    await page.touchscreen.tap(x, y); await later(90); await page.touchscreen.tap(x, y);
-  },
-  "Enter twice in the title": async (page, submit, title) => {
-    await title.focus();
-    await page.keyboard.press("Enter"); await later(90); await title.focus(); await page.keyboard.press("Enter");
-  },
-  "Enter twice on the button": async (page, submit) => {
-    await submit.focus();
-    await page.keyboard.press("Enter"); await later(90); await submit.focus(); await page.keyboard.press("Enter");
-  },
-};
 for (const [how, twice] of Object.entries(TWICE)) for (const [what, posts, text, arrange] of [
   ["a transcription that fails at once", 0, /Could not transcribe.*not created/, c => { c.transcribe = async () => ({ status: 502, json: { detail: "down" } }); }],
   ["empty words", 0, /No speech heard.*not created/, c => { c.transcribe = async () => ({ json: { text: "" } }); }],
@@ -300,6 +285,38 @@ for (const [how, twice] of Object.entries(TWICE)) for (const [what, posts, text,
       await submit.click();
       await closed(page);
       assert.equal(calls.tasks.length, posts + 1);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+// A press after an edit is a new try, not the second half of a gesture.
+for (const [edit, press] of [["a new title", "Enter"], ["a new title", "click"], ["new details", "Enter"], ["new details", "click"], ["a file", "click"], ["another assignee", "click"]]) {
+  test(`Create after a failed dictation and ${edit} goes at once: ${press}`, async () => {
+    const { page, errors, calls, control } = await setup();
+    control.transcribe = async () => ({ status: 502, json: { detail: "down" } });
+    const file = "c".repeat(64) + ".file.notes.txt";
+    await page.route("**/attachments", r => (r.request().method() === "POST" ? r.fulfill({ json: { name: file } }) : r.fallback()));
+    try {
+      const { form, button, title, details, submit, note } = await openForm(page);
+      await title.fill("Typed first");
+      await button(TITLE).click();
+      await button(STOP).waitFor();
+      await submit.click();
+      await note.filter({ hasText: "not created" }).waitFor();
+      const field = edit === "new details" ? details : title;
+      if (edit === "a new title") await title.fill("New title");
+      if (edit === "new details") await details.fill("New details");
+      if (edit === "a file") {
+        await form.locator("input[type=file]").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+        await form.locator(".compose-image").waitFor();
+      }
+      if (edit === "another assignee") await form.getByRole("combobox").selectOption("tapir");
+      if (press === "Enter") await field.press("Enter"); else await submit.click();
+      await closed(page);
+      assert.deepEqual(calls.tasks, [{ title: edit === "a new title" ? "New title" : "Typed first",
+        description: edit === "new details" ? "New details" : null, attachments: edit === "a file" ? [file] : [],
+        assignee: edit === "another assignee" ? "tapir" : "ferret" }]);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
