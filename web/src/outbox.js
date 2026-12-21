@@ -269,7 +269,7 @@ async function attempt(clientId, recipient) {
       const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       const res = await api("/owner/send", { signal: controller.signal, json: {
         recipient: head.recipient, content: head.content, attachments: head.attachments || [],
-        reply_to: head.reply_to ?? null, client_id: head.client_id } });
+        ...(head.context && { context: head.context }), reply_to: head.reply_to ?? null, client_id: head.client_id } });
       clearTimeout(timeout);
       const result = classify(res.status, res.body);
       if (!read().some(i => i.client_id === clientId)) return; // discarded meanwhile in another tab
@@ -339,7 +339,7 @@ export function useOutbox() {
 export function outboxMessage(item, isHead) {
   return {
     id: `outbox-${item.client_id}`, outbox: { ...item, isHead }, pending: true, sender: "owner",
-    recipient: item.recipient, content: item.content, reply_to: item.reply_to ?? null,
+    recipient: item.recipient, content: item.content, context: item.context ?? null, reply_to: item.reply_to ?? null,
     reply_preview: item.reply_preview ?? null, attachments: item.attachments || [], ts: item.ts,
     status: item.state === "failed" ? "failed" : "delivered", delivery_error: item.error || null,
   };

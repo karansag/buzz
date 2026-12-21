@@ -9,7 +9,7 @@ import { shellNewlines } from "./newlines.js";
 import { PinnedList } from "./pins.js";
 import { Crown } from "./queen.js";
 import { ReplyPreview } from "./reply-preview.js";
-import { Bee, ErrorMark, STATE, agentStatus, isServiceSender, plural, rel, retiredLabel } from "./shared.js";
+import { Bee, ErrorMark, STATE, agentStatus, contextLabel, isServiceSender, plural, rel, retiredLabel } from "./shared.js";
 import { api } from "./api.js";
 
 // "with you": every conversation the owner has had, one row per
@@ -151,7 +151,7 @@ function TalkThread({ t, words }) {
       <span class="chat-line"><b>${last.m.sender}:</b> ${hl(snippet(last.m.content, words, 200), wordsRe(words))}</span>
     </summary>
     ${open && html`<div class="agent-talk-msgs">${t.items.map(i => html`<div key=${i.ids[0]} class="agent-talk-msg" data-message-id=${i.m.id} tabindex="-1" onAnimationEnd=${e => e.currentTarget.classList.remove("reply-highlight")}>
-      <div class="agent-talk-hdr"><b>${i.m.sender}</b> → ${i.to.join(", ")} · ${clock(i.m.ts)}${i.m.context ? ` · ${i.m.context}` : ""}</div>
+      <div class="agent-talk-hdr"><b>${i.m.sender}</b> → ${i.to.join(", ")} · ${clock(i.m.ts)}${i.m.context ? ` · ${contextLabel(i.m.context)}` : ""}</div>
       <${ReplyPreview} message=${i.m} messages=${t.items.map(item => item.m)} />
       <div class="md" dangerouslySetInnerHTML=${{ __html: renderMarkdown(shellNewlines(i.m.content)) }} />
     </div>`)}</div>`}

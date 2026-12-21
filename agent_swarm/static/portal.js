@@ -821,6 +821,8 @@ function retiredLabel(agent) {
 	});
 	return `${agent.original_id} (retired ${date})`;
 }
+var VOICE_CONTEXT = "walkie-talkie: the owner is listening, so start with 1-3 short spoken sentences and put details after them";
+var contextLabel = (context) => context === "walkie-talkie: the owner is listening, so start with 1-3 short spoken sentences and put details after them" ? context.split(":")[0] : context;
 function newClientId() {
 	return Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -10328,7 +10330,7 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
     </div>
     <div class="tag">${pinned && m$1`<span class="pin-mark" role="img" aria-label="pinned" title="Pinned">📌</span> `}
       ${!!m.notify && m$1`<span class="notification-mark" role="img" aria-label="notification" title="Agent notification">🔔</span> `}
-      ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${m.context}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
+      ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${contextLabel(m.context)}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
       ${m.status === "failed" && !m.outbox && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${m.status === "unknown" && m$1` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${children}
@@ -10538,7 +10540,7 @@ function TalkThread({ t, words }) {
       <span class="chat-line"><b>${last.m.sender}:</b> ${hl(snippet(last.m.content, words, 200), wordsRe(words))}</span>
     </summary>
     ${open && m$1`<div class="agent-talk-msgs">${t.items.map((i) => m$1`<div key=${i.ids[0]} class="agent-talk-msg" data-message-id=${i.m.id} tabindex="-1" onAnimationEnd=${(e) => e.currentTarget.classList.remove("reply-highlight")}>
-      <div class="agent-talk-hdr"><b>${i.m.sender}</b> → ${i.to.join(", ")} · ${clock$1(i.m.ts)}${i.m.context ? ` · ${i.m.context}` : ""}</div>
+      <div class="agent-talk-hdr"><b>${i.m.sender}</b> → ${i.to.join(", ")} · ${clock$1(i.m.ts)}${i.m.context ? ` · ${contextLabel(i.m.context)}` : ""}</div>
       <${ReplyPreview} message=${i.m} messages=${t.items.map((item) => item.m)} />
       <div class="md" dangerouslySetInnerHTML=${{ __html: renderMarkdown(shellNewlines(i.m.content)) }} />
     </div>`)}</div>`}
@@ -14814,6 +14816,7 @@ async function attempt(clientId, recipient) {
 					recipient: head.recipient,
 					content: head.content,
 					attachments: head.attachments || [],
+					...head.context && { context: head.context },
 					reply_to: head.reply_to ?? null,
 					client_id: head.client_id
 				}
@@ -14900,6 +14903,7 @@ function outboxMessage(item, isHead) {
 		sender: "owner",
 		recipient: item.recipient,
 		content: item.content,
+		context: item.context ?? null,
 		reply_to: item.reply_to ?? null,
 		reply_preview: item.reply_preview ?? null,
 		attachments: item.attachments || [],
@@ -14918,6 +14922,112 @@ var BLOCK_ENDS = /* @__PURE__ */ new Set([
 	"list_item_close",
 	"blockquote_close"
 ]);
+var NAMED_HASH_RE = /\b(commits?|head|sha|hash|revision|build|blob)(:?) +(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/gi;
+var BRACKET_HASH_RE = /\s*\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\)/g;
+var LEADING_HASH_RE = /\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}, */g;
+var HASH_RE = /(?<![\w./-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-]|\.\w)/g;
+var UUID_RE = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
+var LONG_ID_RE = /\b(ids?|messages?|requests?|sessions?|jobs?)(:?) +#?\d{9,}(?![\w-]|[.,]\d| ?(?:[a-z]+s|[kmgt]i?b|h|min|%)\b)/gi;
+var PATH_RE = /(?<![\w/:.~])(?:(?:~|\.{1,2})\/[^\s"'`,;:()[\]]+|\/[^\s"'`,;:()[\]/]+\/[^\s"'`,;:()[\]]*|[\w@.-]+(?:\/[\w@.-]+)*\/[\w@-][\w@.-]*\.[a-z]\w{0,4}\b)/g;
+var LINE_RE = /(\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|sh|md|org|json|toml|ya?ml|css|html|sql|el|clj)):(\d+)(?:-\d+)?\b/g;
+function pathName(path) {
+	const end = /[.!?]+$/.exec(path)?.[0] || "";
+	const name = (path.slice(0, path.length - end.length).split("/").filter((p) => p && !/^[~.]+$/.test(p)).at(-1) || "").replace(/^\./, "");
+	return (/[a-z]{2}/i.test(name) && name.length <= 40 ? name : "a file") + end;
+}
+var UNITS = [
+	[
+		"Mbit/s|Mbps",
+		"megabit per second",
+		"megabits per second"
+	],
+	[
+		"Gbit/s|Gbps",
+		"gigabit per second",
+		"gigabits per second"
+	],
+	[
+		"MB/s",
+		"megabyte per second",
+		"megabytes per second"
+	],
+	[
+		"GB/s",
+		"gigabyte per second",
+		"gigabytes per second"
+	],
+	[
+		"ms",
+		"millisecond",
+		"milliseconds"
+	],
+	[
+		"s",
+		"second",
+		"seconds"
+	],
+	[
+		"min",
+		"minute",
+		"minutes"
+	],
+	[
+		"h",
+		"hour",
+		"hours"
+	],
+	[
+		"[kK]i?B",
+		"kilobyte",
+		"kilobytes"
+	],
+	[
+		"Mi?B",
+		"megabyte",
+		"megabytes"
+	],
+	[
+		"Gi?B",
+		"gigabyte",
+		"gigabytes"
+	],
+	[
+		"Ti?B",
+		"terabyte",
+		"terabytes"
+	],
+	[
+		"°F",
+		"degree Fahrenheit",
+		"degrees Fahrenheit"
+	],
+	[
+		"°C",
+		"degree Celsius",
+		"degrees Celsius"
+	],
+	[
+		"%",
+		"percent",
+		"percent"
+	]
+].map(([form, one, many]) => [
+	new RegExp(`(?<![\\w.])(\\d[\\d,]*(?:\\.\\d+)?)([ -]?)(?:${form})(?![\\w/])`, "g"),
+	one,
+	many
+]);
+function speakUnits(text) {
+	for (const [re, one, many] of UNITS) text = text.replace(re, (all, n, gap, at) => one === "second" && !gap && (/^\d{4}$/.test(n) || /\b(?:the|early|late|mid|his|her|their|my|your)[ -]['\u2019]?$/i.test(text.slice(0, at))) ? all : gap === "-" ? `${n} ${one}` : `${n} ${n === "1" ? one : many}`);
+	return text;
+}
+function speakable(text) {
+	return speakUnits(text.replace(UUID_RE, "an ID").replace(NAMED_HASH_RE, "$1$2").replace(BRACKET_HASH_RE, "").replace(LEADING_HASH_RE, "(").replace(HASH_RE, "a commit").replace(LONG_ID_RE, "$1").replace(/\bID:? an ID\b/gi, "ID").replace(PATH_RE, pathName).replace(LINE_RE, "$1 line $2").replace(/~(?=\d)/g, "about "));
+}
+var speakRefs = (text) => text.replace(/\b(PRs?|pull requests?|issues?|tasks?|messages?|comments?)\s+#(\d+)\b/gi, "$1 $2").replace(/(?<![\w/&#])#(\d{2,})\b(?!-)/g, "task $1").replace(/(?<![\w/&#])#(\d)\b(?!-)/g, "number $1");
+function codeWords(code) {
+	if (/^#\d+$/.test(code)) return code;
+	return code.replace(/#/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
+}
 function inlineText(children) {
 	let out = "";
 	let link = null;
@@ -14931,33 +15041,67 @@ function inlineText(children) {
 		link = null;
 	} else if (t.type === "softbreak" || t.type === "hardbreak") if (link) link.text += " ";
 	else out += " ";
-	else if (t.type === "text" || t.type === "code_inline") if (link) link.text += t.content;
-	else out += t.content;
+	else if (t.type === "text" || t.type === "code_inline") {
+		const words = t.type === "text" ? t.content : codeWords(t.content);
+		if (link) link.text += words;
+		else out += words;
+	}
 	return out;
 }
 function closeSentence(parts) {
 	const last = parts.length ? parts[parts.length - 1].trimEnd() : "";
 	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
 }
-function speechText(markdown, limit = 5e3) {
+var SPEECH_LIMIT = 2e4;
+function speechParts(text, size) {
 	const parts = [];
-	let inTable = 0;
+	let rest = text.trim();
+	while (rest.length > size) {
+		const cut = rest.slice(0, size + 1);
+		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;
+		let at = end > 0 ? end : cut.lastIndexOf(" ");
+		if (at <= 0) at = size > 1 && /[\uD800-\uDBFF]/.test(rest[size - 1]) ? size - 1 : size;
+		parts.push(rest.slice(0, at).trim());
+		rest = rest.slice(at).trim();
+	}
+	if (rest) parts.push(rest);
+	return parts;
+}
+function speechText(markdown, limit = SPEECH_LIMIT) {
+	const parts = [];
+	let rows = -1;
+	let codeBlocks = 0;
+	const nameCode = () => {
+		if (codeBlocks) parts.push(codeBlocks === 1 ? "There's a code block on screen." : `There are ${codeBlocks} code blocks on screen.`);
+		codeBlocks = 0;
+	};
 	for (const t of parseMarkdown(markdown)) {
+		if (t.type === "fence" || t.type === "code_block") {
+			codeBlocks++;
+			continue;
+		}
 		if (t.type === "table_open") {
-			inTable++;
-			parts.push("(table omitted).");
+			nameCode();
+			rows = 0;
 			continue;
 		}
 		if (t.type === "table_close") {
-			inTable--;
+			parts.push(`There's a table on screen with ${rows} ${rows === 1 ? "row" : "rows"}.`);
+			rows = -1;
 			continue;
 		}
-		if (inTable) continue;
-		if (t.type === "fence" || t.type === "code_block") parts.push("(code omitted).");
-		else if (t.type === "inline") parts.push(inlineText(t.children));
-		else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
+		if (rows >= 0) {
+			if (t.type === "tr_open") rows++;
+			else if (t.type === "thead_close") rows = 0;
+			continue;
+		}
+		if (t.type === "inline") {
+			nameCode();
+			parts.push(inlineText(t.children));
+		} else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
 	}
-	let text = parts.join(" ").replace(URL_RE, "link").replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
+	nameCode();
+	let text = speakable(speakRefs(parts.join(" ").replace(URL_RE, "link"))).replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
 	if (text.length > limit) {
 		const cut = text.slice(0, limit - 40);
 		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
@@ -15009,7 +15153,8 @@ var state = {
 	id: null,
 	phase: "idle",
 	error: "",
-	owner: null
+	owner: null,
+	brief: false
 };
 var changes = new EventTarget();
 var queue = [];
@@ -15049,6 +15194,28 @@ function remember(key, url) {
 	}
 }
 var Superseded = class extends Error {};
+var SUMMARY_WAIT_MS = 4e3;
+async function summaryOf(content, signal) {
+	const controller = new AbortController();
+	const stop = () => controller.abort();
+	signal.addEventListener("abort", stop);
+	const timer = setTimeout(stop, SUMMARY_WAIT_MS);
+	try {
+		const response = await fetch("/voice/summary", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ text: content }),
+			signal: controller.signal
+		});
+		const body = response.ok ? await response.json() : null;
+		return typeof body?.summary === "string" ? body.summary.trim() : "";
+	} catch {
+		return "";
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", stop);
+	}
+}
 async function audioUrl(text, voice, signal, current) {
 	const key = `${voice}\n${text}`;
 	const hit = cache.get(key);
@@ -15095,6 +15262,7 @@ function halt() {
 	generation++;
 	inflight?.abort();
 	inflight = null;
+	detach();
 	audio?.pause();
 	if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
 }
@@ -15108,71 +15276,104 @@ function advance(mine) {
 	const next = queue.shift();
 	if (next) play(next);
 }
-function speakWithBrowser(text, mine) {
-	const utterance = new SpeechSynthesisUtterance(text);
-	utterance.onend = () => advance(mine);
-	utterance.onerror = () => advance(mine);
-	speechSynthesis.speak(utterance);
-	setState({ phase: "playing" });
-}
 function play(item) {
 	halt();
 	const mine = generation;
 	setState({
 		id: item.id,
 		phase: "loading",
-		owner: item.owner
+		owner: item.owner,
+		brief: false
 	});
 	run(item, mine);
 }
-async function run({ content }, mine) {
-	const current = () => mine === generation;
+async function run({ content, brief }, mine) {
+	const controller = new AbortController();
+	const current = () => mine === generation && !controller.signal.aborted;
+	inflight = controller;
 	const status = await loadStatus();
 	if (!current()) return;
-	const text = speechText(content, status?.max_text);
-	if (!text) {
-		advance(mine);
-		return;
-	}
-	if (!status?.tts) {
-		if (browserVoice()) speakWithBrowser(text, mine);
-		else advance(mine);
-		return;
-	}
-	const controller = new AbortController();
-	inflight = controller;
-	let url;
-	try {
-		url = await audioUrl(text, chosenVoice(status), controller.signal, current);
-	} catch (error) {
-		if (!current()) return;
-		inflight = null;
-		setState({ error: `Could not read it aloud: ${error.message}` });
-		advance(mine);
-		return;
-	}
+	const summary = brief ? await summaryOf(content, controller.signal) : "";
 	if (!current()) return;
-	inflight = null;
-	const el = player();
-	el.onended = () => advance(mine);
-	el.onerror = () => {
-		if (current()) {
-			setState({ error: "Could not play the audio." });
-			advance(mine);
-		}
+	if (summary) setState({ brief: true });
+	const parts = status?.tts || browserVoice() ? speechParts(speechText(summary || content), status?.max_text || 5e3) : [];
+	const voice = chosenVoice(status);
+	let at = 0;
+	const loads = [];
+	const load = (n) => {
+		if (n >= parts.length || loads[n]) return loads[n];
+		loads[n] = audioUrl(parts[n], voice, controller.signal, current);
+		loads[n].catch(() => {});
+		return loads[n];
 	};
-	el.src = url;
 	try {
-		await el.play();
-		if (current()) setState({ phase: "playing" });
+		for (; at < parts.length; at++) {
+			if (!status?.tts) {
+				await sayPart(parts[at], current);
+				continue;
+			}
+			const url = await load(at);
+			if (!current()) return;
+			const following = at + 1;
+			await playPart(url, current, () => load(following));
+			if (!current()) return;
+		}
 	} catch (error) {
 		if (!current()) return;
-		if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
-		else {
-			setState({ error: "Could not play the audio." });
-			advance(mine);
-		}
+		controller.abort();
+		setState({ error: at ? `Reading stopped early, after part ${at} of ${parts.length}: ${error.message}` : `Could not read it aloud: ${error.message}` });
 	}
+	if (mine !== generation) return;
+	inflight = null;
+	advance(mine);
+}
+var NEXT_PART_LEAD_S = 40;
+var startPart = null;
+function detach() {
+	startPart = null;
+	if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
+}
+function playPart(url, current, nearEnd) {
+	return new Promise((resolve, reject) => {
+		detach();
+		const el = player();
+		const over = (settle) => () => {
+			if (current()) {
+				detach();
+				settle();
+			}
+		};
+		const fail = over(() => reject(/* @__PURE__ */ new Error("the audio did not play")));
+		el.onended = over(resolve);
+		el.onerror = fail;
+		el.src = url;
+		const start = () => el.play().then(() => {
+			if (startPart !== start) return;
+			setState({ phase: "playing" });
+			el.ontimeupdate = () => {
+				if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd();
+			};
+		}, (error) => {
+			if (startPart !== start) return;
+			if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
+			else fail();
+		});
+		startPart = start;
+		start();
+	});
+}
+function sayPart(text, current) {
+	return new Promise((resolve, reject) => {
+		const utterance = new SpeechSynthesisUtterance(text);
+		utterance.onend = () => {
+			if (current()) resolve();
+		};
+		utterance.onerror = () => {
+			if (current()) reject(/* @__PURE__ */ new Error("the browser's voice stopped"));
+		};
+		speechSynthesis.speak(utterance);
+		setState({ phase: "playing" });
+	});
 }
 function stopSpeaking() {
 	queue = [];
@@ -15197,33 +15398,37 @@ function stopConversation(owner) {
 	}
 }
 function resumeBlocked() {
-	if (state.phase !== "blocked") return;
-	const mine = generation;
-	player().play().then(() => {
-		if (mine === generation) setState({ phase: "playing" });
-	}, (error) => {
-		if (mine !== generation || error?.name === "NotAllowedError") return;
-		setState({ error: "Could not play the audio." });
-		advance(mine);
-	});
+	if (state.phase === "blocked") startPart?.();
 }
-function speakNow(id, content, owner) {
-	queue = [];
+function speakNow(id, content, owner, brief = false) {
+	if (state.phase === "playing") queue = [];
+	else stopSpeaking();
 	unlockAudio();
 	setState({ error: "" });
 	play({
 		id,
 		content,
-		owner
+		owner,
+		brief
 	});
 }
-function enqueue(id, content, owner) {
+function enqueue(id, content, owner, brief = false) {
 	if (state.phase === "idle" && !queue.length) play({
 		id,
 		content,
-		owner
+		owner,
+		brief
 	});
 	else queue.push({
+		id,
+		content,
+		owner,
+		brief
+	});
+}
+function speakInFull(id, content, owner) {
+	setState({ error: "" });
+	play({
 		id,
 		content,
 		owner
@@ -15254,10 +15459,9 @@ function silentWav() {
 	return silence;
 }
 function unlockAudio() {
-	if (state.phase === "playing") return;
+	if (state.phase !== "idle") return;
 	const el = player();
-	el.onended = null;
-	el.onerror = null;
+	detach();
 	el.src = silentWav();
 	el.play().catch(() => {});
 	if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
@@ -17115,7 +17319,9 @@ function createWalkie(deps) {
 		since: 0,
 		transcript: "",
 		reply: null,
-		note: ""
+		note: "",
+		summary: null,
+		more: 0
 	};
 	let opening = null;
 	let rec = null;
@@ -17125,7 +17331,9 @@ function createWalkie(deps) {
 	let pressedAt = 0;
 	let pending = null;
 	let heard = 0;
-	const spoken = /* @__PURE__ */ new Set();
+	const spoken = /* @__PURE__ */ new Map();
+	let reading = null;
+	let newest = null;
 	let latest = [];
 	const listeners = /* @__PURE__ */ new Set();
 	const set = (next) => {
@@ -17137,6 +17345,10 @@ function createWalkie(deps) {
 	};
 	const off = () => s.phase === "off";
 	const rest = () => pending && !pending.sent && !pending.failed ? "sending" : pending?.sent && !pending.answered ? "waiting" : "idle";
+	const shown = () => ({
+		reply: reading ?? newest,
+		more: reading ? [...spoken.keys()].filter((id) => id > reading.id).length : 0
+	});
 	const talking = () => [
 		"starting",
 		"listening",
@@ -17145,10 +17357,13 @@ function createWalkie(deps) {
 	function begin() {
 		const mine = ++attempt;
 		pressedAt = deps.now();
+		reading = null;
 		set({
 			phase: "starting",
 			mode: null,
-			note: ""
+			note: "",
+			summary: null,
+			...shown()
 		});
 		let broke = null;
 		const onFail = (message) => {
@@ -17247,12 +17462,13 @@ function createWalkie(deps) {
 			answered: false
 		};
 		heard = Math.max(heard, floor);
+		newest = null;
 		set({
 			phase: "sending",
 			mode: null,
 			transcript: text,
-			reply: null,
-			note: ""
+			note: "",
+			...shown()
 		});
 	}
 	const api = {
@@ -17351,22 +17567,33 @@ function createWalkie(deps) {
 			if (!fresh.length) return;
 			heard = fresh[fresh.length - 1].id;
 			pending.answered = true;
-			const reply = fresh[fresh.length - 1];
+			newest = fresh[fresh.length - 1];
 			if (talking()) {
-				set({ reply });
+				set(shown());
 				return;
 			}
-			fresh.forEach((m) => spoken.add(m.id));
+			fresh.forEach((m) => spoken.set(m.id, m));
 			set({
 				phase: s.phase === "blocked" ? "blocked" : "speaking",
-				reply,
-				note: ""
+				note: "",
+				...shown()
 			});
 			deps.speak(fresh);
+		},
+		readFull() {
+			if (off() || talking() || !s.summary) return;
+			deps.readFull(s.summary);
 		},
 		speech(p) {
 			if (off() || talking()) return;
 			const ours = p.owner === deps.owner && spoken.has(p.id);
+			reading = ours && p.phase !== "idle" ? spoken.get(p.id) : null;
+			const view = shown();
+			const summary = reading ? p.brief ? reading : null : s.summary === view.reply ? s.summary : null;
+			if (summary !== s.summary || view.reply !== s.reply || view.more !== s.more) set({
+				summary,
+				...view
+			});
 			if (ours && p.phase === "blocked") set({ phase: "blocked" });
 			else if (ours && (p.phase === "loading" || p.phase === "playing")) set({ phase: "speaking" });
 			else if (s.phase === "speaking" || s.phase === "blocked") set({ phase: rest() });
@@ -17399,7 +17626,7 @@ var speechKey = (recipient) => `walkie:${recipient}`;
 function setWalkieMode(recipient, on) {
 	if (on) {
 		modeOn.add(recipient);
-		if (speechState().phase === "idle") unlockAudio();
+		unlockAudio();
 	} else {
 		modeOn.delete(recipient);
 		sessions.get(recipient)?.exit();
@@ -17442,6 +17669,7 @@ function session(recipient) {
 				client_id: clientId,
 				recipient,
 				content: text,
+				context: VOICE_CONTEXT,
 				attachments: [],
 				text
 			});
@@ -17450,8 +17678,9 @@ function session(recipient) {
 		speak(list) {
 			const now = speechState();
 			const busy = now.owner === owner && now.phase !== "idle";
-			list.forEach((m, i) => i === 0 && !busy ? speakNow(m.id, m.content, owner) : enqueue(m.id, m.content, owner));
+			list.forEach((m, i) => (i === 0 && !busy ? speakNow : enqueue)(m.id, m.content, owner, true));
 		},
+		readFull: (m) => speakInFull(m.id, m.content, owner),
 		resume: resumeBlocked,
 		stopAll: () => {
 			if (speechState().phase !== "idle") stopSpeaking();
@@ -17475,7 +17704,7 @@ function statusLine(s, agent) {
 		case "transcribing": return "Sending… (transcribing)";
 		case "sending": return "Sending…";
 		case "waiting": return `Waiting for ${agent}…`;
-		case "speaking": return "Speaking…";
+		case "speaking": return s.summary ? "Speaking a summary…" : "Speaking…";
 		case "blocked": return `Tap to hear ${agent}'s reply`;
 		default: return "Hold or tap to talk";
 	}
@@ -17540,7 +17769,8 @@ function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
     <div class="walkie-hint">${listening ? m$1`<button type="button" class="mini walkie-discard" onClick=${() => walkie.discard()}>discard</button>` : "Hold to talk, or tap to start and tap again to send."}</div>
     ${s.note && m$1`<p class="walkie-note" role="alert">${s.note}</p>`}
     ${s.transcript && m$1`<p class="walkie-said"><b>You:</b> ${s.transcript}</p>`}
-    ${s.reply && m$1`<p class="walkie-reply"><b>${recipient}:</b> ${s.reply.content}</p>`}
+    ${s.summary && !listening && !busy && s.phase !== "blocked" && m$1`<button type="button" class="mini walkie-full" onClick=${() => walkie.readFull()}>read in full</button>`}
+    ${s.reply && m$1`<p class="walkie-reply"><b>${recipient}:</b> ${s.reply.content}${s.more > 0 && m$1` <span class="walkie-more">${s.more} more</span>`}</p>`}
     <div class="walkie-leave">
       <button type="button" class="mini walkie-exit" aria-describedby=${exitHintId}
         onClick=${() => setWalkieMode(recipient, false)}>✕ back to chat</button>

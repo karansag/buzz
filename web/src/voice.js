@@ -9,7 +9,7 @@ import { errorText } from "./api.js";
 import { readStored, writeStored } from "./storage.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
 import { hubAheadAtMost } from "./hub-clock.js";
-import { speechText } from "./speech-text.js";
+import { speechParts, speechText } from "./speech-text.js";
 
 const STATUS_TTL_MS = 60_000;
 const CACHE_LIMIT = 16;
@@ -64,12 +64,12 @@ export function chosenVoice(status) {
 let audio = null;
 const player = () => (audio ??= new Audio());
 // id: the message playing or loading; phase: idle | loading | playing | blocked;
-// owner: the conversation that asked for it.
-let state = { id: null, phase: "idle", error: "", owner: null };
+// owner: the conversation that asked for it; brief: a summary is being read.
+let state = { id: null, phase: "idle", error: "", owner: null, brief: false };
 const changes = new EventTarget();
-let queue = []; // [{id, content, owner}] waiting for auto-read
+let queue = []; // [{id, content, owner, brief}] waiting for auto-read
 let generation = 0;
-let inflight = null; // AbortController of the current /voice/speak fetch
+let inflight = null; // AbortController of the current message's fetches
 const cache = new Map(); // `${voice}\n${text}` -> blob URL, oldest first
 
 function setState(next) {
@@ -112,6 +112,31 @@ function remember(key, url) {
 
 class Superseded extends Error {}
 
+// A little over the hub's own limit, for a hub that does not answer at all.
+const SUMMARY_WAIT_MS = 4000;
+
+// The hub's short spoken version of a message, or "" to read it in full
+// (the hub's LLM is busy, down or slow, or the message is short already).
+async function summaryOf(content, signal) {
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  signal.addEventListener("abort", stop);
+  const timer = setTimeout(stop, SUMMARY_WAIT_MS);
+  try {
+    const response = await fetch("/voice/summary", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: content }), signal: controller.signal,
+    });
+    const body = response.ok ? await response.json() : null;
+    return typeof body?.summary === "string" ? body.summary.trim() : "";
+  } catch {
+    return "";
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+  }
+}
+
 // The audio for one text, from the cache or the hub. `current` says whether
 // the caller still wants it; a result nobody wants never becomes a blob URL.
 async function audioUrl(text, voice, signal, current) {
@@ -149,6 +174,7 @@ function halt() {
   generation++;
   inflight?.abort();
   inflight = null;
+  detach();
   audio?.pause();
   // Only when the browser voice has something: on iOS any speechSynthesis
   // call can take over the audio session, and a press calls this just
@@ -164,60 +190,104 @@ function advance(mine) {
   if (next) play(next);
 }
 
-function speakWithBrowser(text, mine) {
-  const utterance = new SpeechSynthesisUtterance(text);
-  utterance.onend = () => advance(mine);
-  utterance.onerror = () => advance(mine);
-  speechSynthesis.speak(utterance);
-  setState({ phase: "playing" });
-}
-
 // Start one item now. The loading state is claimed before anything awaits,
 // so messages that arrive together queue behind it instead of replacing it.
 function play(item) {
   halt();
   const mine = generation;
-  setState({ id: item.id, phase: "loading", owner: item.owner });
+  setState({ id: item.id, phase: "loading", owner: item.owner, brief: false });
   run(item, mine);
 }
 
-async function run({ content }, mine) {
-  const current = () => mine === generation;
+// Read one message: its parts in order, as one item. halt() ends it.
+async function run({ content, brief }, mine) {
+  const controller = new AbortController();
+  // Aborted: this item failed or was stopped, so a late answer is dropped.
+  const current = () => mine === generation && !controller.signal.aborted;
+  inflight = controller;
   const status = await loadStatus();
   if (!current()) return;
-  const text = speechText(content, status?.max_text);
-  if (!text) { advance(mine); return; }
-  if (!status?.tts) {
-    if (browserVoice()) speakWithBrowser(text, mine); else advance(mine);
-    return;
-  }
-  const controller = new AbortController();
-  inflight = controller;
-  let url;
-  try {
-    url = await audioUrl(text, chosenVoice(status), controller.signal, current);
-  } catch (error) {
-    if (!current()) return;
-    inflight = null;
-    setState({ error: `Could not read it aloud: ${error.message}` });
-    advance(mine);
-    return;
-  }
+  const summary = brief ? await summaryOf(content, controller.signal) : "";
   if (!current()) return;
-  inflight = null;
-  const el = player();
-  el.onended = () => advance(mine);
-  el.onerror = () => { if (current()) { setState({ error: "Could not play the audio." }); advance(mine); } };
-  el.src = url;
+  if (summary) setState({ brief: true });
+  const parts = status?.tts || browserVoice()
+    ? speechParts(speechText(summary || content), status?.max_text || 5000) : [];
+  const voice = chosenVoice(status);
+  let at = 0;
+  const loads = [];
+  const load = n => {
+    if (n >= parts.length || loads[n]) return loads[n];
+    loads[n] = audioUrl(parts[n], voice, controller.signal, current);
+    loads[n].catch(() => {}); // reported when its turn comes
+    return loads[n];
+  };
   try {
-    await el.play();
-    if (current()) setState({ phase: "playing" });
+    for (; at < parts.length; at++) {
+      if (!status?.tts) { await sayPart(parts[at], current); continue; }
+      const url = await load(at);
+      if (!current()) return;
+      const following = at + 1;
+      await playPart(url, current, () => load(following));
+      if (!current()) return;
+    }
   } catch (error) {
     if (!current()) return;
-    // iOS and Chrome refuse sound that no tap started: wait for one.
-    if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
-    else { setState({ error: "Could not play the audio." }); advance(mine); }
+    controller.abort(); // the part being fetched ahead, if any
+    setState({ error: at ? `Reading stopped early, after part ${at} of ${parts.length}: ${error.message}`
+      : `Could not read it aloud: ${error.message}` });
   }
+  if (mine !== generation) return;
+  inflight = null;
+  advance(mine);
+}
+
+// Ask for the next part this long before the current one ends, so stopping
+// early does not pay for audio nobody hears. A full part took 15 s to make.
+const NEXT_PART_LEAD_S = 40;
+
+// Start the part on the player, now or on a tap when it was held back.
+let startPart = null;
+
+// Take every handler off the player. Each way a part can be over goes
+// through here: it ended, it failed, it was stopped, or a tap unlocks audio.
+function detach() {
+  startPart = null;
+  if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
+}
+
+// Play one part to its end. Once superseded it never settles.
+function playPart(url, current, nearEnd) {
+  return new Promise((resolve, reject) => {
+    detach();
+    const el = player();
+    const over = settle => () => { if (current()) { detach(); settle(); } };
+    const fail = over(() => reject(new Error("the audio did not play")));
+    el.onended = over(resolve);
+    el.onerror = fail;
+    el.src = url;
+    const start = () => el.play().then(() => {
+      if (startPart !== start) return; // over already
+      setState({ phase: "playing" });
+      // Only now: nothing is fetched ahead for sound that never started.
+      el.ontimeupdate = () => { if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd(); };
+    }, error => {
+      if (startPart !== start) return;
+      // iOS and Chrome refuse sound that no tap started: wait for one.
+      if (error?.name === "NotAllowedError") setState({ phase: "blocked" }); else fail();
+    });
+    startPart = start;
+    start();
+  });
+}
+
+function sayPart(text, current) {
+  return new Promise((resolve, reject) => {
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.onend = () => { if (current()) resolve(); };
+    utterance.onerror = () => { if (current()) reject(new Error("the browser's voice stopped")); };
+    speechSynthesis.speak(utterance);
+    setState({ phase: "playing" });
+  });
 }
 
 export function stopSpeaking() {
@@ -240,30 +310,30 @@ export function stopConversation(owner) {
 // A tap on "tap to play": play the audio already loaded for the blocked
 // item, keeping the auto-read queue behind it.
 export function resumeBlocked() {
-  if (state.phase !== "blocked") return;
-  const mine = generation;
-  player().play().then(
-    () => { if (mine === generation) setState({ phase: "playing" }); },
-    (error) => {
-      if (mine !== generation || error?.name === "NotAllowedError") return;
-      setState({ error: "Could not play the audio." });
-      advance(mine);
-    },
-  );
+  if (state.phase === "blocked") startPart?.();
 }
 
 // A tap on a message's listen button: play it now, dropping any queue.
-export function speakNow(id, content, owner) {
-  queue = [];
+// brief: read the hub's summary of it, when there is one.
+export function speakNow(id, content, owner, brief = false) {
+  // What is loading or held back gives way, so this tap can unlock audio.
+  if (state.phase === "playing") queue = []; else stopSpeaking();
   unlockAudio();
   setState({ error: "" });
-  play({ id, content, owner });
+  play({ id, content, owner, brief });
 }
 
 // Auto-read: play after whatever is playing or waiting.
-export function enqueue(id, content, owner) {
-  if (state.phase === "idle" && !queue.length) play({ id, content, owner });
-  else queue.push({ id, content, owner });
+export function enqueue(id, content, owner, brief = false) {
+  if (state.phase === "idle" && !queue.length) play({ id, content, owner, brief });
+  else queue.push({ id, content, owner, brief });
+}
+
+// A tap on "read in full": replace the summary with the whole message. What
+// is queued behind it stays queued.
+export function speakInFull(id, content, owner) {
+  setState({ error: "" });
+  play({ id, content, owner });
 }
 
 // A tiny silent WAV. Playing it from a tap unlocks the shared element on iOS,
@@ -284,11 +354,13 @@ function silentWav() {
   return silence;
 }
 
+// Only when the player is idle: it takes over the shared element, and would
+// lose a message still loading or waiting for "tap to play" (that tap
+// unlocks audio by itself).
 export function unlockAudio() {
-  if (state.phase === "playing") return;
+  if (state.phase !== "idle") return;
   const el = player();
-  el.onended = null;
-  el.onerror = null;
+  detach();
   el.src = silentWav();
   el.play().catch(() => {});
   if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));

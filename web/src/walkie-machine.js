@@ -25,12 +25,17 @@ export const HOLD_MS = 350;
 //   transcribe(blob, signal) -> Promise<{text} | {error} | {aborted}>
 //   send(text)            -> client id of the outbox message
 //   speak(messages)       read these agent messages aloud, in order
+//   readFull(message)     read this message in full, in place of its summary
 //   resume()              play a reply the browser held back for a tap
 //   stopAll()             silence the player if it is busy (barge-in)
 //   stopOwn()             silence and drop this conversation's audio (exit)
 //   now()                 ms clock
 export function createWalkie(deps) {
-  let s = { phase: "idle", mode: null, since: 0, transcript: "", reply: null, note: "" };
+  // summary: the message last read as a summary, until it is read in full,
+  // another one is read, or the owner talks again.
+  // reply: the message being read, or the newest one when none is; more: how
+  // many wait to be read after it.
+  let s = { phase: "idle", mode: null, since: 0, transcript: "", reply: null, note: "", summary: null, more: 0 };
   let opening = null;   // AbortController of a mic still being opened
   let rec = null;       // the open recording
   let stopping = null;  // a recording being stopped: still cancelable
@@ -42,7 +47,9 @@ export function createWalkie(deps) {
   // hub's answer carries no id.
   let pending = null;
   let heard = 0;        // newest agent message id already handled
-  const spoken = new Set(); // ids handed to the player
+  const spoken = new Map(); // messages handed to the player, by id
+  let reading = null;   // the one the player is on
+  let newest = null;    // the newest reply to the last message sent
   let latest = [];      // the thread's messages, as last seen
   const listeners = new Set();
   const set = next => { s = { ...s, ...next }; listeners.forEach(l => l(s)); };
@@ -50,12 +57,16 @@ export function createWalkie(deps) {
   // Where the mode settles when nothing is under way.
   const rest = () => (pending && !pending.sent && !pending.failed ? "sending"
     : pending?.sent && !pending.answered ? "waiting" : "idle");
+  // What the panel shows. The player reads replies in the order of their ids.
+  const shown = () => ({ reply: reading ?? newest,
+    more: reading ? [...spoken.keys()].filter(id => id > reading.id).length : 0 });
   const talking = () => ["starting", "listening", "transcribing"].includes(s.phase);
 
   function begin() {
     const mine = ++attempt;
     pressedAt = deps.now();
-    set({ phase: "starting", mode: null, note: "" });
+    reading = null;
+    set({ phase: "starting", mode: null, note: "", summary: null, ...shown() });
     // The recording ended by itself (an error, or the recorder stopped):
     // its audio is gone and nothing is sent. It can happen before the
     // recording reaches us below, so the message is kept for that case.
@@ -105,7 +116,8 @@ export function createWalkie(deps) {
     const floor = Math.max(0, ...latest.filter(m => typeof m.id === "number").map(m => m.id));
     pending = { clientId: deps.send(text), sent: false, failed: false, ownId: null, floor, answered: false };
     heard = Math.max(heard, floor);
-    set({ phase: "sending", mode: null, transcript: text, reply: null, note: "" });
+    newest = null;
+    set({ phase: "sending", mode: null, transcript: text, note: "", ...shown() });
   }
 
   const api = {
@@ -203,19 +215,30 @@ export function createWalkie(deps) {
       if (!fresh.length) return;
       heard = fresh[fresh.length - 1].id;
       pending.answered = true;
-      const reply = fresh[fresh.length - 1];
+      newest = fresh[fresh.length - 1];
       // The owner is talking again: show the reply, never read over them.
-      if (talking()) { set({ reply }); return; }
-      fresh.forEach(m => spoken.add(m.id));
+      if (talking()) { set(shown()); return; }
+      fresh.forEach(m => spoken.set(m.id, m));
       // A reply still waiting for a tap stays that way: these queue behind it.
-      set({ phase: s.phase === "blocked" ? "blocked" : "speaking", reply, note: "" });
+      set({ phase: s.phase === "blocked" ? "blocked" : "speaking", note: "", ...shown() });
       deps.speak(fresh);
     },
 
-    // The shared player changed: {id, phase, owner}.
+    // Hear the message behind the last summary in full.
+    readFull() {
+      if (off() || talking() || !s.summary) return;
+      deps.readFull(s.summary);
+    },
+
+    // The shared player changed: {id, phase, owner, brief}.
     speech(p) {
       if (off() || talking()) return;
       const ours = p.owner === deps.owner && spoken.has(p.id);
+      reading = ours && p.phase !== "idle" ? spoken.get(p.id) : null;
+      const view = shown();
+      // The offer to read in full goes with the message on screen.
+      const summary = reading ? (p.brief ? reading : null) : s.summary === view.reply ? s.summary : null;
+      if (summary !== s.summary || view.reply !== s.reply || view.more !== s.more) set({ summary, ...view });
       if (ours && p.phase === "blocked") set({ phase: "blocked" });
       else if (ours && (p.phase === "loading" || p.phase === "playing")) set({ phase: "speaking" });
       else if (s.phase === "speaking" || s.phase === "blocked") set({ phase: rest() });

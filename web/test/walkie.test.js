@@ -20,6 +20,7 @@ function rig() {
     }); },
     send: text => { log.push(`send:${text}`); r.sent.push(text); return `c${r.sent.length}`; },
     speak: list => { log.push(`speak:${list.map(m => m.id).join(",")}`); r.spoken.push(...list.map(m => m.id)); },
+    readFull: m => log.push(`full:${m.id}`),
     resume: () => log.push("resume"),
     stopAll: () => log.push("stopAll"),
     stopOwn: () => log.push("stopOwn"),
@@ -387,4 +388,59 @@ test("discard while the mic is opening calls it off; a later press opens a new o
   r.walkie.exit();
   assert.equal(r.signal.aborted, false, "an open recording is cancelled, not called off");
   assert.ok(r.log.includes("cancel"));
+});
+
+test("a summary can be read in full, until the owner talks or another reply plays", async () => {
+  const r = rig();
+  const playing = (id, brief, phase = "playing") => r.walkie.speech({ id, phase, owner: "owner|stoat", brief });
+  const idle = () => r.walkie.speech({ id: null, phase: "idle", owner: null, brief: true });
+  await r.hold(); r.words({ text: "status?" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 3 });
+  r.walkie.messages([own(3), agent(4), agent(5)]);
+  playing(4, false, "loading");
+  assert.equal(r.walkie.state().summary, null);
+  r.walkie.readFull();
+  assert.ok(!r.log.some(l => l.startsWith("full")), "no summary, nothing to read in full");
+  playing(4, true);
+  assert.equal(r.walkie.state().summary.id, 4);
+  r.walkie.readFull();
+  assert.equal(r.log.at(-1), "full:4");
+  playing(4, false);
+  assert.equal(r.walkie.state().summary, null, "the full text is playing");
+  playing(5, true); idle();
+  assert.equal(r.walkie.state().summary.id, 5, "still offered once the summary is over");
+  // Someone else's sound does not touch it.
+  r.walkie.speech({ id: 9, phase: "playing", owner: "other", brief: false });
+  assert.equal(r.walkie.state().summary.id, 5);
+  r.walkie.press();
+  assert.equal(r.walkie.state().summary, null, "talking again drops it");
+  r.walkie.readFull();
+  assert.equal(r.log.filter(l => l.startsWith("full")).length, 1);
+});
+
+test("text and summary mark belong to the reply being read; the newest shows otherwise", async () => {
+  const r = rig();
+  const plays = (id, phase = "playing", brief = true) => r.walkie.speech({ id, phase, owner: "owner|stoat", brief });
+  const shows = () => { const s = r.walkie.state(); return [s.reply?.id ?? null, s.more, s.summary?.id ?? null]; };
+  await r.hold(); r.words({ text: "status?" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 3 });
+  r.walkie.messages([own(3), agent(4), agent(5)]);
+  plays(4);
+  assert.deepEqual(shows(), [4, 1, 4]);
+  r.walkie.messages([own(3), agent(4), agent(5), agent(6)]);
+  assert.deepEqual(shows(), [4, 2, 4], "a new reply waits its turn");
+  plays(4, "loading", false);
+  assert.deepEqual(shows(), [4, 2, null], "read in full: still this one");
+  plays(5, "blocked", false);
+  assert.deepEqual(shows(), [5, 1, null]);
+  plays(6);
+  assert.deepEqual(shows(), [6, 0, 6]);
+  r.walkie.speech({ id: null, phase: "idle", owner: null, brief: true });
+  assert.deepEqual(shows(), [6, 0, 6]);
+  plays(5);
+  r.walkie.speech({ id: 9, phase: "playing", owner: "other", brief: false });
+  assert.deepEqual(shows(), [6, 0, null], "no offer for a reply that is not on screen");
+  plays(5);
+  r.walkie.press();
+  assert.deepEqual(shows(), [6, 0, null], "talking shows the newest");
 });

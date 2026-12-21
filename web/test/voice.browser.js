@@ -30,13 +30,19 @@ async function setup(width, voice = { stt: true, tts: true }) {
   state.messages.push({ id: 3, sender: "stoat", recipient: "owner", ts: now,
     content: "Done. See [the PR](https://example.com/pr/1).\n\n```bash\nnpm test\n```\n\nNext I land it 🎉", status: "delivered", attachments: [] });
   await mock(page, state);
-  const calls = { speak: [], transcribe: [], send: [], recordings: [] };
+  const calls = { speak: [], summary: [], transcribe: [], send: [], recordings: [] };
   await page.route("**/voice", r => r.fulfill({ json: {
     voices: ["eve", "ara", "rex"], default_voice: "eve", max_text: 5000, max_audio_bytes: 10485760, ...voice } }));
   const control = {
     speak: async () => ({ body: "ID3fake", contentType: "audio/mpeg" }),
     transcribe: async () => ({ json: { text: "please land it" } }),
+    summary: async () => ({ json: { summary: null, reason: "short" } }),
   };
+  await page.route("**/voice/summary", async r => {
+    calls.summary.push(r.request().postDataJSON().text);
+    const answer = await control.summary(r.request().postDataJSON());
+    try { await r.fulfill(answer); } catch { /* the page aborted it */ }
+  });
   await page.route("**/voice/speak", async r => {
     calls.speak.push(r.request().postDataJSON());
     const answer = await control.speak(r.request().postDataJSON());
@@ -630,7 +636,7 @@ for (const width of [390, 1280]) {
       const listen = page.getByRole("button", { name: "Read message 3 aloud" });
       await listen.click();
       await page.waitForFunction(() => window.__plays.some(src => src.startsWith("blob:") && !src.includes("wav")));
-      assert.deepEqual(calls.speak, [{ text: "Done. See the PR. (code omitted). Next I land it.", voice: "eve" }]);
+      assert.deepEqual(calls.speak, [{ text: "Done. See the PR. There's a code block on screen. Next I land it.", voice: "eve" }]);
       // The owner's own messages get no listen button.
       assert.equal(await page.getByRole("button", { name: "Read message 1 aloud" }).count(), 0);
       await page.getByRole("button", { name: "Read message 3 aloud" }).waitFor();
@@ -1369,7 +1375,8 @@ test("walkie: a reply in a later poll queues behind the one playing", async () =
     await until(() => calls.speak.length === 1);
     const pauses = await page.evaluate(() => window.__pauses);
     state.messages.push({ id: 75, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Second part.", status: "delivered", attachments: [] });
-    await page.waitForFunction(() => document.querySelector(".walkie-reply")?.textContent.includes("Second part."), null, { timeout: 8000 });
+    await page.locator(".walkie-more").waitFor({ timeout: 8000 });
+    assert.match(await page.locator(".walkie-reply").innerText(), /First part\. 1 more$/);
     assert.equal(await page.evaluate(() => window.__pauses), pauses, "the first reply was not cut off");
     await until(() => calls.speak.length === 2, 10000);
     assert.deepEqual(speakTexts(calls), ["First part.", "Second part."]);
@@ -1386,7 +1393,8 @@ test("walkie: a reply still blocked stays blocked when another arrives", async (
     await press(page); await later(450); await lift(page);
     await page.waitForFunction(() => document.querySelector(".walkie-status").textContent === "Tap to hear stoat's reply", null, { timeout: 8000 });
     state.messages.push({ id: 76, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Second part.", status: "delivered", attachments: [] });
-    await page.waitForFunction(() => document.querySelector(".walkie-reply")?.textContent.includes("Second part."), null, { timeout: 8000 });
+    await page.locator(".walkie-more").waitFor({ timeout: 8000 });
+    assert.match(await page.locator(".walkie-reply").innerText(), /First part\. 1 more$/);
     assert.equal(await walkieStatus(page).innerText(), "Tap to hear stoat's reply");
     await page.evaluate(() => { window.__blockPlay = false; });
     await press(page); await lift(page); // the tap plays the held reply, then the next
@@ -1693,6 +1701,402 @@ test("walkie: entering keeps a message that is still loading", async () => {
     answer({ body: "ID3fake", contentType: "audio/mpeg" });
     await page.waitForFunction(() => window.__audioLog.includes("play"));
     await page.waitForFunction(() => document.querySelector('[aria-label="Read message 3 aloud"]')?.textContent.includes("listen"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// ---- Walkie-talkie: spoken summaries -------------------------------------
+
+const LONG = "The export **failed** at step 3.\n\nThe disk was full, so I moved the old logs away and started it again.";
+const statusIs = (page, text) => page.waitForFunction(t => document.querySelector(".walkie-status")?.textContent === t, text, { timeout: 8000 });
+const sayIt = async page => { await press(page); await later(450); await lift(page); };
+
+test("walkie: a reply is read as a summary, and in full on a tap", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  await walkieHub(page, state, calls, [LONG]);
+  control.summary = async () => ({ json: { summary: "The export failed, and it is running again.", reason: null } });
+  try {
+    await page.addInitScript(() => { window.__playMs = 20000; });
+    await openWalkie(page);
+    await sayIt(page);
+    await statusIs(page, "Speaking a summary…");
+    await until(() => calls.speak.length === 1);
+    assert.deepEqual(calls.summary, [LONG]);
+    assert.deepEqual(speakTexts(calls), ["The export failed, and it is running again."]);
+    assert.match(await page.locator(".walkie-reply").innerText(), /The disk was full/, "the whole reply stays on screen");
+    assert.match(calls.send[0].context, /^walkie-talkie: /, "the agent is told the owner is listening");
+    const full = page.getByRole("button", { name: "read in full" });
+    assert.ok((await full.boundingBox()).height >= 44, "a phone-sized target");
+    const pauses = await page.evaluate(() => window.__pauses);
+    await full.click();
+    await until(() => calls.speak.length === 2);
+    await statusIs(page, "Speaking…");
+    assert.ok(await page.evaluate(() => window.__pauses) > pauses, "the summary stops");
+    assert.equal(calls.speak[1].text, "The export failed at step 3. The disk was full, so I moved the old logs away and started it again.");
+    assert.equal(calls.summary.length, 1);
+    assert.equal(await full.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const [name, answer] of [["busy", { json: { summary: null, reason: "busy" } }], ["failing", { status: 500, body: "no" }], ["odd", { json: { summary: 5 } }]]) {
+  test(`walkie: a ${name} summary route means the full text`, async () => {
+    const { page, errors, state, calls, control } = await setup(390);
+    await walkieHub(page, state, calls, [LONG]);
+    control.summary = async () => answer;
+    try {
+      await page.addInitScript(() => { window.__playMs = 20000; });
+      await openWalkie(page);
+      await sayIt(page);
+      await statusIs(page, "Speaking…");
+      await until(() => calls.speak.length === 1);
+      assert.match(calls.speak[0].text, /^The export failed at step 3\. The disk/);
+      assert.equal(await page.getByRole("button", { name: "read in full" }).count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+for (const way of ["talking again", "leaving"]) test(`walkie: ${way} while the summary is made plays nothing later`, async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  await walkieHub(page, state, calls, [LONG]);
+  let release;
+  control.summary = () => new Promise(resolve => { release = () => resolve({ json: { summary: "Too late.", reason: null } }); });
+  try {
+    await openWalkie(page);
+    await sayIt(page);
+    await until(() => calls.summary.length === 1);
+    const aborted = page.waitForEvent("requestfailed", r => r.url().endsWith("/voice/summary"));
+    await page.evaluate(() => { window.__audioLog.length = 0; });
+    if (way === "leaving") await page.getByRole("button", { name: "✕ back to chat" }).click();
+    else { await press(page); await page.waitForFunction(() => window.__recStarts === 2); }
+    await aborted;
+    const log = await page.evaluate(() => window.__audioLog);
+    if (way === "talking again") assert.deepEqual(log, ["pause", "mic"], "only the pause before the mic opens");
+    release();
+    await later(500);
+    assert.deepEqual(speakTexts(calls), []);
+    assert.ok(!(await page.evaluate(() => window.__audioLog)).some(e => e.startsWith("play")));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: two replies are summarised and read in order", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  await walkieHub(page, state, calls);
+  control.summary = async ({ text }) => { if (text.startsWith("One")) await later(600); return { json: { summary: `Short ${text.split(" ")[0]}.`, reason: null } }; };
+  try {
+    await openWalkie(page);
+    await sayIt(page);
+    await until(() => calls.send.length === 1);
+    for (const [id, word] of [[60, "One"], [61, "Two"]]) {
+      state.messages.push({ id, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: `${word} long reply`, status: "delivered", attachments: [] });
+    }
+    await until(() => calls.speak.length === 2, 12000);
+    assert.deepEqual(speakTexts(calls), ["Short One.", "Short Two."]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("the listen button and auto-read keep the full text", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.getByRole("button", { name: "Read message 3 aloud" }).click();
+    await until(() => calls.speak.length === 1);
+    await page.getByRole("button", { name: "Read new messages aloud" }).click();
+    state.messages.push({ id: 60, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: LONG, status: "delivered", attachments: [] });
+    await until(() => calls.speak.length === 2);
+    assert.equal(calls.speak.length, 2);
+    assert.deepEqual(calls.summary, []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: a retried message keeps its voice context, and the thread shows it short", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  let tries = 0;
+  await page.route("**/owner/send", r => {
+    const body = r.request().postDataJSON();
+    calls.send.push(body);
+    if (!tries++) return r.fulfill({ status: 503, json: { detail: "restarting" } });
+    state.messages.push({ id: 40, sender: "owner", recipient: "stoat", ts: Date.now() / 1000, content: body.content, context: body.context, status: "delivered", attachments: [] });
+    return r.fulfill({ json: { ok: true, status: "delivered", message_id: 40 } });
+  });
+  try {
+    await openWalkie(page);
+    await sayIt(page);
+    await until(() => calls.send.length === 2, 12000);
+    assert.equal(calls.send.length, 2);
+    assert.match(calls.send[0].context, /^walkie-talkie: .*spoken/);
+    assert.deepEqual(calls.send[1], calls.send[0], "the same message, context and all");
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.locator(".ctx", { hasText: "walkie-talkie" }).first().waitFor();
+    assert.deepEqual(await page.locator(".ctx", { hasText: "walkie-talkie" }).allInnerTexts(), ["walkie-talkie"]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("walkie: with two replies, the panel shows the one being read", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  await walkieHub(page, state, calls);
+  control.summary = async ({ text }) => ({ json: { summary: `Short ${text.split(" ")[0]}.`, reason: null } });
+  const reply = () => page.locator(".walkie-reply").innerText();
+  const full = page.getByRole("button", { name: "read in full" });
+  try {
+    await page.addInitScript(() => { window.__playMs = 60000; });
+    await openWalkie(page);
+    await sayIt(page);
+    await until(() => calls.send.length === 1);
+    for (const [id, word] of [[60, "One"], [61, "Two"]]) {
+      state.messages.push({ id, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: `${word} long reply`, status: "delivered", attachments: [] });
+    }
+    await statusIs(page, "Speaking a summary…");
+    await page.locator(".walkie-more").waitFor();
+    assert.match(await reply(), /One long reply 1 more$/);
+    await full.click();
+    await until(() => calls.speak.length === 2);
+    await statusIs(page, "Speaking…");
+    assert.equal(calls.speak[1].text, "One long reply.");
+    assert.match(await reply(), /One long reply 1 more$/);
+    await page.waitForFunction(() => window.__plays.filter(s => !window.__silent.has(s)).length === 2);
+    await page.evaluate(() => window.__audio.onended());
+    await until(() => calls.speak.length === 3);
+    await statusIs(page, "Speaking a summary…");
+    assert.equal(calls.speak[2].text, "Short Two.");
+    assert.match(await reply(), /Two long reply$/);
+    await full.click();
+    await until(() => calls.speak.length === 4);
+    assert.equal(calls.speak[3].text, "Two long reply.");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// ---- Long messages, read in parts ------------------------------------------
+
+const PARTS = [..."ABC"].map(c => `${c} is a part of it. `.repeat(200).trim()); // each under 5,000, no two together
+const longMessage = `${PARTS.join("\n\n")}\n\nDo not approve.`;
+const heardAll = calls => speakTexts(calls).join(" ");
+
+async function openLong(page, state) {
+  state.messages.push({ id: 50, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: longMessage, status: "delivered", attachments: [] });
+  await page.addInitScript(() => { window.__playMs = 600000; });
+  await page.goto(base + "#/agent/stoat");
+  await page.getByRole("button", { name: "Read message 50 aloud" }).click();
+}
+// Say how far the playing part is, as the browser would.
+const at = (page, currentTime, duration) => page.evaluate(([c, d]) => {
+  Object.defineProperty(window.__audio, "currentTime", { configurable: true, get: () => c });
+  Object.defineProperty(window.__audio, "duration", { configurable: true, get: () => d });
+  window.__audio.dispatchEvent(new Event("timeupdate"));
+}, [currentTime, duration]);
+const partEnds = page => page.evaluate(() => window.__audio.onended());
+
+test("a long message is read to its last line, each part asked for near the end of the one before", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  try {
+    await openLong(page, state);
+    const stop = page.getByRole("button", { name: "Stop reading message 50" });
+    await stop.waitFor();
+    await at(page, 10, 300);
+    await later(200);
+    assert.equal(calls.speak.length, 1, "nothing asked for early");
+    await at(page, 285, 300);
+    await until(() => calls.speak.length === 2);
+    await at(page, 290, 300);
+    await later(100);
+    assert.equal(calls.speak.length, 2, "asked for once");
+    await partEnds(page);
+    await page.waitForFunction(() => window.__plays.filter(s => !window.__silent.has(s)).length === 2);
+    await stop.waitFor();
+    // No timeupdate near the end (or no known length): asked for at the end.
+    for (let n = 3; !/Do not approve\.$/.test(calls.speak.at(-1).text); n++) {
+      await partEnds(page);
+      await until(() => calls.speak.length === n);
+      await page.waitForFunction(k => window.__plays.filter(s => !window.__silent.has(s)).length === k, n);
+    }
+    assert.ok(calls.speak.length >= 3 && calls.speak.every(c => c.text.length <= 5000));
+    assert.equal(heardAll(calls), longMessage.replaceAll("\n\n", " "));
+    await partEnds(page);
+    await page.waitForFunction(() => !document.querySelector(".msg-speak:not(.idle)"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("stopping a long message ends all of it, also between two parts", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  try {
+    await openLong(page, state);
+    const stop = page.getByRole("button", { name: "Stop reading message 50" });
+    await stop.waitFor();
+    control.speak = () => new Promise(() => {}); // the second part never comes
+    await partEnds(page);
+    await until(() => calls.speak.length === 2);
+    const aborted = page.waitForEvent("requestfailed", r => r.url().endsWith("/voice/speak"));
+    await stop.click();
+    await aborted;
+    await page.evaluate(() => { window.__audioLog.length = 0; window.__audio.onended?.(); });
+    await later(300);
+    assert.equal(calls.speak.length, 2);
+    assert.deepEqual(await page.evaluate(() => window.__audioLog), []);
+    assert.equal(await page.locator(".msg-speak:not(.idle)").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a later part that fails says the reading stopped early; one held back waits for a tap", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  try {
+    await openLong(page, state);
+    await page.getByRole("button", { name: "Stop reading message 50" }).waitFor();
+    await page.evaluate(() => { window.__blockPlay = true; });
+    await partEnds(page);
+    const held = page.locator(".msg-speak.blocked");
+    await held.waitFor();
+    await page.evaluate(() => { window.__blockPlay = false; });
+    await held.click();
+    await page.getByRole("button", { name: "Stop reading message 50" }).waitFor();
+    assert.equal(calls.speak.length, 2, "the tap plays what was loaded");
+    control.speak = async () => ({ status: 502, json: { detail: { error: "text to speech failed" } } });
+    await partEnds(page);
+    await page.locator(".speech-error").waitFor();
+    assert.match(await page.locator(".speech-error").textContent(), /Reading stopped early, after part 2 of \d: text to speech failed/);
+    assert.equal(await page.locator(".msg-speak:not(.idle)").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// A blob URL that is not in use any more is only allowed in the cache: one
+// per part that was asked for and arrived.
+const audioUrls = page => page.evaluate(() => window.__audioUrls);
+
+test("nothing is fetched ahead while a part is held back", async () => {
+  const { page, errors, state, calls } = await setup(390);
+  try {
+    await page.addInitScript(() => { window.__blockPlay = true; });
+    await openLong(page, state);
+    const held = page.locator(".msg-speak.blocked");
+    await held.waitFor();
+    await at(page, 0, 25);
+    await later(200);
+    assert.equal(calls.speak.length, 1);
+    await page.evaluate(() => { window.__blockPlay = false; });
+    await held.click();
+    await page.getByRole("button", { name: "Stop reading message 50" }).waitFor();
+    await at(page, 1, 25);
+    await until(() => calls.speak.length === 2);
+    assert.equal(calls.speak.length, 2);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a last timeupdate from a part that is over fetches nothing", async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  try {
+    await openLong(page, state);
+    await page.getByRole("button", { name: "Stop reading message 50" }).waitFor();
+    let release;
+    control.speak = () => new Promise(resolve => { release = () => resolve({ body: "ID3fake", contentType: "audio/mpeg" }); });
+    await partEnds(page);
+    await until(() => calls.speak.length === 2);
+    await at(page, 299, 300);
+    await later(200);
+    assert.equal(calls.speak.length, 2, "part 3 is not asked for while part 2 loads");
+    release();
+    await page.waitForFunction(() => window.__plays.filter(s => !window.__silent.has(s)).length === 2);
+    assert.equal(calls.speak.length, 2);
+    assert.equal(await audioUrls(page), 2);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const way of ["fails", "is stopped"]) test(`when a part ${way}, the one fetched ahead is dropped`, async () => {
+  const { page, errors, state, calls, control } = await setup(390);
+  try {
+    await openLong(page, state);
+    const stop = page.getByRole("button", { name: "Stop reading message 50" });
+    await stop.waitFor();
+    let release;
+    control.speak = () => new Promise(resolve => { release = () => resolve({ body: "ID3fake", contentType: "audio/mpeg" }); });
+    await at(page, 285, 300);
+    await until(() => calls.speak.length === 2);
+    const aborted = page.waitForEvent("requestfailed", r => r.url().endsWith("/voice/speak"));
+    if (way === "fails") {
+      await page.evaluate(() => window.__audio.onerror());
+      await page.locator(".speech-error", { hasText: "the audio did not play" }).waitFor();
+    } else await stop.click();
+    await aborted;
+    release();
+    await at(page, 299, 300);
+    await later(300);
+    assert.equal(calls.speak.length, 2);
+    assert.equal(await audioUrls(page), 1, "the late answer makes no blob URL");
+    assert.equal(await page.locator(".msg-speak:not(.idle)").count(), 0);
+    assert.ok(await page.evaluate(() => !window.__audio.onended && !window.__audio.onerror && !window.__audio.ontimeupdate));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("turning on auto-read leaves a message held back for a tap alone", async () => {
+  const { page, errors, calls } = await setup(390);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.evaluate(() => { window.__blockPlay = true; window.__playMs = 60000; });
+    await page.getByRole("button", { name: "Read message 3 aloud" }).click();
+    const held = page.locator(".msg-speak.blocked");
+    await held.waitFor();
+    const plays = await page.evaluate(() => window.__plays.length);
+    await page.getByRole("button", { name: "Read new messages aloud" }).click();
+    assert.equal(await page.evaluate(() => window.__plays.length), plays, "no silence over the message");
+    await page.evaluate(() => { window.__blockPlay = false; });
+    await held.click();
+    await page.getByRole("button", { name: "Stop reading message 3" }).waitFor();
+    assert.ok(await page.evaluate(() => !window.__silent.has(window.__plays.at(-1))));
+    assert.equal(calls.speak.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("turning on auto-read as a message starts to play leaves it playing", async () => {
+  const { page, errors } = await setup(390);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    // The toggle is tapped after play() is called and before it resolves.
+    await page.evaluate(() => {
+      window.__playMs = 60000;
+      const play = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        const started = play.call(this);
+        if (!window.__silent.has(this.src) && !window.__toggled) {
+          window.__toggled = true;
+          document.querySelector(".auto-read").click();
+        }
+        return started;
+      };
+    });
+    await page.getByRole("button", { name: "Read message 3 aloud" }).click();
+    await page.getByRole("button", { name: "Stop reading message 3" }).waitFor();
+    assert.ok(await page.evaluate(() => window.__toggled && !window.__silent.has(window.__plays.at(-1))));
+    assert.equal(await page.locator(".auto-read.on").count(), 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("auto-read turned on while idle unlocks audio; listening to another message does too", async () => {
+  const { page, errors } = await setup(390);
+  const silent = () => page.evaluate(() => window.__plays.filter(s => window.__silent.has(s)).length);
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await page.getByRole("button", { name: "Read new messages aloud" }).click();
+    assert.equal(await silent(), 1);
+    await page.evaluate(() => { window.__blockPlay = true; });
+    await page.getByRole("button", { name: "Read message 3 aloud" }).click();
+    await page.locator(".msg-speak.blocked").waitFor();
+    const before = await silent();
+    await page.evaluate(() => { window.__blockPlay = false; });
+    await page.getByRole("button", { name: "Read message 6 aloud" }).click();
+    await page.waitForFunction(() => !document.querySelector(".msg-speak:not(.idle)"));
+    assert.equal(await silent(), before + 1, "this tap unlocks too, over the message held back");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

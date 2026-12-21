@@ -41,6 +41,8 @@ def _isolated_settings(monkeypatch, tmp_path):
     monkeypatch.delenv("XAI_API_KEY", raising=False)
     monkeypatch.setenv("AGENT_SWARM_XAI_KEY_FILE", str(tmp_path / "no-xai.key"))
     monkeypatch.delenv("AGENT_SWARM_WHISPER_URL", raising=False)
+    # Nor use the real local LLM: nothing listens on the discard port.
+    monkeypatch.setenv("AGENT_SWARM_SUMMARY_URL", "http://127.0.0.1:9")
 
 
 @pytest.fixture(autouse=True)

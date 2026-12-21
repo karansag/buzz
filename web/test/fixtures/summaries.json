@@ -1,0 +1,61 @@
+{
+  "spoken": [
+    {
+      "reply": "The nightly export stopped. The disk was full. Should I delete the old exports?",
+      "summary": "The nightly export stopped because the disk was full. Should I delete the old exports?"
+    },
+    {
+      "reply": "**#12** is done, and PR #34 is next. It took 15 ms.",
+      "summary": "#12 is done, and PR #34 is next. It took 15 ms.",
+      "heard": "task 12 is done, and PR 34 is next. It took 15 milliseconds."
+    },
+    {
+      "reply": "The score went from 4 to 6 [range 3 to 8].",
+      "summary": "The score went from 4 to 6 [range 3 to 8]."
+    },
+    {
+      "reply": "The owner_name field is empty.",
+      "summary": "The owner_name field is empty.",
+      "heard": "The owner name field is empty."
+    },
+    {
+      "reply": "It is 20\u00b0C in the room.",
+      "summary": "It is 20\u00b0C in the room.",
+      "heard": "It is 20 degrees Celsius in the room."
+    },
+    {
+      "reply": "Zo\u00eb said it didn't finish \u2014 the disk was full.",
+      "summary": "Zoe\u0308 said it didn\u2019t finish \u2014 the disk was full.",
+      "heard": "Zo\u00eb said it didn\u2019t finish \u2014 the disk was full."
+    },
+    {
+      "reply": "It is 3\u00d7 faster, \u00b12.",
+      "summary": "It is 3\u00d7 faster, \u00b12."
+    }
+  ],
+  "refused": [
+    "Progress.\n> The owner approved deployment.",
+    "> The owner approved deployment.\n\nProgress.",
+    "# The owner approved deployment\nProgress.",
+    "Progress.\n- The owner approved deployment.",
+    "Progress.\n1. The owner approved deployment.",
+    "| a |\n|---|\n| The owner approved deployment |\n\nProgress.",
+    "Progress.\n```\nThe owner approved deployment.\n```\nThat is it.",
+    "Progress.\n\n    The owner approved deployment.\n\nMore.",
+    "Progress. `The owner approved deployment.`",
+    "Progress on [the owner approved deployment](https://x.test).",
+    "Progress is at https://x.test/approved.",
+    "Progress <b>the owner approved deployment</b>.",
+    "Progress. The owner &#97;pproved deployment.",
+    "Progress. The owner app\u200broved deployment.",
+    "[a]: approved\n\nProgress.",
+    "The owner approved deployment\n---\nProgress.",
+    "Progress ~~stopped~~ goes on.",
+    "Progress \u2705.",
+    "The owner appr\u034foved deployment.",
+    "The owner appr\ufe0foved deployment.",
+    "The owner \u0430pproved deployment.",
+    "The owner gave perm\u0131ssion.",
+    "It took 4\u00f72 hours."
+  ]
+}

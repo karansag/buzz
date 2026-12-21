@@ -1,19 +1,20 @@
 // Walkie-talkie mode in a conversation with an agent: one big talk button
 // in place of the message box. Speech goes through the hub's Whisper route
 // and the outbox like a typed message; the agent's replies are read aloud
-// through the hub's voice route. The state machine is in walkie-machine.js.
+// through the hub's voice route, as a short summary when the hub can make
+// one in time. The state machine is in walkie-machine.js.
 //
 // Low-bandwidth mode: replies are still read aloud here, since walkie mode
 // is an explicit request for speech. Polls stay at 10 s, so a reply can take
 // up to 10 s longer to arrive.
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { newClientId } from "./shared.js";
+import { VOICE_CONTEXT, newClientId } from "./shared.js";
 import { enqueue as queueMessage, onSettled } from "./outbox.js";
 import { createWalkie } from "./walkie-machine.js";
 import {
   MAX_RECORD_SECONDS, canRecord, enqueue as queueSpeech, onSpeech, openRecording, resumeBlocked,
-  speakNow, speechState, stopConversation, stopSpeaking, transcribeAudio, unlockAudio,
+  speakInFull, speakNow, speechState, stopConversation, stopSpeaking, transcribeAudio, unlockAudio,
 } from "./voice.js";
 
 export const walkieAvailable = voice => !!voice?.stt && canRecord();
@@ -30,12 +31,9 @@ const speechKey = recipient => `walkie:${recipient}`;
 
 // Called from the toggle's click. Turning the mode on unlocks audio for the
 // replies there, inside that tap and before any mic is open, not in the
-// talk button's press (see press in walkie-machine.js). Only when the
-// player is idle: the unlock takes over the shared element, which would
-// lose a message still loading or waiting for "tap to play" (that tap
-// unlocks audio by itself).
+// talk button's press (see press in walkie-machine.js).
 export function setWalkieMode(recipient, on) {
-  if (on) { modeOn.add(recipient); if (speechState().phase === "idle") unlockAudio(); }
+  if (on) { modeOn.add(recipient); unlockAudio(); }
   else {
     modeOn.delete(recipient);
     sessions.get(recipient)?.exit();
@@ -74,7 +72,7 @@ function session(recipient) {
     transcribe: transcribeAudio,
     send(text) {
       const clientId = newClientId();
-      queueMessage({ client_id: clientId, recipient, content: text, attachments: [], text });
+      queueMessage({ client_id: clientId, recipient, content: text, context: VOICE_CONTEXT, attachments: [], text });
       return clientId;
     },
     // Start now, unless a walkie reply is still loading, playing or waiting
@@ -82,8 +80,9 @@ function session(recipient) {
     speak(list) {
       const now = speechState();
       const busy = now.owner === owner && now.phase !== "idle";
-      list.forEach((m, i) => (i === 0 && !busy ? speakNow(m.id, m.content, owner) : queueSpeech(m.id, m.content, owner)));
+      list.forEach((m, i) => (i === 0 && !busy ? speakNow : queueSpeech)(m.id, m.content, owner, true));
     },
+    readFull: m => speakInFull(m.id, m.content, owner),
     resume: resumeBlocked,
     stopAll: () => { if (speechState().phase !== "idle") stopSpeaking(); },
     stopOwn: () => stopConversation(owner),
@@ -108,7 +107,7 @@ function statusLine(s, agent) {
     case "transcribing": return "Sending… (transcribing)";
     case "sending": return "Sending…";
     case "waiting": return `Waiting for ${agent}…`;
-    case "speaking": return "Speaking…";
+    case "speaking": return s.summary ? "Speaking a summary…" : "Speaking…";
     case "blocked": return `Tap to hear ${agent}'s reply`;
     default: return "Hold or tap to talk";
   }
@@ -171,7 +170,8 @@ export function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
       : "Hold to talk, or tap to start and tap again to send."}</div>
     ${s.note && html`<p class="walkie-note" role="alert">${s.note}</p>`}
     ${s.transcript && html`<p class="walkie-said"><b>You:</b> ${s.transcript}</p>`}
-    ${s.reply && html`<p class="walkie-reply"><b>${recipient}:</b> ${s.reply.content}</p>`}
+    ${s.summary && !listening && !busy && s.phase !== "blocked" && html`<button type="button" class="mini walkie-full" onClick=${() => walkie.readFull()}>read in full</button>`}
+    ${s.reply && html`<p class="walkie-reply"><b>${recipient}:</b> ${s.reply.content}${s.more > 0 && html` <span class="walkie-more">${s.more} more</span>`}</p>`}
     <div class="walkie-leave">
       <button type="button" class="mini walkie-exit" aria-describedby=${exitHintId}
         onClick=${() => setWalkieMode(recipient, false)}>✕ back to chat</button>

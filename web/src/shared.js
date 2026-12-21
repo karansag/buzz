@@ -176,6 +176,11 @@ export function retiredLabel(agent) {
 
 // crypto.randomUUID needs a secure context; the dashboard is often opened
 // over plain http on a LAN or tailnet address, where getRandomValues works.
+// The context a walkie-talkie message carries. The agent reads all of it in
+// its pane; a thread shows only the part before the colon.
+export const VOICE_CONTEXT = "walkie-talkie: the owner is listening, so start with 1-3 short spoken sentences and put details after them";
+export const contextLabel = context => (context === VOICE_CONTEXT ? context.split(":")[0] : context);
+
 export function newClientId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
 }

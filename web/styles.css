@@ -1552,8 +1552,8 @@ header.top .low-bandwidth.on { border-color: var(--honey-dim); color: var(--hone
 }
 .walkie-reply { max-height: 9.5em; overflow-y: auto; color: var(--cream); border-left: 2px solid var(--moss); padding-left: 8px; }
 .walkie-said { color: var(--cream-dim); }
-.walkie-exit { align-self: center; }
-@media (pointer: coarse) { .walkie-discard, .walkie-exit { min-height: 44px; padding: 0 16px; } }
+.walkie-exit, .walkie-full { align-self: center; }
+@media (pointer: coarse) { .walkie-discard, .walkie-exit, .walkie-full { min-height: 44px; padding: 0 16px; } }
 .lone-walkie { display: flex; justify-content: flex-end; padding: 6px 8px 0; }
 .walkie-leave { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .walkie-exit-hint { font-size: 11px; color: var(--cream-dim); text-align: center; max-width: 34ch; }

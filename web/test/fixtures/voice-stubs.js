@@ -2,6 +2,7 @@
 // Window flags steer them: __holdMic delays the mic grant
 // until __releaseMic() or __denyMic(), __recThrow makes
 // the recorder fail ("ctor" or "start"), __stopThrow makes stop() throw, __playMs sets how long audio plays,
+// __audio is the player's element,
 // __blockPlay refuses playback like an autoplay policy, __holdStop keeps the
 // recorder's stop event until __releaseStop(). __recorder is the latest
 // recorder. A track counts in __micStops once, like a real one; __track is
@@ -61,6 +62,7 @@ export function stubs() {
     configurable: true, get() { return this.__src || ""; }, set(value) { this.__src = value; },
   });
   HTMLMediaElement.prototype.play = function () {
+    window.__audio = this;
     window.__plays.push(this.src);
     window.__audioLog.push(window.__silent.has(this.src) ? "play-silent" : "play");
     if (window.__blockPlay) return Promise.reject(new DOMException("needs a tap", "NotAllowedError"));

@@ -1,5 +1,6 @@
-"""Owner-only voice: dictation through a local Whisper server, and agent
-replies read aloud through xAI text to speech.
+"""Owner-only voice: dictation through a local Whisper server, agent replies
+read aloud through xAI text to speech, and short spoken summaries of them
+from the local LLM (spoken.py).
 
 The xAI key stays on the hub. It is read from XAI_API_KEY, else from a key
 file, on every request, and is never logged or returned: upstream error
@@ -19,14 +20,16 @@ import logging
 import os
 import re
 import stat
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.requests import ClientDisconnect
 
+from .. import spoken
 from ..hub import Hub
 
 WHISPER_URL = "http://127.0.0.1:8090/v1/audio/transcriptions"
@@ -38,8 +41,11 @@ MAX_SPEECH_BYTES = 8 * 1024 * 1024  # 5,000 characters at 64 kbps is under 3 MB
 MAX_TRANSCRIPT_BYTES = 256 * 1024
 MAX_KEY_BYTES = 512
 MAX_TEXT = 5000
+MAX_REPLY = 200_000  # characters; spoken.py refuses most of that itself
+MAX_REPLY_BYTES = 1024 * 1024
 PROBE_TIMEOUT = 1.0
 UPLOAD_TIMEOUT = 60.0
+REPLY_UPLOAD_TIMEOUT = 5.0
 TRANSCRIBE_TIMEOUT = 60.0
 SPEAK_TIMEOUT = 60.0
 SPEAK_SLOTS = 2
@@ -179,6 +185,17 @@ async def _read_capped(stream, cap: int, error: str, status: int = 413) -> bytes
     return bytes(data)
 
 
+async def _read_body(request: Request, cap: int, seconds: float, what: str) -> bytes:
+    """The request's body, with a limit on its size and on the time it takes."""
+    try:
+        async with asyncio.timeout(seconds):
+            return await _read_capped(request.stream(), cap, f"{what} too large")
+    except TimeoutError:
+        raise _error(f"the {what} took too long to upload", 408) from None
+    except ClientDisconnect:
+        raise _error("the client went away", 499) from None
+
+
 async def _disconnected(request: Request) -> None:
     """Return when the client hangs up. Called after the body is read, so the
     next ASGI message can only be the disconnect."""
@@ -279,6 +296,15 @@ async def _speak(text: str, voice: str, key: str) -> bytes:
     return audio
 
 
+async def _summarize(text: str) -> str:
+    _quiet.set(True)  # this task only
+    return await spoken.summarize(text)
+
+
+class SummaryReq(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_REPLY)
+
+
 class SpeakReq(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_TEXT)
     voice: str = DEFAULT_VOICE
@@ -290,6 +316,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     # requests cannot pile up recordings in memory.
     whisper_turn = asyncio.Lock()
     speak_slots = asyncio.Semaphore(SPEAK_SLOTS)
+    # The LLM has one slot, so a second summary here would only wait.
+    summary_turn = asyncio.Lock()
 
     @app.get("/voice")
     async def voice_status(_: None = Depends(hub.require_owner)):
@@ -306,13 +334,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if whisper_turn.locked():
             raise _error("another recording is being transcribed; try again in a moment", 429)
         async with whisper_turn:
-            try:
-                async with asyncio.timeout(UPLOAD_TIMEOUT):
-                    audio = await _read_capped(request.stream(), MAX_AUDIO_BYTES, "recording too large")
-            except TimeoutError:
-                raise _error("the recording took too long to upload", 408) from None
-            except ClientDisconnect:
-                raise _error("the client went away", 499) from None
+            audio = await _read_body(request, MAX_AUDIO_BYTES, UPLOAD_TIMEOUT, "recording")
             if not audio:
                 raise _error("empty recording", 422)
             ext, mime = audio_format(request.headers.get("content-type", ""))
@@ -324,6 +346,36 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             finally:
                 server_log.info("%s", recording_note(request, len(audio), outcome))
         return {"text": text}
+
+    @app.post("/voice/summary")
+    async def voice_summary(request: Request, _: None = Depends(hub.require_owner)):
+        """A short spoken version of a reply: {summary, reason}. The summary
+        is null, and the reason says why, when the reply should be read in
+        full. That is an ordinary answer, not an error."""
+        # As for any JSON route: a page on another site cannot send this type.
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise _error("send JSON", 415)
+        try:
+            req = SummaryReq.model_validate_json(
+                await _read_body(request, MAX_REPLY_BYTES, REPLY_UPLOAD_TIMEOUT, "reply"))
+        except ValidationError:
+            raise _error("send {text}, 1 to 200,000 characters", 422) from None
+        began, summary, reason = time.monotonic(), None, "client went away"
+        try:
+            if summary_turn.locked():
+                reason = "busy"
+            else:
+                async with summary_turn:
+                    try:
+                        summary = await _until_done(request, _summarize(req.text),
+                                                    spoken.SUMMARY_TIMEOUT + 1, "the summary")
+                        reason = None
+                    except spoken.Unavailable as exc:
+                        reason = str(exc)
+        finally:
+            server_log.info("summary: %d characters in, %d out, %d ms; %s", len(req.text),
+                            len(summary or ""), (time.monotonic() - began) * 1000, reason or "ok")
+        return {"summary": summary, "reason": reason}
 
     @app.post("/voice/speak")
     async def voice_speak(req: SpeakReq, request: Request, _: None = Depends(hub.require_owner)):
