@@ -105,11 +105,30 @@ function closeSentence(parts) {
 // The most of one message that is read aloud: about 20 minutes.
 export const SPEECH_LIMIT = 20_000;
 
+// Making the audio takes longer the longer the text is, and the second part
+// is made while the first one plays. So the first is short, but never so
+// short ("Yes.") that it is over before the second is there.
+const LONG_TEXT = 1500;
+const OPENING = { least: 400, most: 600, limit: 1200 };
+
+// Where a small first part ends: the last sentence end between `least` and
+// `most`, else the next one up to `limit`, else a word's end at `most`.
+function openingEnd(text) {
+  const ends = [...text.slice(0, OPENING.limit + 1).matchAll(/[.?!](?= )/g)].map(m => m.index + 1).filter(at => at >= OPENING.least);
+  return ends.filter(at => at <= OPENING.most).at(-1) ?? ends[0] ?? Math.max(0, text.lastIndexOf(" ", OPENING.most));
+}
+
 // The text cut into parts the voice route takes, at sentence ends where it
-// can, else between words.
+// can, else between words. The first part is a small one when the text is
+// long, so the reading starts soon.
 export function speechParts(text, size) {
   const parts = [];
   let rest = text.trim();
+  const opening = rest.length > LONG_TEXT ? openingEnd(rest) : 0;
+  if (opening && opening <= size) {
+    parts.push(rest.slice(0, opening));
+    rest = rest.slice(opening).trim();
+  }
   while (rest.length > size) {
     const cut = rest.slice(0, size + 1);
     const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;

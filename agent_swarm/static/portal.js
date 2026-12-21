@@ -15053,9 +15053,24 @@ function closeSentence(parts) {
 	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
 }
 var SPEECH_LIMIT = 2e4;
+var LONG_TEXT = 1500;
+var OPENING = {
+	least: 400,
+	most: 600,
+	limit: 1200
+};
+function openingEnd(text) {
+	const ends = [...text.slice(0, OPENING.limit + 1).matchAll(/[.?!](?= )/g)].map((m) => m.index + 1).filter((at) => at >= OPENING.least);
+	return ends.filter((at) => at <= OPENING.most).at(-1) ?? ends[0] ?? Math.max(0, text.lastIndexOf(" ", OPENING.most));
+}
 function speechParts(text, size) {
 	const parts = [];
 	let rest = text.trim();
+	const opening = rest.length > LONG_TEXT ? openingEnd(rest) : 0;
+	if (opening && opening <= size) {
+		parts.push(rest.slice(0, opening));
+		rest = rest.slice(opening).trim();
+	}
 	while (rest.length > size) {
 		const cut = rest.slice(0, size + 1);
 		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;
@@ -15315,7 +15330,7 @@ async function run({ content, brief }, mine) {
 			const url = await load(at);
 			if (!current()) return;
 			const following = at + 1;
-			await playPart(url, current, () => load(following));
+			await playPart(url, current, () => load(following), at === 0);
 			if (!current()) return;
 		}
 	} catch (error) {
@@ -15333,7 +15348,7 @@ function detach() {
 	startPart = null;
 	if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
 }
-function playPart(url, current, nearEnd) {
+function playPart(url, current, nearEnd, atOnce) {
 	return new Promise((resolve, reject) => {
 		detach();
 		const el = player();
@@ -15350,7 +15365,8 @@ function playPart(url, current, nearEnd) {
 		const start = () => el.play().then(() => {
 			if (startPart !== start) return;
 			setState({ phase: "playing" });
-			el.ontimeupdate = () => {
+			if (atOnce) nearEnd();
+			else el.ontimeupdate = () => {
 				if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd();
 			};
 		}, (error) => {

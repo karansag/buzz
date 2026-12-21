@@ -227,7 +227,8 @@ async function run({ content, brief }, mine) {
       const url = await load(at);
       if (!current()) return;
       const following = at + 1;
-      await playPart(url, current, () => load(following));
+      // The first part of a long text is short: get the next one at once.
+      await playPart(url, current, () => load(following), at === 0);
       if (!current()) return;
     }
   } catch (error) {
@@ -255,8 +256,9 @@ function detach() {
   if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
 }
 
-// Play one part to its end. Once superseded it never settles.
-function playPart(url, current, nearEnd) {
+// Play one part to its end. Once superseded it never settles. nearEnd runs
+// shortly before the end, or with `atOnce` as soon as there is sound.
+function playPart(url, current, nearEnd, atOnce) {
   return new Promise((resolve, reject) => {
     detach();
     const el = player();
@@ -269,7 +271,8 @@ function playPart(url, current, nearEnd) {
       if (startPart !== start) return; // over already
       setState({ phase: "playing" });
       // Only now: nothing is fetched ahead for sound that never started.
-      el.ontimeupdate = () => { if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd(); };
+      if (atOnce) nearEnd();
+      else el.ontimeupdate = () => { if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd(); };
     }, error => {
       if (startPart !== start) return;
       // iOS and Chrome refuse sound that no tap started: wait for one.

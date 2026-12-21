@@ -1892,30 +1892,39 @@ const at = (page, currentTime, duration) => page.evaluate(([c, d]) => {
 }, [currentTime, duration]);
 const partEnds = page => page.evaluate(() => window.__audio.onended());
 
-test("a long message is read to its last line, each part asked for near the end of the one before", async () => {
+test("a long message starts with a small part and is read to its last line, later parts asked for when needed", async () => {
   const { page, errors, state, calls } = await setup(390);
   try {
     await openLong(page, state);
     const stop = page.getByRole("button", { name: "Stop reading message 50" });
     await stop.waitFor();
-    await at(page, 10, 300);
-    await later(200);
-    assert.equal(calls.speak.length, 1, "nothing asked for early");
-    await at(page, 285, 300);
-    await until(() => calls.speak.length === 2);
-    await at(page, 290, 300);
+    const played = n => page.waitForFunction(k => window.__plays.filter(s => !window.__silent.has(s)).length === k, n);
+    await until(() => calls.speak.length === 2); // at once, with nothing said about the time
+    assert.ok(calls.speak[0].text.length >= 400 && calls.speak[0].text.length <= 600);
+    assert.ok(calls.speak[1].text.length > 4000);
+    await at(page, 35, 36);
     await later(100);
     assert.equal(calls.speak.length, 2, "asked for once");
     await partEnds(page);
-    await page.waitForFunction(() => window.__plays.filter(s => !window.__silent.has(s)).length === 2);
+    await played(2);
+    await at(page, 10, 300);
+    await later(200);
+    assert.equal(calls.speak.length, 2, "nothing asked for early");
+    await at(page, 285, 300);
+    await until(() => calls.speak.length === 3);
+    await at(page, 290, 300);
+    await later(100);
+    assert.equal(calls.speak.length, 3, "asked for once");
+    await partEnds(page);
+    await played(3);
     await stop.waitFor();
     // No timeupdate near the end (or no known length): asked for at the end.
-    for (let n = 3; !/Do not approve\.$/.test(calls.speak.at(-1).text); n++) {
+    for (let n = 4; !/Do not approve\.$/.test(calls.speak.at(-1).text); n++) {
       await partEnds(page);
       await until(() => calls.speak.length === n);
-      await page.waitForFunction(k => window.__plays.filter(s => !window.__silent.has(s)).length === k, n);
+      await played(n);
     }
-    assert.ok(calls.speak.length >= 3 && calls.speak.every(c => c.text.length <= 5000));
+    assert.ok(calls.speak.length >= 4 && calls.speak.every(c => c.text.length <= 5000));
     assert.equal(heardAll(calls), longMessage.replaceAll("\n\n", " "));
     await partEnds(page);
     await page.waitForFunction(() => !document.querySelector(".msg-speak:not(.idle)"));
@@ -1926,10 +1935,11 @@ test("a long message is read to its last line, each part asked for near the end 
 test("stopping a long message ends all of it, also between two parts", async () => {
   const { page, errors, state, calls, control } = await setup(390);
   try {
+    // The second part never comes.
+    control.speak = ({ text }) => (text.length > 600 ? new Promise(() => {}) : { body: "ID3fake", contentType: "audio/mpeg" });
     await openLong(page, state);
     const stop = page.getByRole("button", { name: "Stop reading message 50" });
     await stop.waitFor();
-    control.speak = () => new Promise(() => {}); // the second part never comes
     await partEnds(page);
     await until(() => calls.speak.length === 2);
     const aborted = page.waitForEvent("requestfailed", r => r.url().endsWith("/voice/speak"));
@@ -1994,18 +2004,21 @@ test("a last timeupdate from a part that is over fetches nothing", async () => {
   const { page, errors, state, calls, control } = await setup(390);
   try {
     await openLong(page, state);
-    await page.getByRole("button", { name: "Stop reading message 50" }).waitFor();
+    const played = n => page.waitForFunction(k => window.__plays.filter(s => !window.__silent.has(s)).length === k, n);
+    await page.waitForFunction(() => window.__audioUrls === 2);
+    await partEnds(page);
+    await played(2);
     let release;
     control.speak = () => new Promise(resolve => { release = () => resolve({ body: "ID3fake", contentType: "audio/mpeg" }); });
     await partEnds(page);
-    await until(() => calls.speak.length === 2);
+    await until(() => calls.speak.length === 3);
     await at(page, 299, 300);
     await later(200);
-    assert.equal(calls.speak.length, 2, "part 3 is not asked for while part 2 loads");
+    assert.equal(calls.speak.length, 3, "part 4 is not asked for while part 3 loads");
     release();
-    await page.waitForFunction(() => window.__plays.filter(s => !window.__silent.has(s)).length === 2);
-    assert.equal(calls.speak.length, 2);
-    assert.equal(await audioUrls(page), 2);
+    await played(3);
+    assert.equal(calls.speak.length, 3);
+    assert.equal(await audioUrls(page), 3);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -2013,12 +2026,12 @@ test("a last timeupdate from a part that is over fetches nothing", async () => {
 for (const way of ["fails", "is stopped"]) test(`when a part ${way}, the one fetched ahead is dropped`, async () => {
   const { page, errors, state, calls, control } = await setup(390);
   try {
+    let release;
+    const answer = { body: "ID3fake", contentType: "audio/mpeg" };
+    control.speak = ({ text }) => (text.length <= 600 ? answer : new Promise(resolve => { release = () => resolve(answer); }));
     await openLong(page, state);
     const stop = page.getByRole("button", { name: "Stop reading message 50" });
     await stop.waitFor();
-    let release;
-    control.speak = () => new Promise(resolve => { release = () => resolve({ body: "ID3fake", contentType: "audio/mpeg" }); });
-    await at(page, 285, 300);
     await until(() => calls.speak.length === 2);
     const aborted = page.waitForEvent("requestfailed", r => r.url().endsWith("/voice/speak"));
     if (way === "fails") {

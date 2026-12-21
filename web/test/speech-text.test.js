@@ -96,6 +96,22 @@ test("speechParts loses nothing and cuts at sentence ends", () => {
   assert.ok(cut.every(p => p.length <= 7 && p.isWellFormed()));
 });
 
+test("a long text opens with a small part, but not one that is over at once", () => {
+  const opening = text => { const parts = speechParts(text, 5000); assert.equal(parts.join(" "), text); return parts[0]; };
+  const filler = "This sentence is here to fill the text. ".repeat(60).trim();
+  assert.ok(opening(filler).length > 540 && opening(filler).length <= 600 && opening(filler).endsWith("text."));
+  // Too soon to stop at "Yes.": on to the next sentence end.
+  const slow = `Yes. ${"word ".repeat(150)}end. ${filler}`;
+  assert.ok(opening(slow).endsWith("end.") && opening(slow).length < 800);
+  // No sentence end in reach: between words.
+  const flat = `Yes. ${"word ".repeat(600)}end.`;
+  assert.ok(opening(flat).endsWith(" word") && opening(flat).length <= 600);
+  assert.equal(speechParts("x".repeat(6000), 5000).join(""), "x".repeat(6000));
+  const short = "This sentence is here to fill the text. ".repeat(37).trim();
+  assert.deepEqual(speechParts(short, 5000), [short], "under 1,500 characters: one piece");
+  assert.ok(speechParts(filler, 300).every(p => p.length <= 300), "never over the route's limit");
+});
+
 test("20,000 characters of one message are read, then a notice", () => {
   const long = "One sentence here. ".repeat(2000);
   const text = speechText(long);
