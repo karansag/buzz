@@ -426,16 +426,16 @@
     color: var(--cream-dim); border: 1px dashed var(--line); border-radius: 4px;
   }
   .msg .msg-images img { display: block; max-height: 180px; max-width: min(320px, 100%); border-radius: 4px; border: 1px solid var(--line); }
-  .composer .mic {
+  :is(.composer, .task-composer) .mic {
     flex: none; align-self: center; min-width: 36px; height: 32px; padding: 0 8px; border: 1px solid var(--line);
     border-radius: 16px; background: var(--ink-2); color: var(--cream-dim); font: 12px var(--mono); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   }
-  .composer .mic:disabled { opacity: .4; cursor: default; }
-  .composer .mic.recording { color: var(--alert); border-color: var(--alert); }
-  .composer .mic .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--alert); animation: rec-pulse 1s ease-in-out infinite; }
+  :is(.composer, .task-composer) .mic:disabled { opacity: .4; cursor: default; }
+  :is(.composer, .task-composer) .mic.recording { color: var(--alert); border-color: var(--alert); }
+  :is(.composer, .task-composer) .mic .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--alert); animation: rec-pulse 1s ease-in-out infinite; }
   @keyframes rec-pulse { 50% { opacity: .3; } }
-  @media (prefers-reduced-motion: reduce) { .composer .mic .rec-dot { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { :is(.composer, .task-composer) .mic .rec-dot { animation: none; } }
   .compact-composer .compose-row > .mic { align-self: flex-end; min-width: 44px; height: 44px; border-radius: 22px; }
   .composer .voice-pick { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; color: var(--cream-dim); }
   .composer .voice-pick select { font: 11px var(--mono); background: var(--ink-2); color: var(--cream); border: 1px solid var(--line); border-radius: 4px; }
@@ -853,6 +853,8 @@ button:focus-visible { outline:2px solid var(--cream); outline-offset:3px; }
 .task-compose-heading { color:var(--honey); font-size:12px; margin-bottom:10px; }
 .task-composer input.task-title, .task-composer textarea { display:block; width:100%; font:12px var(--mono); color:var(--cream); border:1px solid var(--line); border-radius:5px; padding:10px; background:var(--panel); margin-bottom:8px; }
 .task-composer textarea { resize:vertical; min-height:60px; }
+.task-field { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.task-composer .task-field > :is(input, textarea) { flex:1; min-width:0; margin-bottom:0; }
 .task-compose-actions { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-top:12px; }
 .task-compose-actions label { display:flex; align-items:center; gap:10px; min-width:0; max-width:100%; color:var(--cream-dim); font-size:11px; }
 .task-compose-actions select { min-width:0; max-width:100%; }

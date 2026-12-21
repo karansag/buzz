@@ -412,6 +412,21 @@ export function pickMime() {
   return "";
 }
 
+// The recordings this page has open, from asking for the mic to releasing it.
+// A dictation does not start while another recording runs: on iOS the second
+// one would silence the first.
+const openMics = new Set();
+
+// Put dictated words into a draft at the cursor (null or past the end: at the
+// end), with a space on each side where one is missing. Returns the new text
+// and where the cursor goes, just after the words.
+export function insertWords(text, cursor, words) {
+  const at = cursor !== null && cursor <= text.length ? cursor : text.length;
+  const before = text.slice(0, at), after = text.slice(at);
+  const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
+  return { text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`, cursor: joined.length };
+}
+
 // Tap to record, tap again to stop; the words go to onText. Every way out
 // (stop, an error, leaving the page) stops the mic tracks, clears the timer
 // and puts the button back, and nothing reports to a composer that is gone.
@@ -420,10 +435,15 @@ export function pickMime() {
 // phase to the composer. handle.current.finish() stops the recording (or
 // waits for the transcription under way) and marks the result for sending;
 // it returns false when there is nothing to finish. cancelSend() unmarks it.
-export function MicButton({ status, onText, onError, disabled, onPhase, handle }) {
-  const [phase, setPhase] = useState("idle"); // idle | starting | recording | transcribing
+// phase() is the phase at this moment; onPhase reports it only after a paint.
+// what: what the button dictates, for its accessible name.
+export function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message" }) {
+  const [phase, showPhase] = useState("idle"); // idle | starting | recording | transcribing
+  const now = useRef("idle"); // the same, up to date before the next render
+  const setPhase = next => { now.current = next; showPhase(next); };
   const [seconds, setSeconds] = useState(0);
   const rec = useRef(null); // {recorder, stream, timer, cancelled}
+  const claim = useRef(null); // this button's entry in openMics
   const attempt = useRef(0); // bumped by unmount: late results are dropped
   const upload = useRef(null); // AbortController of the transcription fetch
   const mounted = useRef(true);
@@ -433,6 +453,7 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     if (!r) return;
     clearInterval(r.timer);
     r.stream.getTracks().forEach(t => t.stop()); // clears the phone's mic indicator
+    openMics.delete(r.claim);
     if (rec.current === r) rec.current = null;
   };
   useEffect(() => {
@@ -443,6 +464,7 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
       onPhase?.("idle");
       if (handle) handle.current = null;
       upload.current?.abort();
+      openMics.delete(claim.current); // also while the browser still asks for the mic
       const r = rec.current;
       if (r) {
         r.cancelled = true;
@@ -490,19 +512,23 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
     else onText(result.text, send);
   };
   const start = async () => {
+    if (openMics.size) { onError("Another recording is running on this page. Stop it first."); return; }
     const mine = ++attempt.current;
+    const held = claim.current = {};
+    openMics.add(held);
     sendAfter.current = false;
     setPhase("starting");
     let stream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (error) {
+      openMics.delete(held);
       if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
       return;
     }
     // The composer went away while the phone asked for permission.
     if (!mounted.current || mine !== attempt.current) { stream.getTracks().forEach(t => t.stop()); return; }
-    const r = { recorder: null, stream, timer: null, cancelled: false, stats: recordingStats(stream) };
+    const r = { recorder: null, stream, claim: held, timer: null, cancelled: false, stats: recordingStats(stream) };
     const chunks = [];
     try {
       const mimeType = pickMime();
@@ -537,19 +563,20 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle }
   if (handle) {
     handle.current = {
       finish() {
-        if (phase !== "recording" && phase !== "transcribing") return false;
+        if (now.current !== "recording" && now.current !== "transcribing") return false;
         sendAfter.current = true;
-        if (phase === "recording") stop();
+        if (now.current === "recording") stop();
         return true;
       },
       cancelSend() { sendAfter.current = false; },
+      phase: () => now.current,
     };
   }
-  const click = () => (phase === "recording" ? stop() : phase === "idle" ? start() : null);
+  const click = () => (now.current === "recording" ? stop() : now.current === "idle" ? start() : null);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return html`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
     aria-pressed=${phase === "recording"}
-    aria-label=${phase === "recording" ? "Stop dictation" : "Dictate a message"}
+    aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
     title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
     ${phase === "recording" ? html`<span class="rec-dot" aria-hidden="true"></span>${clock}`
       : phase === "transcribing" ? "…" : html`<span aria-hidden="true">🎤</span>`}</button>`;
@@ -583,16 +610,26 @@ export async function transcribeAudio(blob, signal) {
 // asked for (a recorder error, or the recorder stopping by itself) discards
 // the audio, releases the mic and calls onFail(message): such audio is
 // never sent. cancel() also works while a stop is under way, so leaving
-// never waits on a stop event that is slow to come.
-export async function openRecording(onFail = () => {}) {
+// never waits on a stop event that is slow to come. Aborting `signal` gives
+// up while the browser still asks for the mic: another recording can start
+// at once, and a mic granted later is closed before anything records.
+export async function openRecording(onFail = () => {}, signal = null) {
+  const claim = {};
+  openMics.add(claim);
+  signal?.addEventListener("abort", () => { if (!stream) openMics.delete(claim); }, { once: true });
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (error) {
+    openMics.delete(claim);
     throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
   }
+  if (signal?.aborted) {
+    stream.getTracks().forEach(t => t.stop());
+    throw new Error("The recording was called off.");
+  }
   let released = false;
-  const release = () => { if (!released) { released = true; stream.getTracks().forEach(t => t.stop()); } };
+  const release = () => { if (!released) { released = true; openMics.delete(claim); stream.getTracks().forEach(t => t.stop()); } };
   const chunks = [];
   const stats = recordingStats(stream);
   let phase = "recording"; // recording | stopping | done

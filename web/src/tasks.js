@@ -5,7 +5,7 @@ import { TaskStatusActions } from "./task-status.js";
 import { TaskPing, taskHolder } from "./task-ping.js";
 import { html } from "htm/preact";
 import { Fragment } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "./dialogs.js";
 import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
 import { api, assignTask, taskTarget } from "./api.js";
@@ -15,6 +15,7 @@ import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.
 import { Crown, queenSuffix, queenTeam, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { TaskOpener, commentSummary } from "./task-details.js";
+import { MicButton, canRecord, insertWords, useVoiceStatus } from "./voice.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const holder = taskHolder(t, teams, agentIds);
@@ -92,6 +93,40 @@ export function requestTaskFocus() {
   location.hash = "#/";
 }
 
+// Dictation into one field of the task form: where the cursor is, and words
+// put in there. A field that still has the cursor keeps it, after the words.
+function useDictation(setText) {
+  const field = useRef(null);
+  const mic = useRef(null); // the MicButton's handle
+  const [phase, setPhase] = useState("idle");
+  const cursor = useRef(null); // where it was when the field lost focus; null is the end
+  const caret = useRef(null);
+  useLayoutEffect(() => {
+    if (caret.current === null) return;
+    field.current?.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  });
+  const insert = words => {
+    const focused = document.activeElement === field.current;
+    if (focused) cursor.current = field.current.selectionEnd;
+    setText(t => {
+      const next = insertWords(t, cursor.current, words);
+      cursor.current = next.cursor;
+      if (focused) caret.current = next.cursor;
+      return next.text;
+    });
+  };
+  return { field, mic, phase, setPhase, insert, onBlur: e => { cursor.current = e.target.selectionEnd; } };
+}
+
+// After a failure, Create does nothing for this long. The second click of a
+// double-click (or tap, or key press) can land just after the error, before
+// anyone could read it; a retry must be a new press.
+const RETRY_AFTER_MS = 1000;
+// How long a create waits for the hub's whole answer. The form is locked
+// meanwhile, so a hub that never answers must not hold it for good.
+const CREATE_TIMEOUT_MS = 20_000;
+
 // One form, two ways to show it. With `onClose` it is a modal dialog for
 // `team` or for the agent `user`. Otherwise it sits inline on the board.
 export function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
@@ -110,6 +145,36 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const attachments = useAttachments(files, setFiles, setStatus, draftKey);
+  const voice = useVoiceStatus();
+  const titleMic = useDictation(setTitle);
+  const detailsMic = useDictation(setDescription);
+  const [micNote, setMicNote] = useState("");
+  // Create pressed during dictation: "words" while the recording stops and is
+  // transcribed, "create" once the words are in, which creates the task on
+  // the next render. The form is locked meanwhile.
+  const [pending, setPending] = useState(null);
+  // A create is waiting for words or on the wire. Set at once: a second tap
+  // or key press can arrive before the state above renders.
+  const underway = useRef(false);
+  // Leaving the page (Back, for one) closes the popup, which frees the mic
+  // and calls off a create still waiting for words; the draft is saved. Once
+  // the request is on the wire the popup stays, locked, until the hub
+  // answers or the wait times out, so the outcome shows and the draft
+  // cannot be created twice.
+  const posting = useRef(false);
+  const failedAt = useRef(-Infinity);
+  const failed = () => { underway.current = false; failedAt.current = performance.now(); };
+  // The address it was opened at: the event for the change that led here can
+  // still be on its way (Alt+] and then Alt+T), and must not close it.
+  const [openedAt] = useState(() => location.hash);
+  useEffect(() => {
+    if (!modal) return;
+    const left = () => { if (location.hash !== openedAt && !posting.current) onClose(); };
+    addEventListener("hashchange", left);
+    return () => removeEventListener("hashchange", left);
+  }, []);
+  const active = [titleMic, detailsMic].find(m => m.phase !== "idle");
+  const micBusy = active?.phase === "recording" || active?.phase === "transcribing";
   useEffect(() => {
     writeJSON(draftKey, title || description || files.length ? { title, description, assignee, files } : null);
   }, [draftKey, title, description, assignee, files]);
@@ -120,20 +185,66 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   const teams = state.teams || [];
   const targetExists = !assignee || (assignee.startsWith("t:")
     ? teams.some(t => `t:${t.id}` === assignee) : agents.some(r => r.user_id === assignee));
-  const create = async e => {
+  const locked = busy || !!pending;
+  // A title still being dictated counts: its words are on the way. While the
+  // browser asks for the mic, Create waits: a recording is coming.
+  const creatable = (mic, phase) => !locked && !attachments.uploading && targetExists && phase !== "starting"
+    && (!!title.trim() || (!!mic && mic === titleMic));
+  const canCreate = creatable(active, active?.phase);
+  const create = e => {
     e.preventDefault();
-    if (busy || attachments.uploading || !title.trim() || !targetExists) return;
-    setBusy(true); setStatus("Creating task…");
+    // Ask the mics themselves: a mic pressed a moment ago has not reached
+    // this form's own state yet.
+    const live = [titleMic, detailsMic].find(m => (m.mic.current?.phase() ?? "idle") !== "idle");
+    if (!creatable(live, live?.mic.current.phase()) || underway.current) return;
+    if (performance.now() - failedAt.current < RETRY_AFTER_MS) return;
+    underway.current = true;
+    if (live) {
+      // Mark it first: finish() can fail at once, and its error clears this.
+      setPending("words"); setStatus(""); setMicNote("Transcribing, then creating the task…");
+      if (live.mic.current.finish()) return;
+      setPending(null); setMicNote(""); // the recording had already ended
+    }
+    submit();
+  };
+  const dictated = (mic, words, thenCreate) => {
+    if (!words.trim()) { micFailed("No speech heard."); return; }
+    mic.insert(mic === titleMic ? words.trim().replace(/\s+/g, " ") : words); // a title is one line
+    setMicNote("");
+    if (thenCreate) setPending("create");
+  };
+  const micFailed = message => {
+    setMicNote(underway.current ? `${message.replace(/\.?$/, ".")} Task not created; draft kept.` : message);
+    failed();
+    setPending(null);
+  };
+  useEffect(() => {
+    if (pending !== "create") return;
+    setPending(null);
+    submit();
+  }, [pending]);
+  const submit = async () => {
+    // Checked again: the assignee can go while the words are on the way.
+    if (!title.trim() || !targetExists) { failed(); setStatus("Task not created. Draft kept."); return; }
+    posting.current = true;
+    setBusy(true); setMicNote(""); setStatus("Creating task…");
     const body = { title: title.trim(), description: description.trim() || null, attachments: files };
     if (assignee.startsWith("t:")) body.team_id = Number(assignee.slice(2));
     else {
       if (team) body.team_id = team.id;
       if (assignee) body.assignee = assignee;
     }
+    // Over the request and the reading of its body. An answer that comes
+    // after this is never seen; the board's next poll shows the task.
+    const wait = new AbortController();
+    const timer = setTimeout(() => wait.abort(), CREATE_TIMEOUT_MS);
     try {
-      const { ok, body: result } = await api("/tasks", { json: body });
+      const { ok, status: code, body: result, error } = await api("/tasks", { json: body, signal: wait.signal });
       if (!ok || !result?.task?.id) {
-        setStatus(result?.detail?.error ? `Task not created: ${result.detail.error}. Draft kept.` : "Creation not confirmed. Check the board before retrying; draft kept.");
+        failed();
+        // Only a 4xx says for sure that no task was made.
+        setStatus(code >= 400 && code < 500 ? `Task not created: ${result?.detail?.error || error}. Draft kept.`
+          : `Creation not confirmed${error ? ` (${error})` : ""}. Check the board before retrying; draft kept.`);
         return;
       }
       const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
@@ -145,22 +256,35 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
       } else {
         setStatus(confirmation);
       }
-      await refresh();
-    } finally { setBusy(false); }
+      refresh(); // not awaited: a slow poll must not keep the form locked
+    } finally { clearTimeout(timer); underway.current = posting.current = false; setBusy(false); }
   };
-  const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} ...${busy ? {} : attachments.dropProps}>
+  const micButton = (mic, what) => voice?.stt && canRecord() && html`<${MicButton} status=${voice} what=${what}
+    disabled=${locked || (!!active && active !== mic)} handle=${mic.mic}
+    onPhase=${phase => { mic.setPhase(phase); if (phase === "starting") setMicNote(""); }}
+    onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
+  // A held Enter repeats, in a field or on a button: only the first press counts.
+  const heldEnter = e => { if (e.key === "Enter" && e.repeat && !e.shiftKey) e.preventDefault(); };
+  const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && html`<div class="task-compose-heading">New task</div>`}
-    <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} onInput=${e => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
-    <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} onInput=${e => setDescription(e.target.value)} onPaste=${attachments.onPaste}
-      onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e); }} />
-    <${AttachmentPicker} files=${files} controls=${attachments} disabled=${busy} />
-    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${busy} onChange=${e => setAssignee(e.target.value)}>
+    <div class="task-field">
+      <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${e => setTitle(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste} required=${active !== titleMic} />
+      ${micButton(titleMic, "the title")}
+    </div>
+    <div class="task-field"><textarea ref=${detailsMic.field} aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} readOnly=${!!pending} onInput=${e => setDescription(e.target.value)} onBlur=${detailsMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste}
+      onKeyDown=${e => { if (e.key === "Enter" && !e.repeat && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e); }} />
+      ${micButton(detailsMic, "the details")}
+    </div>
+    <${AttachmentPicker} files=${files} controls=${attachments} disabled=${locked} />
+    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${e => setAssignee(e.target.value)}>
       <option value="">Unassigned</option>
       ${!targetExists && html`<option value=${assignee} disabled>${assignee} (unavailable)</option>`}
       ${teams.length > 0 && html`<optgroup label="Teams">${teams.map(t => html`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>`}
       <optgroup label="Agents">${agents.map(r => html`<option value=${r.user_id}>${r.user_id}${queenSuffix(teams, r.user_id)} · ${machineName(r.node)}${r.pane_alive ? "" : " (offline)"}</option>`)}</optgroup>
-    </select></label><button class="act" disabled=${busy || attachments.uploading > 0 || !title.trim() || !targetExists}>${busy ? "creating…" : "create task"}</button></div>
+    </select></label><button class="act" disabled=${!canCreate}
+      title=${micBusy && !pending ? "Stop dictation and create the task" : active?.phase === "starting" ? "Waiting for the microphone" : null}>${busy ? "creating…" : pending ? "transcribing…" : "create task"}</button></div>
     ${!targetExists && html`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
+    ${micNote && html`<p class="task-compose-status" role="status">${micNote}</p>`}
     ${status && html`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
   if (modal) return html`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"

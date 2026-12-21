@@ -13,7 +13,7 @@ function rig() {
   r.recording = { stop: async () => { log.push("stop"); return r.blob === undefined ? new Blob(["x"]) : r.blob; }, cancel: () => log.push("cancel") };
   r.walkie = createWalkie({
     agent: "stoat", owner: "owner|stoat",
-    open: onFail => { log.push("open"); r.fail = onFail; return new Promise((resolve, reject) => { r.mic = { resolve: () => resolve(r.recording), reject }; }); },
+    open: (onFail, signal) => { log.push("open"); r.fail = onFail; r.signal = signal; return new Promise((resolve, reject) => { r.mic = { resolve: () => resolve(r.recording), reject }; }); },
     transcribe: (blob, signal) => { log.push("transcribe"); return new Promise(resolve => {
       r.words = resolve;
       signal.addEventListener("abort", () => { log.push("abort"); resolve({ aborted: true }); });
@@ -186,7 +186,9 @@ test("exit drops the recording, the transcription and the reply", async () => {
 
   const opening = rig();
   opening.walkie.press();
+  assert.equal(opening.signal.aborted, false);
   opening.walkie.exit();
+  assert.equal(opening.signal.aborted, true, "exit calls off a mic still being opened");
   opening.mic.resolve(); await tick();
   assert.ok(opening.log.includes("cancel"), "a mic granted after exit is closed at once");
 
@@ -368,4 +370,21 @@ test("another tab's unknown outcome settles too, with a note", async () => {
   assert.match(r.walkie.state().note, /Outcome unknown/);
   r.walkie.messages([{ ...own(40, "go"), client_id: "c1", status: "unknown" }, agent(41)]);
   assert.deepEqual(r.spoken, [41]);
+});
+
+test("discard while the mic is opening calls it off; a later press opens a new one", async () => {
+  const r = rig();
+  r.walkie.press();
+  const first = r.signal;
+  r.walkie.discard();
+  assert.equal(first.aborted, true);
+  r.mic.reject(new Error("called off")); await tick();
+  assert.equal(r.walkie.state().note, "Recording discarded. Nothing sent.");
+  r.walkie.press();
+  assert.equal(r.signal.aborted, false);
+  r.mic.resolve(); await tick();
+  assert.equal(r.phase(), "listening");
+  r.walkie.exit();
+  assert.equal(r.signal.aborted, false, "an open recording is cancelled, not called off");
+  assert.ok(r.log.includes("cancel"));
 });

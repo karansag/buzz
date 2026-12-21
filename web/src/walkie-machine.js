@@ -19,8 +19,9 @@ export const HOLD_MS = 350;
 //
 // deps:
 //   agent, owner          the agent's handle; the player's conversation key
-//   open(onFail)          -> Promise<{stop() -> Promise<Blob|null>, cancel()}>;
-//                            onFail(message) when the recording ends unasked
+//   open(onFail, signal)  -> Promise<{stop() -> Promise<Blob|null>, cancel()}>;
+//                            onFail(message) when the recording ends unasked;
+//                            signal aborts when the press is called off first
 //   transcribe(blob, signal) -> Promise<{text} | {error} | {aborted}>
 //   send(text)            -> client id of the outbox message
 //   speak(messages)       read these agent messages aloud, in order
@@ -30,6 +31,7 @@ export const HOLD_MS = 350;
 //   now()                 ms clock
 export function createWalkie(deps) {
   let s = { phase: "idle", mode: null, since: 0, transcript: "", reply: null, note: "" };
+  let opening = null;   // AbortController of a mic still being opened
   let rec = null;       // the open recording
   let stopping = null;  // a recording being stopped: still cancelable
   let upload = null;    // AbortController of the transcription
@@ -65,12 +67,17 @@ export function createWalkie(deps) {
       rec = null;
       set({ phase: rest(), mode: null, note: message });
     };
-    deps.open(onFail).then(r => {
+    const controller = new AbortController();
+    opening = controller;
+    const opened = () => { if (opening === controller) opening = null; };
+    deps.open(onFail, controller.signal).then(r => {
+      opened();
       if (mine !== attempt) { r.cancel(); return; }
       if (broke) { r.cancel(); set({ phase: rest(), mode: null, note: broke }); return; }
       rec = r;
       set({ phase: "listening", since: deps.now() });
     }, error => {
+      opened();
       if (mine !== attempt) return;
       set({ phase: rest(), mode: null, note: error?.message || "Could not open the microphone." });
     });
@@ -146,6 +153,8 @@ export function createWalkie(deps) {
     discard() {
       if (s.phase !== "starting" && s.phase !== "listening") return;
       attempt++;
+      opening?.abort();
+      opening = null;
       rec?.cancel();
       rec = null;
       set({ phase: rest(), mode: null, note: "Recording discarded. Nothing sent." });
@@ -217,6 +226,8 @@ export function createWalkie(deps) {
     exit() {
       if (off()) return;
       attempt++;
+      opening?.abort();
+      opening = null;
       rec?.cancel();
       rec = null;
       stopping?.cancel(); // a stop still waiting on the recorder

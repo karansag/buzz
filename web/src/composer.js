@@ -10,7 +10,7 @@ import { enqueue, onSettled, outboxError, outboxItems, remove as removeFromOutbo
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
-import { MicButton, VoicePicker, useVoiceStatus } from "./voice.js";
+import { MicButton, VoicePicker, insertWords, useVoiceStatus } from "./voice.js";
 
 // Send one owner message and say what the hub's answer proves. Null when
 // the hub does not answer at all.
@@ -285,11 +285,9 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     if (thenSend) setAutoSend(true);
     if (!words) return;
     setText(t => {
-      const at = cursor.current !== null && cursor.current <= t.length ? cursor.current : t.length;
-      const before = t.slice(0, at), after = t.slice(at);
-      const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
-      cursor.current = joined.length;
-      return `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`;
+      const next = insertWords(t, cursor.current, words);
+      cursor.current = next.cursor;
+      return next.text;
     });
     // Words replace the mic's own notices; an upload error or a called-off
     // send stays on screen.
