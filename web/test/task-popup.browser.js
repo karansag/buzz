@@ -1,6 +1,6 @@
 // Run with `npm run test:browser` (see fixtures/browser.js).
-// The task popup for one agent: the agent page's setting and + task button,
-// Alt+T, and right-click or a long press on an agent in the agents panel.
+// The task popup for one agent: Alt+T, the + task button, and right-click or
+// a long press on an agent in the agents panel.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch, openPage } from './fixtures/browser.js';
@@ -40,57 +40,58 @@ async function create(page, user, title, id, target = user) {
   await page.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${to}.` }).waitFor();
 }
 
-test('the popup setting hides the inline form and Alt+T opens the popup for that agent', async () => {
-  const { page, errors, submitted } = await setup(1500);
-  try {
-    await page.goto(base + '#/agent/ferret');
-    const setting = page.getByRole('checkbox', { name: 'task form as a popup' });
-    await setting.waitFor();
-    assert.equal(await setting.isChecked(), false);
-    assert.equal(await page.locator('details.task-compose-fold').count(), 1);
-    await setting.check();
-    await page.locator('details.task-compose-fold').waitFor({ state: 'detached' });
-    assert.equal(await page.evaluate(() => localStorage.getItem('agent-swarm:task-popup')), 'true');
+for (const width of [390, 1280]) {
+  test(`the agent page has no inline form or setting, removes the old key, and Alt+T opens the popup at ${width}px`, async () => {
+    const { page, errors, submitted } = await setup(width, width < 600);
+    try {
+      await page.addInitScript(() => {
+        localStorage.setItem('agent-swarm:task-popup', 'false');
+        localStorage.setItem('agent-swarm:task-draft:ferret', JSON.stringify({ title: 'Saved draft', description: 'from old form' }));
+      });
+      await page.goto(base + '#/agent/ferret');
+      await page.locator('.composer textarea').first().waitFor();
+      assert.equal(await page.getByRole('checkbox', { name: 'task form as a popup' }).count(), 0);
+      assert.equal(await page.locator('details.task-compose-fold').count(), 0);
+      assert.equal(await page.evaluate(() => localStorage.getItem('agent-swarm:task-popup')), null);
 
-    // From the reply box: the popup opens, and closing it gives the cursor back.
-    const reply = page.locator('.composer textarea').first();
-    await reply.fill('half-written reply');
-    await reply.focus();
-    await page.keyboard.press('Alt+KeyT');
-    await popup(page, 'ferret').waitFor();
-    await page.keyboard.press('Escape');
-    await popup(page, 'ferret').waitFor({ state: 'detached' });
-    assert.equal(await reply.evaluate(el => el === document.activeElement), true);
-    assert.equal(await reply.inputValue(), 'half-written reply');
+      // From the reply box: the popup opens with the old draft, and closing gives the cursor back.
+      const reply = page.locator('.composer textarea').first();
+      await reply.fill('half-written reply');
+      await reply.focus();
+      await page.keyboard.press('Alt+KeyT');
+      const dialog = popup(page, 'ferret');
+      await dialog.waitFor();
+      assert.equal(await dialog.getByRole('textbox', { name: 'Task title' }).inputValue(), 'Saved draft');
+      assert.equal(await dialog.getByRole('textbox', { name: 'Task details' }).inputValue(), 'from old form');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await reply.evaluate(el => el === document.activeElement), true);
+      assert.equal(await reply.inputValue(), 'half-written reply');
 
-    await page.keyboard.press('Alt+KeyT');
-    await popup(page, 'ferret').waitFor();
-    await create(page, 'ferret', 'Task from Alt+T', 101);
-    assert.deepEqual(submitted, [{ title: 'Task from Alt+T', description: null, attachments: [], assignee: 'ferret' }]);
+      await page.keyboard.press('Alt+KeyT');
+      await dialog.waitFor();
+      await create(page, 'ferret', 'Task from Alt+T', 101);
+      assert.deepEqual(submitted, [{ title: 'Task from Alt+T', description: 'from old form', attachments: [], assignee: 'ferret' }]);
 
-    // The setting is kept across a reload; turning it off brings the form back.
-    await page.reload();
-    await setting.waitFor();
-    assert.equal(await setting.isChecked(), true);
-    assert.equal(await page.locator('details.task-compose-fold').count(), 0);
-    await setting.uncheck();
-    await page.locator('details.task-compose-fold').waitFor();
-    await page.keyboard.press('Alt+KeyT');
-    await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
-    assert.equal(await page.locator('dialog.task-dialog').count(), 0);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
+      // Still popup-only after a reload.
+      await page.reload();
+      await page.locator('.composer textarea').first().waitFor();
+      assert.equal(await page.getByRole('checkbox', { name: 'task form as a popup' }).count(), 0);
+      assert.equal(await page.locator('details.task-compose-fold').count(), 0);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
 
 test('the + task button opens the popup, also in focused reading mode', async () => {
   const { page, errors, submitted } = await setup(1500);
   try {
-    // Setting off: the inline form stays and the button still works.
     await page.goto(base + '#/agent/stoat');
-    await page.locator('details.task-compose-fold').waitFor();
     const top = page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' });
+    await top.waitFor();
+    assert.equal(await page.locator('details.task-compose-fold').count(), 0);
     await top.click();
-    // A queen's popup starts on her team, like the form on her page.
+    // A queen's popup starts on her team.
     await popup(page, 'stoat').waitFor();
     await create(page, 'stoat', 'Task from the top button', 101, 't:1');
     assert.equal(await top.evaluate(el => el === document.activeElement), true);
@@ -195,9 +196,8 @@ test("Alt+T and right-click start a queen's popup on her team and a member's on 
   const { page, errors, submitted } = await setup(1500);
   const member = 'numbat-claude-opus-karansmbp';
   try {
-    await page.addInitScript(() => localStorage.setItem('agent-swarm:task-popup', 'true'));
     await page.goto(base + '#/agent/stoat');
-    await page.getByRole('checkbox', { name: 'task form as a popup' }).waitFor();
+    await page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' }).waitFor();
     await page.keyboard.press('Alt+KeyT');
     await create(page, 'stoat', 'Queen task from Alt+T', 101, 't:1');
 

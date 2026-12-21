@@ -10,7 +10,7 @@ let browser, base;
 launch(started => ({ browser, base } = started));
 const setup = (width, height, touch = true) => openMocked(browser, width, height, touch);
 
-test('agent page: sections have headings; status history and the task form start folded', async () => {
+test('agent page: sections have headings; status history starts folded', async () => {
   const { page, errors } = await setup(1500, 900, false);
   try {
     await page.goto(base + '#/agent/stoat');
@@ -24,10 +24,7 @@ test('agent page: sections have headings; status history and the task form start
     assert.equal(await page.locator('.status-history > summary').innerText(), '1 earlier update');
     await page.locator('.status-history > summary').click();
     assert.equal(await past.isVisible(), true);
-    const form = page.locator('.task-compose-fold .task-composer');
-    assert.equal(await form.isVisible(), false);
-    await page.locator('.task-compose-fold > summary').click();
-    assert.equal(await form.isVisible(), true);
+    assert.equal(await page.locator('details.task-compose-fold').count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -166,7 +163,7 @@ test('detail stop confirms, handles failure, retries, and keeps history on the p
     assert.equal(calls, 2);
     assert.equal(await page.evaluate(() => location.hash), '#/agent/stoat');
     assert.ok(await page.locator('.thread .msg').count() > 0);
-    assert.ok(await page.locator('.agent-task-row, .task-compose-fold').count() > 0);
+    assert.ok(await page.locator('.agent-task-row, .team-task-button').count() > 0);
     await page.goto(base + '#/agent/stopped-agent');
     await page.waitForSelector('.fhead');
     assert.equal(await page.locator('.fhead .stop-agent').count(), 0);

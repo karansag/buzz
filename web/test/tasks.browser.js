@@ -129,15 +129,17 @@ test("a queen's page lists the team's tasks; a member's page lists only theirs",
     assert.deepEqual(await ids(), ['#72', '#73', '#75']);
     assert.match(await page.locator('h2', { hasText: 'whole team' }).textContent(), /tasks\s*· 3\s*· whole team/);
     // A new task from a queen's page goes to her team, marked as a team.
-    assert.equal((await page.locator('.task-compose-fold summary').textContent()).trim(), '+ create a task for team agent-swarm');
-    const pick = page.locator('.task-composer select[aria-label="Task assignee"]');
+    await page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' }).click();
+    const pick = page.locator('dialog.task-dialog[open] select[aria-label="Task assignee"]');
     assert.equal(await pick.inputValue(), 't:1');
     assert.equal((await pick.locator('option:checked').textContent()).trim(), '⬢ agent-swarm · team');
+    await page.keyboard.press('Escape');
     await page.goto(base + `#/agent/${names[2]}`);
     await page.waitForFunction(() => document.querySelectorAll('.trow').length === 1);
     assert.deepEqual(await ids(), ['#72']);
     assert.equal(await page.locator('h2', { hasText: 'whole team' }).count(), 0);
-    assert.equal(await page.locator('.task-composer select[aria-label="Task assignee"]').inputValue(), names[2]);
+    await page.locator('.focus-top').getByRole('button', { name: `Create task for ${names[2]}` }).click();
+    assert.equal(await page.locator('dialog.task-dialog[open] select[aria-label="Task assignee"]').inputValue(), names[2]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -16,7 +16,7 @@ import { pinsOf } from "./pins.js";
 import { agentHash, parseAgentRoute } from "./agent-route.js";
 import { AgentControls } from "./agent-controls.js";
 import { MessageComposer } from "./composer.js";
-import { TaskComposer, AgentTaskRow } from "./tasks.js";
+import { AgentTaskRow } from "./tasks.js";
 import { TeamMate } from "./team-bees.js";
 import { Scope } from "./terminal.js";
 import { gapLabel, setSwitchCarry, switchCarry, Thread } from "./thread.js";
@@ -105,7 +105,7 @@ function TeamStrip({ crew, user, unreadFor }) {
   </nav>`;
 }
 
-export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, taskPopup, setTaskPopup, onCreateTask }) {
+export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, onCreateTask }) {
   const history = useAgentHistory(user, returnState);
   const conversationSearch = useConversationSearch(user, returnState);
   const [showAgentChats, setShowAgentChats] = useState(false);
@@ -194,7 +194,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
     <div class="focus-top">
       <button type="button" class="focus-back" onClick=${() => { location.hash = "#/"; }}>← back to overview</button>
       ${newTask && html`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
-        aria-label=${`Create task for ${user}`} title=${taskPopup ? "New task (Alt+T)" : "New task"} onClick=${newTask}>+ task</button>`}
+        aria-label=${`Create task for ${user}`} title="New task (Alt+T)" onClick=${newTask}>+ task</button>`}
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
     </div>
     ${service ? html`<h1>${user}</h1>` : archived ? html`<h1>${retiredLabel(archived)}</h1>
@@ -258,10 +258,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && peerThreads.map(renderThread)}</div>`}
     ${!service && html`<h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
       ${queened.length > 0 && html`<span class="count team-scope">· whole team</span>`}
-      ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}
-      ${!archived && html`<label class="task-popup-setting" title="Hide this form; + task and Alt+T open a popup instead">
-        <input type="checkbox" checked=${taskPopup} onChange=${e => setTaskPopup(e.target.checked)} />task form as a popup</label>`}</h2>
-    ${!archived && !taskPopup && html`<${TaskComposer} key=${user} user=${user} state=${state} refresh=${refresh} folded />`}
+      ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}</h2>
     ${myTasks.length === 0
       ? html`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>`
       : myTasks.map(t => html`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}

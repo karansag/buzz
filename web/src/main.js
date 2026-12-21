@@ -25,7 +25,7 @@ import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
 import { heads, observe, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
-import { requestTaskFocus, TASK_POPUP_KEY, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
+import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 
@@ -114,8 +114,8 @@ function App() {
   const [taskTarget, setTaskTarget] = useState(null);
   const [taskNotice, setTaskNotice] = useState("");
   const openTask = target => { setTaskNotice(""); setTaskTarget(target); };
-  const [taskPopup, setTaskPopupState] = useState(() => readStored(TASK_POPUP_KEY) === "true");
-  const setTaskPopup = on => { setTaskPopupState(on); writeStored(TASK_POPUP_KEY, on ? "true" : null); };
+  // Drop the removed task-popup preference once so old browsers stay clean.
+  useEffect(() => { writeStored("agent-swarm:task-popup", null); }, []);
   // The Alt+T listener is attached once; it reads these as they are now.
   const taskKeys = useRef(null);
   useEffect(() => {
@@ -416,16 +416,16 @@ function App() {
         e.preventDefault();
         location.hash = "#/";
       }
-      // Alt+T jumps to the create-task box, even while typing. Matched by
-      // physical key (Option+T types a character on a Mac); preventDefault
-      // keeps Firefox from opening its Tools menu. With the task popup
-      // setting on, an agent's page opens the popup for that agent instead.
+      // Alt+T opens the task popup on an agent's page, or focuses the
+      // create-task box on the board, even while typing. Matched by physical
+      // key (Option+T types a character on a Mac); preventDefault keeps
+      // Firefox from opening its Tools menu.
       if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
           && !e.isComposing && !document.querySelector(".quick-switch[open]")) {
         e.preventDefault();
         const user = parseAgentRoute(location.hash)?.user;
-        const { popup, recipients } = taskKeys.current;
-        if (popup && recipients.some(r => r.user_id === user) && !document.querySelector("dialog[open]"))
+        const recipients = taskKeys.current;
+        if (recipients.some(r => r.user_id === user) && !document.querySelector("dialog[open]"))
           openTask({ user });
         else requestTaskFocus();
       }
@@ -449,7 +449,7 @@ function App() {
     };
   }, []);
 
-  taskKeys.current = { popup: taskPopup, recipients: state?.recipients || [] };
+  taskKeys.current = state?.recipients || [];
 
   // messages involving the focused agent count as read
   if (focusUser && seen.current.byAgent[focusUser] !== undefined) {
@@ -513,7 +513,7 @@ function App() {
         ? html`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
             state=${view} refresh=${poll} freshIds=${freshIds} unreadFor=${unreadFor}
             returnState=${currentAgent ? conversation.current : null}
-            taskPopup=${taskPopup} setTaskPopup=${setTaskPopup} onCreateTask=${openTask} />`
+            onCreateTask=${openTask} />`
         : onHistory
           ? html`<${HistoryView} state=${state} refresh=${poll} />`
           : onChats

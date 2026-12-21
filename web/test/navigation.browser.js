@@ -50,7 +50,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
       await page.keyboard.press('Alt+KeyT');
       await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
       assert.ok(await focusedTitle(page));
-      // From the reply box on an agent page: that agent's folded box opens.
+      // From the reply box on an agent page: that agent's task popup opens.
       await page.goto(base + '#/agent/stoat');
       const reply = page.locator('.thread .composer textarea').first();
       await reply.fill('half-written reply');
@@ -58,7 +58,8 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
       await page.keyboard.press('Alt+KeyT');
       await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
       assert.ok(await focusedTitle(page));
-      assert.equal(await page.locator('details.task-compose-fold').evaluate(d => d.open), true);
+      assert.equal(await page.locator('dialog.task-dialog[open]').count(), 1);
+      await page.keyboard.press('Escape');
       assert.equal(await reply.inputValue(), 'half-written reply');
       // Pages without a box go to the overview first.
       await page.goto(base + '#/chats');

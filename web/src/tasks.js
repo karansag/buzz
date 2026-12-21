@@ -82,8 +82,6 @@ let taskFocusPending = false;
 function focusTaskBox() {
   const input = document.querySelector("dialog.task-dialog[open] .task-title") || document.querySelector(".task-title");
   if (!input) return false;
-  const fold = input.closest("details.task-compose-fold");
-  if (fold) fold.open = true;
   input.focus({ preventScroll: true });
   input.scrollIntoView({ block: "center" });
   return true;
@@ -94,26 +92,19 @@ export function requestTaskFocus() {
   location.hash = "#/";
 }
 
-// The owner's choice to create an agent's tasks in a popup: the agent page
-// then has no inline form, and Alt+T there opens the popup.
-export const TASK_POPUP_KEY = "agent-swarm:task-popup";
-
-// One form, three ways to show it. With `onClose` it is a modal dialog for
-// `team` or for the agent `user`. Otherwise it sits in the page; `folded`
-// shows a one-line "+ create a task" that opens the form, open from the
-// start when an unsent draft is waiting.
-export function TaskComposer({ state, refresh, user = "", folded = false, team = null, onClose = null, onCreated }) {
+// One form, two ways to show it. With `onClose` it is a modal dialog for
+// `team` or for the agent `user`. Otherwise it sits inline on the board.
+export function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
   const dialog = useRef(null);
   const modal = !!onClose;
-  // The popup keeps its own draft, so it never shares one with the page's form.
-  const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : modal ? `popup:${user}` : user || "board"}`;
+  // Reuses the plain agent key so drafts from the old inline form carry over.
+  const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
   const [draft] = useState(() => readJSON(draftKey) || {});
   const [title, setTitle] = useState(draft.title || "");
   const [description, setDescription] = useState(draft.description || "");
-  // A new task for a queen, from her page or her popup, goes to the team,
-  // which the queen parcels out. For anyone else it starts on that agent.
+  // A new task for a queen goes to the team, which the queen parcels out.
+  // For anyone else it starts on that agent.
   const ownTeam = team || queenTeam(state.teams || [], user);
-  const forWhom = ownTeam ? `team ${ownTeam.name}` : user;
   const [assignee, setAssignee] = useState(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
   const [files, setFiles] = useState(Array.isArray(draft.files) ? draft.files.filter(f => typeof f === "string") : []);
   const [status, setStatus] = useState("");
@@ -158,7 +149,7 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     } finally { setBusy(false); }
   };
   const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} ...${busy ? {} : attachments.dropProps}>
-    ${!folded && !modal && html`<div class="task-compose-heading">${user ? `Create a task for ${forWhom}` : "New task"}</div>`}
+    ${!modal && html`<div class="task-compose-heading">New task</div>`}
     <input class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} onInput=${e => setTitle(e.target.value)} onPaste=${attachments.onPaste} required />
     <textarea aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} onInput=${e => setDescription(e.target.value)} onPaste=${attachments.onPaste}
       onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e); }} />
@@ -181,11 +172,7 @@ export function TaskComposer({ state, refresh, user = "", folded = false, team =
     </header>
     ${form}
   </${Dialog}>`;
-  if (!folded) return form;
-  return html`<details class="task-compose-fold" open=${!!(draft.title || draft.description || draft.files?.length)}>
-    <summary>+ create a task${user ? ` for ${forWhom}` : ""}</summary>
-    ${form}
-  </details>`;
+  return form;
 }
 
 export function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
