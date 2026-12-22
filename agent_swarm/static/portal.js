@@ -86,7 +86,7 @@ var v$1;
 var d$1 = {};
 var w$1 = [];
 var _$1 = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i;
-var g = Array.isArray;
+var g$1 = Array.isArray;
 function m$2(n, l) {
 	for (var u in l) n[u] = l[u];
 	return n;
@@ -157,7 +157,7 @@ function L(n, l, u, t, i, r, o, e, f, c, a) {
 }
 function T$1(n, l, u, t, i) {
 	var r, o, e, f, c, a = u.length, s = a, h = 0;
-	for (n.__k = new Array(i), r = 0; r < i; r++) null != (o = l[r]) && "boolean" != typeof o && "function" != typeof o ? ("string" == typeof o || "number" == typeof o || "bigint" == typeof o || o.constructor == String ? o = n.__k[r] = x(null, o, null, null, null) : g(o) ? o = n.__k[r] = x(S, { children: o }, null, null, null) : void 0 === o.constructor && o.__b > 0 ? o = n.__k[r] = x(o.type, o.props, o.key, o.ref ? o.ref : null, o.__v) : n.__k[r] = o, f = r + h, o.__ = n, o.__b = n.__b + 1, e = null, -1 != (c = o.__i = O(o, u, f, s)) && (s--, (e = u[c]) && (e.__u |= 2)), null == e || null == e.__v ? (-1 == c && (i > a ? h-- : i < a && h++), "function" != typeof o.type && (o.__u |= 4)) : c != f && (c == f - 1 ? h-- : c == f + 1 ? h++ : (c > f ? h-- : h++, o.__u |= 4))) : n.__k[r] = null;
+	for (n.__k = new Array(i), r = 0; r < i; r++) null != (o = l[r]) && "boolean" != typeof o && "function" != typeof o ? ("string" == typeof o || "number" == typeof o || "bigint" == typeof o || o.constructor == String ? o = n.__k[r] = x(null, o, null, null, null) : g$1(o) ? o = n.__k[r] = x(S, { children: o }, null, null, null) : void 0 === o.constructor && o.__b > 0 ? o = n.__k[r] = x(o.type, o.props, o.key, o.ref ? o.ref : null, o.__v) : n.__k[r] = o, f = r + h, o.__ = n, o.__b = n.__b + 1, e = null, -1 != (c = o.__i = O(o, u, f, s)) && (s--, (e = u[c]) && (e.__u |= 2)), null == e || null == e.__v ? (-1 == c && (i > a ? h-- : i < a && h++), "function" != typeof o.type && (o.__u |= 4)) : c != f && (c == f - 1 ? h-- : c == f + 1 ? h++ : (c > f ? h-- : h++, o.__u |= 4))) : n.__k[r] = null;
 	if (s) for (r = 0; r < a; r++) null != (e = u[r]) && 0 == (2 & e.__u) && (e.__e == t && (t = $(e)), K(e, e));
 	return t;
 }
@@ -234,7 +234,7 @@ function q(n, u, t, i, r, o, e, f, c, a) {
 			else do
 				p.__d = !1, P && P(u), s = p.render(p.props, p.state, p.context), p.state = p.__s;
 			while (p.__d && ++A < 25);
-			p.state = p.__s, null != p.getChildContext && (i = m$2(m$2({}, i), p.getChildContext())), M && !v && null != p.getSnapshotBeforeUpdate && (_ = p.getSnapshotBeforeUpdate(y, d)), H = null != s && s.type === S && null == s.key ? E(s.props.children) : s, f = L(n, g(H) ? H : [H], u, t, i, r, o, e, f, c, a), p.base = u.__e, u.__u &= -161, p.__h.length && e.push(p), k && (p.__E = p.__ = null);
+			p.state = p.__s, null != p.getChildContext && (i = m$2(m$2({}, i), p.getChildContext())), M && !v && null != p.getSnapshotBeforeUpdate && (_ = p.getSnapshotBeforeUpdate(y, d)), H = null != s && s.type === S && null == s.key ? E(s.props.children) : s, f = L(n, g$1(H) ? H : [H], u, t, i, r, o, e, f, c, a), p.base = u.__e, u.__u &= -161, p.__h.length && e.push(p), k && (p.__E = p.__ = null);
 		} catch (n) {
 			if (e.length = h, u.__v = null, c || null != o) {
 				if (n.then) {
@@ -263,7 +263,7 @@ function D$1(n, u, t) {
 	});
 }
 function E(n) {
-	return "object" != typeof n || null == n || n.__b > 0 ? n : g(n) ? n.map(E) : void 0 !== n.constructor ? null : m$2({}, n);
+	return "object" != typeof n || null == n || n.__b > 0 ? n : g$1(n) ? n.map(E) : void 0 !== n.constructor ? null : m$2({}, n);
 }
 function G(u, t, i, r, o, e, f, c, a) {
 	var s, h, p, v, y, w, _, m = i.props || d$1, k = t.props, x = t.type;
@@ -283,7 +283,7 @@ function G(u, t, i, r, o, e, f, c, a) {
 		for (s in m) y = m[s], "dangerouslySetInnerHTML" == s ? p = y : "children" == s || s in k || "value" == s && "defaultValue" in k || "checked" == s && "defaultChecked" in k || N(u, s, null, y, o);
 		for (s in k) y = k[s], "children" == s ? v = y : "dangerouslySetInnerHTML" == s ? h = y : "value" == s ? w = y : "checked" == s ? _ = y : c && "function" != typeof y || m[s] === y || N(u, s, y, m[s], o);
 		if (h) c || p && (h.__html == p.__html || h.__html == u.innerHTML) || (u.innerHTML = h.__html), t.__k = [];
-		else if (p && (u.innerHTML = ""), L("template" == t.type ? u.content : u, g(v) ? v : [v], t, i, r, "foreignObject" == x ? "http://www.w3.org/1999/xhtml" : o, e, f, e ? e[0] : i.__k && $(i, 0), c, a), null != e) for (s = e.length; s--;) b(e[s]);
+		else if (p && (u.innerHTML = ""), L("template" == t.type ? u.content : u, g$1(v) ? v : [v], t, i, r, "foreignObject" == x ? "http://www.w3.org/1999/xhtml" : o, e, f, e ? e[0] : i.__k && $(i, 0), c, a), null != e) for (s = e.length; s--;) b(e[s]);
 		c && "textarea" != x || (s = "value", "progress" == x && null == w ? u.removeAttribute("value") : null != w && (w !== u[s] || "progress" == x && !w || "option" == x && w != m[s]) && N(u, s, w, m[s], o), s = "checked", null != _ && _ != u[s] && N(u, s, _, m[s], o));
 	}
 	return u;
@@ -435,6 +435,15 @@ function A(n) {
 function T(n, r) {
 	var u = s(t++, 7);
 	return C(u.__H, r) && (u.__ = n(), u.__H = r, u.__h = n), u.__;
+}
+function g() {
+	var n = s(t++, 11);
+	if (!n.__) {
+		for (var u = r.__v; null !== u && !u.__m && null !== u.__;) u = u.__;
+		var i = u.__m || (u.__m = [0, 0]);
+		n.__ = "P" + i[0] + "-" + i[1]++;
+	}
+	return n.__;
 }
 function j() {
 	for (var n; n = f.shift();) {
@@ -12275,6 +12284,60 @@ function TabView({ name, tabs }) {
   </section>`;
 }
 //#endregion
+//#region web/src/nav-more.js
+function MoreMenu({ items }) {
+	const [open, setOpen] = d(false);
+	const wrap = A(null);
+	const button = A(null);
+	const id = g();
+	const active = items.find((i) => i.on);
+	_(() => {
+		if (!open) return;
+		const outside = (e) => {
+			if (!wrap.current?.contains(e.target)) setOpen(false);
+		};
+		const key = (e) => {
+			if (e.key !== "Escape" || e.defaultPrevented) return;
+			setOpen(false);
+			button.current?.focus();
+		};
+		let later;
+		const left = () => {
+			clearTimeout(later);
+			later = setTimeout(() => {
+				if (document.activeElement?.tagName === "IFRAME") setOpen(false);
+			});
+		};
+		document.addEventListener("pointerdown", outside, true);
+		document.addEventListener("keydown", key);
+		addEventListener("blur", left);
+		return () => {
+			clearTimeout(later);
+			document.removeEventListener("pointerdown", outside, true);
+			document.removeEventListener("keydown", key);
+			removeEventListener("blur", left);
+		};
+	}, [open]);
+	return m$1`<div class="nav-more" ref=${wrap}
+    onFocusOut=${(e) => {
+		if (e.relatedTarget && !wrap.current?.contains(e.relatedTarget)) setOpen(false);
+	}}>
+    <button type="button" ref=${button} class=${`nav-more-button ${active ? "on" : ""}`}
+      aria-expanded=${open} aria-controls=${id}
+      aria-label=${active ? `More views, showing ${active.label}` : "More views"}
+      onClick=${() => setOpen(!open)}>
+      ${active ? m$1`<span class="nav-more-word">more ·</span><span class="nav-more-current">${active.label}</span>` : "more"}<span class="nav-more-caret" aria-hidden="true">▾</span>
+    </button>
+    <div class="nav-more-list" id=${id} hidden=${!open}>
+      ${items.map((i) => m$1`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}
+        aria-current=${i.on ? "page" : null}
+        onClick=${(e) => {
+		if (!(e.ctrlKey || e.metaKey || e.shiftKey)) setOpen(false);
+	}}>${i.label}</a>`)}
+    </div>
+  </div>`;
+}
+//#endregion
 //#region web/src/views.js
 var TAB_ROUTE = "#/tab/";
 var tabHash = (name) => `${TAB_ROUTE}${encodeURIComponent(name)}`;
@@ -18947,6 +19010,20 @@ function App() {
 		const since = seen.current.byAgent[u] ?? seen.current.maxId;
 		return state.messages.some((m) => m.id > since && m.sender === u && m.recipient === "owner");
 	};
+	const builtIns = [{
+		href: HISTORY_ROUTE,
+		label: "task history",
+		on: onHistory
+	}, {
+		href: BOARD_ROUTE,
+		label: "boards",
+		on: !!boardRoute
+	}];
+	const moreItems = [...compact ? builtIns : [], ...(state?.tabs || []).map((t) => ({
+		href: tabHash(t),
+		label: t,
+		on: onTab === t
+	}))];
 	const header = m$1`<header class="top">
     <h1 style="cursor:pointer" onClick=${() => {
 		location.hash = "#/";
@@ -18959,9 +19036,8 @@ function App() {
         <span class="agent-view-label">${agentTab.user_id}</span>
       </a>`}
       <a href=${CHATS_ROUTE} class=${onChats ? "on" : ""}>chats</a>
-      <a href=${HISTORY_ROUTE} class=${onHistory ? "on" : ""}>task history</a>
-      <a href=${BOARD_ROUTE} class=${boardRoute ? "on" : ""}>boards</a>
-      ${(state?.tabs || []).map((t) => m$1`<a key=${t} href=${tabHash(t)} class=${onTab === t ? "on" : ""}>${t}</a>`)}
+      ${!compact && builtIns.map((i) => m$1`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}>${i.label}</a>`)}
+      ${moreItems.length > 0 && m$1`<${MoreMenu} key=${route} items=${moreItems} />`}
     </nav>
     <${QuickSwitcher} state=${state} navigate=${(user, previous) => {
 		if (location.hash === focusHash(user)) return;

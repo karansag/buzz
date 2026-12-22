@@ -9,6 +9,11 @@ import { openMocked } from './fixtures/page.js';
 let browser, base;
 launch(started => ({ browser, base } = started));
 const setup = (width, height, touch = true) => openMocked(browser, width, height, touch);
+// Opens the header's More menu and follows one of its links.
+const fromMore = async (page, href) => {
+  await page.locator('.nav-more-button').click();
+  await page.locator(`.nav-more-list a[href="${href}"]`).click();
+};
 
 test('Alt+H goes back to the overview from any page, keeping the draft', async () => {
   const { page, errors } = await setup(1500, 900, false);
@@ -89,9 +94,9 @@ test('a tab from AGENT_SWARM_TABS shows its page and passes shortcuts up', async
   await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>AI Usage</title><h1>AI usage</h1><input id=q>' }));
   try {
     await page.goto(base + '#/');
-    await page.locator('nav.views a', { hasText: 'usage' }).click();
+    await fromMore(page, '#/tab/usage');
     await page.waitForFunction(() => location.hash === '#/tab/usage');
-    assert.equal(await page.locator('nav.views a.on').textContent(), 'usage');
+    assert.equal(await page.locator('.nav-more-button.on').textContent(), 'more ·usage▾');
     const frame = page.frameLocator('iframe.tab-frame');
     assert.equal(await frame.locator('h1').innerText(), 'AI usage');
     assert.ok(await page.locator('iframe.tab-frame').evaluate(e => e.getBoundingClientRect().height >= 480));
@@ -122,12 +127,16 @@ for (const width of [390, 1500]) {
       await page.goto(base + '#/');
       // The first assertion reads the nav as soon as it exists; without this
       // wait a loaded machine can read it a beat before the tabs render.
-      await page.waitForSelector('nav.views a[href="#/tab/usage"]');
-      // The agent tab (latest owner conversation) sits between overview and chats.
-      assert.deepEqual(await page.locator('nav.views a:not(.agent-view-tab)').allTextContents(), ['overview', 'chats', 'task history', 'boards', 'usage', 'prs']);
+      await page.waitForSelector('nav.views a[href="#/tab/usage"]', { state: 'attached' });
+      // The agent tab (latest owner conversation) sits between overview and
+      // chats. A phone keeps task history and boards under More too.
+      const bar = width < 500 ? ['overview', 'chats'] : ['overview', 'chats', 'task history', 'boards'];
+      const more = width < 500 ? ['task history', 'boards', 'usage', 'prs'] : ['usage', 'prs'];
+      assert.deepEqual(await page.locator('nav.views > a:not(.agent-view-tab)').allTextContents(), bar);
+      assert.deepEqual(await page.locator('.nav-more-list a').allTextContents(), more);
       assert.equal(await page.locator('nav.views a').nth(1).getAttribute('class'), 'agent-view-tab ');
       for (const name of ['usage', 'prs']) {
-        await page.locator(`nav.views a[href="#/tab/${name}"]`).click();
+        await fromMore(page, `#/tab/${name}`);
         const frame = page.frameLocator('iframe.tab-frame');
         await frame.locator('output').filter({hasText:name}).waitFor();
         assert.equal(await frame.locator('h1').innerText(), name);
@@ -138,7 +147,7 @@ for (const width of [390, 1500]) {
       }
       await page.reload();
       await page.frameLocator('iframe.tab-frame').getByRole('heading', {name:'prs',exact:true}).waitFor();
-      assert.equal(await page.locator('nav.views a.on').textContent(), 'prs');
+      assert.equal(await page.locator('.nav-more-current').textContent(), 'prs');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth), width);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
@@ -233,7 +242,7 @@ test('390px agent tab fits and never points at a retired or unknown saved handle
     await tab.waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
     assert.ok(await tab.locator('.agent-view-label').evaluate(el => el.scrollWidth > el.clientWidth));
-    await page.locator('nav.views a[href="#/tasks"]').click();
+    await fromMore(page, '#/tasks');
     state.retired_agents = [{ original_id: user, archive_id: 'archive-id', retired_at: now }];
     // Even if the same handle was reclaimed before the next poll, it is a new conversation.
     await page.reload();

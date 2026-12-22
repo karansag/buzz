@@ -13,6 +13,7 @@ import { machineColor, machineList } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { HiveView } from "./hive.js";
 import { TabView } from "./tabs.js";
+import { MoreMenu } from "./nav-more.js";
 import { UsageSummary } from "./usage-summary.js";
 import { BOARD_ROUTE, BoardView, parseBoardRoute } from "./board.js";
 import { TAB_ROUTE, stepView, tabHash } from "./views.js";
@@ -464,6 +465,15 @@ function App() {
       m.id > since && m.sender === u && m.recipient === "owner");
   };
 
+  // Task history and boards stay in the bar on a wide screen; on a phone
+  // they join the hub's extra tabs (AGENT_SWARM_TABS) under "More", so the
+  // bar keeps to one row.
+  const builtIns = [
+    { href: HISTORY_ROUTE, label: "task history", on: onHistory },
+    { href: BOARD_ROUTE, label: "boards", on: !!boardRoute },
+  ];
+  const moreItems = [...(compact ? builtIns : []),
+    ...(state?.tabs || []).map(t => ({ href: tabHash(t), label: t, on: onTab === t }))];
   const header = html`<header class="top">
     <h1 style="cursor:pointer" onClick=${() => { location.hash = "#/"; }}>Buzz</h1>
     <nav class="views" aria-label="views" title=${`Switch views: ${IS_MAC ? "⌘⇧[ / ⌘⇧]" : "Ctrl+Shift+[ / ]"}`}>
@@ -474,9 +484,8 @@ function App() {
         <span class="agent-view-label">${agentTab.user_id}</span>
       </a>`}
       <a href=${CHATS_ROUTE} class=${onChats ? "on" : ""}>chats</a>
-      <a href=${HISTORY_ROUTE} class=${onHistory ? "on" : ""}>task history</a>
-      <a href=${BOARD_ROUTE} class=${boardRoute ? "on" : ""}>boards</a>
-      ${(state?.tabs || []).map(t => html`<a key=${t} href=${tabHash(t)} class=${onTab === t ? "on" : ""}>${t}</a>`)}
+      ${!compact && builtIns.map(i => html`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}>${i.label}</a>`)}
+      ${moreItems.length > 0 && html`<${MoreMenu} key=${route} items=${moreItems} />`}
     </nav>
     <${QuickSwitcher} state=${state} navigate=${(user, previous) => {
       if (location.hash === focusHash(user)) return;

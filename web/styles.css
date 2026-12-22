@@ -70,19 +70,31 @@
   .beacon.down { background: var(--alert); animation: none; }
   @keyframes beacon { 0% { box-shadow: 0 0 0 0 rgba(143,191,111,.5); } 70% { box-shadow: 0 0 0 7px rgba(143,191,111,0); } 100% { box-shadow: 0 0 0 0 rgba(143,191,111,0); } }
 
-  nav.views { display: flex; gap: 4px; }
-  /* Once the links wrap under the title, line their text up with its edge. */
-  @media (max-width: 600px) { nav.views { margin-left: -10px; } }
+  /* One row at any width: the agent's name gives way first. */
+  nav.views { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
   @media (max-width: 1100px) { header.top { gap: 10px; padding-left: 16px; padding-right: 16px; } }
-  nav.views a {
-    color: var(--cream-dim); text-decoration: none; font-size: 11px; letter-spacing: .12em;
+  nav.views a, .nav-more-button {
+    color: var(--cream-dim); text-decoration: none; font: inherit; font-size: 11px; letter-spacing: .12em;
     text-transform: uppercase; padding: 3px 10px; border: 1px solid transparent; border-radius: 20px;
+    white-space: nowrap; flex: none;
   }
-  nav.views .agent-view-tab { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+  nav.views .agent-view-tab { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; }
   nav.views .agent-view-label { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  @media (max-width: 600px) { nav.views .agent-view-label { max-width: 8ch; } }
+  .nav-more { position: relative; flex: 0 1 auto; min-width: 0; }
+  .nav-more-button { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; background: none; cursor: pointer; }
+  .nav-more-current { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .nav-more-caret { flex: none; }
+  .nav-more-button:hover, .nav-more-button[aria-expanded="true"] { color: var(--cream); }
+  .nav-more-list {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 180px;
+    display: flex; flex-direction: column; padding: 6px; gap: 2px;
+    background: var(--ink); border: 1px solid var(--honey-dim); border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.5);
+  }
+  .nav-more-list[hidden] { display: none; }
+  nav.views .nav-more-list a { border-radius: 8px; padding: 8px 12px; }
   nav.views a:hover { color: var(--cream); }
-  nav.views a.on { color: var(--honey); border-color: var(--honey-dim); background: rgba(242,169,59,.07); }
+  nav.views a.on, .nav-more-button.on { color: var(--honey); border-color: var(--honey-dim); background: rgba(242,169,59,.07); }
 
   main { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 0; align-items: start; }
   @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) { main { grid-template-columns: 1fr; } }
@@ -1049,8 +1061,11 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   header.top { padding: 18px; gap: 10px 16px; }
 
   header.top .right { flex-wrap: wrap; font-size: 11px; margin-left: 0; }
-  nav.views { flex-wrap: wrap; margin-left: 0; }
-  nav.views a { display: inline-flex; align-items: center; min-height: 44px; }
+  nav.views { gap: 0; margin-left: -10px; }
+  nav.views a, .nav-more-button { display: inline-flex; align-items: center; min-height: 44px; padding: 3px 8px; }
+  nav.views .agent-view-label { max-width: 8ch; }
+  /* The highlighted button names the open view; "more" would crowd it. */
+  .nav-more-word { display: none; }
   .machine-bar { padding: 14px 18px; }
   .machine-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
   .machine-choice { min-width: 0; }
