@@ -66,7 +66,8 @@ def create_app(
     async def lifespan(_app: FastAPI):
         # Background work (monitor, daily cleanup) is off in tests.
         tasks = (
-            [asyncio.create_task(hub.monitor_loop()), asyncio.create_task(hub.cleanup_loop())]
+            [asyncio.create_task(hub.monitor_loop()), asyncio.create_task(hub.cleanup_loop()),
+             asyncio.create_task(hub.idle_compact_loop())]
             if monitor else []
         )
         try:

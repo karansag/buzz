@@ -241,6 +241,22 @@ CREATE TABLE IF NOT EXISTS node_snapshots (
     snapshot    TEXT NOT NULL
 );
 
+-- Each time the hub typed /compact into an idle agent's pane (see
+-- agent_swarm/idle_compact.py). The row is written before the typing, so a
+-- crash cannot repeat it. result: sent, compacted, not confirmed, failed.
+CREATE TABLE IF NOT EXISTS idle_compactions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     TEXT NOT NULL,
+    flavor      TEXT NOT NULL,
+    idle_since  REAL NOT NULL,
+    tokens      INTEGER,
+    claimed_at  REAL NOT NULL,
+    result      TEXT NOT NULL,
+    detail      TEXT,
+    finished_at REAL
+);
+CREATE INDEX IF NOT EXISTS idx_idle_compactions_user ON idle_compactions(user_id, id);
+
 -- Messages the owner pinned in the dashboard.
 CREATE TABLE IF NOT EXISTS pins (
     message_id  INTEGER PRIMARY KEY,

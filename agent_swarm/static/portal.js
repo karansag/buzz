@@ -18472,6 +18472,69 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
   </div>`;
 }
 //#endregion
+//#region web/src/idle-compact.js
+var when = (t) => (/* @__PURE__ */ new Date(t * 1e3)).toLocaleString([], {
+	month: "short",
+	day: "numeric",
+	hour: "2-digit",
+	minute: "2-digit"
+});
+function IdleCompactPanel() {
+	const [open, setOpen] = d(false);
+	const [view, setView] = d(null);
+	const [error, setError] = d("");
+	const [saving, setSaving] = d(false);
+	usePoll(async (signal) => {
+		const res = await api("/idle-compact", { signal });
+		if (signal.aborted) return;
+		if (res.ok) {
+			setView(res.body);
+			setError("");
+		} else setError(res.error || "The hub did not answer.");
+	}, open ? 6e4 : null, [open]);
+	const change = async (changes) => {
+		setSaving(true);
+		const res = await api("/idle-compact", {
+			method: "PUT",
+			json: changes
+		});
+		setSaving(false);
+		if (res.ok) {
+			setView(res.body);
+			setError("");
+		} else setError(res.status ? `Not changed: ${res.error}` : "Change not confirmed. Reopen the panel to see the settings.");
+	};
+	const number = (key, label, min) => m$1`<label>${label}
+    <input type="number" min=${min} value=${view.settings[key]} disabled=${saving}
+      onChange=${(e) => {
+		const v = Number(e.currentTarget.value);
+		if (Number.isInteger(v) && v >= min) change({ [key]: v });
+	}} /></label>`;
+	const s = view?.settings;
+	return m$1`<details class="idle-compact" onToggle=${(e) => setOpen(e.currentTarget.open)}>
+    <summary>idle compaction${s ? s.enabled ? " · on" : " · off" : ""}</summary>
+    ${error && m$1`<p class="idle-compact-error" role="status">${error}</p>`}
+    ${view && m$1`<div class="idle-compact-body">
+      <p>Types /compact into a queen's or the supervisor's pane after it has been idle a while with a large context. One agent a minute at most, once per idle period.</p>
+      <div class="idle-compact-settings">
+        <label><input type="checkbox" checked=${s.enabled} disabled=${saving} onChange=${(e) => change({ enabled: e.currentTarget.checked })} /> on</label>
+        ${number("min_tokens", "from tokens", 1e3)}
+        ${number("idle_minutes", "after idle minutes", 1)}
+      </div>
+      <table class="idle-compact-harnesses"><tbody>
+        ${view.harnesses.map((h) => m$1`<tr key=${h.flavor}><th>${h.flavor}</th><td>${h.mode}</td><td>${h.note}</td></tr>`)}
+      </tbody></table>
+      <h4>at the last check</h4>
+      ${view.agents.length ? m$1`<ul class="idle-compact-agents">
+        ${view.agents.map((a) => m$1`<li key=${a.user_id}><b>${a.user_id}</b> ${a.state}${a.reason ? `: ${a.reason}` : ""}</li>`)}
+      </ul>` : m$1`<p>No queen or supervisor is registered, or no check has run yet.</p>`}
+      ${view.recent.length > 0 && m$1`<h4>last attempts</h4><ul class="idle-compact-recent">
+        ${view.recent.map((c) => m$1`<li key=${c.id}>${when(c.claimed_at)} <b>${c.user_id}</b> ${c.result}${c.detail ? `: ${c.detail}` : ""}${c.tokens ? ` · ${c.tokens.toLocaleString()} tokens` : ""}</li>`)}
+      </ul>`}
+    </div>`}
+  </details>`;
+}
+//#endregion
 //#region web/src/main.js
 function MachineBar({ state, machine, selectMachine }) {
 	const machines = machineList(state.nodes, state.recipients);
@@ -18498,6 +18561,7 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
     <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
       compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
     <${Kanban} state=${state} refresh=${refresh} />
+    <${IdleCompactPanel} />
   </div>`;
 }
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;

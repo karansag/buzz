@@ -146,3 +146,15 @@ from .bundles import (  # noqa: F401
     hub_state,
     imported_report,
 )
+from .idle_compactions import (  # noqa: F401
+    DEFAULT_SETTINGS as IDLE_COMPACT_DEFAULTS,
+    claim_idle_compaction,
+    finish_idle_compaction,
+    idle_compact_settings,
+    last_activity,
+    last_idle_compaction,
+    queens_and_supervisor,
+    recent_idle_compactions,
+    set_idle_compact_settings,
+    undelivered_message,
+)

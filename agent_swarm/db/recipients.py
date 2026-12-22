@@ -142,6 +142,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute("UPDATE teams SET queen=? WHERE queen=?", (new_id, old_id))
     conn.execute("UPDATE summaries SET user_id=? WHERE user_id=?", (new_id, old_id))
     conn.execute("UPDATE OR REPLACE pane_sightings SET user_id=? WHERE user_id=?", (new_id, old_id))
+    conn.execute("UPDATE idle_compactions SET user_id=? WHERE user_id=?", (new_id, old_id))
     supervisor = _supervisor_row(conn)
     if supervisor.get("user_id") == old_id:
         supervisor["user_id"] = new_id

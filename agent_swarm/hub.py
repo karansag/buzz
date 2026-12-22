@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, model_switch, nodes, rex, tmux
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, model_switch, nodes, rex, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -372,6 +373,12 @@ class Hub:
         # default for every new session).
         self.pane_locks: dict[str, threading.Lock] = {}
         self.pane_locks_lock = threading.Lock()
+        # Restarts and switches in progress, and panes the dashboard's
+        # terminal input (or idle compaction) is typing into. One may not
+        # start while the other runs; see type_into.
+        self.restart_lock = threading.Lock()
+        self.restarting: set[str] = set()
+        self.pressing: set[str] = set()
 
         # Agents whose pane someone is ending or replacing on purpose, and
         # until when (monotonic) the monitor takes no note of them.
@@ -379,6 +386,7 @@ class Hub:
         self.sightings_lock = threading.Lock()
         # Agents whose pane was gone at the previous tick.
         self.gone_before: set[str] = set()
+        self.idle_compactor = idle_compact.IdleCompactor(self)
 
     def nudge_supervisor(self, now: float, alive: set[str]) -> None:
         """One short message when enough time has passed and something changed.
@@ -646,6 +654,17 @@ class Hub:
             except Exception:
                 log.exception("cleanup failed")
             await asyncio.sleep(attachments.DAY)
+
+    async def idle_compact_loop(self):
+        while True:
+            # After the monitor has seen every pane at least twice.
+            await asyncio.sleep(idle_compact.CHECK_EVERY)
+            try:
+                await asyncio.to_thread(self.idle_compactor.tick)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("idle compaction check failed")
 
     async def monitor_loop(self):
         while True:
@@ -1160,6 +1179,52 @@ class Hub:
                 lock = threading.Lock()
                 self.board_delivery_locks[user_id] = lock
             return lock
+
+    @staticmethod
+    def same_agent(current: dict | None, row: dict) -> bool:
+        return current is not None and all(
+            current[key] == row[key] for key in ("node", "tmux_pane", "tmux_server", "agent_id"))
+
+    def type_into(self, recipient: dict, node: nodes.Node, send: Callable[[], nodes.Result],
+                  check: Callable[[], str | None] | None = None) -> nodes.Result:
+        """Run `send` (a key press or typed text) on the agent's pane, fenced
+        against other input to the pane and against a restart or switch.
+
+        The request was checked against the row read when it came in (a key
+        is allowed for that row's harness). The pane lock can take a while
+        to get, and the agent may have re-registered or switched harness
+        meanwhile, or its harness may have exited to a shell, so the pane
+        and the row are checked again once the lock is held. `check` runs
+        last, under the lock, and refuses with its reason.
+        """
+        user_id = recipient["user_id"]
+        # Messages and model switches type into the pane under this lock.
+        pane_lock = self.pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            raise HTTPException(status_code=409, detail={
+                "error": f"something else is typing into {user_id}'s pane; try again"})
+        try:
+            if reason := self.offline(recipient, node, self.try_snapshot(node, fresh=True)):
+                raise HTTPException(status_code=409, detail={"error": reason})
+            with self.restart_lock:
+                if user_id in self.restarting:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"a restart or switch of {user_id} is in progress; try again when it ends"})
+                current = db.get_recipient(self.conn, user_id)
+                if not self.same_agent(current, recipient) or current["registered_at"] != recipient["registered_at"] \
+                        or current["flavor"] != recipient["flavor"]:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"{user_id}'s registration changed; reload the page and try again"})
+                self.pressing.add(user_id)
+            try:
+                if check and (reason := check()):
+                    raise HTTPException(status_code=409, detail={"error": reason})
+                return send()
+            finally:
+                with self.restart_lock:
+                    self.pressing.discard(user_id)
+        finally:
+            pane_lock.release()
 
     def pane_lock(self, user_id: str) -> threading.Lock:
         with self.pane_locks_lock:

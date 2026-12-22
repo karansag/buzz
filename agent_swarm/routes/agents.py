@@ -185,11 +185,8 @@ class AgentModelReq(BaseModel):
 
 def register_routes(app: FastAPI, hub: Hub) -> None:
     retirement_lock = threading.Lock()
-    restart_lock = threading.Lock()
-    restarting: set[str] = set()
-    # Agents whose pane the dashboard's terminal input is typing into; a
-    # restart or switch is refused meanwhile (see _type_into).
-    pressing: set[str] = set()
+    # On the hub, so its own loop (idle compaction) types through the same fence.
+    restart_lock, restarting, pressing = hub.restart_lock, hub.restarting, hub.pressing
 
     def _restart_begins(user_id: str) -> None:
         restarting.add(user_id)
@@ -664,7 +661,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 return skipped("a restart or switch is already in progress")
             if user_id in pressing:
                 return skipped("the dashboard is typing into its pane; try again")
-            if not _same_agent(current, row) or current["registered_at"] != row["registered_at"]:
+            if not hub.same_agent(current, row) or current["registered_at"] != row["registered_at"]:
                 return skipped("its registration changed while planning; try again")
             _restart_begins(user_id)
         try:
@@ -677,10 +674,6 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}, None
         hub.registry.pop(user_id, None)
         return None, (row, node, pane)
-
-    def _same_agent(current: dict | None, row: dict) -> bool:
-        return current is not None and all(
-            current[key] == row[key] for key in ("node", "tmux_pane", "tmux_server", "agent_id"))
 
     @app.post("/agents/{user_id}/restart")
     async def agents_restart(user_id: str, req: RestartReq, request: Request):
@@ -695,7 +688,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             deadline = time.monotonic() + RESTART_WAIT
             while True:
                 current = await anyio.to_thread.run_sync(db.get_recipient, hub.conn, user_id)
-                if not _same_agent(current, row):
+                if not hub.same_agent(current, row):
                     return {"ok": False, "status": "unknown", "user_id": user_id,
                             "reason": "the agent's registration changed identity after respawn"}
                 if current["registered_at"] > row["registered_at"]:
@@ -897,7 +890,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     def _switch_changed(user_id: str, row: dict, mark: int, force: bool) -> str | None:
         """Why the agent is no longer the one the switch planned for, or None."""
         current = db.get_recipient(hub.conn, user_id)
-        if not _same_agent(current, row) or current["registered_at"] != row["registered_at"] \
+        if not hub.same_agent(current, row) or current["registered_at"] != row["registered_at"] \
                 or current["flavor"] != row["flavor"]:
             return f"{user_id}'s registration changed while the switch was prepared"
         if db.count_agent_messages_between(hub.conn, user_id, mark, 2**62):
@@ -937,9 +930,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=409, detail={"error": reason})
         pane, server = recipient["tmux_pane"], recipient.get("tmux_server")
         if req.key is not None:
-            sent = _type_into(recipient, node, lambda: node.send_key(nodes.new_op_id(), pane, server, req.key))
+            sent = hub.type_into(recipient, node, lambda: node.send_key(nodes.new_op_id(), pane, server, req.key))
         else:
-            sent = _type_into(recipient, node, lambda: node.deliver(
+            sent = hub.type_into(recipient, node, lambda: node.deliver(
                 nodes.new_op_id(), pane, server, req.text,
                 submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                 flavor=recipient.get("flavor"),
@@ -949,43 +942,6 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if sent.status != "ok":
             raise _node_failure("could not type into the pane", sent)
         return {"ok": True, "user_id": user_id}
-
-    def _type_into(recipient: dict, node: nodes.Node, send: Callable[[], nodes.Result]) -> nodes.Result:
-        """Run `send` (a key press or typed text) on the agent's pane, fenced
-        against other input to the pane and against a restart or switch.
-
-        The request was checked against the row read when it came in (a key
-        is allowed for that row's harness). The pane lock can take a while
-        to get, and the agent may have re-registered or switched harness
-        meanwhile, or its harness may have exited to a shell, so the pane
-        and the row are checked again once the lock is held.
-        """
-        user_id = recipient["user_id"]
-        # Messages and model switches type into the pane under this lock.
-        pane_lock = hub.pane_lock(user_id)
-        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
-            raise HTTPException(status_code=409, detail={
-                "error": f"something else is typing into {user_id}'s pane; try again"})
-        try:
-            if reason := hub.offline(recipient, node, hub.try_snapshot(node, fresh=True)):
-                raise HTTPException(status_code=409, detail={"error": reason})
-            with restart_lock:
-                if user_id in restarting:
-                    raise HTTPException(status_code=409, detail={
-                        "error": f"a restart or switch of {user_id} is in progress; try again when it ends"})
-                current = db.get_recipient(hub.conn, user_id)
-                if not _same_agent(current, recipient) or current["registered_at"] != recipient["registered_at"] \
-                        or current["flavor"] != recipient["flavor"]:
-                    raise HTTPException(status_code=409, detail={
-                        "error": f"{user_id}'s registration changed; reload the page and try again"})
-                pressing.add(user_id)
-            try:
-                return send()
-            finally:
-                with restart_lock:
-                    pressing.discard(user_id)
-        finally:
-            pane_lock.release()
 
     switching: set[str] = set()
     switching_lock = threading.Lock()

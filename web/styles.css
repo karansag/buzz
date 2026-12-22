@@ -1557,3 +1557,15 @@ header.top .low-bandwidth.on { border-color: var(--honey-dim); color: var(--hone
 .lone-walkie { display: flex; justify-content: flex-end; padding: 6px 8px 0; }
 .walkie-leave { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .walkie-exit-hint { font-size: 11px; color: var(--cream-dim); text-align: center; max-width: 34ch; }
+
+/* Idle compaction panel (web/src/idle-compact.js). */
+.idle-compact { margin: 1rem 0; }
+.idle-compact summary { cursor: pointer; font-weight: 600; }
+.idle-compact-body { padding: 0.25rem 0 0 1rem; max-width: 60rem; }
+.idle-compact-settings { display: flex; gap: 1.25rem; flex-wrap: wrap; align-items: center; margin: 0.5rem 0; }
+.idle-compact-settings input[type="number"] { width: 7rem; margin-left: 0.4rem; }
+.idle-compact-harnesses th { text-align: left; padding-right: 1rem; }
+.idle-compact-harnesses td { padding-right: 1rem; vertical-align: top; }
+.idle-compact-agents, .idle-compact-recent { margin: 0.25rem 0; padding-left: 1.25rem; }
+.idle-compact-error { color: var(--danger, #e66); }
+.idle-compact h4 { margin: 0.75rem 0 0.25rem; }

@@ -28,6 +28,7 @@ import { heads, observe, outboxMessage, recover, standsFor, startOutbox, useOutb
 import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
+import { IdleCompactPanel } from "./idle-compact.js";
 
 // The same machine key drives the hive and roster, including disconnected
 // or removed machines whose agents still have history here.
@@ -60,6 +61,7 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
     <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
       compactBody=${html`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
     <${Kanban} state=${state} refresh=${refresh} />
+    <${IdleCompactPanel} />
   </div>`;
 }
 

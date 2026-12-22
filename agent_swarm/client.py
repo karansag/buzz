@@ -1215,6 +1215,27 @@ def cmd_supervisor(args: argparse.Namespace) -> int:
     return _report(r, pretty=True)
 
 
+def cmd_idle_compact(args: argparse.Namespace) -> int:
+    changes = {k: v for k, v in (("min_tokens", args.min_tokens), ("idle_minutes", args.idle_minutes)) if v is not None}
+    if args.state:
+        changes["enabled"] = args.state == "on"
+    r = hub_request("PUT", "/idle-compact", json=changes, timeout=15) if changes else hub_request("GET", "/idle-compact")
+    if r.status_code != 200 or args.json:
+        return _report(r, pretty=True)
+    view = r.json()
+    s = view["settings"]
+    print(f"idle compaction is {'on' if s['enabled'] else 'off'}: from {s['min_tokens']:,} tokens, "
+          f"after {s['idle_minutes']} min idle; queens and the supervisor only")
+    for h in view["harnesses"]:
+        print(f"  {h['flavor']:7} {h['mode']:7} {h['note']}")
+    for a in view["agents"]:
+        print(f"  {a['user_id']}: {a['state']}" + (f" ({a['reason']})" if a.get("reason") else ""))
+    for c in view["recent"][:5]:
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(c["claimed_at"]))
+        print(f"  {when} {c['user_id']}: {c['result']}" + (f" ({c['detail']})" if c.get("detail") else ""))
+    return 0
+
+
 def cmd_spawn(args: argparse.Namespace) -> int:
     payload: dict = {"flavor": args.flavor}
     if args.model:
@@ -1776,6 +1797,16 @@ def main(argv: list[str] | None = None) -> int:
     sup.add_argument("--objective", help="what to watch or drive; delivered with the role prompt")
     sup.add_argument("--clear", action="store_true", help="end the role")
     sup.set_defaults(func=cmd_supervisor)
+
+    ic = sub.add_parser(
+        "idle-compact",
+        help="show or change idle compaction: /compact for queens and the supervisor after a long idle (owner only)",
+    )
+    ic.add_argument("state", nargs="?", choices=["on", "off"], help="turn it on or off; omit to show")
+    ic.add_argument("--min-tokens", type=int, help="smallest context it compacts (default 200000)")
+    ic.add_argument("--idle-minutes", type=int, help="idle time before it compacts (default 54)")
+    ic.add_argument("--json", action="store_true", help="print the hub's answer as JSON")
+    ic.set_defaults(func=cmd_idle_compact)
 
     sp = sub.add_parser("spawn", help="launch a new agent in a fresh tmux window (or Rex block) and register it")
     sp.add_argument("--flavor", default="claude", choices=list(harnesses.SPAWNABLE_FLAVORS))

@@ -12,6 +12,7 @@ from pathlib import Path
 import anyio
 import httpx
 import orjson
+from pydantic import BaseModel, Field
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -88,10 +89,30 @@ def _etag_matches(header: str, etag: str) -> bool:
     return etag in (token.strip() for token in header.split(","))
 
 
+class IdleCompactReq(BaseModel):
+    enabled: bool | None = None
+    min_tokens: int | None = Field(default=None, ge=1_000)
+    idle_minutes: int | None = Field(default=None, ge=1, le=24 * 60)
+
+
 def register_routes(app: FastAPI, hub: Hub) -> None:
     app.mount("/static", PortalStatic(directory=PORTAL_STATIC_PATH), name="portal-static")
     # Changes on every start: a page that saw another boot takes a full snapshot.
     boot = secrets.token_hex(4)
+
+    @app.get("/idle-compact")
+    def idle_compact_view(_: None = Depends(hub.require_owner)):
+        """The settings, what each harness gets, and each queen's and the
+        supervisor's state at the last check."""
+        return hub.idle_compactor.view()
+
+    @app.put("/idle-compact")
+    def idle_compact_change(req: IdleCompactReq, _: None = Depends(hub.require_owner)):
+        changes = req.model_dump(exclude_none=True)
+        if not changes:
+            raise HTTPException(status_code=422, detail={"error": "nothing to change"})
+        db.set_idle_compact_settings(hub.conn, **changes)
+        return hub.idle_compactor.view()
 
     @app.get("/health")
     def health():
