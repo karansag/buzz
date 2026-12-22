@@ -10,7 +10,7 @@ import { enqueue, onSettled, outboxError, outboxItems, remove as removeFromOutbo
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
-import { MicButton, VoicePicker, insertWords, useVoiceStatus } from "./voice.js";
+import { MicButton, VoicePicker, useVoiceStatus, useWordsAtCursor } from "./voice.js";
 import { heldEnter, useRetryPause } from "./one-press.js";
 
 // Send one owner message and say what the hub's answer proves. Null when
@@ -103,9 +103,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const reply = replyTo || draftReply;
   const cancelReply = () => { clearReply(); setDraftReply(null); };
   const composerRef = useRef(null);
-  // Where the cursor was when the textarea lost focus (to the mic button):
-  // dictated words go there. Null means the end.
-  const cursor = useRef(null);
+  const { cursor, insert } = useWordsAtCursor(composerRef, setText);
   const voice = useVoiceStatus();
   // Send pressed during dictation: the mic stops, and the message goes once
   // its words are in the draft. awaitingMic blocks a second Send and locks
@@ -294,18 +292,14 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const dictated = (words, thenSend = false) => {
     if (thenSend) setAutoSend(true);
     if (!words) return;
-    setText(t => {
-      const next = insertWords(t, cursor.current, words);
-      cursor.current = next.cursor;
-      return next.text;
-    });
+    insert(words);
     // Words replace the mic's own notices; an upload error or a called-off
     // send stays on screen.
     setStatus(s => (s?.mic ? null : s));
   };
   // Keyed by recipient: switching threads unmounts it, which stops the mic and
   // drops a transcription still on its way, so nothing reaches the new thread.
-  const micButton = html`<${MicButton} key=${recipient} status=${voice} disabled=${waiting} onText=${dictated}
+  const micButton = html`<${MicButton} key=${recipient} hold status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
     onError=${message => { pause.start(); dropIntent(); setStatus({ tone: "error", message, mic: true }); }} />`;
   const submit = html`<button class="act" type="submit" disabled=${!canSend}

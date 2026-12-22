@@ -4,8 +4,9 @@
 // own voice reads instead. When the hub has no voice routes at all, none of
 // these controls show.
 import { html } from "htm/preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { errorText } from "./api.js";
+import { IS_MAC, platformModifier } from "./shared.js";
 import { readStored, writeStored } from "./storage.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
 import { hubAheadAtMost } from "./hub-clock.js";
@@ -502,6 +503,82 @@ export function insertWords(text, cursor, words) {
   return { text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`, cursor: joined.length };
 }
 
+// Dictated words for a text field: insert(words) puts them at its cursor, and a
+// field that still has the cursor keeps it, after the words. The field's blur
+// handler saves its cursor in cursor.current; null is the end.
+export function useWordsAtCursor(field, setText) {
+  const cursor = useRef(null);
+  const caret = useRef(null);
+  useLayoutEffect(() => {
+    if (caret.current === null) return;
+    field.current?.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  });
+  const insert = words => {
+    const focused = document.activeElement === field.current;
+    if (focused) cursor.current = field.current.selectionEnd;
+    setText(t => {
+      const next = insertWords(t, cursor.current, words);
+      cursor.current = next.cursor;
+      if (focused) caret.current = next.cursor;
+      return next.text;
+    });
+  };
+  return { cursor, insert };
+}
+
+const HOLD_SHORTCUT = IS_MAC ? "⌘⇧D" : "Ctrl+Shift+D";
+const HOLD_MIN_MS = 300; // a shorter press was a slip: nothing is transcribed
+
+// With the other keys let go first, D's repeats would type into a draft, also
+// one on the page the owner went to meanwhile. Drop them until D goes up or is
+// pressed afresh (macOS may never send its keyup).
+function dropRepeats() {
+  const done = () => { removeEventListener("keydown", down, true); removeEventListener("keyup", up, true); };
+  const down = e => { if (e.code !== "KeyD") return; if (e.repeat) e.preventDefault(); else done(); };
+  const up = e => { if (e.code === "KeyD") done(); };
+  addEventListener("keydown", down, true);
+  addEventListener("keyup", up, true);
+}
+
+// Hold Cmd+Shift+D (Ctrl+Shift+D elsewhere) to record, let go to stop. mic is a
+// ref to {start, stop, cancel, ready}: ready() says whether it can start, and
+// start() returns the recording that stop and cancel then act on.
+function useHoldToRecord(enabled, mic) {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    let held = null; // {recording, at}
+    const letGo = () => {
+      if (!held) return;
+      const { recording, at } = held;
+      held = null;
+      if (performance.now() - at < HOLD_MIN_MS) mic.current.cancel(recording);
+      else mic.current.stop(recording);
+    };
+    const down = e => {
+      if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing) return;
+      e.preventDefault(); // the browser's "bookmark all tabs"
+      if (e.repeat || held || !mic.current.ready()) return;
+      dropRepeats();
+      held = { at: performance.now(), recording: mic.current.start() };
+    };
+    // macOS sends no keyup for D while Cmd is down, so letting go of any of
+    // the three keys ends it. A keyup can also go to another window.
+    const up = e => { if (e.code === "KeyD" || ["Shift", "Meta", "Control"].includes(e.key)) letGo(); };
+    const hide = () => { if (document.hidden) letGo(); };
+    addEventListener("keydown", down, true);
+    addEventListener("keyup", up, true);
+    addEventListener("blur", letGo);
+    document.addEventListener("visibilitychange", hide);
+    return () => {
+      removeEventListener("keydown", down, true);
+      removeEventListener("keyup", up, true);
+      removeEventListener("blur", letGo);
+      document.removeEventListener("visibilitychange", hide);
+    };
+  }, [enabled]);
+}
+
 // Tap to record, tap again to stop; the words go to onText. Every way out
 // (stop, an error, leaving the page) stops the mic tracks, clears the timer
 // and puts the button back, and nothing reports to a composer that is gone.
@@ -512,7 +589,8 @@ export function insertWords(text, cursor, words) {
 // it returns false when there is nothing to finish. cancelSend() unmarks it.
 // phase() is the phase at this moment; onPhase reports it only after a paint.
 // what: what the button dictates, for its accessible name.
-export function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message" }) {
+// hold: Cmd+Shift+D held down also records with this button.
+export function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
   const [phase, showPhase] = useState("idle"); // idle | starting | recording | transcribing
   const now = useRef("idle"); // the same, up to date before the next render
   const setPhase = next => { now.current = next; showPhase(next); };
@@ -523,29 +601,38 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
   const upload = useRef(null); // AbortController of the transcription fetch
   const mounted = useRef(true);
   const sendAfter = useRef(false);
+  const button = useRef(null);
+  const holdMic = useRef(null);
+  useHoldToRecord(hold && !!status, holdMic);
   useEffect(() => { onPhase?.(phase); }, [phase]);
-  const release = (r) => {
-    if (!r) return;
+  const closeMic = (r) => {
     clearInterval(r.timer);
     r.stream.getTracks().forEach(t => t.stop()); // clears the phone's mic indicator
     openMics.delete(r.claim);
+  };
+  const release = (r) => {
+    if (!r) return;
+    closeMic(r);
     if (rec.current === r) rec.current = null;
+  };
+  // Drop the recording, or the wait for the mic, and transcribe nothing.
+  const discard = () => {
+    attempt.current++;
+    openMics.delete(claim.current); // also while the browser still asks for the mic
+    const r = rec.current;
+    if (!r) return;
+    r.cancelled = true;
+    try { if (r.recorder.state !== "inactive") r.recorder.stop(); } catch { /* released below */ }
+    release(r);
   };
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      attempt.current++;
       onPhase?.("idle");
       if (handle) handle.current = null;
       upload.current?.abort();
-      openMics.delete(claim.current); // also while the browser still asks for the mic
-      const r = rec.current;
-      if (r) {
-        r.cancelled = true;
-        try { if (r.recorder.state !== "inactive") r.recorder.stop(); } catch { /* released below */ }
-        release(r);
-      }
+      discard();
     };
   }, []);
   if (!status) return null;
@@ -558,10 +645,12 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
     if (!r || r.stopping) return; // a second tap before onstop is not a failure
     r.stopping = true;
     r.stats.ms = Math.round(performance.now() - r.stats.began);
-    clearInterval(r.timer);
     try {
-      if (r.recorder.state !== "inactive") r.recorder.stop();
-      else { release(r); fail("Recording stopped unexpectedly."); }
+      if (r.recorder.state !== "inactive") {
+        setPhase("transcribing");
+        r.recorder.stop();
+        closeMic(r); // now: a hidden page may get onstop, with the last chunk, much later
+      } else { release(r); fail("Recording stopped unexpectedly."); }
     } catch {
       release(r);
       fail("Recording stopped unexpectedly.");
@@ -609,7 +698,7 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
       const mimeType = pickMime();
       r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       r.recorder.ondataavailable = e => { if (e.data?.size) { chunks.push(e.data); r.stats.chunks++; } };
-      r.recorder.onerror = () => { r.cancelled = true; release(r); fail("Recording failed."); };
+      r.recorder.onerror = () => { if (rec.current !== r) return; r.cancelled = true; release(r); fail("Recording failed."); };
       r.recorder.onstop = () => {
         release(r);
         if (r.cancelled || !mounted.current || mine !== attempt.current) return;
@@ -647,12 +736,33 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
       phase: () => now.current,
     };
   }
+  // A recording the button, Send or the time limit has already ended is not the key's to end.
+  const holding = recording => recording === attempt.current && !rec.current?.stopping
+    && (now.current === "starting" || now.current === "recording");
+  const cancelHold = recording => { if (holding(recording)) { discard(); setPhase("idle"); } };
+  holdMic.current = {
+    ready() {
+      const focused = document.querySelector(".thread.focused");
+      return now.current === "idle" && !!button.current && !button.current.disabled
+        && !document.querySelector("dialog[open]") && (!focused || focused.contains(button.current))
+        && !document.documentElement.classList.contains("terminal-full");
+    },
+    start() { start(); return attempt.current; },
+    stop(recording) {
+      if (!holding(recording)) return;
+      if (now.current === "recording") { stop(); return; }
+      cancelHold(recording);
+      onError("The microphone was not open yet, so nothing was recorded.");
+    },
+    cancel: cancelHold,
+  };
   const click = () => (now.current === "recording" ? stop() : now.current === "idle" ? start() : null);
   const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  return html`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
+  return html`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
     aria-pressed=${phase === "recording"}
     aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
-    title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
+    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${HOLD_SHORTCUT}` : ""})`)}
+    aria-keyshortcuts=${hold ? (IS_MAC ? "Meta+Shift+D" : "Control+Shift+D") : null} onClick=${click}>
     ${phase === "recording" ? html`<span class="rec-dot" aria-hidden="true"></span>${clock}`
       : phase === "transcribing" ? "…" : html`<span aria-hidden="true">🎤</span>`}</button>`;
 }

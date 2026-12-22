@@ -15680,7 +15680,91 @@ function insertWords(text, cursor, words) {
 		cursor: joined.length
 	};
 }
-function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message" }) {
+function useWordsAtCursor(field, setText) {
+	const cursor = A(null);
+	const caret = A(null);
+	_(() => {
+		if (caret.current === null) return;
+		field.current?.setSelectionRange(caret.current, caret.current);
+		caret.current = null;
+	});
+	const insert = (words) => {
+		const focused = document.activeElement === field.current;
+		if (focused) cursor.current = field.current.selectionEnd;
+		setText((t) => {
+			const next = insertWords(t, cursor.current, words);
+			cursor.current = next.cursor;
+			if (focused) caret.current = next.cursor;
+			return next.text;
+		});
+	};
+	return {
+		cursor,
+		insert
+	};
+}
+var HOLD_SHORTCUT = IS_MAC ? "⌘⇧D" : "Ctrl+Shift+D";
+var HOLD_MIN_MS = 300;
+function dropRepeats() {
+	const done = () => {
+		removeEventListener("keydown", down, true);
+		removeEventListener("keyup", up, true);
+	};
+	const down = (e) => {
+		if (e.code !== "KeyD") return;
+		if (e.repeat) e.preventDefault();
+		else done();
+	};
+	const up = (e) => {
+		if (e.code === "KeyD") done();
+	};
+	addEventListener("keydown", down, true);
+	addEventListener("keyup", up, true);
+}
+function useHoldToRecord(enabled, mic) {
+	_(() => {
+		if (!enabled) return;
+		let held = null;
+		const letGo = () => {
+			if (!held) return;
+			const { recording, at } = held;
+			held = null;
+			if (performance.now() - at < HOLD_MIN_MS) mic.current.cancel(recording);
+			else mic.current.stop(recording);
+		};
+		const down = (e) => {
+			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing) return;
+			e.preventDefault();
+			if (e.repeat || held || !mic.current.ready()) return;
+			dropRepeats();
+			held = {
+				at: performance.now(),
+				recording: mic.current.start()
+			};
+		};
+		const up = (e) => {
+			if (e.code === "KeyD" || [
+				"Shift",
+				"Meta",
+				"Control"
+			].includes(e.key)) letGo();
+		};
+		const hide = () => {
+			if (document.hidden) letGo();
+		};
+		addEventListener("keydown", down, true);
+		addEventListener("keyup", up, true);
+		addEventListener("blur", letGo);
+		document.addEventListener("visibilitychange", hide);
+		return () => {
+			removeEventListener("keydown", down, true);
+			removeEventListener("keyup", up, true);
+			removeEventListener("blur", letGo);
+			document.removeEventListener("visibilitychange", hide);
+		};
+	}, [enabled]);
+}
+function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
 	const [phase, showPhase] = d("idle");
 	const now = A("idle");
 	const setPhase = (next) => {
@@ -15694,33 +15778,41 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle, what = 
 	const upload = A(null);
 	const mounted = A(true);
 	const sendAfter = A(false);
+	const button = A(null);
+	const holdMic = A(null);
+	useHoldToRecord(hold && !!status, holdMic);
 	h(() => {
 		onPhase?.(phase);
 	}, [phase]);
-	const release = (r) => {
-		if (!r) return;
+	const closeMic = (r) => {
 		clearInterval(r.timer);
 		r.stream.getTracks().forEach((t) => t.stop());
 		openMics.delete(r.claim);
+	};
+	const release = (r) => {
+		if (!r) return;
+		closeMic(r);
 		if (rec.current === r) rec.current = null;
+	};
+	const discard = () => {
+		attempt.current++;
+		openMics.delete(claim.current);
+		const r = rec.current;
+		if (!r) return;
+		r.cancelled = true;
+		try {
+			if (r.recorder.state !== "inactive") r.recorder.stop();
+		} catch {}
+		release(r);
 	};
 	h(() => {
 		mounted.current = true;
 		return () => {
 			mounted.current = false;
-			attempt.current++;
 			onPhase?.("idle");
 			if (handle) handle.current = null;
 			upload.current?.abort();
-			openMics.delete(claim.current);
-			const r = rec.current;
-			if (r) {
-				r.cancelled = true;
-				try {
-					if (r.recorder.state !== "inactive") r.recorder.stop();
-				} catch {}
-				release(r);
-			}
+			discard();
 		};
 	}, []);
 	if (!status) return null;
@@ -15738,10 +15830,12 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle, what = 
 		if (!r || r.stopping) return;
 		r.stopping = true;
 		r.stats.ms = Math.round(performance.now() - r.stats.began);
-		clearInterval(r.timer);
 		try {
-			if (r.recorder.state !== "inactive") r.recorder.stop();
-			else {
+			if (r.recorder.state !== "inactive") {
+				setPhase("transcribing");
+				r.recorder.stop();
+				closeMic(r);
+			} else {
 				release(r);
 				fail("Recording stopped unexpectedly.");
 			}
@@ -15819,6 +15913,7 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle, what = 
 				}
 			};
 			r.recorder.onerror = () => {
+				if (rec.current !== r) return;
 				r.cancelled = true;
 				release(r);
 				fail("Recording failed.");
@@ -15863,12 +15958,40 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle, what = 
 		},
 		phase: () => now.current
 	};
+	const holding = (recording) => recording === attempt.current && !rec.current?.stopping && (now.current === "starting" || now.current === "recording");
+	const cancelHold = (recording) => {
+		if (holding(recording)) {
+			discard();
+			setPhase("idle");
+		}
+	};
+	holdMic.current = {
+		ready() {
+			const focused = document.querySelector(".thread.focused");
+			return now.current === "idle" && !!button.current && !button.current.disabled && !document.querySelector("dialog[open]") && (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
+		},
+		start() {
+			start();
+			return attempt.current;
+		},
+		stop(recording) {
+			if (!holding(recording)) return;
+			if (now.current === "recording") {
+				stop();
+				return;
+			}
+			cancelHold(recording);
+			onError("The microphone was not open yet, so nothing was recorded.");
+		},
+		cancel: cancelHold
+	};
 	const click = () => now.current === "recording" ? stop() : now.current === "idle" ? start() : null;
 	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-	return m$1`<button type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
+	return m$1`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
     aria-pressed=${phase === "recording"}
     aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
-    title=${why || (phase === "recording" ? "Stop and transcribe" : "Dictate (tap again to stop)")} onClick=${click}>
+    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${HOLD_SHORTCUT}` : ""})`)}
+    aria-keyshortcuts=${hold ? IS_MAC ? "Meta+Shift+D" : "Control+Shift+D" : null} onClick=${click}>
     ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
 }
 function readTranscription(res, body) {
@@ -16096,7 +16219,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setDraftReply(null);
 	};
 	const composerRef = A(null);
-	const cursor = A(null);
+	const { cursor, insert } = useWordsAtCursor(composerRef, setText);
 	const voice = useVoiceStatus();
 	const mic = A(null);
 	const [micPhase, setMicPhase] = d("idle");
@@ -16317,14 +16440,10 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const dictated = (words, thenSend = false) => {
 		if (thenSend) setAutoSend(true);
 		if (!words) return;
-		setText((t) => {
-			const next = insertWords(t, cursor.current, words);
-			cursor.current = next.cursor;
-			return next.text;
-		});
+		insert(words);
 		setStatus((s) => s?.mic ? null : s);
 	};
-	const micButton = m$1`<${MicButton} key=${recipient} status=${voice} disabled=${waiting} onText=${dictated}
+	const micButton = m$1`<${MicButton} key=${recipient} hold status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
     onError=${(message) => {
 		pause.start();
@@ -16462,23 +16581,7 @@ function useDictation(setText) {
 	const field = A(null);
 	const mic = A(null);
 	const [phase, setPhase] = d("idle");
-	const cursor = A(null);
-	const caret = A(null);
-	_(() => {
-		if (caret.current === null) return;
-		field.current?.setSelectionRange(caret.current, caret.current);
-		caret.current = null;
-	});
-	const insert = (words) => {
-		const focused = document.activeElement === field.current;
-		if (focused) cursor.current = field.current.selectionEnd;
-		setText((t) => {
-			const next = insertWords(t, cursor.current, words);
-			cursor.current = next.cursor;
-			if (focused) caret.current = next.cursor;
-			return next.text;
-		});
-	};
+	const { cursor, insert } = useWordsAtCursor(field, setText);
 	return {
 		field,
 		mic,

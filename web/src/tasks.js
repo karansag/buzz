@@ -5,7 +5,7 @@ import { TaskStatusActions } from "./task-status.js";
 import { TaskPing, taskHolder } from "./task-ping.js";
 import { html } from "htm/preact";
 import { Fragment } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "./dialogs.js";
 import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
 import { api, assignTask, taskTarget } from "./api.js";
@@ -15,7 +15,7 @@ import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.
 import { Crown, queenSuffix, queenTeam, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { TaskOpener, commentSummary } from "./task-details.js";
-import { MicButton, canRecord, insertWords, useVoiceStatus } from "./voice.js";
+import { MicButton, canRecord, useVoiceStatus, useWordsAtCursor } from "./voice.js";
 import { heldEnter, useRetryPause } from "./one-press.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
@@ -94,29 +94,12 @@ export function requestTaskFocus() {
   location.hash = "#/";
 }
 
-// Dictation into one field of the task form: where the cursor is, and words
-// put in there. A field that still has the cursor keeps it, after the words.
+// Dictation into one field of the task form.
 function useDictation(setText) {
   const field = useRef(null);
   const mic = useRef(null); // the MicButton's handle
   const [phase, setPhase] = useState("idle");
-  const cursor = useRef(null); // where it was when the field lost focus; null is the end
-  const caret = useRef(null);
-  useLayoutEffect(() => {
-    if (caret.current === null) return;
-    field.current?.setSelectionRange(caret.current, caret.current);
-    caret.current = null;
-  });
-  const insert = words => {
-    const focused = document.activeElement === field.current;
-    if (focused) cursor.current = field.current.selectionEnd;
-    setText(t => {
-      const next = insertWords(t, cursor.current, words);
-      cursor.current = next.cursor;
-      if (focused) caret.current = next.cursor;
-      return next.text;
-    });
-  };
+  const { cursor, insert } = useWordsAtCursor(field, setText);
   return { field, mic, phase, setPhase, insert, onBlur: e => { cursor.current = e.target.selectionEnd; } };
 }
 
