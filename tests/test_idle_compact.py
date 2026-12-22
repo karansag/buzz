@@ -1,11 +1,8 @@
 """Idle compaction (agent_swarm/idle_compact.py), with fake panes and logs.
-Screens are made-up copies of what agy 1.6.1 and Codex 0.177.4 showed in the
-scratch tests on #1063."""
+Screens are made-up copies of what agy 1.6.1 and 1.6.2 showed in the scratch
+tests on #1063 and #1088."""
 
-import json
-import os
 import time
-from pathlib import Path
 
 import pytest
 
@@ -25,14 +22,6 @@ def agy(tokens="512k", footer=AGY_FOOTER, prompt=">", panel=None, done=0):
     return "\n".join(lines) + "\n"
 
 
-def codex(prompt="\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m", busy=False):
-    lines = ["• Done: the parser is fixed."]
-    if busy:
-        lines.append("  1 background terminal running · /ps to view · /stop to close")
-    lines += [RULE, prompt, RULE,
-              "  GPT-6.2-Sol medium · ~/repo · Context 51% used · weekly 80% left · 01a1 · repo · karans-linux",
-              "  ← for agents · ? for shortcuts"]
-    return "\n".join(lines) + "\n"
 
 
 class Panes:
@@ -57,7 +46,7 @@ def setup(client, monkeypatch):
     hub = client.app.state.hub
     panes = Panes(monkeypatch, client)
     compactor = hub.idle_compactor
-    monkeypatch.setattr(compactor, "version", lambda flavor, pane: {"agy": "1.6.1", "codex": "0.177.4"}[flavor])
+    monkeypatch.setattr(compactor, "version", lambda pane: (1, 6, 1))
     monkeypatch.setattr(compactor, "width", lambda pane: 120)
     monkeypatch.setattr(idle_compact, "CONFIRM_POLL", 0.0)
     monkeypatch.setattr(idle_compact, "CONFIRM_WAIT", 0.2)
@@ -119,12 +108,13 @@ def test_new_activity_starts_a_new_idle_period(setup):
 
 @pytest.mark.parametrize("screen, why", [
     (agy(tokens="150k"), "context 150,000 tokens, under 200,000"),
-    (agy(footer=AGY_FOOTER + " · 1 task(s) · /tasks"), "a task or subagent runs (agy's footer)"),
-    (agy(footer=AGY_FOOTER + " · 1 subagent · /agents"), "a task or subagent runs (agy's footer)"),
-    (agy(panel="[12:41:51] ./job.sh running"), "a job shows in agy's panel"),
+    (agy(footer=AGY_FOOTER + " · 1 task(s) · /tasks"), "a task, job or subagent shows under agy's input box"),
+    (agy(footer=AGY_FOOTER + " · 1 subagent · /agents"), "a task, job or subagent shows under agy's input box"),
+    (agy(panel="[12:41:51] ./job.sh running"), "a task, job or subagent shows under agy's input box"),
     (agy(prompt="> half a thought"), "its input box is not empty"),
-    (agy(footer="Gemini Neon · medium"), "cannot see agy's footer"),
-    (agy().replace("ctx [██░░░░░░░░] 51.2% (512k / 1.0M)", ""), "context unknown"),
+    (agy().replace("ctx [██░░░░░░░░] 51.2% (512k / 1.0M)", ""), "agy shows something unexpected under its input box"),
+    (agy().replace("ctx [██░░░░░░░░] 51.2% (512k / 1.0M)", "ctx [██░░░░░░░░] 51.2% (/ 1.0M)"), "context unknown"),
+    (agy(footer=AGY_FOOTER + " · accept edits"), "agy shows something unexpected under its input box"),
     ("$ \n", "cannot find agy's input box"),
 ])
 def test_agy_is_skipped_unless_its_screen_is_clear(setup, screen, why):
@@ -140,8 +130,7 @@ def test_other_reasons_to_skip(setup, monkeypatch):
     agent("gnu")
     for change, why in [
         (lambda: monkeypatch.setattr(compactor, "width", lambda pane: 56), "pane is 56 columns, under 80"),
-        (lambda: monkeypatch.setattr(compactor, "version", lambda f, p: "1.7.0"), "agy 1.7.0 is not tested"),
-        (lambda: monkeypatch.setattr(compactor, "version", lambda f, p: None), "agy version unknown is not tested"),
+        (lambda: monkeypatch.setattr(compactor, "version", lambda p: (1, 6, 0)), "agy 1.6.0 is older than 1.6.1"),
         (lambda: hub.registry["gnu"].update(status="working"), "not idle (working)"),
         (lambda: hub.registry["gnu"].update(status="needs_attention"), "not idle (needs attention)"),
         (lambda: hub.registry["gnu"].update(error="boom"), "an error shows on its screen"),
@@ -176,7 +165,7 @@ def test_only_queens_and_the_supervisor_are_covered(setup):
     assert compactor.tick(later) == "gnu"
 
 
-def test_claude_is_native_and_pi_off(setup):
+def test_claude_is_native_and_codex_and_pi_off(setup):
     hub, panes, compactor, agent, later, settle = setup
     agent("claw", flavor="claude")
     assert compactor.tick(later) is None
@@ -185,6 +174,11 @@ def test_claude_is_native_and_pi_off(setup):
     agent("pika", flavor="pi")
     assert compactor.tick(later) is None
     assert reason(compactor, "pika") == "off for pi"
+    db.update_team(hub.conn, db.list_teams(hub.conn)[0]["id"], queen=None)
+    agent("owl", flavor="codex")
+    assert compactor.tick(later) is None
+    assert reason(compactor, "owl") == "off for codex"
+    assert panes.typed == []
 
 
 def test_agents_idle_from_before_it_was_turned_on_wait(setup):
@@ -247,75 +241,95 @@ def test_one_agent_per_check_longest_idle_first(setup, monkeypatch):
     assert [t[0] for t in panes.typed] == ["0:0.0", "0:1.0"]
 
 
-# ---- Codex -----------------------------------------------------------------------
+# ---- agy versions (#1088) --------------------------------------------------------
 
-SESSION = "01a1aaaa-0000-7000-8000-000000000001"
-
-
-def rollout(*entries):
-    path = Path(os.environ["CODEX_HOME"]) / "sessions" / "2026" / "12" / "22" / f"rollout-x-{SESSION}.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        for e in entries:
-            f.write(json.dumps({"type": "event_msg", "payload": e}) + "\n")
-    return path
-
-
-def tokens(n):
-    return {"type": "token_count", "info": {"last_token_usage": {"total_tokens": n}, "model_context_window": 475000}}
-
-
-def item(type_, **more):
-    return {"type": "item_completed", "item": {"type": type_, **more}}
-
-
-def test_a_large_idle_codex_queen_is_compacted_and_confirmed_by_its_log(setup):
-    hub, panes, compactor, agent, later, settle = setup
-    rollout(tokens(300_000))
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
-    panes.after["0:0.0"] = lambda: rollout(item("ContextCompaction"), tokens(40_000))
-    assert compactor.tick(later) == "owl"
-    assert panes.typed == [("0:0.0", "/compact", False)]
-    assert db.last_idle_compaction(hub.conn, "owl")["result"] == "compacted"
-
-
-@pytest.mark.parametrize("log, screen, why", [
-    ([tokens(300_000), item("SubAgentActivity", kind="started", agent_thread_id="t1")], codex(),
-     "a subagent runs (Codex session log)"),
-    ([tokens(300_000)], codex(busy=True), "a background terminal runs"),
-    ([tokens(300_000)], codex(prompt="\x1b[1m›\x1b[0m fix the parser"), "its input box is not empty"),
-    ([tokens(120_000)], codex(), "context 120,000 tokens, under 200,000"),
-    ([], codex(), "context unknown"),
+@pytest.mark.parametrize("version, why", [
+    ((1, 6, 1), None),
+    ((1, 6, 2), None),
+    ((1, 10, 0), None),
+    ((2, 0, 0), None),
+    ((1, 6, 0), "agy 1.6.0 is older than 1.6.1"),
+    ((1, 5, 30), "agy 1.5.30 is older than 1.6.1"),
+    (None, "agy version unknown"),
 ])
-def test_codex_is_skipped_unless_screen_and_log_are_clear(setup, log, screen, why):
+def test_agy_1_6_1_or_newer_is_covered(setup, monkeypatch, version, why):
     hub, panes, compactor, agent, later, settle = setup
-    rollout(*log)
-    agent("owl", flavor="codex", screen=screen, agent_id=SESSION)
-    assert compactor.tick(later) is None
-    assert reason(compactor, "owl") == why
+    monkeypatch.setattr(compactor, "version", lambda pane: version)
+    agent("gnu")
+    panes.after["0:0.0"] = lambda: panes.screens.update({"0:0.0": agy(done=1)})
+    assert compactor.tick(later) == (None if why else "gnu")
+    assert reason(compactor, "gnu") == why
 
 
-def test_a_finished_codex_subagent_does_not_block(setup):
-    hub, panes, compactor, agent, later, settle = setup
-    rollout(tokens(300_000), item("SubAgentActivity", kind="started", agent_thread_id="t1"),
-            item("SubAgentActivity", kind="completed", agent_thread_id="t1"))
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
-    assert compactor.tick(later) == "owl"
+# What agy 1.6.2 showed in the #1088 scratch run: a banner above the input
+# box, otherwise the 1.6.1 layout.
+AGY_162_IDLE = """ ┃ Introducing Gemini Helium
+ ┃ The next evolution of Gemini models for efficient, fast tasks.
+ ┃ esc to dismiss
+{rule}
+>
+{rule}
+? for shortcuts                                                            Gemini Neon · medium
+ctx [██░░░░░░░░] 51.2% (512k / 1.0M)
+""".format(rule=RULE)
+AGY_162_JOB = """● Running (./job.sh) (ctrl+o to expand)
+  started.
+{rule}
+>
+{rule}
+  ● [09:37:50] ./job.sh running
+{rule}
+? for shortcuts                                           Gemini Neon · medium · 1 task(s) · /tasks
+ctx [░░░░░░░░░░] 3.5% (13k / 1.0M)
+""".format(rule=RULE)
+AGY_162_DONE = """{rule} Conversation compacted {rule}
+                    5 steps summarized · context 14.0k → ~18.2k (598 summary) · took 7s
+{rule}
+>
+{rule}
+? for shortcuts                                                            Gemini Neon · medium
+ctx [░░░░░░░░░░] 3.5% (13k / 1.0M)
+""".format(rule=RULE)
 
 
-def test_codex_without_a_readable_log_is_skipped(setup):
-    hub, panes, compactor, agent, later, settle = setup
-    agent("owl", flavor="codex", screen=codex(), agent_id="01a1bbbb-0000-7000-8000-000000000009")
-    assert compactor.tick(later) is None
-    assert reason(compactor, "owl") == "cannot read its Codex session log"
+def test_agy_1_6_2_screens_read_as_before():
+    idle = idle_compact.read_agy(AGY_162_IDLE)
+    assert (idle.input_empty, idle.busy, idle.unclear, idle.tokens) == (True, None, None, 512_000)
+    job = idle_compact.read_agy(AGY_162_JOB)
+    assert job.busy == "a task, job or subagent shows under agy's input box"
+    assert idle_compact.read_agy(AGY_162_DONE).compactions == 1
+
+
+@pytest.mark.parametrize("screen, why", [
+    (AGY_162_IDLE.replace("? for shortcuts", "/ for commands"), "agy shows something unexpected under its input box"),
+    (AGY_162_IDLE.replace("\n>\n", "\n❯\n"), "cannot find agy's input box"),
+])
+def test_a_new_agy_layout_is_not_read(screen, why):
+    found = idle_compact.read_agy(screen)
+    assert why in (found.unclear, found.busy)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 def test_an_agent_on_another_machine_is_skipped(setup, monkeypatch):
     hub, panes, compactor, agent, later, settle = setup
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
+    agent("owl")
     monkeypatch.setattr(hub, "node_of", lambda r: object())
     assert compactor.tick(later) is None
-    assert reason(compactor, "owl") == "on another machine: the hub cannot check its harness version or session log"
+    assert reason(compactor, "owl") == "on another machine: the hub cannot check its agy version"
 
 
 # ---- The panel's routes ------------------------------------------------------------
@@ -325,8 +339,8 @@ def test_the_owner_sets_it_and_agents_may_not(setup, client):
     view = client.put("/idle-compact", json={"min_tokens": 250_000, "idle_minutes": 90}).json()
     assert view["settings"]["min_tokens"] == 250_000 and view["settings"]["idle_minutes"] == 90
     assert {h["flavor"]: h["mode"] for h in view["harnesses"]} == {
-        "agy": "on", "codex": "on", "claude": "native", "pi": "off"}
-    assert "Jobs started outside agy are not visible to Buzz." in [h["note"] for h in view["harnesses"]]
+        "agy": "on", "claude": "native", "codex": "off", "pi": "off"}
+    assert any("Jobs started outside agy are not visible to Buzz." in h["note"] for h in view["harnesses"])
     assert client.put("/idle-compact", json={"idle_minutes": 0}).status_code == 422
     assert client.put("/idle-compact", json={}).status_code == 422
     remote = client.__class__(client.app, client=("10.0.0.9", 5000))
@@ -336,10 +350,6 @@ def test_the_owner_sets_it_and_agents_may_not(setup, client):
 
 # ---- The screen readers on their own ------------------------------------------------
 
-def test_codex_placeholder_is_an_empty_input_box_and_typed_text_is_not():
-    assert idle_compact.read_codex(codex()).input_empty
-    assert idle_compact.read_codex(codex(prompt="\x1b[1m›\x1b[0m ")).input_empty
-    assert not idle_compact.read_codex(codex(prompt="\x1b[1m›\x1b[0m half \x1b[2mdim\x1b[0m")).input_empty
 
 
 def test_agy_counts_the_compaction_lines_and_reads_tokens():
@@ -363,20 +373,6 @@ def test_the_command_line_shows_and_changes_it(fake_hub, capsys):
     assert fake_hub.calls[-1][:2] == ("GET", "/idle-compact")
 
 
-def test_the_codex_log_is_read_in_whole_lines_however_long(setup, monkeypatch):
-    hub, panes, compactor, agent, later, settle = setup
-    monkeypatch.setattr(idle_compact, "LOG_CHUNK", 64)
-    path = rollout(tokens(300_000), {"type": "note", "text": "x" * 1000},
-                   item("SubAgentActivity", kind="started", agent_thread_id="t1"))
-    with path.open("a") as f:
-        f.write('{"type": "event_msg", "payload": {"type": "half')  # still being written
-    state = compactor.codex.read(SESSION)
-    assert (state.tokens, state.open, state.unclear) == (300_000, {"t1"}, "its Codex session log is being written")
-    with path.open("a") as f:
-        f.write('"}}\n')
-    rollout(item("SubAgentActivity", kind="completed", agent_thread_id="t1"), tokens(250_000))
-    state = compactor.codex.read(SESSION)
-    assert (state.tokens, state.open, state.unclear) == (250_000, set(), None)
 
 
 
@@ -404,13 +400,12 @@ def test_settings_and_roles_are_read_again_under_the_lock(setup, monkeypatch, ch
 
 
 @pytest.mark.parametrize("second", [
-    codex().replace("• Done: the parser is fixed.", "• Working (2s • esc to interrupt)"),
-    codex(prompt="\x1b[1m›\x1b[0m first line of a draft\n  second line"),
+    agy().replace("● Ran (./build.sh)", "Compacting conversation… (3s · esc to cancel)"),
+    agy(prompt=">  first line of a draft\n   second line"),
 ])
-def test_a_codex_screen_that_changed_or_holds_a_draft_is_not_typed_into(setup, monkeypatch, second):
+def test_a_screen_that_changed_or_holds_a_draft_is_not_typed_into(setup, monkeypatch, second):
     hub, panes, compactor, agent, later, settle = setup
-    rollout(tokens(300_000))
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
+    agent("owl")
     looks = []
     real = compactor.look
 
@@ -425,59 +420,22 @@ def test_a_codex_screen_that_changed_or_holds_a_draft_is_not_typed_into(setup, m
     assert db.last_idle_compaction(hub.conn, "owl")["detail"] == "its screen changed since the monitor's last look"
 
 
-@pytest.mark.parametrize("screen, empty, busy", [
-    (codex().replace("• Done: the parser is fixed.", "• Working (2s • esc to interrupt)"), True, "Codex is working"),
-    (codex(prompt="\x1b[1m›\x1b[0m first line of a draft\n  second line"), False, None),
-    (codex(prompt="\x1b[1m›\x1b[0m \x1b[2mAsk Codex\x1b[0m\n  more"), False, None),
-])
-def test_the_codex_reader_wants_one_empty_row_and_an_idle_screen(screen, empty, busy):
-    found = idle_compact.read_codex(screen)
-    assert (found.input_empty, found.busy) == (empty, busy)
 
 
-def test_codex_without_its_footer_is_unclear():
-    screen = idle_compact.read_codex(codex().replace("  ← for agents · ? for shortcuts", ""))
-    assert screen.unclear == "cannot see Codex's footer"
 
 
 @pytest.mark.parametrize("screen, why", [
-    (agy(footer=AGY_FOOTER + "\n                 · 1 task(s) · /tasks"), "a task or subagent runs (agy's footer)"),
-    (agy(prompt=">  first line\n   second"), None),
+    (agy(footer=AGY_FOOTER + "\n                 · 1 task(s) · /tasks"), "a task, job or subagent shows under agy's input box"),
+    (agy(prompt=">  first line\n   second"), "agy shows something unexpected under its input box"),
     (agy().replace("● Ran (./build.sh)", "Compacting conversation… (3s · esc to cancel)"), "agy is working"),
 ])
 def test_agy_reads_every_footer_line_and_wants_one_empty_row(screen, why):
     found = idle_compact.read_agy(screen)
     assert found.busy == why
-    if why is None:
-        assert not found.input_empty
 
 
-@pytest.mark.parametrize("log, why", [
-    ([tokens(300_000), item("SubAgentActivity", kind="started", agent_thread_id="t1"),
-      item("SubAgentActivity", kind="completed", agent_thread_id="t1"),
-      item("SubAgentActivity", kind="started", agent_thread_id="t1")], "a subagent runs (Codex session log)"),
-    ([tokens(300_000), item("SubAgentActivity", kind="started")], "its Codex session log has a line that does not parse"),
-])
-def test_codex_subagents_follow_the_log_in_order(setup, log, why):
-    hub, panes, compactor, agent, later, settle = setup
-    rollout(*log)
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
-    assert compactor.tick(later) is None
-    assert reason(compactor, "owl") == why
 
 
-def test_a_broken_or_half_written_codex_log_means_skip(setup):
-    hub, panes, compactor, agent, later, settle = setup
-    path = rollout(tokens(300_000))
-    with path.open("a") as f:
-        f.write('{"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "SubAgentActivity", "kind": "sta')
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
-    assert compactor.tick(later) is None
-    assert reason(compactor, "owl") == "its Codex session log is being written"
-    with path.open("a") as f:
-        f.write("rted\n")  # now whole, but not JSON
-    assert compactor.tick(later) is None
-    assert reason(compactor, "owl") == "its Codex session log has a line that does not parse"
 
 
 
@@ -515,10 +473,10 @@ def test_the_harness_must_be_the_one_program_in_front(procs, monkeypatch, comman
     procs.update(rows)
     monkeypatch.setattr(tmux, "_tmux_out", lambda *a: f"10 {command}\n")
     if why is None:
-        assert idle_compact.harness_process("agy", "%1") == 20
+        assert idle_compact.harness_process("%1") == 20
     else:
         with pytest.raises(idle_compact.Unready, match=why):
-            idle_compact.harness_process("agy", "%1")
+            idle_compact.harness_process("%1")
 
 
 # ---- Claims (serval on 01c5c8a) ------------------------------------------------
@@ -560,27 +518,69 @@ def test_a_rename_carries_the_idle_compaction_history(setup):
     assert db.last_idle_compaction(hub.conn, "gnu") is None
 
 
-@pytest.mark.parametrize("bad", [
-    {"type": "token_count", "info": {"last_token_usage": [1]}},
-    {"type": "token_count", "info": {"last_token_usage": {"total_tokens": "300000"}}},
-    item("SubAgentActivity", kind="started", agent_thread_id=7),
-    item("SubAgentActivity", agent_thread_id="t2"),
-    {"type": "item_completed", "item": "ContextCompaction"},
+
+
+
+
+
+# ---- Layouts nobody has seen: unknown means skip (serval on e8380c9) ------------------
+
+def _job_162():
+    """AGY_162_JOB at 512k with the panel bullet and the counter changed."""
+    return (AGY_162_JOB.replace("(13k / 1.0M)", "(512k / 1.0M)").replace("  ● [09:37:50]", "  ▶ [09:37:50]")
+            .replace("1 task(s)", "1 task"))
+
+
+@pytest.mark.parametrize("screen", [
+    # 1. The footer's count wraps onto its own line.
+    AGY_162_IDLE.replace("Gemini Neon · medium\n", "Gemini Neon · medium · 1\n task(s) · /tasks\n"),
+    # 2. Another panel bullet and "1 task".
+    _job_162(),
+    # 3. The job row below ctx, and the counter says "jobs".
+    AGY_162_JOB.replace("(13k / 1.0M)", "(512k / 1.0M)").replace("  ● [09:37:50] ./job.sh running\n" + RULE + "\n", "")
+    .replace("1 task(s) · /tasks", "2 jobs") + "  ● [09:37:50] ./job.sh running\n",
+    # And plain text nobody expects, anywhere under the box.
+    AGY_162_IDLE + "  something new\n",
+    AGY_162_IDLE.replace("? for shortcuts", "  queued: fix the parser\n? for shortcuts"),
 ])
-def test_an_odd_log_entry_keeps_the_agent_skipped_on_every_later_check(setup, bad):
-    """All in one chunk, so a reader that moved past it would miss t1."""
+def test_an_unknown_layout_under_the_box_types_nothing(setup, screen):
     hub, panes, compactor, agent, later, settle = setup
-    rollout(tokens(300_000), bad, item("SubAgentActivity", kind="started", agent_thread_id="t1"))
-    agent("owl", flavor="codex", screen=codex(), agent_id=SESSION)
-    for _ in range(2):
-        assert compactor.tick(later) is None
-        assert reason(compactor, "owl") == "its Codex session log has a line that does not parse"
+    agent("gnu", screen=screen)
+    assert compactor.tick(later) is None
     assert panes.typed == []
-    assert compactor.codex.read(SESSION).open == {"t1"}
+    assert reason(compactor, "gnu") in ("a task, job or subagent shows under agy's input box",
+                                        "agy shows something unexpected under its input box")
 
 
-def test_a_token_count_with_no_info_yet_is_fine(setup):
+@pytest.mark.parametrize("footer", [
+    "? for shortcuts                                    Gemini Neon · medium",
+    "                                                   Gemini Neon · medium",
+    "                                                   Gemini 4 Hydrogen · high",
+    "? for shortcuts                   Gemini Helium · medium",
+])
+def test_the_idle_footers_seen_on_live_agy_panes_are_read_as_idle(setup, footer):
     hub, panes, compactor, agent, later, settle = setup
-    rollout({"type": "token_count", "info": None}, tokens(300_000))
-    state = compactor.codex.read(SESSION)
-    assert (state.tokens, state.unclear) == (300_000, None)
+    agent("gnu", screen=agy(footer=footer))
+    panes.after["0:0.0"] = lambda: panes.screens.update({"0:0.0": agy(footer=footer, done=1)})
+    assert compactor.tick(later) == "gnu"
+
+
+
+@pytest.mark.parametrize("footer, why", [
+    ("? for shortcuts                 Gemini Neon 1 task · medium", "a task, job or subagent shows under agy's input box"),
+    ("                                Background task · running", "a task, job or subagent shows under agy's input box"),
+    ("? for shortcuts                 Gemini Neon · working", "agy shows something unexpected under its input box"),
+    ("                                Gemini Neon · fast", "agy shows something unexpected under its input box"),
+])
+def test_a_footer_with_a_count_or_an_unknown_effort_types_nothing(setup, footer, why):
+    hub, panes, compactor, agent, later, settle = setup
+    agent("gnu", screen=agy(footer=footer))
+    assert compactor.tick(later) is None
+    assert panes.typed == []
+    assert reason(compactor, "gnu") == why
+
+
+@pytest.mark.parametrize("effort", ["none", "low", "medium", "high", "xhigh", "max"])
+def test_every_known_agy_effort_reads_as_idle(effort):
+    screen = idle_compact.read_agy(agy(footer=f"? for shortcuts        Gemini Neon · {effort}"))
+    assert (screen.busy, screen.input_empty, screen.tokens) == (None, True, 512_000)

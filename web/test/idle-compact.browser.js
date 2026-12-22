@@ -11,8 +11,8 @@ launch(ready => ({ browser, base } = ready));
 const VIEW = {
   settings: { enabled: false, min_tokens: 200000, idle_minutes: 54, enabled_at: null },
   harnesses: [
-    { flavor: "agy", mode: "on", note: "Jobs started outside agy are not visible to Buzz." },
-    { flavor: "codex", mode: "on", note: "Agents on this machine only: a running subagent shows only in Codex's session log." },
+    { flavor: "agy", mode: "on", note: "agy 1.6.1 or newer, on this machine. Jobs started outside agy are not visible to Buzz." },
+    { flavor: "codex", mode: "off", note: "off: Buzz does not compact Codex." },
     { flavor: "claude", mode: "native", note: "native: Claude Code compacts idle sessions itself, so Buzz never sends /compact." },
     { flavor: "pi", mode: "off", note: "off: Pi's /compact stops work that is running." },
   ],
@@ -40,7 +40,7 @@ test("the idle compaction panel loads when opened and saves a change", async () 
   await panel.locator("summary").waitFor();
   assert.equal(gets, 0, "nothing is asked while it is closed");
   await panel.locator("summary").click();
-  await panel.getByText("Jobs started outside agy are not visible to Buzz.").waitFor();
+  await panel.getByText("Jobs started outside agy are not visible to Buzz.", { exact: false }).waitFor();
   assert.equal(gets, 1);
   assert.match(await panel.locator(".idle-compact-agents").innerText(), /armadillo skipped: pane is 56 columns, under 80/);
   assert.match(await panel.locator(".idle-compact-recent").innerText(), /gnu compacted · 512,000 tokens/);

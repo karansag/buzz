@@ -36,7 +36,7 @@ export function IdleCompactPanel() {
     <summary>idle compaction${s ? (s.enabled ? " · on" : " · off") : ""}</summary>
     ${error && html`<p class="idle-compact-error" role="status">${error}</p>`}
     ${view && html`<div class="idle-compact-body">
-      <p>Types /compact into a queen's or the supervisor's pane after it has been idle a while with a large context. One agent a minute at most, once per idle period.</p>
+      <p>Types /compact into a queen's or the supervisor's agy pane (agy 1.6.1 or newer, on this machine) after it has been idle a while with a large context. One agent a minute at most, once per idle period.</p>
       <div class="idle-compact-settings">
         <label><input type="checkbox" checked=${s.enabled} disabled=${saving} onChange=${e => change({ enabled: e.currentTarget.checked })} /> on</label>
         ${number("min_tokens", "from tokens", 1000)}

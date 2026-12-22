@@ -69,8 +69,15 @@ def pane(monkeypatch, tmp_path):
     agy = build(tmp_path)
 
     def start(*args, width=120, command=None):
-        out("new-session", "-d", "-s", "t", "-x", str(width), "-y", "30",
-            command or " ".join([str(agy), *args]))
+        for attempt in range(20):  # the last kill-server may still be exiting
+            try:
+                out("new-session", "-d", "-s", "t", "-x", str(width), "-y", "30",
+                    command or " ".join([str(agy), *args]))
+                break
+            except subprocess.CalledProcessError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.1)
         found = out("display-message", "-p", "-t", "t", "#{pane_id}")
         deadline = time.monotonic() + 5
         while "ctx [" not in out("capture-pane", "-p", "-t", found) and time.monotonic() < deadline:
@@ -104,7 +111,7 @@ def test_a_job_in_the_panel_or_a_narrow_pane_is_left_alone(pane):
     start, out = pane
     hub, found = start("512k", "./job.sh")
     assert hub.idle_compactor.tick(time.time() + 55 * 60) is None
-    assert hub.idle_compactor.seen["gnu"]["reason"] == "a task or subagent runs (agy's footer)"
+    assert hub.idle_compactor.seen["gnu"]["reason"] == "a task, job or subagent shows under agy's input box"
     out("kill-server")
     hub, found = start("512k", width=70)
     assert hub.idle_compactor.tick(time.time() + 55 * 60) is None
@@ -121,14 +128,14 @@ def test_a_suspended_agy_or_another_program_in_front_is_left_alone(pane, tmp_pat
     while "ctx [" not in out("capture-pane", "-p", "-t", found) and time.monotonic() < deadline:
         time.sleep(0.05)
     # The fake reads keys raw, so suspend it the way the terminal does on ^Z.
-    agy = idle_compact.harness_process("agy", found)
+    agy = idle_compact.harness_process(found)
     os.killpg(os.getpgid(agy), signal.SIGTSTP)
     deadline = time.monotonic() + 5
     while "Stopped" not in out("capture-pane", "-p", "-t", found) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert idle_compact._stat(agy)[0] == "T"
     with pytest.raises(idle_compact.Unready, match="the program in front is bash, not agy"):
-        idle_compact.harness_process("agy", found)
+        idle_compact.harness_process(found)
     os.killpg(os.getpgid(agy), signal.SIGKILL)
     out("kill-server")
     # agy in the background, another program in front.
@@ -148,15 +155,16 @@ def test_off_means_no_program_in_a_pane_is_run(pane, monkeypatch):
     assert ran == []
 
 
-@pytest.mark.parametrize("flavor, printed, code, found", [
-    ("agy", "1.6.1\\n", 0, "1.6.1"),
-    ("agy", "1.6.1-alpha.1\\n", 0, None),
-    ("agy", "1.6.1\\n", 1, None),
-    ("agy", "agy 1.6.1\\n", 0, None),
-    ("codex", "codex-cli 0.177.4\\n", 0, "0.177.4"),
-    ("codex", "codex-cli 0.177.4-alpha.1\\n", 0, None),
+@pytest.mark.parametrize("printed, code, found", [
+    ("1.6.1\\n", 0, (1, 6, 1)),
+    ("1.6.2\\n", 0, (1, 6, 2)),
+    ("1.10.0\\n", 0, (1, 10, 0)),
+    ("1.6.1-alpha.1\\n", 0, None),
+    ("1.6.1\\n", 1, None),
+    ("agy 1.6.1\\n", 0, None),
+    ("1.6\\n", 0, None),
 ])
-def test_only_the_exact_version_output_of_a_clean_run_counts(tmp_path, flavor, printed, code, found):
+def test_only_the_exact_version_output_of_a_clean_run_counts(tmp_path, printed, code, found):
     """Read from the running binary, even after an update deleted its file."""
     if not shutil.which("cc"):
         pytest.skip("needs a C compiler")
@@ -166,7 +174,7 @@ def test_only_the_exact_version_output_of_a_clean_run_counts(tmp_path, flavor, p
         time.sleep(0.2)
         binary.unlink()  # as an update does
         idle_compact._version.cache_clear()
-        assert idle_compact._version(flavor, process.pid, "x", idle_compact._exe_id(process.pid)) == found
+        assert idle_compact._version(process.pid, "x", idle_compact._exe_id(process.pid)) == found
     finally:
         process.kill()
         process.wait()
@@ -196,18 +204,18 @@ int main(int c, char **v) {{
         time.sleep(0.2)
         idle_compact._version.cache_clear()
         first = idle_compact._exe_id(process.pid)
-        assert idle_compact._version("agy", process.pid, "s", first) == "1.6.1"
+        assert idle_compact._version(process.pid, "s", first) == (1, 6, 1)
         process.stdin.close()  # now it execs the new binary
         deadline = time.monotonic() + 5
         while idle_compact._exe_id(process.pid) == first and time.monotonic() < deadline:
             time.sleep(0.02)
         second = idle_compact._exe_id(process.pid)
         assert second != first
-        assert idle_compact._version("agy", process.pid, "s", second) == "1.7.0"
+        assert idle_compact._version(process.pid, "s", second) == (1, 7, 0)
         # The file changes while it is asked: no answer.
         idle_compact._version.cache_clear()
         monkeypatch.setattr(idle_compact, "_exe_id", lambda pid: (0, 0))
-        assert idle_compact._version("agy", process.pid, "s", second) is None
+        assert idle_compact._version(process.pid, "s", second) is None
     finally:
         process.kill()
         process.wait()
