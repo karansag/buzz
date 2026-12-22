@@ -11,12 +11,17 @@ import { TaskStatusActions } from "./task-status.js";
 import { taskHolder } from "./task-ping.js";
 import { TaskTrash } from "./task-trash.js";
 import { Crown } from "./queen.js";
-import { readStored, writeStored } from "./storage.js";
+import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { hl } from "./highlight.js";
 import { markPattern, parseQuery, pickedTask, rankRecord } from "./task-search.js";
 
-/* The history view: every task as a tile, newest first, with a live text
-   search. Its main job is to answer "who was working on X".
+/* The history view: every task, with a live text search. Its main jobs are
+   to show what each team is doing and to answer "who was working on X".
+
+   By default the tasks are grouped by team (see teamGroups): each team is a
+   closed summary card, and an open one lists its tasks. A search or filter
+   opens every team with a match. "group by team" off gives one flat list of
+   tiles, newest first.
 
    Search runs over a flat list of *records*: tasks, and each agent's status
    lines ("working on X"). Status lines are off by default; the "status lines"
@@ -44,6 +49,17 @@ const saveLines = (on) => writeStored(LINES_KEY, on ? "1" : "0");
 const DESC_KEY = "agent-swarm.history.descriptions";
 const readDesc = () => readStored(DESC_KEY) === "1";
 const saveDesc = (on) => writeStored(DESC_KEY, on ? "1" : "0");
+// "Group by team" is on unless the viewer turned it off.
+const GROUP_KEY = "agent-swarm.history.groupByTeam";
+const readGroup = () => readStored(GROUP_KEY) !== "0";
+const saveGroup = (on) => writeStored(GROUP_KEY, on ? "1" : "0");
+// The keys of the teams the viewer opened ("team:8", "other"). Teams start
+// closed, as summary cards.
+const OPEN_KEY = "agent-swarm.history.openTeams";
+const readOpened = () => {
+  const keys = readJSON(OPEN_KEY, []);
+  return new Set(Array.isArray(keys) ? keys.filter(k => typeof k === "string") : []);
+};
 
 const STATUSES = [
   ["", "all"],
@@ -155,8 +171,11 @@ function TaskEdit({ task, refresh, done }) {
   </form>`;
 }
 
-function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel }) {
+function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel, inGroup }) {
   const t = rec.src;
+  // In a team, a done task is a short tile: its text is one click away in
+  // the task popup. A search shows it whole, so a match in it stays visible.
+  const compact = inGroup && t.status === "done" && !re;
   const f = rec.fields;
   const [editing, setEditing] = useState(false);
   if (editing) {
@@ -165,7 +184,7 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
       <${TaskEdit} task=${t} refresh=${refresh} done=${() => setEditing(false)} />
     </article>`;
   }
-  return html`<article class=${`htile ${t.status}`}>
+  return html`<article class=${`htile ${t.status}${compact ? " compact" : ""}`}>
     <div class="h-who">
       ${t.assignee
         ? html`<${Avatar} name=${t.assignee} size="tiny" />
@@ -179,10 +198,10 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
     <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}
       holder=${taskHolder(t, teams, liveIds)}>
       <span class="h-id">#${t.id}</span> ${hl(f.title, re)}</${TaskOpener}></div>
-    <${Clipped} text=${f.description} re=${re} />
+    ${!compact && html`<${Clipped} text=${f.description} re=${re} />
     <${AttachmentList} files=${t.attachments} />
-    <${Clipped} label="how to verify" text=${f.note} re=${re} />
-    <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
+    <${Clipped} label="how to verify" text=${f.note} re=${re} />`}
+    <${TaskMeta} task=${t} fields=${inGroup ? { ...f, team: "" } : f} re=${re} now=${now} />
     <div class="h-actions">
       <button type="button" class="mini" onClick=${() => setEditing(true)}
         aria-label=${`Edit task #${t.id}`}>edit</button>
@@ -214,12 +233,88 @@ function StatusTile({ rec, re, now, teams, filterAgent, agentLabel }) {
 const TILE = { task: TaskTile, status: StatusTile };
 
 const HISTORY_PAGE_SIZE = 50;
+// An open team lists all its open and picked-up tasks, then this many done
+// ones (and status lines) at first; "show more" adds PART_MORE at a time.
+const PART_FIRST = 5;
+const PART_MORE = 20;
+// A team's card names at most this many of its picked-up tasks.
+const CARD_ACTIVE = 4;
+const OTHER = "other";
+
+/* Groups for the grouped view: one per team in the teams' own order, then
+   "Other". A task belongs to the team stored on it (set from its assignee's
+   team when it was made, or by assigning it to a team); a status line to its
+   agent's team now. A team id no team has any more counts as Other.
+   `counts` and `working` cover all the team's tasks, whatever the filters;
+   `active` (open or picked-up tasks), `done` (done tasks) and `lines`
+   (status lines) are its shown records, each in the page's order. */
+export function teamGroups(records, shown, teams, recipients) {
+  const known = new Set((teams || []).map(t => t.id));
+  const agentTeam = new Map((recipients || []).map(r => [r.user_id, r.team_id]));
+  const keyOf = (r) => {
+    const id = r.kind === "task" ? r.src.team_id : agentTeam.get(r.agents[0]);
+    return known.has(id) ? `team:${id}` : OTHER;
+  };
+  const groups = [
+    ...(teams || []).map(t => ({ key: `team:${t.id}`, name: t.name, queen: t.queen || "" })),
+    { key: OTHER, name: "Other", queen: "" },
+  ].map(g => ({ ...g, counts: { open: 0, picked_up: 0, done: 0 }, working: [], active: [], done: [], lines: [] }));
+  const byKey = new Map(groups.map(g => [g.key, g]));
+  for (const r of records) {
+    const g = byKey.get(keyOf(r));
+    if (r.status in g.counts) g.counts[r.status] += 1;
+    if (r.status === "picked_up") g.working.push(r);
+  }
+  for (const r of shown) {
+    const g = byKey.get(keyOf(r));
+    (r.kind !== "task" ? g.lines : r.status === "done" ? g.done : g.active).push(r);
+  }
+  // Work in progress first, then what waits; the sort is stable, so each
+  // part keeps the page's order.
+  for (const g of groups) g.active.sort((a, b) => (b.status === "picked_up") - (a.status === "picked_up"));
+  return groups;
+}
+
+const COUNT_WORDS = [["picked_up", "in progress"], ["open", "open"], ["done", "done"]];
+
+// The team's summary: always shown, and the button that opens its list.
+function TeamCard({ group: g, open, toggle, filtered, bodyId, re, now, teams, liveIds, agentLabel }) {
+  const matches = g.active.length + g.done.length + g.lines.length;
+  return html`<header class="h-team-head">
+    <button type="button" class="h-team-toggle" aria-expanded=${open} aria-controls=${bodyId} onClick=${toggle}>
+      <span class="h-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
+      <span class="h-team-name">${g.name}</span>
+      ${filtered && html`<span class="h-team-matches">${matches} ${matches === 1 ? "match" : "matches"}</span>`}
+    </button>
+    ${g.queen && html`<span class="h-team-queen"><span class="crown" aria-hidden="true">♛</span>
+      <a class="agent-link" href=${focusHash(g.queen)} title=${`Open ${agentLabel(g.queen)}, queen of ${g.name}`}>${agentLabel(g.queen)}</a></span>`}
+    <div class="h-team-counts">
+      ${COUNT_WORDS.map(([k, w]) => html`<span key=${k} class=${`h-count ${k}${g.counts[k] ? "" : " zero"}`}><b>${g.counts[k]}</b> ${w}</span>`)}
+    </div>
+    ${!open && html`<ul class="h-team-working" aria-label=${`${g.name}: in progress`}>
+      ${g.working.length === 0
+        ? html`<li class="h-noagent">nothing in progress</li>`
+        : g.working.slice(0, CARD_ACTIVE).map(r => html`<li key=${r.key}>
+            <${TaskOpener} task=${r.src} fields=${r.fields} re=${re} now=${now} agentLabel=${agentLabel}
+              holder=${taskHolder(r.src, teams, liveIds)}><span class="h-id">#${r.id}</span> ${r.fields.title}</${TaskOpener}>
+            ${r.src.assignee && html`<span class="h-working-who"><${Avatar} name=${r.src.assignee} size="tiny" />${agentLabel(r.src.assignee)}</span>`}
+          </li>`)}
+      ${g.working.length > CARD_ACTIVE && html`<li class="h-noagent">+${g.working.length - CARD_ACTIVE} more in progress</li>`}
+    </ul>`}
+  </header>`;
+}
 
 export function HistoryView({ state, refresh }) {
   const [s, setS] = useState(() => parseHash(location.hash));
   const [showLines, setShowLines] = useState(readLines);
   const [showDesc, setShowDesc] = useState(readDesc);
   const [limit, setLimit] = useState(HISTORY_PAGE_SIZE);
+  const [grouped, setGrouped] = useState(readGroup);
+  const [opened, setOpened] = useState(readOpened);
+  // While searching or filtering, every team with a match is open; these are
+  // the ones the viewer closed during this search.
+  const [shut, setShut] = useState(() => new Set());
+  const [groupLimit, setGroupLimit] = useState({});
   const inputRef = useRef(null);
 
   // Follow real navigation (links, back button, a pasted URL).
@@ -228,6 +323,7 @@ export function HistoryView({ state, refresh }) {
       if (!location.hash.startsWith(HISTORY_ROUTE)) return;
       setS(parseHash(location.hash));
       setLimit(HISTORY_PAGE_SIZE);
+      setGroupLimit({}); setShut(new Set());
     };
     const onKey = (e) => {
       if (e.key === "/" && !document.querySelector("dialog[open]")
@@ -247,6 +343,7 @@ export function HistoryView({ state, refresh }) {
     const next = { ...s, ...patch };
     setS(next);
     setLimit(HISTORY_PAGE_SIZE);
+    setGroupLimit({}); setShut(new Set());
     history.replaceState(null, "", historyHash(next));
   };
   const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
@@ -328,8 +425,38 @@ export function HistoryView({ state, refresh }) {
     .sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0)
       || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
   // Where the title matches end and the note matches begin.
-  const firstNoteHit = shown.findIndex(r => rank.get(r) === 1);
   const deeper = showDesc || terms.some(t => t.kind === "ref") ? "notes or descriptions" : "notes";
+
+  // A page scoped to one team is one group already: no grouping there.
+  const canGroup = s.teamId === null;
+  const byTeam = canGroup && grouped;
+  const filtered = !!(s.q || s.status || s.agent);
+  const groups = byTeam
+    ? teamGroups(tasks, shown, state.teams, state.recipients).filter(g => !filtered || g.active.length + g.done.length + g.lines.length > 0)
+    : [];
+  const isOpen = (key) => filtered ? !shut.has(key) : opened.has(key);
+  const toggleTeam = (key) => {
+    const flip = (set) => { const next = new Set(set); if (next.has(key)) next.delete(key); else next.add(key); return next; };
+    if (filtered) { setShut(flip(shut)); return; }
+    const next = flip(opened);
+    writeJSON(OPEN_KEY, [...next]);
+    setOpened(next);
+  };
+  const resetPaging = () => { setLimit(HISTORY_PAGE_SIZE); setGroupLimit({}); };
+  const tiles = (list, max) => {
+    // Where the title matches end and the note matches begin. A team splits
+    // its records by kind and status, so the two tiers interleave: no
+    // divider there.
+    const firstNoteHit = byTeam ? -1 : list.findIndex(r => rank.get(r) === 1);
+    return html`<div class="h-grid">
+      ${list.slice(0, max).map((r, i) => {
+        const Tile = TILE[r.kind];
+        return html`${i === firstNoteHit && html`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
+          <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
+          filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} inGroup=${byTeam} />`;
+      })}
+    </div>`;
+  };
 
   const teamName = state.teams?.find(t => t.id === s.teamId)?.name || `Team #${s.teamId}`;
   return html`<div class="history">
@@ -348,10 +475,13 @@ export function HistoryView({ state, refresh }) {
       </div>
       ${linesPossible && html`<button type="button" class=${`h-chip h-lines ${showLines ? "on" : ""}`} aria-pressed=${showLines}
         title=${showLines ? "Hide agents' status lines" : "Also search agents' status lines"}
-        onClick=${() => { saveLines(!showLines); setShowLines(!showLines); setLimit(HISTORY_PAGE_SIZE); }}>status lines <span class="n">${lineCount}</span></button>`}
+        onClick=${() => { saveLines(!showLines); setShowLines(!showLines); resetPaging(); }}>status lines <span class="n">${lineCount}</span></button>`}
       ${hasWords && html`<button type="button" class=${`h-chip h-desc ${showDesc ? "on" : ""}`} aria-pressed=${showDesc}
         title=${showDesc ? "Stop matching words in task descriptions" : "Also match words in task descriptions"}
-        onClick=${() => { saveDesc(!showDesc); setShowDesc(!showDesc); setLimit(HISTORY_PAGE_SIZE); }}>descriptions <span class="n">${showDesc ? `−${descOnly}` : `+${descOnly}`}</span></button>`}
+        onClick=${() => { saveDesc(!showDesc); setShowDesc(!showDesc); resetPaging(); }}>descriptions <span class="n">${showDesc ? `−${descOnly}` : `+${descOnly}`}</span></button>`}
+      ${canGroup && html`<button type="button" class=${`h-chip h-group ${grouped ? "on" : ""}`} aria-pressed=${grouped}
+        title=${grouped ? "Show one list of all tasks" : "Group the tasks under their teams"}
+        onClick=${() => { saveGroup(!grouped); setGrouped(!grouped); resetPaging(); }}>group by team</button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
@@ -370,15 +500,37 @@ export function HistoryView({ state, refresh }) {
     </div>
     ${shown.length === 0
       ? html`<div class="empty">No tasks match${s.q ? html` "<b>${s.q}</b>"` : ""}.</div>`
-      : html`<div class="h-grid">
-          ${shown.slice(0, limit).map((r, i) => {
-            const Tile = TILE[r.kind];
-            return html`${i === firstNoteHit && html`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
-              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
-              filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
-          })}
-        </div>`}
-    ${shown.length > limit && html`<button type="button" class="mini h-more"
+      : byTeam
+        ? html`<div class="h-teams">${groups.map(g => {
+            const open = isOpen(g.key);
+            const bodyId = `h-team-${g.key.replace(":", "-")}`;
+            // Done tasks and status lines each get a labelled part that pages on its own.
+            const part = (kind, label, more, list) => {
+              if (list.length === 0) return null;
+              const pageKey = `${g.key}:${kind}`;
+              const max = groupLimit[pageKey] || PART_FIRST;
+              const left = list.length - max;
+              return html`<div class=${`h-team-part ${kind}`} key=${kind}>
+                <div class="h-tier">${label} · ${list.length}</div>
+                ${tiles(list, max)}
+                ${left > 0 && html`<button type="button" class="mini h-more"
+                  onClick=${() => setGroupLimit(m => ({ ...m, [pageKey]: max + PART_MORE }))}>show ${Math.min(PART_MORE, left)} more ${more}${left > PART_MORE ? ` · ${left} not shown` : ""}</button>`}
+              </div>`;
+            };
+            return html`<section class=${`h-team${open ? " open" : ""}`} key=${g.key} data-team=${g.key} aria-label=${`${g.name} tasks`}>
+              <${TeamCard} group=${g} open=${open} toggle=${() => toggleTeam(g.key)} filtered=${filtered}
+                bodyId=${bodyId} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds} agentLabel=${agentLabel} />
+              <div id=${bodyId} class="h-team-body" hidden=${!open}>
+                ${open && (g.active.length + g.done.length + g.lines.length === 0
+                  ? html`<div class="empty h-team-empty">No tasks.</div>`
+                  : html`${g.active.length > 0 && tiles(g.active, g.active.length)}
+                    ${part("done", "done", "done", g.done)}
+                    ${part("lines", "status lines", "status lines", g.lines)}`)}
+              </div>
+            </section>`;
+          })}</div>`
+        : tiles(shown, limit)}
+    ${!byTeam && shown.length > limit && html`<button type="button" class="mini h-more"
       onClick=${() => setLimit(value => value + HISTORY_PAGE_SIZE)}>show more · ${shown.length - limit} remaining</button>`}
   </div>`;
 }

@@ -563,7 +563,9 @@ test('an owner chat scrolled up offers a jump to the newest message, counting ne
     assert.ok(await box.evaluate(e => e.scrollTop < 50));
     await jump.click();
     await jump.waitFor({ state: 'detached' });
-    assert.ok(await box.evaluate(e => e.scrollHeight - e.scrollTop - e.clientHeight < 10));
+    // The jump scrolls smoothly, and the button goes once the view is near
+    // the bottom, before the scroll ends: wait for it to arrive.
+    await page.waitForFunction(e => e.scrollHeight - e.scrollTop - e.clientHeight < 10, await box.elementHandle());
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -258,6 +258,7 @@ test('task history tiles edit, complete, and reopen a task', async () => {
     Object.assign(state.tasks.find(t => t.id === id), patch);
     await route.fulfill({ json: { ok: true } });
   });
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   try {
     await page.goto(base + '#/tasks');
     const tile = () => page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) });
@@ -426,6 +427,7 @@ test('task history searches done tasks the polled state leaves out', async () =>
   state.task_counts = {open:1, picked_up:1, done:2};
   const old = {id:12,title:'Archived spreadsheet cleanup',status:'done',assignee:'ferret',created_at:now-90000,updated_at:now-86000,note:'done long ago',depends_on:[],attachments:[]};
   await page.route('**/tasks', route => route.fulfill({json:{tasks:[...state.tasks, old]}}));
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   try {
     await page.goto(base+'#/tasks');
     await page.locator('.h-title').filter({hasText:'Archived spreadsheet cleanup'}).waitFor();
@@ -505,6 +507,7 @@ test('on a phone, every task list opens the task detail and links to the agent',
     await fit(page);
 
     // History.
+    await page.evaluate(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
     await page.goto(base + '#/tasks');
     const tile = page.locator('.htile', { hasText: task.title });
     await tile.waitFor();

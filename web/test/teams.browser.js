@@ -235,6 +235,7 @@ for (const width of [390, 1500]) {
       assert.ok((await page.locator('.trow select').first().locator('option').allTextContents()).includes(label()));
 
       // Task history: the tiles and the agent filter chips.
+      await page.evaluate(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
       await page.goto(base + '#/tasks');
       await page.waitForSelector('.htile');
       assert.equal(await crownCount('.htile'), 1);

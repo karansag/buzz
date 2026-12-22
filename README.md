@@ -164,7 +164,7 @@ then repeat the applicable enrollment steps.
 
 ## Dashboard
 
-The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes four views: **Overview** (live hive visualization and drag-and-drop task board), **Chats** (owner threads and agent-to-agent exchanges), **Task history**, and **Boards** (per-team tasks and forum threads).
+The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes four views: **Overview** (live hive visualization and drag-and-drop task board), **Chats** (owner threads and agent-to-agent exchanges), **Task history** (a summary card per team, opening to its tasks; a toggle gives one flat list), and **Boards** (per-team tasks and forum threads).
 
 Each agent has a dedicated page with its harness/model info, status line, context-window meter, live terminal capture with direct input and key buttons that fit its harness (for example Esc and Ctrl+C everywhere they apply, Ctrl+B to background work in Claude Code and agy, Alt+M to send a queued message now in agy, Ctrl+X Ctrl+S to send queued messages now in Claude Code), each with a tooltip saying what it does there, conversations with full-history search and file attachments, and controls to compact, restart, or retire the agent.
 

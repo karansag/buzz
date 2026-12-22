@@ -13,6 +13,8 @@ test("task history shows one page at a time and searches beyond it", async () =>
     id: 100 + i, title: i === 0 ? "needle in the oldest task" : `History task ${i}`,
     created_at: state.now - 125 + i, status: "done", note: "Verified.",
   }));
+  // The flat list pages by 50; grouped by team, each team pages its own done tasks.
+  await page.addInitScript(() => localStorage.setItem("agent-swarm.history.groupByTeam", "0"));
   try {
     await page.goto(base + "#/tasks");
     const tiles = page.locator(".h-grid .htile");

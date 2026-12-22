@@ -206,6 +206,9 @@ test('words match titles first, then notes, and short words stay whole', async (
   const chip = () => page.getByRole('button', { name: /^descriptions/ });
   try {
     await page.evaluate(() => localStorage.removeItem('agent-swarm.history.descriptions'));
+    // The divider between title and note matches is in the flat list; a team
+    // puts its open tasks first, so there is none.
+    await page.getByRole('button', { name: 'group by team' }).click();
     assert.deepEqual(await search(page, 'open PRs', ['#401', '#402']), ['#401', '#402']);
     // A divider sits between the title match and the note match.
     assert.deepEqual(await page.locator('.h-grid > *').evaluateAll(els => els.map(e =>

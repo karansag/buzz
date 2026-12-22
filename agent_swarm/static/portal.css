@@ -768,6 +768,36 @@
   .h-edit input, .h-edit textarea { font: inherit; font-size: 13px; color: var(--cream); background: var(--ink); border: 1px solid var(--line); border-radius: 4px; padding: 6px; }
   .h-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .h-meta .h-wt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+  /* Grouped by team: a grid of summary cards; an open team spans the row. */
+  .h-teams { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; align-items: start; }
+  .h-team { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); padding: 12px 14px; min-width: 0; }
+  .h-team.open { grid-column: 1 / -1; background: none; }
+  .htile.compact { gap: 4px; padding-block: 8px 7px; }
+  .h-team-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+  .h-team-toggle {
+    display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%;
+    background: none; border: 0; padding: 0; cursor: pointer; color: var(--cream); text-align: left;
+  }
+  .h-team-toggle:hover .h-team-name, .h-team-toggle:focus-visible .h-team-name { color: var(--honey); }
+  .h-caret { color: var(--honey-dim); font-size: 12px; width: 1em; flex: none; }
+  .h-team-name { font-family: var(--serif); font-style: italic; font-size: 20px; overflow-wrap: anywhere; }
+  .h-team-matches { font-family: var(--mono); font-size: 10px; color: var(--honey); white-space: nowrap; }
+  .h-team-queen { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--cream-dim); }
+  .h-team-queen .crown { color: var(--honey); }
+  .h-team-counts { display: flex; gap: 12px; width: 100%; font-family: var(--mono); font-size: 11px; color: var(--cream-dim); }
+  .h-count b { color: var(--cream); font-weight: 600; }
+  .h-count.picked_up b { color: var(--honey); }
+  .h-count.done b { color: var(--moss); }
+  .h-count.zero { opacity: .5; }
+  .h-team-working { list-style: none; margin: 4px 0 0; padding: 8px 0 0; width: 100%; border-top: 1px solid var(--line); display: grid; gap: 4px; }
+  .h-team-working li { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; }
+  .h-team-working .task-open { flex: 1 1 auto; min-width: 0; text-align: left; }
+  .h-team-working .task-open-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .h-working-who { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11px; color: var(--cream-dim); }
+  .h-team-body { margin-top: 12px; display: grid; gap: 12px; }
+  .h-team-part { display: grid; gap: 10px; }
+  .h-team-part .h-more { margin-top: 0; justify-self: start; }
+  .h-team-empty { padding: 8px 0; }
   .history mark { background: rgba(242,169,59,.35); color: var(--cream); border-radius: 2px; padding: 0 1px; }
 
   ::-webkit-scrollbar { width: 8px; height: 8px; }

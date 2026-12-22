@@ -1067,13 +1067,13 @@ function hl(text, re) {
 //#region web/src/quick-switch.js
 var OPENED_KEY = "agent-swarm:agent-opened";
 var OPENED_LIMIT = 200;
-function readOpened() {
+function readOpened$1() {
 	const saved = readJSON(OPENED_KEY, {});
 	return typeof saved === "object" ? saved : {};
 }
 function noteOpened(user) {
 	const opened = {
-		...readOpened(),
+		...readOpened$1(),
 		[user]: Date.now()
 	};
 	const kept = Object.entries(opened).sort((a, b) => b[1] - a[1]).slice(0, OPENED_LIMIT);
@@ -1150,7 +1150,7 @@ function QuickSwitcher({ state, navigate }) {
 			input.current?.focus();
 		}
 	}, [mode]);
-	const options = switchOptions(state, mode, query, T(() => mode ? readOpened() : {}, [mode]));
+	const options = switchOptions(state, mode, query, T(() => mode ? readOpened$1() : {}, [mode]));
 	const enabled = options.filter((o) => o.target);
 	const current = enabled.find((o) => o.id === selected) || enabled[0];
 	_(() => {
@@ -13204,6 +13204,14 @@ var saveLines = (on) => writeStored(LINES_KEY, on ? "1" : "0");
 var DESC_KEY = "agent-swarm.history.descriptions";
 var readDesc = () => readStored(DESC_KEY) === "1";
 var saveDesc = (on) => writeStored(DESC_KEY, on ? "1" : "0");
+var GROUP_KEY = "agent-swarm.history.groupByTeam";
+var readGroup = () => readStored(GROUP_KEY) !== "0";
+var saveGroup = (on) => writeStored(GROUP_KEY, on ? "1" : "0");
+var OPEN_KEY = "agent-swarm.history.openTeams";
+var readOpened = () => {
+	const keys = readJSON(OPEN_KEY, []);
+	return new Set(Array.isArray(keys) ? keys.filter((k) => typeof k === "string") : []);
+};
 var STATUSES = [
 	["", "all"],
 	["open", "open"],
@@ -13316,15 +13324,16 @@ function TaskEdit({ task, refresh, done }) {
     </div>
   </form>`;
 }
-function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel }) {
+function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel, inGroup }) {
 	const t = rec.src;
+	const compact = inGroup && t.status === "done" && !re;
 	const f = rec.fields;
 	const [editing, setEditing] = d(false);
 	if (editing) return m$1`<article class=${`htile ${t.status}`}>
       <div class="h-title"><span class="h-id">#${t.id}</span> editing</div>
       <${TaskEdit} task=${t} refresh=${refresh} done=${() => setEditing(false)} />
     </article>`;
-	return m$1`<article class=${`htile ${t.status}`}>
+	return m$1`<article class=${`htile ${t.status}${compact ? " compact" : ""}`}>
     <div class="h-who">
       ${t.assignee ? m$1`<${Avatar} name=${t.assignee} size="tiny" />
           <a class="agent-link h-agent" href=${focusHash(t.assignee)}
@@ -13336,10 +13345,13 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
     <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}
       holder=${taskHolder(t, teams, liveIds)}>
       <span class="h-id">#${t.id}</span> ${hl(f.title, re)}</${TaskOpener}></div>
-    <${Clipped} text=${f.description} re=${re} />
+    ${!compact && m$1`<${Clipped} text=${f.description} re=${re} />
     <${AttachmentList} files=${t.attachments} />
-    <${Clipped} label="how to verify" text=${f.note} re=${re} />
-    <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
+    <${Clipped} label="how to verify" text=${f.note} re=${re} />`}
+    <${TaskMeta} task=${t} fields=${inGroup ? {
+		...f,
+		team: ""
+	} : f} re=${re} now=${now} />
     <div class="h-actions">
       <button type="button" class="mini" onClick=${() => setEditing(true)}
         aria-label=${`Edit task #${t.id}`}>edit</button>
@@ -13371,17 +13383,95 @@ var TILE = {
 	status: StatusTile
 };
 var HISTORY_PAGE_SIZE = 50;
+var PART_FIRST = 5;
+var PART_MORE = 20;
+var CARD_ACTIVE = 4;
+var OTHER = "other";
+function teamGroups(records, shown, teams, recipients) {
+	const known = new Set((teams || []).map((t) => t.id));
+	const agentTeam = new Map((recipients || []).map((r) => [r.user_id, r.team_id]));
+	const keyOf = (r) => {
+		const id = r.kind === "task" ? r.src.team_id : agentTeam.get(r.agents[0]);
+		return known.has(id) ? `team:${id}` : OTHER;
+	};
+	const groups = [...(teams || []).map((t) => ({
+		key: `team:${t.id}`,
+		name: t.name,
+		queen: t.queen || ""
+	})), {
+		key: OTHER,
+		name: "Other",
+		queen: ""
+	}].map((g) => ({
+		...g,
+		counts: {
+			open: 0,
+			picked_up: 0,
+			done: 0
+		},
+		working: [],
+		active: [],
+		done: [],
+		lines: []
+	}));
+	const byKey = new Map(groups.map((g) => [g.key, g]));
+	for (const r of records) {
+		const g = byKey.get(keyOf(r));
+		if (r.status in g.counts) g.counts[r.status] += 1;
+		if (r.status === "picked_up") g.working.push(r);
+	}
+	for (const r of shown) {
+		const g = byKey.get(keyOf(r));
+		(r.kind !== "task" ? g.lines : r.status === "done" ? g.done : g.active).push(r);
+	}
+	for (const g of groups) g.active.sort((a, b) => (b.status === "picked_up") - (a.status === "picked_up"));
+	return groups;
+}
+var COUNT_WORDS = [
+	["picked_up", "in progress"],
+	["open", "open"],
+	["done", "done"]
+];
+function TeamCard({ group: g, open, toggle, filtered, bodyId, re, now, teams, liveIds, agentLabel }) {
+	const matches = g.active.length + g.done.length + g.lines.length;
+	return m$1`<header class="h-team-head">
+    <button type="button" class="h-team-toggle" aria-expanded=${open} aria-controls=${bodyId} onClick=${toggle}>
+      <span class="h-caret" aria-hidden="true">${open ? "▾" : "▸"}</span>
+      <span class="h-team-name">${g.name}</span>
+      ${filtered && m$1`<span class="h-team-matches">${matches} ${matches === 1 ? "match" : "matches"}</span>`}
+    </button>
+    ${g.queen && m$1`<span class="h-team-queen"><span class="crown" aria-hidden="true">♛</span>
+      <a class="agent-link" href=${focusHash(g.queen)} title=${`Open ${agentLabel(g.queen)}, queen of ${g.name}`}>${agentLabel(g.queen)}</a></span>`}
+    <div class="h-team-counts">
+      ${COUNT_WORDS.map(([k, w]) => m$1`<span key=${k} class=${`h-count ${k}${g.counts[k] ? "" : " zero"}`}><b>${g.counts[k]}</b> ${w}</span>`)}
+    </div>
+    ${!open && m$1`<ul class="h-team-working" aria-label=${`${g.name}: in progress`}>
+      ${g.working.length === 0 ? m$1`<li class="h-noagent">nothing in progress</li>` : g.working.slice(0, CARD_ACTIVE).map((r) => m$1`<li key=${r.key}>
+            <${TaskOpener} task=${r.src} fields=${r.fields} re=${re} now=${now} agentLabel=${agentLabel}
+              holder=${taskHolder(r.src, teams, liveIds)}><span class="h-id">#${r.id}</span> ${r.fields.title}</${TaskOpener}>
+            ${r.src.assignee && m$1`<span class="h-working-who"><${Avatar} name=${r.src.assignee} size="tiny" />${agentLabel(r.src.assignee)}</span>`}
+          </li>`)}
+      ${g.working.length > CARD_ACTIVE && m$1`<li class="h-noagent">+${g.working.length - CARD_ACTIVE} more in progress</li>`}
+    </ul>`}
+  </header>`;
+}
 function HistoryView({ state, refresh }) {
 	const [s, setS] = d(() => parseHash(location.hash));
 	const [showLines, setShowLines] = d(readLines);
 	const [showDesc, setShowDesc] = d(readDesc);
 	const [limit, setLimit] = d(HISTORY_PAGE_SIZE);
+	const [grouped, setGrouped] = d(readGroup);
+	const [opened, setOpened] = d(readOpened);
+	const [shut, setShut] = d(() => /* @__PURE__ */ new Set());
+	const [groupLimit, setGroupLimit] = d({});
 	const inputRef = A(null);
 	h(() => {
 		const onHash = () => {
 			if (!location.hash.startsWith("#/tasks")) return;
 			setS(parseHash(location.hash));
 			setLimit(HISTORY_PAGE_SIZE);
+			setGroupLimit({});
+			setShut(/* @__PURE__ */ new Set());
 		};
 		const onKey = (e) => {
 			if (e.key === "/" && !document.querySelector("dialog[open]") && ![
@@ -13407,6 +13497,8 @@ function HistoryView({ state, refresh }) {
 		};
 		setS(next);
 		setLimit(HISTORY_PAGE_SIZE);
+		setGroupLimit({});
+		setShut(/* @__PURE__ */ new Set());
 		history.replaceState(null, "", historyHash(next));
 	};
 	const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
@@ -13472,8 +13564,42 @@ function HistoryView({ state, refresh }) {
 	const agents = agentChips(agentCount, state.recipients, s.agent);
 	const liveIds = T(() => (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id), [state.recipients]);
 	const shown = textHits.filter((r) => inStatus(r) && hasAgent(r)).sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0) || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
-	const firstNoteHit = shown.findIndex((r) => rank.get(r) === 1);
 	const deeper = showDesc || terms.some((t) => t.kind === "ref") ? "notes or descriptions" : "notes";
+	const canGroup = s.teamId === null;
+	const byTeam = canGroup && grouped;
+	const filtered = !!(s.q || s.status || s.agent);
+	const groups = byTeam ? teamGroups(tasks, shown, state.teams, state.recipients).filter((g) => !filtered || g.active.length + g.done.length + g.lines.length > 0) : [];
+	const isOpen = (key) => filtered ? !shut.has(key) : opened.has(key);
+	const toggleTeam = (key) => {
+		const flip = (set) => {
+			const next = new Set(set);
+			if (next.has(key)) next.delete(key);
+			else next.add(key);
+			return next;
+		};
+		if (filtered) {
+			setShut(flip(shut));
+			return;
+		}
+		const next = flip(opened);
+		writeJSON(OPEN_KEY, [...next]);
+		setOpened(next);
+	};
+	const resetPaging = () => {
+		setLimit(HISTORY_PAGE_SIZE);
+		setGroupLimit({});
+	};
+	const tiles = (list, max) => {
+		const firstNoteHit = byTeam ? -1 : list.findIndex((r) => rank.get(r) === 1);
+		return m$1`<div class="h-grid">
+      ${list.slice(0, max).map((r, i) => {
+			const Tile = TILE[r.kind];
+			return m$1`${i === firstNoteHit && m$1`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
+          <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
+          filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} inGroup=${byTeam} />`;
+		})}
+    </div>`;
+	};
 	const teamName = state.teams?.find((t) => t.id === s.teamId)?.name || `Team #${s.teamId}`;
 	return m$1`<div class="history">
     <h2>${s.teamId === null ? "task history" : `${teamName} task history`} <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
@@ -13499,15 +13625,22 @@ function HistoryView({ state, refresh }) {
         onClick=${() => {
 		saveLines(!showLines);
 		setShowLines(!showLines);
-		setLimit(HISTORY_PAGE_SIZE);
+		resetPaging();
 	}}>status lines <span class="n">${lineCount}</span></button>`}
       ${hasWords && m$1`<button type="button" class=${`h-chip h-desc ${showDesc ? "on" : ""}`} aria-pressed=${showDesc}
         title=${showDesc ? "Stop matching words in task descriptions" : "Also match words in task descriptions"}
         onClick=${() => {
 		saveDesc(!showDesc);
 		setShowDesc(!showDesc);
-		setLimit(HISTORY_PAGE_SIZE);
+		resetPaging();
 	}}>descriptions <span class="n">${showDesc ? `−${descOnly}` : `+${descOnly}`}</span></button>`}
+      ${canGroup && m$1`<button type="button" class=${`h-chip h-group ${grouped ? "on" : ""}`} aria-pressed=${grouped}
+        title=${grouped ? "Show one list of all tasks" : "Group the tasks under their teams"}
+        onClick=${() => {
+		saveGroup(!grouped);
+		setGrouped(!grouped);
+		resetPaging();
+	}}>group by team</button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
     </div>
@@ -13526,15 +13659,35 @@ function HistoryView({ state, refresh }) {
 		agent: ""
 	})}>clear filters</button>`}
     </div>
-    ${shown.length === 0 ? m$1`<div class="empty">No tasks match${s.q ? m$1` "<b>${s.q}</b>"` : ""}.</div>` : m$1`<div class="h-grid">
-          ${shown.slice(0, limit).map((r, i) => {
-		const Tile = TILE[r.kind];
-		return m$1`${i === firstNoteHit && m$1`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
-              <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
-              filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} />`;
-	})}
-        </div>`}
-    ${shown.length > limit && m$1`<button type="button" class="mini h-more"
+    ${shown.length === 0 ? m$1`<div class="empty">No tasks match${s.q ? m$1` "<b>${s.q}</b>"` : ""}.</div>` : byTeam ? m$1`<div class="h-teams">${groups.map((g) => {
+		const open = isOpen(g.key);
+		const bodyId = `h-team-${g.key.replace(":", "-")}`;
+		const part = (kind, label, more, list) => {
+			if (list.length === 0) return null;
+			const pageKey = `${g.key}:${kind}`;
+			const max = groupLimit[pageKey] || PART_FIRST;
+			const left = list.length - max;
+			return m$1`<div class=${`h-team-part ${kind}`} key=${kind}>
+                <div class="h-tier">${label} · ${list.length}</div>
+                ${tiles(list, max)}
+                ${left > 0 && m$1`<button type="button" class="mini h-more"
+                  onClick=${() => setGroupLimit((m) => ({
+				...m,
+				[pageKey]: max + PART_MORE
+			}))}>show ${Math.min(PART_MORE, left)} more ${more}${left > PART_MORE ? ` · ${left} not shown` : ""}</button>`}
+              </div>`;
+		};
+		return m$1`<section class=${`h-team${open ? " open" : ""}`} key=${g.key} data-team=${g.key} aria-label=${`${g.name} tasks`}>
+              <${TeamCard} group=${g} open=${open} toggle=${() => toggleTeam(g.key)} filtered=${filtered}
+                bodyId=${bodyId} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds} agentLabel=${agentLabel} />
+              <div id=${bodyId} class="h-team-body" hidden=${!open}>
+                ${open && (g.active.length + g.done.length + g.lines.length === 0 ? m$1`<div class="empty h-team-empty">No tasks.</div>` : m$1`${g.active.length > 0 && tiles(g.active, g.active.length)}
+                    ${part("done", "done", "done", g.done)}
+                    ${part("lines", "status lines", "status lines", g.lines)}`)}
+              </div>
+            </section>`;
+	})}</div>` : tiles(shown, limit)}
+    ${!byTeam && shown.length > limit && m$1`<button type="button" class="mini h-more"
       onClick=${() => setLimit((value) => value + HISTORY_PAGE_SIZE)}>show more · ${shown.length - limit} remaining</button>`}
   </div>`;
 }
