@@ -110,7 +110,7 @@ def test_registering_and_messaging_an_agent_on_a_node_goes_over_the_socket(remot
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     with connect(owner, token) as ws:
         ws.receive_json()  # welcome
-        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "❯ "}))
         # Registering resolves the pane on the node, then tags it there.
         t, out = in_thread(lambda: remote.post(
             "/register", json={"tmux_pane": "a:0.0", "node": "macbook", "requested_user": "puffin"}
@@ -136,7 +136,8 @@ def test_registering_and_messaging_an_agent_on_a_node_goes_over_the_socket(remot
         assert cmd["ttl"] == 1.0
         t.join(5)
         assert out["value"]["status"] == "delivered"
-        assert str(out["value"]["message_id"]) == cmd["op_id"]
+        # Each attempt has its own operation id, under the message's id.
+        assert cmd["op_id"].split(".")[0] == str(out["value"]["message_id"])
 
         # The node's own uncertainty is kept as such.
         t, out = in_thread(lambda: owner.post("/owner/send", json={"recipient": "puffin", "content": "again"}).json())
@@ -158,7 +159,7 @@ def test_a_dropped_connection_leaves_in_flight_deliveries_unknown_and_agents_off
     app, owner, token = remote_hub
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "❯ "}))
         t, out = in_thread(lambda: owner.post("/register", json={"tmux_pane": "%1", "node": "macbook", "requested_user": "puffin"}).json())
         answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
         answer(ws, "tag_pane", status="ok")
@@ -175,14 +176,15 @@ def test_a_dropped_connection_leaves_in_flight_deliveries_unknown_and_agents_off
             break
     row = next(r for r in owner.get("/recipients").json()["recipients"] if r["user_id"] == "puffin")
     assert row["alive"] is False and "not connected" in row["offline_reason"]
-    assert owner.post("/owner/send", json={"recipient": "puffin", "content": "y"}).status_code == 409
+    held = owner.post("/owner/send", json={"recipient": "puffin", "content": "y"}).json()
+    assert held["status"] == "held" and "not connected" in held["delivery_error"]
 
 
 def test_a_silent_node_reads_as_unobservable(remote_hub):
     app, owner, token = remote_hub
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "❯ "}))
         t, out = in_thread(lambda: owner.post("/register", json={"tmux_pane": "%1", "node": "macbook", "requested_user": "puffin"}).json())
         answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
         answer(ws, "tag_pane", status="ok")
@@ -206,7 +208,7 @@ def test_a_newer_connection_replaces_and_fences_the_older(remote_hub):
             newer = app.state.hub.fleet.get("macbook")
             assert newer is not older and newer.generation > older.generation
             assert older.fenced == "replaced by a newer connection"
-            assert older.deliver("m", "%1", "mac-srv", "x").status == "unknown"
+            assert older.deliver("m", "%1", "mac-srv", "x", purpose="message").status == "unknown"
             # The hub closed the older socket.
             with pytest.raises(WebSocketDisconnect):
                 first.receive_json()
@@ -318,7 +320,7 @@ def test_a_pane_is_paired_with_the_server_that_resolved_it_not_a_cached_one(remo
     remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "❯ "}))
         t, out = in_thread(lambda: remote.post("/register", json={"tmux_pane": "%1", "node": "macbook", "requested_user": "puffin"}).json())
         answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
         answer(ws, "tag_pane", status="ok")
@@ -395,7 +397,7 @@ def test_a_node_reports_whether_rex_can_take_a_spawn_and_a_spawn_names_its_termi
         ws.receive_json()
         assert "has not reported yet" in rex_on_mac()["reason"]
         # A node that sends no terminals runs an older Buzz: it would start Rex agents in tmux.
-        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "❯ "}))
         for _ in range(100):
             if "has not reported" not in rex_on_mac()["reason"]:
                 break
@@ -426,7 +428,7 @@ def test_a_tmux_spawn_that_comes_back_as_a_block_is_closed_and_refused(remote_hu
     block = "block:01a27a90-0000-7000-8000-0000000000ff"
     with connect(owner, token) as ws:
         ws.receive_json()
-        ws.send_json(protocol.observe("mac-srv", TABLE, {}))
+        ws.send_json(protocol.observe("mac-srv", TABLE, {"%1": "❯ "}))
         t, out = in_thread(lambda: owner.post("/agents/spawn", json={"flavor": "claude", "node": "macbook"}))
         answer(ws, "spawn", status="ok", pane=block, label="agents:000000ff", tmux_server="rex:mac")
         kill = answer(ws, "kill", status="ok")
@@ -489,14 +491,49 @@ def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub
 
         thread, out = in_thread(lambda: remote.post(route, json={"force": True, "dry_run": False}))
         command = answer(ws, "respawn", status="ok")
-        assert command["args"] == {"pane": "%1", "tmux_server": "mac-srv",
-                                   "cwd": "/remote folder", "command": "pi --session fake-pi-session"}
+        token = db.held.launch(conn, "puffin")["token"]
+        assert command["args"] == {"pane": "%1", "tmux_server": "mac-srv", "cwd": "/remote folder",
+                                   "command": f"(export AGENT_SWARM_LAUNCH={token} && pi --session fake-pi-session)"}
         assert thread.is_alive()
         blocked = owner.post(route, json={"force": True, "dry_run": False}).json()
         assert blocked["status"] == "skipped" and "already in progress" in blocked["reason"]
-        db.register(conn, "puffin", "%1", "fake-pi-session", flavor="pi",
-                    tmux_server="mac-srv", node="macbook")
+        # Only the launched harness's own registration, with its token, ends the restart.
+        t, _ = in_thread(lambda: owner.post("/register", json={
+            "tmux_pane": "%1", "node": "macbook", "requested_user": "puffin",
+            "agent_id": "fake-pi-session", "flavor": "pi", "launch": token}))
+        answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
+        answer(ws, "tag_pane", status="ok")
+        t.join(5)
         thread.join(5)
         assert out["value"].json() == {"ok": True, "status": "restarted", "user_id": "puffin",
                                       "node": "macbook", "pane": "%1"}
+    conn.close()
+
+
+def test_a_node_without_launch_tokens_is_not_restarted_or_resumed(remote_hub, tmp_path):
+    """Its agents could never prove they are the launched harness: their
+    messages would wait forever. Nothing is sent to the node."""
+    app, owner, token = remote_hub
+    conn = db.connect(tmp_path / "db.sqlite")
+    db.register(conn, "puffin", "%1", "fake-pi-session", flavor="pi", tmux_server="mac-srv", node="macbook")
+    old = protocol.hello("macbook", "0.1.0", "mac-srv", ["claude"], features=("key_chords", "input_guard"))
+    with connect(owner, token, hello=old) as ws:
+        ws.receive_json()
+        ws.send_json(protocol.observe("mac-srv", {"%1": {**TABLE["%1"], "cwd": "/remote folder"}}, {}))
+        node = app.state.hub.fleet.get("macbook")
+        for _ in range(100):
+            try:
+                node.snapshot()
+            except nodes.Unavailable:
+                time.sleep(.01)
+            else:
+                break
+        r = owner.post("/agents/puffin/restart", json={"force": True, "dry_run": False}).json()
+        assert r["ok"] is False and "update Buzz on that machine" in r["reason"], r
+        assert db.held.launch(conn, "puffin") is None
+        sent = []
+        node._submit = lambda frame: sent.append(frame)  # noqa: E731 - nothing may reach the node
+        assert node.spawn("op", "pi --session s", "/remote folder", resume=True).error.endswith("machine first")
+        assert node.respawn("op", "%1", "mac-srv", "/remote folder", "pi").status == "failed"
+        assert sent == []
     conn.close()

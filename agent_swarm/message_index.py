@@ -91,7 +91,8 @@ def remove_before(conn, cutoff: float) -> None:
     if _have(conn):
         conn.execute(
             f"DELETE FROM {TABLE} WHERE rowid IN (SELECT id FROM messages "
-            "WHERE ts < ? AND id NOT IN (SELECT message_id FROM pins))", (cutoff,))
+            "WHERE ts < ? AND status NOT IN ('held', 'pending') "
+            "AND id NOT IN (SELECT message_id FROM pins))", (cutoff,))
 
 
 def _usable(conn) -> bool:

@@ -137,7 +137,7 @@ def codex_catalog():
 @pytest.fixture()
 def client(tmp_path, monkeypatch):
     calls = []
-    retries = []
+    purposes = []
 
     def fake_deliver(
         pane,
@@ -145,10 +145,12 @@ def client(tmp_path, monkeypatch):
         message_prefix=None,
         submit_key=harnesses.DEFAULT_SUBMIT_KEY,
         flavor=None,
-        retry_submit=True,
+        *,
+        purpose,
+        expect_argv=None,
     ):
         calls.append((pane, text, message_prefix, submit_key, flavor))
-        retries.append(retry_submit)
+        purposes.append(purpose)
         return True, None
 
     window_names = []
@@ -205,7 +207,7 @@ def client(tmp_path, monkeypatch):
     app = server.create_app(tmp_path / "db.sqlite", monitor=False)
     c = TestClient(app, client=("127.0.0.1", 50000))
     c._calls = calls
-    c._retries = retries
+    c._purposes = purposes
     c._spawns = spawns
     c._spawn_cwds = spawn_cwds
     c._kills = kills

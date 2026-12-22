@@ -23,11 +23,10 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import harnesses, tmux
+from . import harnesses, input_guard, tmux
 from .tmux import Created, Uncertain  # noqa: F401  (same names as tmux)
 
 PREFIX = "block:"
@@ -272,25 +271,37 @@ def _size(pane: str) -> tuple[int, int] | None:
     return (cols, rows) if isinstance(cols, int) and isinstance(rows, int) else None
 
 
-def _screen_lines(pane: str) -> list[str] | None:
-    """The visible screen, one string per row (capture also returns scrollback)."""
+def _visible_rows(pane: str, content: str) -> list[str] | None:
+    """The visible screen's rows of a trimmed format output.
+
+    Trimmed output drops blank rows at the bottom of the screen but keeps
+    scrollback, so its last `rows` lines would shift up. The untrimmed vt
+    output keeps those rows: as many blank rows go back at the bottom.
+    """
     size = _size(pane)
-    out = _soft(_call, pane, "format", {"format": "text", "trim": True})
-    if size is None or out is None:
+    full = _soft(_call, pane, "format", {"format": "vt"})
+    if size is None or full is None:
         return None
-    lines = (out.get("content") or "").split("\n")
+    drawn = re.sub(r"\x1b\[\d+;\d+H$", "", full.get("content") or "").split("\r\n")
+    blank = 0
+    while blank < len(drawn) and not re.sub(r"\x1b\[[0-9;?:]*[ -/]*[@-~]", "", drawn[-1 - blank]).strip():
+        blank += 1
+    lines = content.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
-    return lines[-size[1]:]
+    return (lines + [""] * blank)[-size[1]:]
+
+
+def _screen_lines(pane: str) -> list[str] | None:
+    """The visible screen, one string per row (capture also returns scrollback)."""
+    out = _soft(_call, pane, "format", {"format": "text", "trim": True})
+    return None if out is None else _visible_rows(pane, out.get("content") or "")
 
 
 def capture_pane(pane: str, colors: bool = False) -> tuple[str | None, str | None]:
     """The block's visible screen as text, (text, error). With `colors`, SGR
     codes stay in, as in tmux capture-pane -e."""
     try:
-        size = _size(pane)
-        if size is None:
-            return None, f"rex block {pane} did not report its size"
         if colors:
             content = _call(pane, "format", {"format": "vt", "trim": True})["content"]
             # vt redraws with \r\n; keep only SGR (…m) sequences, as tmux -e
@@ -301,35 +312,48 @@ def capture_pane(pane: str, colors: bool = False) -> tuple[str | None, str | Non
             content = _call(pane, "format", {"format": "text", "trim": True})["content"]
     except (_Failed, KeyError, subprocess.SubprocessError, OSError) as e:
         return None, str(e)
-    lines = content.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return "\n".join(lines[-size[1]:]) + "\n", None
+    lines = _visible_rows(pane, content)
+    if lines is None:
+        return None, f"rex block {pane} did not report its size"
+    return "\n".join(lines) + "\n", None
 
 
-def _cursor_row(pane: str) -> int | None:
-    """The cursor's row on the visible screen, 0-based, or None."""
+def _cursor(pane: str) -> tuple[int, int] | None:
+    """The cursor on the visible screen, 0-based (x, y), or None."""
     out = _soft(_call, pane, "format", {"format": "vt", "extra_cursor": True})
     m = re.search(r"\x1b\[(\d+);(\d+)H$", (out or {}).get("content") or "")
-    return int(m.group(1)) - 1 if m else None
+    return (int(m.group(2)) - 1, int(m.group(1)) - 1) if m else None
 
 
-def _composer_holds_text(pane: str) -> bool:
-    """As tmux._composer_holds_text: is the row under the cursor more than a prompt?"""
-    y, rows = _cursor_row(pane), _screen_lines(pane)
-    if y is None or rows is None or y < 0 or y >= len(rows):
-        return False
-    return len(re.sub(r"^[>›❯$%#]+", "", rows[y].strip()).strip()) > 0
+def _front(pane: str) -> tuple[str, str, tuple[list[str], bool]] | None:
+    """The block's foreground program: (name, job id, (argv, exact)), or None."""
+    proc = _process(pane)
+    if proc is None or proc.get("last_exit") is not None:
+        return None
+    front = proc.get("foreground") or {}
+    name = front.get("name") or ""
+    pid = front.get("pid")
+    return name, f"{name}:{pid}", input_guard.argv_of(pid) if isinstance(pid, int) else ([], False)
 
 
-def _await_submit(pane: str, timeout: float) -> bool:
-    deadline = time.monotonic() + timeout
-    while True:
-        time.sleep(tmux.SUBMIT_POLL_INTERVAL)
-        if not _composer_holds_text(pane):
-            return True
-        if time.monotonic() >= deadline:
-            return False
+
+def look(pane: str) -> tuple[input_guard.View | None, str | None]:
+    """One look at a block for the input check, as tmux.look."""
+    before = _front(pane)
+    cursor = _cursor(pane)
+    plain, err = capture_pane(pane)
+    colored, err2 = capture_pane(pane, colors=True)
+    after = _front(pane)
+    if before is None or after is None:
+        return None, f"rex block {pane} did not report its foreground program"
+    if plain is None or colored is None:
+        return None, err or err2 or "empty capture"
+    return input_guard.View(
+        foreground=before[0], job=before[1], argv=before[2][0], argv_exact=before[2][1],
+        rows=plain.rstrip("\n").split("\n"), colored=colored.rstrip("\n").split("\n"),
+        cursor=cursor, stable=before[:2] == after[:2] and cursor == _cursor(pane),
+        width=(_size(pane) or (None, None))[0],
+    ), None
 
 
 def _bracketed_paste_on(pane: str) -> bool | None:
@@ -365,50 +389,50 @@ def _press(pane: str, key: str) -> None:
     _run("send-key", "-b", pane, rex_key(key))
 
 
-def deliver(
-    pane: str,
-    text: str,
-    message_prefix: str | None = None,
-    submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
-    flavor: str | None = None,
-    retry_submit: bool = True,
-) -> tuple[bool, str | None]:
-    """Paste text into a block, then submit it, with tmux.deliver's contract:
-    (ok, error) while nothing can have reached the block, Uncertain after.
-
-    The text is wrapped in paste markers only when the program turned on
-    bracketed paste, as tmux paste-buffer -p does.
-    """
-    injected = f"{message_prefix or ''}{text}"
-    # The hub checked liveness a moment ago; check again right before typing,
-    # since a harness that exited leaves a shell that would run the text.
-    proc = _process(pane)
-    if proc is None:
-        return False, f"rex block {pane} did not answer"
-    front = (proc.get("foreground") or {}).get("name") or ""
-    if proc.get("last_exit") is not None or not tmux.harness_matches(flavor, front):
-        return False, f"rex block {pane} runs {front or 'nothing'}, not the agent's harness"
+def paste(pane: str, text: str) -> tuple[bool, str | None]:
+    """Paste text into a block, wrapped in paste markers only when the
+    program turned bracketed paste on, as tmux paste-buffer -p does.
+    (False, why) while nothing reached the block; Uncertain once it may have."""
     bracketed = _bracketed_paste_on(pane)
     if bracketed is None:
         return False, f"rex block {pane} did not report its paste mode"
     if bracketed:
-        injected = f"{PASTE_START}{injected.replace(PASTE_END, '')}{PASTE_END}"
+        text = f"{PASTE_START}{text.replace(PASTE_END, '')}{PASTE_END}"
     else:
-        injected = injected.replace("\n", "\r")  # as tmux paste-buffer does
+        text = text.replace("\n", "\r")  # as tmux paste-buffer does
     try:
-        _call(pane, "write", {"data": injected}, timeout=10)
+        _call(pane, "write", {"data": text}, timeout=10)
     except _Failed as e:
         return False, str(e)  # Rex answered no: nothing was queued
     except (subprocess.SubprocessError, OSError) as e:
         raise Uncertain(f"paste did not report back: {e}") from e
-    try:
-        time.sleep(max(0.05, harnesses.submit_delay_for_flavor(flavor)))
-        _press(pane, submit_key)
-        if retry_submit and not _await_submit(pane, tmux.SUBMIT_VERIFY_DELAY):
-            _press(pane, submit_key)
-    except (_Failed, subprocess.SubprocessError, OSError) as e:
-        raise Uncertain(f"pasted, but the submit key failed: {e}") from e
     return True, None
+
+
+def press(pane: str, key: str) -> None:
+    try:
+        _press(pane, key)
+    except (_Failed, subprocess.SubprocessError, OSError) as e:
+        raise Uncertain(f"the key {key} may have been pressed: {e}") from e
+
+
+BACKEND = input_guard.Backend(look=lambda pane: look(pane), paste=lambda pane, text: paste(pane, text),
+                              press=lambda pane, key: press(pane, key))
+
+
+def deliver(
+    pane: str,
+    text: str,
+    *,
+    purpose: str,
+    message_prefix: str | None = None,
+    submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
+    flavor: str | None = None,
+    expect_argv: list[str] | None = None,
+) -> tuple[bool, str | None]:
+    """As tmux.deliver, for a Rex block."""
+    return input_guard.submit(BACKEND, pane, f"{message_prefix or ''}{text}", flavor=flavor, purpose=purpose,
+                              submit_key=submit_key, expect_argv=expect_argv)
 
 
 def send_key(pane: str, key: str, literal: bool = False) -> tuple[bool, str | None]:

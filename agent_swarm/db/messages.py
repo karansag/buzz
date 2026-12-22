@@ -64,7 +64,10 @@ class ServiceMessageLimit(ValueError):
         self.retry_after = retry_after
 
 
-MESSAGE_STATUSES = ("pending", "delivered", "failed", "unknown")
+# held: stored, nothing reached the pane; the hub delivers it when the agent
+# is ready. pending: input may have started. cancelled: the owner withdrew a
+# held message; it is never sent, whatever retries arrive under its client id.
+MESSAGE_STATUSES = ("held", "pending", "delivered", "failed", "unknown", "cancelled")
 
 
 class DuplicateMessage(Exception):
@@ -87,8 +90,11 @@ def record_message(
     attachments: list[str] | None = None,
     client_id: str | None = None,
     reply_to: int | None = None,
+    reminder: bool | None = None,
+    lineage: str | None = None,
 ) -> int:
-    """Store a message. `status` is one of MESSAGE_STATUSES.
+    """Store a message. `status` is one of MESSAGE_STATUSES. `lineage` is
+    the recipient's when a held message is sent (db.held).
 
     A message bound for a pane is recorded as pending before dispatch and
     settled with set_message_status afterwards, so the row exists even when
@@ -97,7 +103,7 @@ def record_message(
     `client_id` is the sender's own id for the message, so a retry after a
     lost answer is recognised: if a row with it exists, DuplicateMessage is
     raised instead of recording a second message. A failed message keeps
-    its client id; sending it again retries that row (claim_failed_message).
+    its client id; sending it again queues that row again (held.hold_failed).
     """
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"invalid message status: {status}")
@@ -109,19 +115,24 @@ def record_message(
             raise DuplicateMessage(_message(row))
     cur = conn.execute(
         "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
-        "attachments, status, client_id, reply_to) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
             recipient,
             recipient,
             context,
             content,
-            time.time(),
+            now := time.time(),
             delivery_error,
             json.dumps(attachments) if attachments else None,
             status,
             client_id,
             reply_to,
+            None if reminder is None else int(reminder),
+            now if status == "held" else None,
+            delivery_error if status == "held" else None,
+            lineage,
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)
@@ -255,38 +266,6 @@ def set_message_status(
         "UPDATE messages SET status=?, delivery_error=? WHERE id=?",
         (status, delivery_error, message_id),
     )
-
-
-@_writes
-def claim_failed_message(conn: sqlite3.Connection, message_id: int, recipient: str) -> tuple[str, dict | None]:
-    """Mark a failed message pending again, for one retry of it in place.
-
-    One transaction (the write lock also holds off renames) claims the row
-    and reads the agent it goes to, so the retry pastes into the pane of
-    the agent the message is filed under, as it is now. Answers:
-      ("claimed", recipient)  this caller retries it
-      ("taken", None)         not failed any more: another retry won
-      ("moved", None)         filed under another handle since the caller looked
-      ("missing", None)       no agent of that handle is registered; not claimed
-    """
-    from .recipients import get_recipient
-
-    # The thread lock above covers this process only: take SQLite's write
-    # lock before reading, so a hub in another process cannot claim the same
-    # row between this read and the update.
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-    row = conn.execute("SELECT status, recipient FROM messages WHERE id=?", (message_id,)).fetchone()
-    if row is None or row["status"] != "failed":
-        return "taken", None
-    if row["recipient"] != recipient:
-        return "moved", None
-    agent = get_recipient(conn, recipient)
-    if agent is None:
-        return "missing", None
-    cur = conn.execute("UPDATE messages SET status='pending', delivery_error=NULL WHERE id=? AND status='failed'",
-                       (message_id,))
-    return ("claimed", agent) if cur.rowcount == 1 else ("taken", None)
 
 
 def fetch_messages(
@@ -498,7 +477,8 @@ def delete_messages_before(conn: sqlite3.Connection, cutoff: float) -> int:
     """Delete unpinned messages sent before `cutoff`; return how many were removed."""
     message_index.remove_before(conn, cutoff)
     cur = conn.execute(
-        "DELETE FROM messages WHERE ts < ? AND id NOT IN (SELECT message_id FROM pins)", (cutoff,)
+        "DELETE FROM messages WHERE ts < ? AND status NOT IN ('held', 'pending') "
+        "AND id NOT IN (SELECT message_id FROM pins)", (cutoff,)
     )
     return cur.rowcount
 
@@ -515,7 +495,10 @@ def attachment_last_used(conn: sqlite3.Connection) -> dict[str, float]:
     # unassigned work that has never generated a message.
     for row in conn.execute(
         "SELECT j.value FROM tasks t, json_each(t.attachments) j "
-        "UNION SELECT j.value FROM task_comments c, json_each(c.attachments) j"
+        "UNION SELECT j.value FROM task_comments c, json_each(c.attachments) j "
+        # A message still waiting to be delivered needs its files.
+        "UNION SELECT j.value FROM messages m, json_each(m.attachments) j "
+        "WHERE m.attachments IS NOT NULL AND m.status IN ('held', 'pending')"
     ):
         used[row[0]] = time.time()
     return used
@@ -541,5 +524,6 @@ def _messages(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
 
 def _message(row: sqlite3.Row) -> dict:
     msg = dict(row)
+    msg.pop("typed_text", None)  # the content again, as typed: only the history check reads it
     msg["attachments"] = json.loads(msg["attachments"]) if msg.get("attachments") else []
     return msg

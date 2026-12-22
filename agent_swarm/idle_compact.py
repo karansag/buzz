@@ -398,7 +398,7 @@ class IdleCompactor:
             sent = self.hub.type_into(r, node, lambda: node.deliver(
                 nodes.new_op_id(), r["tmux_pane"], r.get("tmux_server"), command,
                 submit_key=r.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
-                flavor=r["flavor"], retry_submit=False,
+                flavor=r["flavor"], purpose="command",
             ), check=recheck)
         except HTTPException as exc:
             detail = exc.detail.get("error") if isinstance(exc.detail, dict) else str(exc.detail)

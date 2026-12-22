@@ -167,8 +167,11 @@ def test_board_hint_remains_eligible_after_definite_delivery_failure(client, boa
     monkeypatch.setattr(local, "deliver", fail_once)
     outcomes = [client.post("/owner/send", json={"recipient": "puffin", "content": "normal"}).json()
                 for _ in range(3)]
-    assert [r["status"] for r in outcomes] == ["failed", "delivered", "delivered"]
-    assert ["[board " in content for content in attempts] == [True, True, False]
+    # The first waits; the next send types it first, its hint still on.
+    assert [r["status"] for r in outcomes] == ["held", "delivered", "delivered"]
+    assert ["[board " in content for content in attempts] == [True, True, False, False]
+    assert client.app.state.hub.conn.execute(
+        "SELECT status FROM messages WHERE id=?", (outcomes[0]["message_id"],)).fetchone()[0] == "delivered"
 
 
 def test_node_credential_cannot_read_board_as_owner(client, board):

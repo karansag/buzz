@@ -310,6 +310,20 @@ def protocol_brief(
 
 # Node result -> message status.
 MESSAGE_STATUS = {"ok": "delivered", "failed": "failed", "unknown": "unknown"}
+HELD_QUEUED = "held: waiting for the messages before it"
+
+
+@dataclass
+class Release:
+    """Hub.release's answer. `blocker` set: hold. Else deliver through
+    `node`; with `resume_generation`, as the one message allowed before an
+    agy resume registers, to the session `expect_argv` names."""
+
+    blocker: str | None
+    node: nodes.Node | None = None
+    expect_argv: list[str] | None = None
+    resume_generation: int | None = None
+    launch: dict | None = None  # the agent's launch row as checked
 OWNER_REPLY_IDLE_SECONDS = 25 * 60
 
 
@@ -333,6 +347,14 @@ class Hub:
         )
         if abandoned:
             log.warning("%d message(s) left pending by the previous run are now unknown", abandoned)
+
+        # The drainer thread delivers held messages (see drain_loop). Started
+        # with the monitor; without it, tests call drain themselves.
+        self.drain_lock = threading.Lock()
+        self.drain_wanted: set[str] = set()
+        self.drain_event = threading.Event()
+        self.drain_stop = threading.Event()
+        self.drain_interval = float(os.environ.get("AGENT_SWARM_DRAIN_INTERVAL", "5.0"))
 
         # Per-agent activity state, mutated by the monitor loop and read by
         # /api/state. Keyed by user_id; see agent_swarm.activity.step for the shape.
@@ -387,6 +409,9 @@ class Hub:
         # Agents whose pane was gone at the previous tick.
         self.gone_before: set[str] = set()
         self.idle_compactor = idle_compact.IdleCompactor(self)
+
+        if monitor:
+            threading.Thread(target=self.drain_loop, name="buzz-drain", daemon=True).start()
 
     def nudge_supervisor(self, now: float, alive: set[str]) -> None:
         """One short message when enough time has passed and something changed.
@@ -1100,32 +1125,6 @@ class Hub:
             return False
         return self.is_alive(user_id)
 
-    def reach(
-        self,
-        sender: str, recipient: dict, context, content, files: list[str] | None = None,
-        reply_to: int | None = None, client_id: str | None = None, existing: int | None = None,
-    ) -> nodes.Node:
-        """The node to deliver through, or a 409 recording why not.
-
-        The node object is returned rather than looked up again afterwards,
-        so the delivery goes to the connection that was just checked. A
-        retried message (`existing`) is marked failed again, not re-recorded.
-        """
-        node = self.node_of(recipient)
-        reason = self.offline(recipient, node, self.try_snapshot(node))
-        if reason is None:
-            return node
-        if existing is not None:
-            db.set_message_status(self.conn, existing, "failed", reason)
-            mid = existing
-        else:
-            mid = self.record_refusal(sender, recipient["user_id"], context, content, files, reply_to,
-                                      client_id, reason)
-        raise HTTPException(
-            status_code=409,
-            detail={"error": reason, "recipient": recipient["user_id"], "message_id": mid},
-        )
-
     def find_team(self, ref: str) -> dict:
         """A team by name (case-insensitive) or id; 404 or 409 otherwise."""
         teams = db.list_teams(self.conn)
@@ -1163,9 +1162,8 @@ class Hub:
         try:
             if recipient is None:
                 self.missing_recipient(sender, recipient_id, context, content, files, reply_to, client_id)
-            node = self.reach(sender, recipient, context, content, files, reply_to, client_id)
-            mid, status, err = self.dispatch(node, sender, recipient, context, content, files, client_id, reply_original,
-                                             owner_reply_reminder=owner_reply_reminder)
+            mid, status, err = self.enqueue(sender, recipient, context, content, files, client_id, reply_original,
+                                            owner_reply_reminder=owner_reply_reminder)
         except Replayed as earlier:
             mid, status, err = self.replayed(earlier.existing)
         return {
@@ -1217,51 +1215,34 @@ class Hub:
                 "message_id": row["id"]})
 
     def redeliver(self, failed: dict) -> dict:
-        """Try a failed message again, in its own row and under its own id.
+        """Queue a failed message again, in its own row and under its own id.
 
         A retry with the same client id reaches here. The stored message is
         what gets sent, so the history keeps one row per message whatever
-        the number of attempts. If another retry got there first, its
-        outcome is reported instead.
+        the number of attempts. Its id keeps its place in the agent's queue.
+        If another retry got there first, its outcome is reported instead.
         """
         mid = failed["id"]
-        claim, recipient = db.claim_failed_message(self.conn, mid, failed["recipient"])
-        if claim == "missing":
+        current = db.get_recipient(self.conn, failed["recipient"])
+        if current is None:
             raise HTTPException(status_code=404, detail={
                 "error": "recipient not registered", "recipient": failed["recipient"], "message_id": mid})
-        if claim == "moved":
-            # Its agent changed handle while this request was checked: the
-            # name the request used may now belong to someone else.
-            raise HTTPException(status_code=422, detail={
-                "error": "the message's recipient changed handle during the retry; send it again",
-                "message_id": mid})
-        if claim == "taken":
-            mid, status, err = self.replayed(db.get_message(self.conn, mid))
-            return {"ok": status == "delivered", "status": status, "message_id": mid, "delivery_error": err}
-        try:
-            node = self.reach(failed["sender"], recipient, None, None, existing=mid)
-            reply_original = db.get_message(self.conn, failed["reply_to"]) if failed.get("reply_to") else None
-        except HTTPException:
-            raise
-        except BaseException:
-            # Before dispatch nothing can have been pasted: a retry is safe.
-            db.set_message_status(self.conn, mid, "failed", "the retry did not start")
-            raise
-        # From here a paste may happen. Whatever goes wrong, the row is never
-        # made retryable again here: it stays pending (unknown after a hub
-        # restart) unless dispatch itself settles it. Each attempt gets its
-        # own operation id, or a node would answer with the last one's result.
-        mid, status, err = self.dispatch(
-            node, failed["sender"], recipient, failed["context"], failed["content"],
-            failed.get("attachments") or [], reply_original=reply_original, existing=mid,
-            op_id=f"{mid}.retry-{nodes.new_op_id()}")
+        if failed.get("lineage") != current.get("lineage"):
+            # Sent to an earlier agent under this handle: a retry must not
+            # hand it to this one. Sending it anew is the owner's choice.
+            raise HTTPException(status_code=422, detail={"error": failed["delivery_error"], "message_id": mid})
+        if db.held.hold_failed(self.conn, mid, HELD_QUEUED, current.get("lineage")):
+            self.drain(failed["recipient"], until=mid)
+        mid, status, err = self.replayed(db.get_message(self.conn, mid))
         return {"ok": status == "delivered", "status": status, "message_id": mid, "delivery_error": err}
 
     def replayed(self, m: dict) -> tuple[int, str, str | None]:
         """An earlier attempt's (id, status, error), for a repeated client id."""
         if m["status"] == "pending":
-            # Not unknown: the attempt is still running and may yet fail.
+            # Not unknown: the attempt is still running.
             return m["id"], "pending", "an earlier attempt of this message is still being delivered"
+        if m["status"] == "held":
+            return m["id"], "held", m.get("held_reason") or HELD_QUEUED
         return m["id"], m["status"], m.get("delivery_error")
 
     def board_lock(self, user_id):
@@ -1277,8 +1258,16 @@ class Hub:
         return current is not None and all(
             current[key] == row[key] for key in ("node", "tmux_pane", "tmux_server", "agent_id"))
 
+    def pending_launch(self, user_id: str) -> str | None:
+        """Why automatic input must wait: a restart or switch whose new
+        harness has not registered yet. None otherwise."""
+        launch = db.held.launch(self.conn, user_id)
+        if launch and launch["state"] == "launching":
+            return f"{user_id} has not registered since its {launch['kind']}; nothing was typed"
+        return None
+
     def type_into(self, recipient: dict, node: nodes.Node, send: Callable[[], nodes.Result],
-                  check: Callable[[], str | None] | None = None) -> nodes.Result:
+                  check: Callable[[], str | None] | None = None, *, by_owner: bool = False) -> nodes.Result:
         """Run `send` (a key press or typed text) on the agent's pane, fenced
         against other input to the pane and against a restart or switch.
 
@@ -1287,7 +1276,9 @@ class Hub:
         to get, and the agent may have re-registered or switched harness
         meanwhile, or its harness may have exited to a shell, so the pane
         and the row are checked again once the lock is held. `check` runs
-        last, under the lock, and refuses with its reason.
+        last, under the lock, and refuses with its reason. Input that is
+        not the owner's own (`by_owner`) also waits for a restarted or
+        switched agent to register.
         """
         user_id = recipient["user_id"]
         # Messages and model switches type into the pane under this lock.
@@ -1309,6 +1300,8 @@ class Hub:
                         "error": f"{user_id}'s registration changed; reload the page and try again"})
                 self.pressing.add(user_id)
             try:
+                if not by_owner and (reason := self.pending_launch(user_id)):
+                    raise HTTPException(status_code=409, detail={"error": reason})
                 if check and (reason := check()):
                     raise HTTPException(status_code=409, detail={"error": reason})
                 return send()
@@ -1318,13 +1311,29 @@ class Hub:
         finally:
             pane_lock.release()
 
+    @contextlib.contextmanager
+    def input_paused(self, *user_ids: str):
+        """Hold these agents' pane locks (in a fixed order): no input goes
+        into their panes until the block ends."""
+        taken = []
+        try:
+            for user_id in sorted(set(user_ids)):
+                lock = self.pane_lock(user_id)
+                if not lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"something is typing into {user_id}'s pane; register again in a moment"})
+                taken.append(lock)
+            yield
+        finally:
+            for lock in reversed(taken):
+                lock.release()
+
     def pane_lock(self, user_id: str) -> threading.Lock:
         with self.pane_locks_lock:
             return self.pane_locks.setdefault(user_id, threading.Lock())
 
-    def dispatch(
+    def enqueue(
         self,
-        node: nodes.Node,
         sender: str,
         recipient: dict,
         context: str | None,
@@ -1333,60 +1342,154 @@ class Hub:
         client_id: str | None = None,
         reply_original: dict | None = None,
         owner_reply_reminder: bool = True,
-        existing: int | None = None,
-        op_id: str | None = None,
     ) -> tuple[int, str, str | None]:
-        """Record a message, then paste it into the recipient's pane.
+        """Store a message as held, then deliver the agent's queue up to it.
 
-        `owner_reply_reminder=False` leaves off the "reply with buzz send"
-        line, for a message that says where to answer itself.
-
-        The row exists before the paste, with the message id as the
-        operation id, so a result that never comes back leaves a message
-        marked unknown rather than a paste with no record. Unknown is never
-        retried here: the agent may already have it. Nor is a client id seen
-        before: that request's outcome is returned without a second paste.
+        Every message to an agent goes through its queue, so a newer one
+        never passes an older one that is still held. The row is stored
+        before anything reaches the pane: a message that cannot be typed now
+        stays held and the hub delivers it once the agent is ready. A client
+        id seen before returns that message as it stands, never a second paste.
         """
-        reply_note = ""
-        if reply_original:
-            snippet = " ".join(reply_original["content"].split()) or "(files)"
-            snippet = snippet[:60] + ("…" if len(snippet) > 60 else "")
-            reply_note = (f'(in reply to message {reply_original["id"]} from {reply_original["sender"]}: "{snippet}"; '
-                          f'buzz messages --id {reply_original["id"]} shows all of it)\n\n')
         files = files or []
-        if existing is not None:
-            mid = existing  # a retry: claim_failed_message made it pending
-        else:
+        reply_to = reply_original["id"] if reply_original else None
+        try:
+            mid = db.record_message(
+                self.conn, sender, recipient["user_id"], context, content, status="held",
+                delivery_error=HELD_QUEUED, attachments=files, client_id=client_id, reply_to=reply_to,
+                reminder=owner_reply_reminder,
+                lineage=(db.get_recipient(self.conn, recipient["user_id"]) or recipient).get("lineage"),
+            )
+        except db.DuplicateMessage as dup:
+            self.require_same(dup.existing, recipient["user_id"], content, context, files, reply_to)
+            return self.replayed(dup.existing)
+        self.drain(recipient["user_id"], until=mid)
+        m = db.get_message(self.conn, mid)
+        return mid, m["status"], m.get("delivery_error")
+
+    def wake_drain(self, *user_ids: str) -> None:
+        """Ask the drainer thread to look at these agents' queues soon."""
+        with self.drain_lock:
+            self.drain_wanted.update(user_ids)
+        self.drain_event.set()
+
+    def drain_loop(self) -> None:
+        """The drainer thread: delivers held messages outside any request,
+        registration or monitor tick, so a slow pane stalls none of them."""
+        while not self.drain_stop.is_set():
+            self.drain_event.wait(self.drain_interval)
+            self.drain_event.clear()
+            with self.drain_lock:
+                wanted, self.drain_wanted = self.drain_wanted, set()
             try:
-                mid = db.record_message(
-                    self.conn, sender, recipient["user_id"], context, content,
-                    status="pending", attachments=files, client_id=client_id,
-                    reply_to=reply_original["id"] if reply_original else None,
-                )
-            except db.DuplicateMessage as dup:
-                self.require_same(dup.existing, recipient["user_id"], content, context, files,
-                                  reply_original["id"] if reply_original else None)
-                return self.replayed(dup.existing)
-        # Attachment names travel as names; the node renders them as paths on
-        # the machine the pane is on, fetching them from the hub if remote.
-        reminder = owner_reply_reminder and sender == OWNER and db.owner_reply_reminder_due(
-            self.conn, recipient["user_id"], since=recipient["registered_at"],
+                for user_id in sorted(wanted | set(db.held.held_recipients(self.conn))):
+                    self.drain(user_id, wait=0.5)
+            except Exception:  # noqa: BLE001 - the thread must outlive one bad pass
+                log.exception("draining held messages failed")
+
+    def drain(self, user_id: str, until: int | None = None, wait: float | None = None) -> None:
+        """Deliver the agent's held messages, oldest first, while it is ready.
+
+        Runs under the agent's pane lock, the fence every input to its pane
+        and every restart or switch takes, held from the last check through
+        the paste, the submit and recording the outcome. Stops at the first
+        message that cannot go in yet, with the reason on every held row,
+        and after `until` (a sender waiting on its own message).
+        """
+        lock = self.pane_lock(user_id)
+        if not lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS if wait is None else wait):
+            db.held.note_reason(self.conn, user_id, "held: another input to its pane is still going on")
+            return
+        try:
+            while (head := db.held.head(self.conn, user_id)) is not None:
+                current = db.get_recipient(self.conn, user_id)
+                if current is None:
+                    db.held.fail_held(self.conn, user_id, "not delivered: the agent is no longer registered")
+                    return
+                if head.get("lineage") != current.get("lineage"):
+                    where = f"{current.get('node') or 'this machine'} {current.get('pane_label') or current['tmux_pane']}"
+                    db.held.fail_other_lineages(
+                        self.conn, user_id, current.get("lineage"),
+                        f"not delivered: {user_id} is now another agent ({current.get('flavor') or 'harness'} in "
+                        f"{where}), registered without a restart or switch; send it again if it still applies")
+                    continue
+                ready = self.release(current)
+                if ready.blocker:
+                    db.held.note_reason(self.conn, user_id, f"held: {ready.blocker}")
+                    return
+                # Only the message and the registration just checked: a
+                # registration or launch that changed since is checked again.
+                # An agy resume's one early message is taken with the claim.
+                row = db.held.claim_head(self.conn, user_id, head["id"], current, ready.launch,
+                                         resume_generation=ready.resume_generation)
+                if row is None:
+                    continue
+                status, err = self.type_message(ready.node, current, row, ready.expect_argv)
+                if status == "failed":
+                    # The node proved nothing was typed: back to its place.
+                    if ready.resume_generation is not None:
+                        db.held.give_back_resume_exception(self.conn, user_id, ready.resume_generation)
+                    db.held.hold_again(self.conn, row["id"], f"held: {err}")
+                    return
+                db.set_message_status(self.conn, row["id"], status, err)
+                if row["id"] == until or ready.resume_generation is not None or head["id"] == until:
+                    return
+        finally:
+            lock.release()
+
+    def release(self, current: dict) -> "Release":
+        """Whether held messages may go to this agent now, and through which node.
+
+        After a restart or switch only a registration from the launched
+        pane releases them (db.held.launch_registered), not the time spent
+        waiting or a live pane. The one exception: an agy session resumed in
+        the same pane may get one message once the node sees the resume
+        command in front, since agy registers only on its first turn.
+        """
+        user_id = current["user_id"]
+        with self.restart_lock:
+            if user_id in self.restarting:
+                return Release(f"{user_id} is restarting or switching harnesses")
+        launch = db.held.launch(self.conn, user_id)
+        expect_argv, generation = None, None
+        if launch and launch["state"] == "launching":
+            same_pane = (launch["node"], launch["tmux_pane"], launch["tmux_server"]) == (
+                current.get("node"), current["tmux_pane"], current.get("tmux_server"))
+            if (launch["kind"] in ("restart", "resume") and launch["flavor"] == "agy" and launch["expected_argv"]
+                    and launch["respawned"] and not launch["resume_used"] and same_pane
+                    and current.get("flavor") == "agy"):
+                expect_argv, generation = launch["expected_argv"], launch["generation"]
+            else:
+                why = db.held.missing_token(launch)
+                return Release(f"waiting for {user_id} to register after its {launch['kind']}"
+                               + (f"; {why}" if why else ""))
+        node = self.node_of(current)
+        if reason := self.offline(current, node, self.try_snapshot(node, fresh=True)):
+            return Release(reason)
+        if err := self.blocking_prompt_error(node, current):
+            return Release(err)
+        return Release(None, node, expect_argv, generation, launch)
+
+    def type_message(self, node: nodes.Node, recipient: dict, row: dict,
+                     expect_argv: list[str] | None = None) -> tuple[str, str | None]:
+        """Type one claimed message into the agent's pane: (status, error).
+
+        "failed" means the node proved nothing was typed. Each attempt has
+        its own operation id; a node answers a repeated one with its old result.
+        """
+        user_id, sender = recipient["user_id"], row["sender"]
+        reply_note = ""
+        if row.get("reply_to") and (original := db.get_message(self.conn, row["reply_to"])):
+            snippet = " ".join(original["content"].split()) or "(files)"
+            snippet = snippet[:60] + ("…" if len(snippet) > 60 else "")
+            reply_note = (f'(in reply to message {original["id"]} from {original["sender"]}: "{snippet}"; '
+                          f'buzz messages --id {original["id"]} shows all of it)\n\n')
+        reminder = row.get("reminder") != 0 and sender == OWNER and db.owner_reply_reminder_due(
+            self.conn, user_id, since=recipient["registered_at"],
             now=time.time(), idle_seconds=OWNER_REPLY_IDLE_SECONDS,
         )
-        if err := self.blocking_prompt_error(node, recipient):
-            db.set_message_status(self.conn, mid, "failed", err)
-            return mid, "failed", err
-        user_id, team_id = recipient["user_id"], recipient.get("team_id")
-        pane_lock = self.pane_lock(user_id)
-        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
-            err = (f"not delivered: the hub is switching {user_id}'s model and its model picker is open. "
-                   "Send again in a moment.")
-            db.set_message_status(self.conn, mid, "failed", err)
-            return mid, "failed", err
-        lock = self.board_lock(user_id) if team_id is not None else contextlib.nullcontext()
-        with contextlib.ExitStack() as held:
-            held.callback(pane_lock.release)
-            held.enter_context(lock)
+        team_id = recipient.get("team_id")
+        with self.board_lock(user_id) if team_id is not None else contextlib.nullcontext():
             hint = None
             if team_id is not None:
                 try:
@@ -1394,24 +1497,26 @@ class Hub:
                 except sqlite3.Error:
                     log.exception("could not read board hint for %s", user_id)
             suffix = "\n\n" + hint[1] if hint else ""
-            body = tmux.format_message(sender, context, reply_note + content + suffix,
+            body = tmux.format_message(sender, row.get("context"), reply_note + row["content"] + suffix,
                                        owner_reply_reminder=reminder)
+            db.held.note_typed(self.conn, row["id"], (recipient.get("message_prefix") or "") + body,
+                               recipient.get("agent_id"), recipient.get("flavor"))
             try:
                 result = node.deliver(
-                    op_id or str(mid),
+                    f"{row['id']}.{nodes.new_op_id()}",
                     recipient["tmux_pane"],
                     recipient.get("tmux_server"),
                     body,
-                    attachments=files,
+                    attachments=row.get("attachments") or [],
                     message_prefix=recipient.get("message_prefix"),
                     submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                     flavor=recipient.get("flavor"),
+                    purpose="message",
+                    expect_argv=expect_argv,
                 )
             except Exception as e:  # noqa: BLE001 - anything at all after dispatch is unknown
-                log.exception("delivery of message %d to %s raised", mid, recipient["user_id"])
+                log.exception("delivery of message %d to %s raised", row["id"], user_id)
                 result = nodes.Result("unknown", f"{type(e).__name__}: {e}")
-            status = MESSAGE_STATUS[result.status]
-            db.set_message_status(self.conn, mid, status, result.error)
             # An unknown paste may already be visible. Avoid a duplicate
             # footer on the next message; a definite failure can try again.
             if hint and result.status in {"ok", "unknown"}:
@@ -1419,10 +1524,11 @@ class Hub:
                     boards.mark_hint(self.conn, team_id, user_id, hint[0])
                 except sqlite3.Error:
                     log.exception("could not record board hint for %s", user_id)
-        return mid, status, result.error
+        return MESSAGE_STATUS[result.status], result.error
 
     def blocking_prompt_error(self, node: nodes.Node, recipient: dict) -> str | None:
-        """Error message if the recipient's pane shows a modal prompt, or None.
+        """Why nothing may be typed into the recipient's pane now: a modal
+        prompt on its screen, or a screen that cannot be read. None otherwise.
 
         The Enter that submits a message would accept the prompt's default
         (No, exit on Claude's trust prompt; a model downgrade on Codex's
@@ -1433,18 +1539,19 @@ class Hub:
         """
         try:
             screen = node.screen(recipient["tmux_pane"], recipient.get("tmux_server"))
-        except Exception:  # noqa: BLE001 - the delivery that follows reports a broken node
-            return None
+        except Exception as e:  # noqa: BLE001 - unobservable screen must not receive input
+            return (f"cannot observe {recipient['user_id']}'s screen "
+                    f"({type(e).__name__}: {e}).")
         if not screen:
-            return None
+            return f"cannot observe {recipient['user_id']}'s screen right now."
         if trust := activity.trust_prompt(screen):
-            return (f"not delivered: {recipient['user_id']} is waiting at {trust}. Answer it in its "
+            return (f"{recipient['user_id']} is waiting at {trust}. Answer it in its "
                     "pane first; a pasted message would answer it, and Claude's default there is No, exit.")
         if downgrade := activity.downgrade_prompt(screen):
-            return (f"not delivered: {recipient['user_id']} is waiting at {downgrade}. Answer it in its "
+            return (f"{recipient['user_id']} is waiting at {downgrade}. Answer it in its "
                     "pane first; a pasted message would accept the model downgrade.")
         if update := activity.update_prompt(screen):
-            return (f"not delivered: {recipient['user_id']} is waiting at {update}. Choose Skip in its "
+            return (f"{recipient['user_id']} is waiting at {update}. Choose Skip in its "
                     "pane first; a pasted message would choose Update now and reinstall the machine's "
                     "global Codex.")
         return None

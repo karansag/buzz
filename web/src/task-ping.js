@@ -65,6 +65,7 @@ export function TaskPing({ task: t, holder, knownPingAt, onPinged }) {
         const d = res.body.delivery;
         if (!d.ok) setStatus(d.status === "unknown"
           ? `Unknown whether ${d.recipient} got the ping.`
+          : d.status === "held" ? `Ping saved; the hub delivers it when ${d.recipient} is ready.`
           : `Ping saved, but not delivered to ${d.recipient}.`);
       } else if (res.status === 409 || res.status === 429) {
         // A clear refusal: nothing was stored or sent.

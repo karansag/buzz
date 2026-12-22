@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import secrets
 import threading
 import time
 from typing import Callable, Literal
@@ -11,7 +12,7 @@ import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, rex, tmux
+from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, rex, transitions, tmux
 from ..hub import ActorFields, Hub, log, protocol_brief
 
 RESTART_WAIT = 30.0
@@ -25,6 +26,11 @@ class RegisterReq(BaseModel):
         default=None,
         description="Stable session identifier (e.g. Claude conversation UUID). "
         "This is the agent's 'real' identity across model changes.",
+    )
+    launch: str | None = Field(
+        default=None,
+        description="The token of the restart, switch or resume that started this process "
+        "(its AGENT_SWARM_LAUNCH environment variable).",
     )
     requested_user: str | None = Field(
         default=None,
@@ -189,6 +195,21 @@ class AgentModelReq(BaseModel):
     )
 
 
+def _same_lineage(current: dict | None, node: str, pane: str, server: str | None, flavor: str | None,
+                  session: str | None) -> bool:
+    """Whether a registration continues the handle's harness: the same pane
+    and harness, and the same session when both are known. Anything else
+    (another pane, machine, harness or session) without a launch Buzz made is
+    a different agent to its held messages."""
+    if current is None:
+        return True
+    if (current.get("node"), current["tmux_pane"], current.get("tmux_server")) != (node, pane, server):
+        return False
+    if current.get("flavor") != flavor:
+        return False
+    return not (session and current.get("agent_id") and session != current["agent_id"])
+
+
 def register_routes(app: FastAPI, hub: Hub) -> None:
     retirement_lock = threading.Lock()
     # On the hub, so its own loop (idle compaction) types through the same fence.
@@ -336,56 +357,75 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
         _reservation_allows(requested or existing_id)
 
-        renamed_from = None
-        if requested is not None:
-            # Honor the request, moving an already-registered agent's history
-            # over when it is asking for a different handle than it holds.
-            if existing_id is not None and existing_id != requested:
-                if db.get_recipient(hub.conn, requested) is not None:
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "error": f"this pane is registered as {existing_id}; "
-                            f"unregister it before claiming {requested}",
-                            "requested_user": requested,
-                        },
-                    )
-                db.rename_recipient(hub.conn, existing_id, requested)
-                renamed_from = existing_id
-            user_id = requested
-        elif existing_id is not None:
-            user_id = existing_id
-        else:
-            # A brand new registration has no stored flavor to fall back on,
-            # so what the agent just told us is the whole picture.
-            user_id = names.pick_unused(hub.conn)
-        # A re-register that omits both model and flavor must not downgrade a
-        # known harness to 'generic': the write COALESCEs, but only over NULL,
-        # so fall back to what is already stored before defaulting.
-        current = db.get_recipient(hub.conn, user_id)
-        flavor = flavor_hint or (current["flavor"] if current else None) or harnesses.infer_flavor(None)
-        submit_key = req.submit_key or harnesses.submit_key_for_flavor(flavor)
-        db.register(
-            hub.conn,
-            user_id,
-            pane,
-            session,
-            req.model,
-            flavor,
-            req.instructions,
-            req.message_prefix,
-            submit_key,
-            tmux_server=server,
-            pane_label=label,
-            # The node is wherever the pane was just resolved, so an agent that
-            # re-registers from another machine moves with its handle.
-            node=node.name,
-        )
-        # Whatever it was before, this row is a live registration now.
-        db.clear_reservation(hub.conn, user_id)
-        node.tag_pane(nodes.new_op_id(), pane, server, user_id)
-        hub.refresh_watch(node.name)
-        registered = db.get_recipient(hub.conn, user_id)
+        # No input goes into the handle's pane while its registration
+        # changes: a message checked for one registration is never typed
+        # after another one took the handle.
+        with hub.input_paused(*{h for h in (existing_id, requested) if h}):
+            renamed_from = None
+            if requested is not None:
+                # Honor the request, moving an already-registered agent's history
+                # over when it is asking for a different handle than it holds.
+                if existing_id is not None and existing_id != requested:
+                    if db.get_recipient(hub.conn, requested) is not None:
+                        raise HTTPException(
+                            status_code=409,
+                            detail={
+                                "error": f"this pane is registered as {existing_id}; "
+                                f"unregister it before claiming {requested}",
+                                "requested_user": requested,
+                            },
+                        )
+                    db.rename_recipient(hub.conn, existing_id, requested)
+                    renamed_from = existing_id
+                user_id = requested
+            elif existing_id is not None:
+                user_id = existing_id
+            else:
+                # A brand new registration has no stored flavor to fall back on,
+                # so what the agent just told us is the whole picture.
+                user_id = names.pick_unused(hub.conn)
+            # A re-register that omits both model and flavor must not downgrade a
+            # known harness to 'generic': the write COALESCEs, but only over NULL,
+            # so fall back to what is already stored before defaulting.
+            current = db.get_recipient(hub.conn, user_id)
+            flavor = flavor_hint or (current["flavor"] if current else None) or harnesses.infer_flavor(None)
+            submit_key = req.submit_key or harnesses.submit_key_for_flavor(flavor)
+            # Only the session this registration names says which harness it is.
+            claim = dict(token=req.launch, node=node.name, tmux_pane=pane, tmux_server=server, flavor=flavor,
+                         agent_id=session)
+            # The pending launch's own pane, harness and session keep the
+            # agent's lineage, proved or not; its messages still wait for
+            # the token (db.held.launch_registered).
+            launched = db.held.claims_launch(db.held.launch(hub.conn, user_id), **claim)
+            db.register(
+                hub.conn,
+                user_id,
+                pane,
+                session,
+                req.model,
+                flavor,
+                req.instructions,
+                req.message_prefix,
+                submit_key,
+                tmux_server=server,
+                pane_label=label,
+                # The node is wherever the pane was just resolved, so an agent that
+                # re-registers from another machine moves with its handle.
+                node=node.name,
+                lineage=None if launched or _same_lineage(current, node.name, pane, server, flavor, session)
+                else secrets.token_hex(8),
+            )
+            # Whatever it was before, this row is a live registration now.
+            db.clear_reservation(hub.conn, user_id)
+            node.tag_pane(nodes.new_op_id(), pane, server, user_id)
+            hub.refresh_watch(node.name)
+            registered = db.get_recipient(hub.conn, user_id)
+            if registered:
+                # The agent itself registering from its launched pane ends a
+                # restart or switch; its held messages go out from the drainer.
+                db.held.launch_registered(hub.conn, user_id, **claim)
+                if db.held.held_count(hub.conn, user_id):
+                    hub.wake_drain(user_id)
         peers = [r for r in hub.annotated_recipients() if r["user_id"] != user_id]
         return {
             "ok": True,
@@ -661,25 +701,55 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return {"ok": True, "status": "planned", "user_id": user_id,
                     "node": node.name, "pane": pane, "launch": item.launch}, None
 
-        with restart_lock:
-            current = db.get_recipient(hub.conn, user_id)
-            if user_id in restarting:
-                return skipped("a restart or switch is already in progress")
-            if user_id in pressing:
-                return skipped("the dashboard is typing into its pane; try again")
-            if not hub.same_agent(current, row) or current["registered_at"] != row["registered_at"]:
-                return skipped("its registration changed while planning; try again")
-            _restart_begins(user_id)
+        # Drain any in-flight delivery before fencing the pane (lock order:
+        # pane_lock before restart_lock, matching Hub.drain / Hub.type_into).
+        pane_lock = hub.pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            return skipped("something else is typing into its pane; try again")
         try:
-            result = node.respawn(nodes.new_op_id(), pane, epoch, item.cwd, item.command)
+            with restart_lock:
+                current = db.get_recipient(hub.conn, user_id)
+                if user_id in restarting:
+                    return skipped("a restart or switch is already in progress")
+                if user_id in pressing:
+                    return skipped("the dashboard is typing into its pane; try again")
+                if not hub.same_agent(current, row) or current["registered_at"] != row["registered_at"]:
+                    return skipped("its registration changed while planning; try again")
+                _restart_begins(user_id)
+        finally:
+            pane_lock.release()
+        generation = None
+        try:
+            # Behind the fence: nothing new is typed while the transcript is read.
+            if gap := transitions.history_gap(hub.conn, current):
+                _restart_over(user_id)
+                return skipped(gap)
+            # Recorded before the respawn: from here on the agent's messages
+            # wait for the new harness to register from this pane.
+            spec = harnesses.get(row.get("flavor"))
+            started = db.held.begin_launch(
+                hub.conn, user_id, "restart", node=current["node"], tmux_pane=pane,
+                tmux_server=current.get("tmux_server"), flavor=row["flavor"],
+                expected_session=row.get("agent_id"),
+                expected_argv=[spec.resume_flag, row["agent_id"]] if spec and row.get("agent_id") else None,
+            )
+            generation = started.generation
+            result = node.respawn(nodes.new_op_id(), pane, epoch, item.cwd,
+                                  db.held.launch_command(item.command, started))
+            if result.status != "failed":
+                db.held.mark_respawned(hub.conn, user_id, generation)
         except BaseException:
+            if generation is not None:
+                db.held.drop_launch(hub.conn, user_id, generation)
             _restart_over(user_id)
             raise
         if not result.ok:
+            if result.status == "failed":  # the old harness still runs
+                db.held.drop_launch(hub.conn, user_id, generation)
             _restart_over(user_id)
             return {"ok": False, "status": result.status, "user_id": user_id, "reason": result.error}, None
         hub.registry.pop(user_id, None)
-        return None, (row, node, pane)
+        return None, (row, node, pane, generation)
 
     @app.post("/agents/{user_id}/restart")
     async def agents_restart(user_id: str, req: RestartReq, request: Request):
@@ -689,25 +759,40 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         response, waiting = await anyio.to_thread.run_sync(_begin_restart, user_id, req, request)
         if waiting is None:
             return response
-        row, node, pane = waiting
+        row, node, pane, generation = waiting
         try:
             deadline = time.monotonic() + RESTART_WAIT
             while True:
-                current = await anyio.to_thread.run_sync(db.get_recipient, hub.conn, user_id)
-                if not hub.same_agent(current, row):
+                launch = await anyio.to_thread.run_sync(db.held.launch, hub.conn, user_id)
+                if launch is None or launch["generation"] != generation:
                     return {"ok": False, "status": "unknown", "user_id": user_id,
-                            "reason": "the agent's registration changed identity after respawn"}
-                if current["registered_at"] > row["registered_at"]:
+                            "reason": "another restart or switch replaced this one"}
+                if launch["state"] == "registered":
                     return {"ok": True, "status": "restarted", "user_id": user_id,
                             "node": node.name, "pane": pane}
                 if time.monotonic() >= deadline:
                     break
                 await asyncio.sleep(0.25)
             prompt = await anyio.to_thread.run_sync(hub.blocking_prompt_error, node, row)
-            return {"ok": False, "status": "blocked" if prompt else "unknown", "user_id": user_id,
-                    "reason": prompt or f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s"}
+            if prompt and "cannot observe" not in prompt:
+                return {"ok": False, "status": "blocked", "user_id": user_id, "reason": prompt}
+            if row.get("flavor") == "agy":
+                # agy registers only on its first turn. Its messages stay
+                # held; the node types the first only once it sees the
+                # resumed session in front with an empty input box.
+                return {"ok": True, "status": "registering", "user_id": user_id,
+                        "node": node.name, "pane": pane,
+                        "reason": "respawned; agy registers on its first turn. Its messages wait until the "
+                                  "resumed session is in front"}
+            if why := db.held.missing_token(await anyio.to_thread.run_sync(db.held.launch, hub.conn, user_id)):
+                return {"ok": False, "status": "unknown", "user_id": user_id,
+                        "reason": f"pane respawned, but {why}; its messages are held until it does"}
+            return {"ok": False, "status": "unknown", "user_id": user_id,
+                    "reason": prompt or f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s; "
+                                        "its messages are held until it does"}
         finally:
             _restart_over(user_id)
+            hub.wake_drain(user_id)
 
     @app.post("/agents/{user_id}/resume")
     def agents_resume(user_id: str, request: Request, req: ResumeReq | None = None):
@@ -750,12 +835,29 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if reason := hub.still_manages(actor, role, user_id):
             raise HTTPException(status_code=403, detail={"error": f"{reason}; {user_id} was not resumed"})
         hub.hold_deaths([user_id], RESTART_WAIT)
-        spawned = node.spawn(nodes.new_op_id(), command, cwd, resume=True, terminal=terminal)
+        # The launch first: from here on its messages wait for the resumed
+        # harness to register from its new window, even one that registers
+        # before the spawn reports back.
+        spec = harnesses.get(recipient["flavor"])
+        started = db.held.begin_launch(
+            hub.conn, user_id, "resume", node=node.name, tmux_pane=db.held.NEW_PANE, tmux_server=None,
+            flavor=recipient["flavor"], expected_session=recipient["agent_id"],
+            expected_argv=[spec.resume_flag, recipient["agent_id"]] if spec and spec.resume_flag else None)
+        generation = started.generation
+        try:
+            spawned = node.spawn(nodes.new_op_id(), db.held.launch_command(command, started), cwd, resume=True,
+                                 terminal=terminal)
+        except BaseException:
+            db.held.drop_launch(hub.conn, user_id, generation)
+            raise
         if spawned.pane is None:
+            db.held.drop_launch(hub.conn, user_id, generation)
             raise _node_failure(f"could not create a {terminal} window", spawned)
         if nodes.terminal_of(spawned.pane) != terminal:
+            db.held.drop_launch(hub.conn, user_id, generation)
             raise _wrong_terminal(node, spawned, terminal)
         pane, label, server = spawned.pane, spawned.label or spawned.pane, spawned.tmux_server
+        db.held.mark_respawned(hub.conn, user_id, generation, tmux_pane=pane, tmux_server=server)
         # Bound to the new pane now, so the harness's own registration from
         # there finds this handle by its session id.
         db.register(hub.conn, user_id, pane, tmux_server=server, pane_label=label, node=node.name)
@@ -855,26 +957,44 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if hub.stale(row, snap.epoch(row["tmux_pane"])) or row["tmux_pane"] not in snap.live:
             raise HTTPException(status_code=409, detail={
                 "error": f"{user_id} is not running; `buzz restore {user_id}` starts it again"})
-        # Messages after this one reach the old harness, not the handoff.
-        mark = db.newest_message_id(hub.conn)
-        cwd = row.get("cwd")
-        if not cwd:
-            place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
-            cwd = place[2]["cwd"] if place else None
-        item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
-                            max_chars=req.max_chars, force=req.force, over_window=req.over_window)
-        if item.skip:
-            raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
+        # The fence goes up before the transcript is read: from here on new
+        # messages are held for the new harness, and nothing is typed.
+        pane_lock = hub.pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            raise HTTPException(status_code=409, detail={
+                "error": f"something else is typing into {user_id}'s pane; try again"})
+        try:
+            with restart_lock:
+                if user_id in restarting:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"a restart or switch of {user_id} is already in progress"})
+                if user_id in pressing:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"the dashboard is typing into {user_id}'s pane; try again"})
+                _restart_begins(user_id)
+        finally:
+            pane_lock.release()
+        launched: list[int] = []
+        try:
+            # Messages the agent sends after this one mean it is still at work.
+            mark = db.newest_message_id(hub.conn)
+            cwd = row.get("cwd")
+            if not cwd:
+                place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
+                cwd = place[2]["cwd"] if place else None
+            item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
+                                max_chars=req.max_chars, force=req.force, over_window=req.over_window)
+            if item.skip:
+                raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
+            if not req.dry_run and (gap := transitions.history_gap(hub.conn, row)):
+                raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
+        except BaseException:
+            _restart_over(user_id)
+            raise
         if req.dry_run:
+            _restart_over(user_id)
             return {"ok": True, "applied": False, "plan": item.describe()}
-        with restart_lock:
-            if user_id in restarting:
-                raise HTTPException(status_code=409, detail={
-                    "error": f"a restart or switch of {user_id} is already in progress"})
-            if user_id in pressing:
-                raise HTTPException(status_code=409, detail={
-                    "error": f"the dashboard is typing into {user_id}'s pane; try again"})
-            _restart_begins(user_id)
+
         def respawn(cwd: str, command: str) -> nodes.Result:
             # Reading and writing a long transcript takes seconds; check the
             # agent again right before its pane is replaced.
@@ -882,7 +1002,21 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 return nodes.Result("failed", f"{reason}; nothing was switched, try again")
             if reason := hub.still_manages(actor, role, user_id):
                 return nodes.Result("failed", f"{reason}; nothing was switched")
-            return node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd, command)
+            # agy takes a seed with -i and has no session id until its first
+            # turn: its messages wait for it to register like any other.
+            started = db.held.begin_launch(
+                hub.conn, user_id, "switch", node=row["node"], tmux_pane=row["tmux_pane"],
+                tmux_server=row.get("tmux_server"), flavor=req.to,
+                expected_session=None if item.route == "seed" else item.session_id,
+            )
+            launched.append(started.generation)
+            result = node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
+                                  db.held.launch_command(command, started))
+            if result.status == "failed":
+                db.held.drop_launch(hub.conn, user_id, launched.pop())
+            else:
+                db.held.mark_respawned(hub.conn, user_id, launched[-1])
+            return result
 
         try:
             state, detail = handoff.apply(item, respawn)
@@ -894,8 +1028,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     req.model, harnesses.submit_key_for_flavor(req.to),
                 )
                 hub.registry.pop(user_id, None)
+        except BaseException:
+            if launched:
+                db.held.drop_launch(hub.conn, user_id, launched.pop())
+            raise
         finally:
             _restart_over(user_id)
+            hub.wake_drain(user_id)
         if state == "failed":
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         hub.refresh_watch(node.name)
@@ -912,8 +1051,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if not hub.same_agent(current, row) or current["registered_at"] != row["registered_at"] \
                 or current["flavor"] != row["flavor"]:
             return f"{user_id}'s registration changed while the switch was prepared"
-        if db.count_agent_messages_between(hub.conn, user_id, mark, 2**62):
-            return f"{user_id} sent or got a message while the switch was prepared"
+        if hub.conn.execute("SELECT 1 FROM messages WHERE id>? AND sender=? LIMIT 1", (mark, user_id)).fetchone():
+            return f"{user_id} sent a message while the switch was prepared"
         status = (hub.registry.get(user_id) or {}).get("status")
         if not force and status not in restart.RESTARTABLE_ACTIVITY:
             return f"{user_id} became {(status or 'unknown').replace('_', ' ')} while the switch was prepared"
@@ -949,15 +1088,16 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=409, detail={"error": reason})
         pane, server = recipient["tmux_pane"], recipient.get("tmux_server")
         if req.key is not None:
-            sent = hub.type_into(recipient, node, lambda: node.send_key(nodes.new_op_id(), pane, server, req.key))
+            sent = hub.type_into(recipient, node, lambda: node.send_key(nodes.new_op_id(), pane, server, req.key,
+                                                                        purpose="owner"), by_owner=True)
         else:
             sent = hub.type_into(recipient, node, lambda: node.deliver(
                 nodes.new_op_id(), pane, server, req.text,
                 submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                 flavor=recipient.get("flavor"),
-                # A command may open a menu; a retried Enter would pick from it.
-                retry_submit=False,
-            ))
+                # The owner's own typing: it may answer a menu on purpose.
+                purpose="owner",
+            ), by_owner=True)
         if sent.status != "ok":
             raise _node_failure("could not type into the pane", sent)
         return {"ok": True, "user_id": user_id}
@@ -1030,9 +1170,25 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     status_code=409,
                     detail={"error": f"a message is still being delivered to {user_id}; try again"},
                 )
-            if reason := hub.still_manages(actor, role, user_id):
+            try:
+                # Checked again under the fence: a restart, a switch or a
+                # prompt that came up while this request waited.
+                with restart_lock:
+                    in_transition = user_id in restarting
+                current = db.get_recipient(hub.conn, user_id)
+                why = (f"{user_id} is restarting or switching harnesses; nothing was typed" if in_transition
+                       else hub.pending_launch(user_id)
+                       or (None if hub.same_agent(current, recipient)
+                           and current["registered_at"] == recipient["registered_at"]
+                           else f"{user_id}'s registration changed; nothing was typed")
+                       or hub.blocking_prompt_error(node, recipient))
+                if why:
+                    raise HTTPException(status_code=409, detail={"error": why})
+                if reason := hub.still_manages(actor, role, user_id):
+                    raise HTTPException(status_code=403, detail={"error": f"{reason}; nothing was switched"})
+            except BaseException:
                 pane_lock.release()
-                raise HTTPException(status_code=403, detail={"error": f"{reason}; nothing was switched"})
+                raise
             pane = model_switch.Pane(
                 node, recipient["tmux_pane"], recipient.get("tmux_server"),
                 recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY, flavor,

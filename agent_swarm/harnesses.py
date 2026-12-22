@@ -55,6 +55,20 @@ def infer_flavor(model: str | None) -> str:
     return DEFAULT_FLAVOR
 
 
+CLAUDE_ALIASES = ["opus", "sonnet", "haiku", "fable"]
+
+
+def claude_models() -> list[str]:
+    """Aliases Claude Code maps to its newest model of each family, plus any
+    full model ids configured in node.toml ([models] claude = [...]) or
+    AGENT_SWARM_CLAUDE_MODELS."""
+    out = list(CLAUDE_ALIASES)
+    for model in config.extra_models("claude"):
+        if model not in out:
+            out.append(model)
+    return out
+
+
 def codex_models() -> list[str]:
     """The models Codex's own /model picker lists, in its order.
 
@@ -345,8 +359,8 @@ HARNESSES: dict[str, Harness] = {
     "claude": Harness(
         "claude",
         "--model",
-        # Aliases: Claude Code maps each to the newest model of that family.
-        ["opus", "sonnet", "haiku", "fable"],
+        # Aliases plus any full model ids configured for this machine.
+        claude_models,
         # Auto mode lets a classifier approve routine commands, so a spawned
         # agent can work without bypassing permission checks entirely.
         launch_args="--permission-mode auto",
@@ -355,7 +369,8 @@ HARNESSES: dict[str, Harness] = {
         home_env="CLAUDE_CONFIG_DIR",
         home_default=".claude",
         # Claude Code's process shows up as its version number, e.g. 2.1.280.
-        pane_commands=frozenset({"claude", "node"}),
+        # Rex names the native binary claude.exe; tmux names it claude.
+        pane_commands=frozenset({"claude", "claude.exe", "node"}),
         pane_command_pattern=r"\d+(\.\d+)+",
         executable_hint="/claude/versions/",
         runs_under_node=True,

@@ -94,7 +94,12 @@ class Screen:
         else:
             dialog = self.picker(width, height) if self.mode == "picker" else self.confirm(width)
             shown = (self.transcript[-2:] + ["▔" * width] + dialog)[:height]
-        sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(line[:width] for line in shown))
+        out = "\x1b[2J\x1b[H" + "\r\n".join(line[:width] for line in shown)
+        if self.mode == "prompt":
+            # The cursor sits in the input box, after what was typed.
+            row = max(i for i, line in enumerate(shown) if line.startswith("❯ "))
+            out += f"\x1b[{row + 1};{min(width, 3 + len(self.typed))}H"
+        sys.stdout.write(out)
         sys.stdout.flush()
 
     def say(self, *lines: str) -> None:

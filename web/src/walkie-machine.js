@@ -175,10 +175,17 @@ export function createWalkie(deps) {
     // What the outbox reported for a message.
     settled({ clientId, ok, status, kind, reason, messageId }) {
       if (off() || !pending || clientId !== pending.clientId) return;
-      if (ok) {
+      if (ok && status === "cancelled") {
+        pending = null;
+        set({ phase: rest(), note: "Cancelled. Nothing was sent." });
+      } else if (ok) {
         pending.sent = true;
+        // Typed into the pane (or maybe): only then can the agent answer it.
+        pending.typed = status === "delivered" || status === "unknown";
         pending.ownId = typeof messageId === "number" ? messageId : null;
-        set({ note: status === "delivered" ? "" : `Outcome unknown: ${reason || status}. The agent may have it.`,
+        set({ note: status === "delivered" ? ""
+          : status === "held" ? `Waiting: ${reason || "held"}. The hub delivers it when the agent is ready.`
+          : `Outcome unknown: ${reason || status}. The agent may have it.`,
           phase: s.phase === "sending" ? "waiting" : s.phase });
         // The outbox refreshes before it reports, so a reply may already be here.
         api.messages(latest);
@@ -200,17 +207,34 @@ export function createWalkie(deps) {
       // message in its own row, so the row's status is the final word.
       if (!pending.sent) {
         const row = list.find(m => typeof m.id === "number" && m.sender === "owner"
-          && m.client_id === pending.clientId && (m.status === "delivered" || m.status === "unknown"));
+          && m.client_id === pending.clientId && ["delivered", "unknown", "held"].includes(m.status));
         if (!row) return;
         pending.sent = true;
         pending.failed = false;
         pending.ownId = row.id;
-        set({ note: row.status === "unknown" ? "Outcome unknown: the agent may have it." : "",
+        pending.typed = row.status !== "held" && row.status !== "pending";
+        set({ note: row.status === "unknown" ? "Outcome unknown: the agent may have it."
+          : row.status === "held" ? "Waiting: the hub delivers it when the agent is ready." : "",
           phase: s.phase === "sending" || (s.phase === "idle" && !pending.answered) ? "waiting" : s.phase });
       }
       if (!pending.sent) return;
+      // A held message has not reached the agent: nothing it says yet is the
+      // reply. A cancelled one never will. Once typed, only what the agent
+      // wrote after that is the reply.
+      const own = pending.ownId == null ? null : list.find(m => m.id === pending.ownId);
+      if (own?.status === "cancelled" || own?.status === "failed") {
+        const note = own.status === "cancelled" ? "Cancelled. Nothing was sent."
+          : `Not delivered: ${own.delivery_error || "failed"}.`;
+        pending = null;
+        set({ phase: rest(), note });
+        return;
+      }
+      if (own) pending.typed = own.status !== "held" && own.status !== "pending";
+      if (!pending.typed) return;
+      const since = typeof own?.typed_at === "number" ? own.typed_at : null;
       const floor = Math.max(pending.ownId ?? pending.floor, heard);
-      const fresh = list.filter(m => typeof m.id === "number" && m.id > floor && m.sender === deps.agent && m.content)
+      const fresh = list.filter(m => typeof m.id === "number" && m.id > floor && m.sender === deps.agent && m.content
+          && (since === null || (typeof m.ts === "number" && m.ts >= since)))
         .sort((x, y) => x.id - y.id);
       if (!fresh.length) return;
       heard = fresh[fresh.length - 1].id;

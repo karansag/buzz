@@ -215,7 +215,7 @@ class FakeHarness:
         return self.render(), None
 
     def deliver(self, op_id, pane, tmux_server, text, **kw):
-        self.typed.append((text, kw.get("retry_submit")))
+        self.typed.append((text, kw.get("purpose")))
         if text == "/model" and self.open_picker:
             self.screen_name = "models"
             self.cursor = self.rows().index(self.current_row())
@@ -235,7 +235,7 @@ class FakeHarness:
         self.layouts.append(("restored to", self.height))
         return nodes.Result("ok")
 
-    def send_key(self, op_id, pane, tmux_server, key):
+    def send_key(self, op_id, pane, tmux_server, key, **kw):
         self.keys.append(key)
         rows = self.rows()
         if key == "Down":
@@ -342,7 +342,7 @@ def no_sleep(_):
 def test_claude_switch_moves_the_cursor_and_applies_for_this_session_only():
     fake = FakeHarness("claude", "Sonnet 5.5")
     assert ms.switch(_pane(fake), "opus", sleep=no_sleep) == "claude-opus-5-5"
-    assert fake.typed == [("/model", False)]
+    assert fake.typed == [("/model", "command")]
     assert fake.keys == ["Up", "Up", "s"]
     assert not fake.saved_default
 
@@ -432,7 +432,7 @@ def test_claude_switch_closes_a_picker_left_open_before_it_types():
     fake.screen_name, fake.pending = "confirm", "Sonnet 5.5"  # an earlier switch stopped here
     assert ms.switch(_pane(fake), "opus", sleep=no_sleep) == "claude-opus-5-5"
     # Escape left the confirmation, Escape closed the picker, then a fresh /model.
-    assert fake.keys[:2] == ["Escape", "Escape"] and fake.typed == [("/model", False)]
+    assert fake.keys[:2] == ["Escape", "Escape"] and fake.typed == [("/model", "command")]
     assert not getattr(fake, "escaped_at_prompt", False)
 
 
@@ -440,10 +440,22 @@ def test_a_switch_that_cannot_close_its_dialog_says_so(monkeypatch):
     monkeypatch.setattr(ms, "STEP_TIMEOUT", 0.0)
     fake = FakeHarness("claude", "Sonnet 5.5")
     press = fake.send_key
-    fake.send_key = lambda op_id, pane, server, key: nodes.Result("ok") if key == "Escape" else press(
+    fake.send_key = lambda op_id, pane, server, key, **kw: nodes.Result("ok") if key == "Escape" else press(
         op_id, pane, server, key)
     with pytest.raises(ms.SwitchFailed, match="nonsense is not in the picker.*'Select model' is still open"):
         ms.switch(_pane(fake), "nonsense", sleep=no_sleep)
+
+
+def test_claude_refused_full_model_id_suggests_restart():
+    fake = FakeHarness("claude", "Opus 5.5")
+    with pytest.raises(
+        ms.SwitchFailed,
+        match=(
+            r"claude-opus-5-6 is not in the picker .*"
+            r"this agent's Claude Code is older than that model; restart the agent first"
+        ),
+    ):
+        ms.switch(_pane(fake), "claude-opus-5-6", sleep=no_sleep)
 
 
 def test_the_switch_reads_its_result_over_a_stale_banner():
@@ -532,7 +544,7 @@ class FakePi:
         return self.render(), None
 
     def deliver(self, op_id, pane, tmux_server, text, **kw):
-        self.typed.append((text, kw.get("retry_submit")))
+        self.typed.append((text, kw.get("purpose")))
         if text == "/model" and not self.autocomplete:
             self.open_picker()
         return nodes.Result("ok")
@@ -541,7 +553,7 @@ class FakePi:
         self.open, self.scope, self.query = True, "scoped", ""
         self.cursor = max(0, self.rows().index(self.model)) if self.model in self.rows() else 0
 
-    def send_key(self, op_id, pane, tmux_server, key, literal=False):
+    def send_key(self, op_id, pane, tmux_server, key, literal=False, **kw):
         self.keys.append(("text", key) if literal else key)
         rows = self.rows()
         if literal:
@@ -593,7 +605,7 @@ def test_pi_switch_picks_the_exact_saved_model_in_the_picker():
     wanted = "openrouter/thinkingmachines/inkling-2-small"
     assert ms.switch(_pane(fake), wanted, sleep=no_sleep) == wanted
     # No automatic resubmit: the Enter that autocomplete took is pressed once more.
-    assert fake.typed == [("/model", False)]
+    assert fake.typed == [("/model", "command")]
     assert fake.keys == ["Enter", ("text", wanted), "Enter"]
 
 
@@ -806,7 +818,7 @@ def test_a_message_waits_for_an_open_model_picker(client, slow_switch):
     assert [call[0] for call in client._calls[before:]] == ["0:1.0"]
 
 
-def test_a_message_fails_when_the_model_picker_stays_open(client, slow_switch, monkeypatch):
+def test_a_message_is_held_while_the_model_picker_stays_open(client, slow_switch, monkeypatch):
     monkeypatch.setattr(ms, "PANE_HOLD_SECONDS", 0.2)
     opened, finish = slow_switch
     queen, worker = _team_of_two(client)
@@ -814,8 +826,8 @@ def test_a_message_fails_when_the_model_picker_stays_open(client, slow_switch, m
     before = len(client._calls)
     try:
         r = client.post("/owner/send", json={"recipient": worker, "content": "hello", "client_id": "c1"})
-        assert r.json()["status"] == "failed"
-        assert "switching" in r.json()["delivery_error"]
+        assert r.json()["status"] == "held"
+        assert "another input to its pane" in r.json()["delivery_error"]
         assert len(client._calls) == before
         # A message to another agent is not held.
         assert client.post("/owner/send", json={"recipient": queen, "content": "hi"}).json()["status"] == "delivered"

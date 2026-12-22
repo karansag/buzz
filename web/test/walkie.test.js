@@ -373,6 +373,65 @@ test("another tab's unknown outcome settles too, with a note", async () => {
   assert.deepEqual(r.spoken, [41]);
 });
 
+test("a held message waits for the agent, then its reply is read", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "held", reason: "held: stoat is restarting", messageId: 50 });
+  assert.equal(r.phase(), "waiting");
+  assert.match(r.walkie.state().note, /Waiting: held: stoat is restarting/);
+  r.walkie.messages([{ ...own(50, "go"), client_id: "c1", status: "delivered", ts: 1, typed_at: 2 }, { ...agent(51), ts: 3 }]);
+  assert.deepEqual(r.spoken, [51]);
+});
+
+test("nothing the agent says while our message is held is its reply", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "held", reason: "held: stoat is restarting", messageId: 3 });
+  r.walkie.messages([{ ...own(3, "go"), client_id: "c1", status: "held", ts: 100 }, { ...agent(4), ts: 101 }]);
+  assert.deepEqual(r.spoken, []);
+  assert.equal(r.phase(), "waiting");
+  // Typed at 102: message 4 came before it, 5 after.
+  r.walkie.messages([{ ...own(3, "go"), client_id: "c1", status: "delivered", ts: 100, typed_at: 102 },
+    { ...agent(4), ts: 101 }, { ...agent(5), ts: 103 }]);
+  assert.deepEqual(r.spoken, [5]);
+});
+
+for (const [why, row] of [["still being typed", { status: "pending", typed_at: 100 }], ["failed", { status: "failed" }], ["missing", null]]) {
+  test(`after a hold, nothing is a reply while our message is ${why}`, async () => {
+    const r = rig();
+    await r.hold();
+    r.words({ text: "go" }); await tick();
+    r.walkie.settled({ clientId: "c1", ok: true, status: "held", messageId: 3 });
+    const list = [{ ...agent(4), ts: 101 }];
+    if (row) list.unshift({ ...own(3, "go"), client_id: "c1", ts: 99, ...row });
+    r.walkie.messages(list);
+    assert.deepEqual(r.spoken, []);
+    if (why === "failed") assert.match(r.walkie.state().note, /Not delivered/);
+  });
+}
+
+test("a cancelled message ends the wait without a reply", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.settled({ clientId: "c1", ok: true, status: "held", messageId: 3 });
+  r.walkie.messages([{ ...own(3, "go"), client_id: "c1", status: "cancelled", ts: 100 }, { ...agent(4), ts: 101 }]);
+  assert.deepEqual(r.spoken, []);
+  assert.equal(r.phase(), "idle");
+  assert.match(r.walkie.state().note, /Cancelled/);
+});
+
+test("another tab's held message settles too, as waiting", async () => {
+  const r = rig();
+  await r.hold();
+  r.words({ text: "go" }); await tick();
+  r.walkie.messages([{ ...own(60, "go"), client_id: "c1", status: "held" }]);
+  assert.equal(r.phase(), "waiting");
+  assert.match(r.walkie.state().note, /Waiting/);
+});
+
 test("discard while the mic is opening calls it off; a later press opens a new one", async () => {
   const r = rig();
   r.walkie.press();

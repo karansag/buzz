@@ -11,6 +11,13 @@ test("only a stored message leaves the outbox", () => {
   assert.equal(unknown.status, "unknown");
 });
 
+test("a held message leaves the outbox: the hub delivers it when the agent is ready", () => {
+  const held = classify(200, { ok: false, status: "held", delivery_error: "held: otter is restarting", message_id: 7 });
+  assert.deepEqual(held, { done: true, status: "held", reason: "held: otter is restarting", messageId: 7 });
+  // Cancelled by the owner: never sent again.
+  assert.equal(classify(200, { ok: false, status: "cancelled", message_id: 7 }).done, true);
+});
+
 test("a hub still delivering an earlier attempt keeps the message at the head", () => {
   const busy = classify(200, { ok: false, status: "pending", delivery_error: "an earlier attempt of this message is still being delivered", message_id: 7 });
   assert.deepEqual(busy, { done: false, kind: "transient", reason: "an earlier attempt of this message is still being delivered", messageId: 7 });

@@ -33,8 +33,8 @@ class Panes:
         self.typed: list[tuple] = []
         monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (self.screens[pane], None))
 
-        def deliver(pane, text, message_prefix=None, submit_key=None, flavor=None, retry_submit=True):
-            self.typed.append((pane, text, retry_submit))
+        def deliver(pane, text, message_prefix=None, submit_key=None, flavor=None, *, purpose, expect_argv=None):
+            self.typed.append((pane, text, purpose))
             if pane in self.after:
                 self.after[pane]()
             return True, None
@@ -81,7 +81,7 @@ def test_a_large_idle_agy_queen_is_compacted_once(setup):
     agent("gnu")
     panes.after["0:0.0"] = lambda: panes.screens.update({"0:0.0": agy(done=1)})
     assert compactor.tick(later) == "gnu"
-    assert panes.typed == [("0:0.0", "/compact", False)]
+    assert panes.typed == [("0:0.0", "/compact", "command")]
     row = db.last_idle_compaction(hub.conn, "gnu")
     assert (row["result"], row["tokens"]) == ("compacted", 512_000)
     # The compaction changed the screen; that is not a new idle period.

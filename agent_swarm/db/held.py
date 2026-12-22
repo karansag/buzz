@@ -1,0 +1,380 @@
+"""The hold queue and launch records.
+
+A message to an agent is stored as 'held' before anything reaches its pane.
+The hub takes each agent's held messages oldest first: it claims the head
+(held -> pending) and only then types. A message goes back to held only when
+the node proves nothing was typed. Held rows survive a hub restart; pending
+ones become unknown then (abandon_pending_messages).
+
+A launch row records a restart or switch before the pane is respawned. Until
+the new harness registers from that pane, the agent's messages stay held.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import secrets
+import sqlite3
+import time
+from dataclasses import dataclass
+
+from .. import config
+from .connection import _writes
+from .messages import _message
+
+
+@_writes
+def claim_head(conn: sqlite3.Connection, recipient: str, message_id: int, registration: dict,
+               launch_row: dict | None, *, resume_generation: int | None = None) -> dict | None:
+    """Mark the agent's oldest held message pending and return it, or None.
+
+    Only while it is still `message_id`, sent to the lineage of
+    `registration`, and the agent's registration and launch are still the
+    ones the caller checked: anything that changed since is checked again.
+    One UPDATE decides the claim, so two drains of the same agent cannot
+    both take a row. With `resume_generation`, the claim also takes that
+    agy resume's one message before it registers, in the same transaction:
+    neither happens without the other.
+    """
+    cur = conn.execute(
+        "UPDATE messages SET status='pending', delivery_error=NULL, typed_at=? "
+        "WHERE id=? AND status='held' AND lineage IS ? "
+        "AND id=(SELECT MIN(id) FROM messages WHERE recipient=? AND status='held') "
+        "AND EXISTS(SELECT 1 FROM recipients WHERE user_id=? AND lineage IS ? AND registered_at=? "
+        "AND tmux_pane=? AND tmux_server IS ? AND node IS ? AND flavor IS ? AND agent_id IS ?) "
+        "AND (SELECT generation || ':' || state FROM launches WHERE user_id=?) IS ?",
+        (time.time(), message_id, registration.get("lineage"), recipient, recipient, registration.get("lineage"),
+         registration["registered_at"], registration["tmux_pane"], registration.get("tmux_server"),
+         registration.get("node"), registration.get("flavor"), registration.get("agent_id"), recipient,
+         f"{launch_row['generation']}:{launch_row['state']}" if launch_row else None),
+    )
+    if cur.rowcount != 1:
+        return None
+    if resume_generation is not None and not use_resume_exception(conn, recipient, resume_generation):
+        conn.execute("UPDATE messages SET status='held', typed_at=NULL WHERE id=?", (message_id,))
+        return None
+    return _message(conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone())
+
+
+def head(conn: sqlite3.Connection, recipient: str) -> dict | None:
+    row = conn.execute(
+        "SELECT * FROM messages WHERE recipient=? AND status='held' ORDER BY id LIMIT 1", (recipient,)
+    ).fetchone()
+    return _message(row) if row else None
+
+
+@_writes
+def hold_again(conn: sqlite3.Connection, message_id: int, reason: str) -> None:
+    """Put a claimed message back at its place in the queue. Only for a
+    claim whose node proved that nothing reached the pane."""
+    conn.execute(
+        "UPDATE messages SET status='held', held_reason=?, delivery_error=?, "
+        "held_since=COALESCE(held_since, ?) WHERE id=? AND status='pending'",
+        (reason, reason, time.time(), message_id),
+    )
+
+
+@_writes
+def note_reason(conn: sqlite3.Connection, recipient: str, reason: str) -> None:
+    """Say why the agent's held messages are still waiting (shown on each)."""
+    conn.execute(
+        "UPDATE messages SET held_reason=?, delivery_error=? WHERE recipient=? AND status='held' "
+        "AND held_reason IS NOT ?",
+        (reason, reason, recipient, reason),
+    )
+
+
+@_writes
+def hold_failed(conn: sqlite3.Connection, message_id: int, reason: str, lineage: str | None) -> bool:
+    """Queue a failed message again, for the recipient's current lineage:
+    sending it again is a decision about the agent there now. Its id keeps
+    its place: older messages go first."""
+    cur = conn.execute(
+        "UPDATE messages SET status='held', held_reason=?, delivery_error=?, held_since=?, lineage=? "
+        "WHERE id=? AND status='failed'",
+        (reason, reason, time.time(), lineage, message_id),
+    )
+    return cur.rowcount == 1
+
+
+@_writes
+def fail_other_lineages(conn: sqlite3.Connection, recipient: str, lineage: str | None, reason: str) -> int:
+    """Fail the held messages sent to an earlier agent under this handle.
+    They are never typed into the one registered now; resending one queues
+    it for this one."""
+    cur = conn.execute(
+        "UPDATE messages SET status='failed', delivery_error=?, held_reason=NULL "
+        "WHERE recipient=? AND status='held' AND lineage IS NOT ?",
+        (reason, recipient, lineage),
+    )
+    return cur.rowcount
+
+
+@_writes
+def note_typed(conn: sqlite3.Connection, message_id: int, text: str, session: str | None,
+               flavor: str | None) -> None:
+    """What is about to be typed for a claimed message, and into which session."""
+    conn.execute("UPDATE messages SET typed_text=?, typed_session=?, typed_flavor=? WHERE id=?",
+                 (text, session, flavor, message_id))
+
+
+@_writes
+def cancel(conn: sqlite3.Connection, message_id: int) -> bool:
+    """Withdraw a held message for good. Only a held row can be cancelled:
+    once claimed, input may already be reaching the pane."""
+    cur = conn.execute(
+        "UPDATE messages SET status='cancelled', delivery_error='cancelled by the owner before delivery' "
+        "WHERE id=? AND status='held'",
+        (message_id,),
+    )
+    return cur.rowcount == 1
+
+
+@_writes
+def fail_held(conn: sqlite3.Connection, recipient: str, reason: str) -> int:
+    """End every held message to an agent that no longer exists."""
+    cur = conn.execute(
+        "UPDATE messages SET status='failed', delivery_error=? WHERE recipient=? AND status='held'",
+        (reason, recipient),
+    )
+    return cur.rowcount
+
+
+def held_recipients(conn: sqlite3.Connection) -> list[str]:
+    return [r[0] for r in conn.execute(
+        "SELECT DISTINCT recipient FROM messages INDEXED BY idx_messages_held WHERE status='held'")]
+
+
+def held_count(conn: sqlite3.Connection, recipient: str) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) FROM messages WHERE recipient=? AND status='held'", (recipient,)).fetchone()[0]
+
+
+# ---- what reached the agent's session ----
+
+def unconfirmed(conn: sqlite3.Connection, recipient: str) -> list[dict]:
+    """Messages typed into the agent's harness, in its current lineage, not
+    yet seen in a transcript, oldest first. Unknown rows count: their input
+    may have landed. A re-registration does not hide them."""
+    rows = conn.execute(
+        "SELECT m.* FROM messages m JOIN recipients r ON r.user_id=m.recipient "
+        "WHERE m.recipient=? AND m.typed_at IS NOT NULL AND m.in_history=0 AND m.lineage IS r.lineage "
+        "AND m.status IN ('delivered', 'unknown', 'pending') ORDER BY m.id",
+        (recipient,),
+    ).fetchall()
+    return [{**_message(r), "typed_text": r["typed_text"]} for r in rows]
+
+
+def consumed_turns(conn: sqlite3.Connection, recipient: str, session: str | None) -> set[str]:
+    """The transcript turns of this session already matched to a message."""
+    return {r[0] for r in conn.execute(
+        "SELECT history_key FROM messages WHERE recipient=? AND typed_session IS ? AND history_key IS NOT NULL",
+        (recipient, session))}
+
+
+@_writes
+def mark_in_history(conn: sqlite3.Connection, matched: list[tuple[int, str]]) -> None:
+    """Messages matched to their own transcript turns (id, turn key)."""
+    conn.executemany("UPDATE messages SET in_history=1, history_key=?, history_wait=0 WHERE id=?",
+                     [(key, mid) for mid, key in matched])
+
+
+@_writes
+def mark_waited_for(conn: sqlite3.Connection, message_id: int) -> None:
+    """A restart or switch waits for this message in the transcript."""
+    conn.execute("UPDATE messages SET history_wait=1 WHERE id=?", (message_id,))
+
+
+# ---- launches ----
+
+@dataclass(frozen=True)
+class Launch:
+    generation: int
+    token: str  # for the launched process only (config.LAUNCH_ENV)
+
+
+# A launch token as begin_launch makes it.
+_TOKEN = re.compile(r"[0-9a-f]{32}")
+
+
+def launch_command(command: str, launch: Launch) -> str:
+    """`command`, run with the launch's token in its environment. The
+    subshell keeps the token to the launched command: the shell left in
+    the pane after it exits does not have it."""
+    return f"(export {config.LAUNCH_ENV}={launch.token} && {command})"
+
+
+def missing_token(launch_row: dict | None) -> str | None:
+    """Why the launch waits, when the harness registered from the launched
+    pane without the launch's token."""
+    if not launch_row or launch_row["state"] != "launching" or not launch_row["untokened"]:
+        return None
+    return (f"its registration from the launched pane sent no launch token: update Buzz on "
+            f"{launch_row['node'] or 'its machine'}, then run `buzz register` again from inside the launched "
+            "harness")
+
+
+@_writes
+def begin_launch(conn: sqlite3.Connection, user_id: str, kind: str, *, node: str | None, tmux_pane: str,
+                 tmux_server: str | None, flavor: str, expected_session: str | None = None,
+                 expected_argv: list[str] | None = None) -> Launch:
+    """Record a restart, switch or resume before the pane is (re)spawned,
+    with a new token for the launched process (launch_command). An earlier
+    launch that never registered is kept under it: if this one is dropped,
+    that one holds the agent's messages again."""
+    row = conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()
+    # Only the launch just before, never its own earlier one: the pane ran
+    # that one's process last, so it is the only one that can still prove itself.
+    prior = {**dict(row), "prior": None} if row is not None and row["state"] == "launching" else None
+    started = Launch((row["generation"] if row else 0) + 1, secrets.token_hex(16))
+    conn.execute(
+        "INSERT OR REPLACE INTO launches(user_id, generation, kind, node, tmux_pane, tmux_server, flavor, "
+        "expected_session, expected_argv, started_at, state, registered_at, resume_used, token, respawned, prior) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?)",
+        (user_id, started.generation, kind, node, tmux_pane, tmux_server, flavor, expected_session,
+         json.dumps(expected_argv) if expected_argv else None, time.time(), started.token,
+         json.dumps(prior) if prior else None),
+    )
+    return started
+
+
+@_writes
+def mark_respawned(conn: sqlite3.Connection, user_id: str, generation: int, *, tmux_pane: str | None = None,
+                   tmux_server: str | None = None) -> None:
+    """The launch's pane now runs (or may run) the new process; for a resume,
+    the new pane is named here. The launch it replaced is gone for good."""
+    if tmux_pane is not None:
+        conn.execute("UPDATE launches SET tmux_pane=?, tmux_server=? WHERE user_id=? AND generation=?",
+                     (tmux_pane, tmux_server, user_id, generation))
+    conn.execute("UPDATE launches SET respawned=1, prior=NULL WHERE user_id=? AND generation=?",
+                 (user_id, generation))
+
+
+def launch(conn: sqlite3.Connection, user_id: str) -> dict | None:
+    row = conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()
+    if row is None:
+        return None
+    out = dict(row)
+    out["expected_argv"] = json.loads(out["expected_argv"]) if out["expected_argv"] else None
+    return out
+
+
+@_writes
+def drop_launch(conn: sqlite3.Connection, user_id: str, generation: int) -> None:
+    """Forget a launch whose pane was never respawned. The launch before it
+    comes back if that one had not registered when this one began: its pane
+    was respawned, and the process there proved itself only if it registered
+    with its token since (launch_registered). Otherwise the old harness
+    still runs."""
+    row = conn.execute("SELECT prior FROM launches WHERE user_id=? AND generation=?",
+                       (user_id, generation)).fetchone()
+    if row is None:
+        return
+    if row["prior"] is None:
+        conn.execute("DELETE FROM launches WHERE user_id=? AND generation=?", (user_id, generation))
+        return
+    # Under a new generation: anything that checked the dropped launch looks again.
+    back = {**json.loads(row["prior"]), "user_id": user_id, "generation": generation + 1}
+    columns = ", ".join(back)
+    conn.execute(f"INSERT OR REPLACE INTO launches({columns}) VALUES({', '.join('?' * len(back))})",
+                 tuple(back.values()))
+
+
+# The pane of a resume whose new window is still being made.
+NEW_PANE = "(new window)"
+
+
+def completes_launch(row: dict | None, *, token: str | None, node: str | None, tmux_pane: str,
+                     tmux_server: str | None, flavor: str | None, agent_id: str | None) -> bool:
+    """Whether a registration is the launched harness: it sends back the
+    launch's token, which only the launched process has, from the launched
+    pane (or, for a resume still being made, its machine), as the expected
+    harness and, when the launch knows it, the session the registration
+    itself names."""
+    if row is None or row["state"] != "launching" or not isinstance(token, str) or not _TOKEN.fullmatch(token):
+        return False
+    if not secrets.compare_digest(token, row["token"]):
+        return False
+    return _fits(row, node=node, tmux_pane=tmux_pane, tmux_server=tmux_server, flavor=flavor, agent_id=agent_id)
+
+
+def claims_launch(row: dict | None, *, token: str | None, node: str | None, tmux_pane: str,
+                  tmux_server: str | None, flavor: str | None, agent_id: str | None) -> bool:
+    """Whether a registration says it is the pending launch's harness: the
+    launched pane, harness and session, proved by its token or not. It
+    keeps the agent's lineage; only completes_launch releases messages."""
+    return row is not None and row["state"] == "launching" and _fits(
+        row, node=node, tmux_pane=tmux_pane, tmux_server=tmux_server, flavor=flavor, agent_id=agent_id)
+
+
+def _fits(row: dict, *, node: str | None, tmux_pane: str, tmux_server: str | None, flavor: str | None,
+          agent_id: str | None) -> bool:
+    """A registration from the launched pane, harness and session, token aside."""
+    if row["node"] != node:
+        return False
+    if row["tmux_pane"] != NEW_PANE and (row["tmux_pane"], row["tmux_server"]) != (tmux_pane, tmux_server):
+        return False
+    if flavor != row["flavor"]:
+        return False
+    return not row["expected_session"] or agent_id == row["expected_session"]
+
+
+@_writes
+def launch_registered(conn: sqlite3.Connection, user_id: str, **proof) -> bool:
+    """Complete the pending launch when this registration is the launched
+    harness (completes_launch). A registration that comes while the respawn
+    is still under way counts: the token proves the process. Returns
+    whether it completed the launch."""
+    row = launch(conn, user_id)
+    if row is not None and row["prior"] and not completes_launch(row, **proof):
+        prior = json.loads(row["prior"])
+        if completes_launch(prior, **proof):
+            # The earlier launch's harness, while a retry is still under way:
+            # kept for when the retry fails and that launch comes back.
+            prior.update(state="registered", registered_at=time.time(), respawned=1,
+                         tmux_pane=proof["tmux_pane"], tmux_server=proof["tmux_server"])
+            conn.execute("UPDATE launches SET prior=? WHERE user_id=? AND generation=?",
+                         (json.dumps(prior), user_id, row["generation"]))
+            return False
+    if not completes_launch(row, **proof):
+        if row is not None and row["state"] == "launching" and not proof.get("token") and _fits(
+                row, **{k: v for k, v in proof.items() if k != "token"}):
+            # The launched harness, most likely, through a Buzz too old to send the token.
+            conn.execute("UPDATE launches SET untokened=1 WHERE user_id=? AND generation=?",
+                         (user_id, row["generation"]))
+        return False
+    conn.execute(
+        "UPDATE launches SET state='registered', registered_at=?, respawned=1, prior=NULL, "
+        "tmux_pane=?, tmux_server=? WHERE user_id=? AND generation=?",
+        (time.time(), proof["tmux_pane"], proof["tmux_server"], user_id, row["generation"]),
+    )
+    return True
+
+
+@_writes
+def use_resume_exception(conn: sqlite3.Connection, user_id: str, generation: int) -> bool:
+    """Take the single message allowed before a verified agy resume registers."""
+    cur = conn.execute(
+        "UPDATE launches SET resume_used=1 WHERE user_id=? AND generation=? AND state='launching' "
+        "AND resume_used=0",
+        (user_id, generation),
+    )
+    return cur.rowcount == 1
+
+
+@_writes
+def give_back_resume_exception(conn: sqlite3.Connection, user_id: str, generation: int) -> None:
+    """The one message before an agy resume registers was not typed after all."""
+    conn.execute("UPDATE launches SET resume_used=0 WHERE user_id=? AND generation=? AND state='launching'",
+                 (user_id, generation))
+
+
+@_writes
+def mark_seen(conn: sqlite3.Connection, message_id: int) -> bool:
+    """The owner checked that a typed message reached the agent (or does not
+    matter): a restart or switch no longer waits for it in the transcript."""
+    cur = conn.execute(
+        "UPDATE messages SET in_history=1, history_wait=0 WHERE id=? AND status IN ('delivered', 'unknown')",
+        (message_id,))
+    return cur.rowcount == 1

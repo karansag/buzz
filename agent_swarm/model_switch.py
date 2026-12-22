@@ -615,16 +615,22 @@ class Pane:
             raise SwitchFailed(f"could not read the pane: {err}")
         return text
 
-    def type(self, text: str, retry_submit: bool) -> None:
+    def type(self, text: str, purpose: str = "command") -> None:
+        """Type a command and submit it, once: the caller checks its result.
+        `purpose` is "command" into the input box, or "shell_command" for
+        agy's resume after /quit (input_guard)."""
         r = self.node.deliver(
             nodes.new_op_id(), self.pane, self.tmux_server, text,
-            submit_key=self.submit_key, flavor=self.flavor, retry_submit=retry_submit,
+            submit_key=self.submit_key, flavor=self.flavor, purpose=purpose,
         )
         if r.status != "ok":
             raise SwitchFailed(f"could not type {text!r}: {r.error or r.status}")
 
-    def key(self, key: str) -> None:
-        r = self.node.send_key(nodes.new_op_id(), self.pane, self.tmux_server, key)
+    def key(self, key: str, purpose: str = "dialog", expect: str | None = None) -> None:
+        """Press a key: inside a dialog Buzz opened, or ("submit_text") Enter
+        for `expect`, text Buzz typed into the input box."""
+        r = self.node.send_key(nodes.new_op_id(), self.pane, self.tmux_server, key,
+                               purpose=purpose, flavor=self.flavor, expect=expect)
         if r.status != "ok":
             raise SwitchFailed(f"could not press {key}: {r.error or r.status}")
 
@@ -634,9 +640,11 @@ class Pane:
     def restore(self, layout: str) -> None:
         self.node.restore_layout(nodes.new_op_id(), self.pane, self.tmux_server, layout)
 
-    def text(self, text: str) -> None:
-        """Type `text` without submitting it."""
-        r = self.node.send_key(nodes.new_op_id(), self.pane, self.tmux_server, text, literal=True)
+    def text(self, text: str, purpose: str = "dialog") -> None:
+        """Type `text` without submitting it: into a dialog (Pi's picker
+        search), or ("composer_text") into an empty input box."""
+        r = self.node.send_key(nodes.new_op_id(), self.pane, self.tmux_server, text, literal=True,
+                               purpose=purpose, flavor=self.flavor)
         if r.status != "ok":
             raise SwitchFailed(f"could not type {text!r}: {r.error or r.status}")
 
@@ -717,7 +725,13 @@ def _select(
             target = choose_model(rows)
     if target is None:
         listed = ", ".join(seen[n] for n in sorted(seen))
-        raise SwitchFailed(f"{what} is not in the picker (it lists: {listed})")
+        hint = (
+            " — this agent's Claude Code is older than that model; restart the agent first"
+            if pane.flavor == "claude"
+            and re.fullmatch(rf"claude-({_CLAUDE_FAMILIES.lower()})-\d+(?:-\d+)*", what.lower())
+            else ""
+        )
+        raise SwitchFailed(f"{what} is not in the picker (it lists: {listed}){hint}")
     for _ in range(len(seen) + 1):
         cursor = next(r for r in rows if r.cursor)
         if cursor.number == target.number:
@@ -776,11 +790,11 @@ def _pi_select(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> None:
 
     # Pi's command autocomplete can take the first Enter. No automatic
     # retry: a second Enter in the open picker would pick its current row.
-    pane.type("/model", retry_submit=False)
+    pane.type("/model")
     try:
         wait_for(pane, fresh, "Pi's model picker", timeout=2.0, sleep=sleep)
     except SwitchFailed:
-        pane.key("Enter")
+        pane.key("Enter", purpose="submit_text", expect="/model")
         wait_for(pane, fresh, "Pi's model picker", sleep=sleep)
     pane.text(wanted)
 
@@ -921,7 +935,7 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
     if model == current:
         return model
     command = restore.resume_command({"flavor": "agy", "agent_id": pane.session, "model": model})
-    pane.type("/quit", retry_submit=False)
+    pane.type("/quit")
 
     def shell(_screen: str) -> bool:
         try:
@@ -931,7 +945,7 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
         return pane.pane in snap.existing and pane.pane not in snap.live
 
     wait_for(pane, shell, "agy to exit to the shell", sleep=sleep)
-    pane.type(command, retry_submit=False)
+    pane.type(command, purpose="shell_command")
     return model
 
 
@@ -1113,7 +1127,7 @@ def claude_effort_slider(screen: str) -> tuple[list[str], str] | None:
 def _claude_effort(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
     """Set Claude Code's effort with its slider, for this session only."""
     # Typing "/effort <level>" would save the level as the owner's default.
-    pane.type("/effort", retry_submit=False)
+    pane.type("/effort")
     levels, current = wait_for(pane, claude_effort_slider, "Claude Code's effort slider", sleep=sleep)
     if wanted not in levels:
         raise SwitchFailed(f"Claude Code's effort slider has no level {wanted} (it shows: {', '.join(levels)})")
@@ -1161,7 +1175,7 @@ def _pi_effort(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
             raise SwitchFailed(found[-1], screen)
         return None
 
-    pane.text(command)
+    pane.text(command, purpose="composer_text")
     try:
         wait_for(pane, typed, "Pi's input to show the command", sleep=sleep)
     except SwitchFailed as e:
@@ -1169,13 +1183,13 @@ def _pi_effort(pane: Pane, wanted: str, sleep: Callable[[float], None]) -> str:
                            "input and try again", e.screen) from e
     # Pi's autocomplete takes the first Enter and leaves the command in the
     # input. A second Enter is pressed only while the input holds exactly it.
-    pane.key("Enter")
+    pane.key("Enter", purpose="submit_text", expect=command)
     try:
         return wait_for(pane, outcome, f"Pi's footer to show {wanted}", timeout=1.0, sleep=sleep)
     except SwitchFailed as e:
         if not typed(e.screen or ""):
             raise
-    pane.key("Enter")
+    pane.key("Enter", purpose="submit_text", expect=command)
     return wait_for(pane, outcome, f"Pi's footer to show {wanted}", sleep=sleep)
 
 
@@ -1205,7 +1219,7 @@ def _pick(pane: Pane, wanted: str, sleep: Callable[[float], None], effort: str |
     if keep and pane.flavor == "codex":
         effort = codex_effort(pane.screen())
     # No retried Enter: the picker row under the cursor looks like unsent text.
-    pane.type("/model", retry_submit=False)
+    pane.type("/model")
     _select(
         pane, title,
         lambda rows: next((r for r in rows if row_matches(pane.flavor, wanted, r.label)), None),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import time
 from datetime import datetime, timezone
@@ -41,7 +42,11 @@ def register(
     tmux_server: str | None = None,
     pane_label: str | None = None,
     node: str | None = None,
+    lineage: str | None = None,
 ) -> None:
+    """Record an agent in its pane. `lineage` starts a new lineage for the
+    handle (held messages sent to the old one are not typed into it); None
+    keeps the current one, or starts one for a new handle."""
     # One agent per pane. A row holding the same id under an earlier tmux
     # server is a different pane, so it stays (offline) with its history.
     evicted = conn.execute(
@@ -54,8 +59,8 @@ def register(
     conn.execute(
         "INSERT INTO recipients("
         "user_id, tmux_pane, agent_id, model, flavor, instructions, message_prefix, submit_key, registered_at, "
-        "tmux_server, pane_label, node"
-        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+        "tmux_server, pane_label, node, lineage"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(user_id) DO UPDATE SET "
         "tmux_pane=excluded.tmux_pane, "
         "tmux_server=excluded.tmux_server, "
@@ -75,7 +80,8 @@ def register(
         "instructions=COALESCE(excluded.instructions, recipients.instructions), "
         "message_prefix=COALESCE(excluded.message_prefix, recipients.message_prefix), "
         "submit_key=COALESCE(excluded.submit_key, recipients.submit_key), "
-        "registered_at=excluded.registered_at",
+        "registered_at=excluded.registered_at, "
+        "lineage=CASE WHEN ? IS NOT NULL THEN excluded.lineage ELSE recipients.lineage END",
         (
             user_id,
             tmux_pane,
@@ -89,6 +95,8 @@ def register(
             tmux_server,
             pane_label,
             node,
+            lineage or secrets.token_hex(8),
+            lineage,
         ),
     )
 
@@ -143,6 +151,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute("UPDATE summaries SET user_id=? WHERE user_id=?", (new_id, old_id))
     conn.execute("UPDATE OR REPLACE pane_sightings SET user_id=? WHERE user_id=?", (new_id, old_id))
     conn.execute("UPDATE idle_compactions SET user_id=? WHERE user_id=?", (new_id, old_id))
+    conn.execute("UPDATE OR REPLACE launches SET user_id=? WHERE user_id=?", (new_id, old_id))
     supervisor = _supervisor_row(conn)
     if supervisor.get("user_id") == old_id:
         supervisor["user_id"] = new_id
@@ -245,7 +254,7 @@ def adopt_agent_id(
 
 def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
     row = conn.execute(
-        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
+        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at, lineage "
         "FROM recipients WHERE user_id=?",
         (user_id,),
     ).fetchone()
@@ -254,7 +263,7 @@ def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
 
 def list_recipients(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at "
+        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at, lineage "
         "FROM recipients ORDER BY user_id"
     ).fetchall()
     return [dict(r) for r in rows]

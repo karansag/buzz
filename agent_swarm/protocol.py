@@ -47,7 +47,11 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 # that does not list a feature is older code that lacks it.
 #   key_chords: send_key takes space-separated keys and presses each one
 #               (older nodes would type "C-x C-s" as literal text).
-FEATURES = ("key_chords",)
+#   input_guard: deliver and send_key take a purpose and check the screen
+#                before any input (input_guard); older nodes type blind.
+#   launch_token: its `buzz register` sends back the token a restart, switch
+#                 or resume gives the launched harness (AGENT_SWARM_LAUNCH).
+FEATURES = ("key_chords", "input_guard", "launch_token")
 
 
 def hello(

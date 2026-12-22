@@ -132,6 +132,7 @@ class Turn:
     cut: bool = False  # part of the text is missing, here or in the source
     # Whose words these are, when the source's own record says so (see _voice).
     voice: str = field(default="", compare=False)
+    ts: float | None = field(default=None, compare=False)  # when the harness logged it, if known
 
 
 @dataclass
@@ -270,6 +271,21 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
 
 
 # ---------- reading: one harness's transcript into plain turns ----------
+
+
+def _stamped(turn: Turn | None, record: dict) -> Turn | None:
+    """The turn with the time its record was logged, when the record says."""
+    if turn is None:
+        return None
+    stamp = record.get("timestamp") or record.get("created_at")
+    if isinstance(stamp, (int, float)):
+        return replace(turn, ts=float(stamp) / (1000 if stamp > 1e11 else 1))
+    if isinstance(stamp, str):
+        try:
+            return replace(turn, ts=datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            return turn
+    return turn
 
 
 def _clip(text: str, limit: int) -> str:
@@ -604,7 +620,7 @@ class Intake:
     def turn(self, convert, record: dict) -> Turn | None:
         """`convert(record)`, counting a record that is not in its shape."""
         try:
-            turn = convert(record)
+            turn = _stamped(convert(record), record)
         except (Malformed, AttributeError, TypeError):
             self.unreadable += 1
             return None

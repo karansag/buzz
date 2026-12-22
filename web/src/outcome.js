@@ -16,6 +16,9 @@ export function deliveryOutcome(httpOk, body) {
   // An explicit status is the server's word, whatever the HTTP code.
   if (b.status === "delivered") return { status: "delivered", reason: null };
   if (b.status === "unknown") return { status: "unknown", reason: b.delivery_error || "result lost" };
+  // Stored; the hub types it once the agent is ready.
+  if (b.status === "held") return { status: "held", reason: b.delivery_error || "waiting for the agent" };
+  if (b.status === "cancelled") return { status: "cancelled", reason: b.delivery_error || "cancelled" };
   if (b.status === "failed") return { status: "failed", reason: b.delivery_error || "delivery failed" };
   const detail = structured(b.detail) ? b.detail : {};
   if (detail.status === "unknown") return { status: "unknown", reason: detail.error || detail.detail || "result lost" };

@@ -104,6 +104,8 @@ export function RestartAgentButton({ r, refresh }) {
       const result = await restartRequest(user, force, false);
       if (result.ok === true && result.status === "restarted") {
         setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
+      } else if (result.ok === true && result.status === "registering") {
+        setMessage(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
       } else if (result.status === "skipped") {
         setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
       } else if (result.status === "unknown" || !result.reason) {

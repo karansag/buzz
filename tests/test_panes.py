@@ -111,7 +111,7 @@ def test_split_pane_renumbering_does_not_misroute(fake):
 
     assert owner_send(fake, b).status_code == 200
     assert fake.delivered[-1][0] == second
-    assert owner_send(fake, a).status_code == 409  # a's pane is gone
+    assert owner_send(fake, a).json()["status"] == "held"  # a's pane is gone: it waits for a
     assert recipients(fake)[b]["pane_label"] == "work:0.0"
     # b's CLI still finds b from its new position.
     sender = fake.client.post("/send", json={"tmux_pane": "work:0.0", "recipient": "owner", "content": "me"})
@@ -129,7 +129,7 @@ def test_stop_then_spawn_at_the_same_position_keeps_agents_apart(fake):
     rows = recipients(fake)
     assert not rows[old["user_id"]]["alive"]  # still listed, offline, history kept
     assert rows[new["user_id"]]["alive"]
-    assert owner_send(fake, old["user_id"]).status_code == 409
+    assert owner_send(fake, old["user_id"]).json()["status"] == "held"
     assert owner_send(fake, new["user_id"]).status_code == 200
     assert fake.delivered[-1][0] == new["tmux_pane"]
 
@@ -150,7 +150,7 @@ def test_tmux_restart_takes_ids_offline_until_the_agent_returns(fake):
     fake.restart()  # now other:0.0 is %0 and work:0.0 is %1 again, under srv-2
     row = recipients(fake)[a]
     assert not row["alive"] and "earlier tmux session" in row["offline_reason"]
-    assert owner_send(fake, a).status_code == 409
+    assert owner_send(fake, a).json()["status"] == "held"
     assert fake.delivered == []
 
     # The restored harness re-registers from its old position and is itself again.

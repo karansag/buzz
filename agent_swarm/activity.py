@@ -91,8 +91,9 @@ ATTENTION_PATTERNS: dict[str, dict[str, list[re.Pattern]]] = {
 
 
 # A harness asking whether to trust its working folder, which it does
-# before the agent starts. Claude draws "Accessing workspace:" over the
-# folder, with "No, exit" selected; Codex asks "Trust this folder?"; Antigravity asks
+# before the agent starts. Older Claude releases draw "Accessing workspace:"
+# over the folder; Claude Code 2.1.355+ asks "Trust this folder?" in ~, both
+# with "No, exit" selected. Codex asks "Trust this folder?"; Antigravity asks
 # "Do you trust the contents of this project?". Each title counts
 # only with its answer on screen, so an agent quoting the words does not.
 TRUST_PROMPTS = [
@@ -101,6 +102,7 @@ TRUST_PROMPTS = [
     ("Antigravity", re.compile(r"^\W*Do you trust the contents of this project\?"),
      re.compile(r"Yes, I trust this folder")),
     ("Claude", re.compile(r"^\W*Accessing workspace:\s*$"), re.compile(r"Yes, I trust this folder")),
+    ("Claude", re.compile(r"^\W*Trust this folder\?\s*$"), re.compile(r"Yes, I trust this folder")),
     ("Codex", re.compile(r"^\W*Trust this folder\?"), re.compile(r"Trust and continue")),
 ]
 

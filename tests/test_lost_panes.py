@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import client as cli, nodes, restore, server, tmux
+from agent_swarm import client as cli, db, nodes, restore, server, tmux
 from agent_swarm import hub as hub_module
 from agent_swarm.tmux import no_server  # the real one: conftest fakes tmux.no_server
 from helpers import register
@@ -208,6 +208,14 @@ def test_an_old_look_at_a_stopped_remote_agent_does_not_count_as_a_death(crew):
     assert crew.reports("owner") == []
 
 
+def settle_history(crew, user_id):
+    """Mark the messages typed into the agent as seen in its conversation,
+    as the owner can: a restart or switch otherwise waits for its transcript."""
+    hub = crew.client.app.state.hub
+    for m in db.held.unconfirmed(hub.conn, user_id):
+        assert crew.client.post(f"/api/messages/{m['id']}/seen").status_code == 200
+
+
 @pytest.mark.parametrize("ok", [True, False])
 def test_a_restart_is_not_reported(crew, monkeypatch, ok):
     monkeypatch.setattr("agent_swarm.routes.agents.RESTART_WAIT", 0.0)
@@ -218,6 +226,7 @@ def test_a_restart_is_not_reported(crew, monkeypatch, ok):
         return (True, None) if ok else (False, "no")
 
     monkeypatch.setattr(tmux, "respawn_pane", respawn)
+    settle_history(crew, "otter")
     r = crew.client.post("/agents/otter/restart", json={"force": True, "dry_run": False})
     assert r.json()["status"] == ("unknown" if ok else "failed"), r.json()
     crew.tick(20)
@@ -236,6 +245,7 @@ def test_a_harness_switch_is_not_reported(crew, monkeypatch):
         return "ok", None
 
     monkeypatch.setattr(handoff, "apply", apply)
+    settle_history(crew, "otter")
     r = crew.client.post("/agents/otter/switch", json={"to": "codex"})
     assert r.status_code == 200, r.text
     crew.tick(20)

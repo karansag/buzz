@@ -179,6 +179,7 @@ def test_export_reads_an_older_database_without_writing_to_it(tmp_path):
     for drop in ("node", "reserved"):
         conn.execute(f"ALTER TABLE recipients DROP COLUMN {drop}")
     conn.execute("ALTER TABLE tasks DROP COLUMN worktree_node")
+    conn.execute("DROP INDEX idx_messages_held")
     conn.execute("ALTER TABLE messages DROP COLUMN status")
     conn.execute("DROP TABLE meta")
     conn.execute("DROP TABLE task_comments")

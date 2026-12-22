@@ -65,7 +65,7 @@ def test_local_node_refuses_a_pane_from_an_earlier_tmux(monkeypatch):
     monkeypatch.setattr(tmux, "tag_pane", lambda pane, h: calls.append(pane) or (True, None))
     monkeypatch.setattr(tmux, "rename_window", lambda pane, n: calls.append(pane) or (True, None))
     node = nodes.LocalNode("here")
-    result = node.deliver("op", "%1", "srv-1", "hello")
+    result = node.deliver("op", "%1", "srv-1", "hello", purpose="message")
     assert result.status == "failed" and "srv-1 is gone" in result.error
     assert node.capture("%1", "srv-1")[0] is None
     assert node.kill("op", "%1", "srv-1").status == "failed"
@@ -73,9 +73,9 @@ def test_local_node_refuses_a_pane_from_an_earlier_tmux(monkeypatch):
     assert node.rename_window("op", "%1", "srv-1", "otter").status == "failed"
     assert calls == []
     # The current server, or no expectation at all, goes through.
-    assert node.deliver("op", "%1", "srv-2", "hello").ok
-    assert node.deliver("op", "%1", None, "hello").ok
-    assert len(calls) == 2
+    assert node.deliver("op", "%1", "srv-2", "hello", purpose="message").ok
+    assert node.deliver("op", "%1", None, "hello", purpose="message").ok
+    assert calls == [("%1", "hello"), ("%1", "hello")]
 
 
 def test_local_node_snapshot_gives_up_after_two_restarts(monkeypatch):
@@ -95,7 +95,7 @@ def test_local_node_reports_an_uncertain_paste_as_unknown(monkeypatch):
         raise tmux.Uncertain("pasted, but the submit key failed: timed out")
 
     monkeypatch.setattr(tmux, "deliver", deliver)
-    result = nodes.LocalNode("here").deliver("op", "%1", "srv-1", "hi")
+    result = nodes.LocalNode("here").deliver("op", "%1", "srv-1", "hi", purpose="message")
     assert result.status == "unknown" and "submit key" in result.error
 
 
@@ -119,16 +119,17 @@ def test_local_node_delivers_through_tmux(monkeypatch):
     calls = []
     monkeypatch.setattr(
         tmux, "deliver",
-        lambda pane, text, message_prefix=None, submit_key="C-m", flavor=None, retry_submit=True: (
-            calls.append((pane, text, message_prefix, submit_key, flavor, retry_submit)) or (True, None)
+        lambda pane, text, message_prefix=None, submit_key="C-m", flavor=None, *, purpose, expect_argv=None: (
+            calls.append((pane, text, message_prefix, submit_key, flavor, purpose)) or (True, None)
         ),
     )
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
     result = nodes.LocalNode("here").deliver(
-        "7", "%3", "srv-1", "hello", message_prefix="/queue ", submit_key="Enter", flavor="codex"
+        "7", "%3", "srv-1", "hello", message_prefix="/queue ", submit_key="Enter", flavor="codex",
+        purpose="message",
     )
     assert result == nodes.Result("ok", None) and result.ok
-    assert calls == [("%3", "hello", "/queue ", "Enter", "codex", True)]
+    assert calls == [("%3", "hello", "/queue ", "Enter", "codex", "message")]
 
 
 def test_registry_always_keeps_the_local_node():
@@ -158,14 +159,20 @@ def test_local_node_send_key(monkeypatch):
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
     monkeypatch.setattr(tmux, "send_key", lambda pane, key: (True, None))
     node = nodes.LocalNode("here")
-    assert node.send_key("op", "%1", "srv-1", "Up").status == "ok"
-    assert node.send_key("op", "%1", "srv-0", "Up").status == "failed"
+    assert node.send_key("op", "%1", "srv-1", "Up", purpose="owner").status == "ok"
+    assert node.send_key("op", "%1", "srv-0", "Up", purpose="owner").status == "failed"
+    # Any other key first passes the input check; a refusal presses nothing.
+    pressed = []
+    monkeypatch.setattr(tmux, "send_key", lambda pane, key: pressed.append(key) or (True, None))
+    monkeypatch.setattr(nodes.input_guard, "check_key", lambda *a, **k: "no dialog Buzz opened is on screen")
+    refused = node.send_key("op", "%1", "srv-1", "Up", purpose="dialog", flavor="claude")
+    assert refused.status == "failed" and "nothing was typed" in refused.error and pressed == []
 
     def uncertain(pane, key):
         raise tmux.Uncertain("key did not report back")
 
     monkeypatch.setattr(tmux, "send_key", uncertain)
-    assert node.send_key("op", "%1", "srv-1", "Up").status == "unknown"
+    assert node.send_key("op", "%1", "srv-1", "Up", purpose="owner").status == "unknown"
 
 
 def test_local_node_carries_uncertain_spawn_and_kill(monkeypatch):

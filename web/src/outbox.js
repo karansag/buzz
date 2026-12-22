@@ -22,8 +22,10 @@ const TICK_MS = 1000;
 // ---- Pure decisions (unit tested) ----
 
 // What one /owner/send answer means for the outbox.
-//   done:    the hub has the message (delivered, or recorded with an
-//            unknown outcome: the agent may have it, so never paste again).
+//   done:    the hub has the message (delivered; held, which the hub
+//            delivers itself when the agent is ready; cancelled by the owner;
+//            or recorded with an unknown outcome: the agent may have it, so
+//            never paste again).
 //            Not "pending": that attempt is still running and may fail.
 //   failed:  kept, with `kind` saying when to try again:
 //            "transient": by itself, after a delay (no answer, 5xx, busy agent)
@@ -39,7 +41,7 @@ export function classify(httpStatus, body) {
     return { done: false, kind: "transient", reason: body.delivery_error || "an earlier attempt is still being delivered", messageId };
   }
   const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
-  if (outcome.status === "delivered" || outcome.status === "unknown") {
+  if (["delivered", "unknown", "held", "cancelled"].includes(outcome.status)) {
     return { done: true, status: outcome.status, reason: outcome.reason, messageId };
   }
   const why = outcome.status === "failed" ? outcome.reason : detailText(body) || `HTTP ${httpStatus}`;

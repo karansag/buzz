@@ -77,7 +77,7 @@ export function ModelLabel({ r, refresh }) {
   };
   return html`<span class="model-edit">
     ${typing
-      ? html`<input type="text" value=${value} placeholder="e.g. claude-opus-4-7"
+      ? html`<input type="text" value=${value} placeholder=${flavor === "claude" ? "e.g. claude-opus-5-6" : "model id"}
           aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
           onInput=${e => setValue(e.target.value)} onKeyDown=${keys} />`
       : html`<select value=${value} aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}

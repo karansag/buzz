@@ -85,6 +85,7 @@ export function TaskThread({ task: t, now, holder }) {
       const d = res.body.delivery;
       if (!d) setStatus("Posted.");
       else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
+      else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
       else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
       else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
       await load();

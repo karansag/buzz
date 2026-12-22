@@ -10513,7 +10513,7 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
 		"msg",
 		right ? "right" : "",
 		fresh ? "fresh" : "",
-		m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : "",
+		m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : m.status === "held" ? "held" : m.status === "cancelled" ? "cancelled" : "",
 		m.sender === "owner" ? "from-owner" : "",
 		m.pending ? "pending" : ""
 	].join(" ")}>
@@ -10529,6 +10529,8 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
       ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${contextLabel(m.context)}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
       ${m.status === "failed" && !m.outbox && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${m.status === "unknown" && m$1` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
+      ${m.status === "held" && m$1` · <span class="ctx" role="status">${m.held_reason || m.delivery_error || "held"}</span>`}
+      ${m.status === "cancelled" && m$1` · <span class="ctx">cancelled, not delivered</span>`}
       ${children}
     </div>
   </div>`;
@@ -11068,7 +11070,7 @@ function TaskPing({ task: t, holder, knownPingAt, onPinged }) {
 			if (res.ok && res.body?.ok === true) {
 				setSentAt(res.body.comment.created_at);
 				const d = res.body.delivery;
-				if (!d.ok) setStatus(d.status === "unknown" ? `Unknown whether ${d.recipient} got the ping.` : `Ping saved, but not delivered to ${d.recipient}.`);
+				if (!d.ok) setStatus(d.status === "unknown" ? `Unknown whether ${d.recipient} got the ping.` : d.status === "held" ? `Ping saved; the hub delivers it when ${d.recipient} is ready.` : `Ping saved, but not delivered to ${d.recipient}.`);
 			} else if (res.status === 409 || res.status === 429) {
 				const detail = res.body?.detail || {};
 				if (res.status === 429) setSentAt(detail.last_ping_at || nowSeconds$1());
@@ -12991,6 +12993,7 @@ function TaskThread({ task: t, now, holder }) {
 			const d = res.body.delivery;
 			if (!d) setStatus("Posted.");
 			else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
+			else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
 			else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
 			else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
 			await load();
@@ -14135,7 +14138,7 @@ function ModelLabel({ r, refresh }) {
 		if (e.key === "Escape") setEditing(false);
 	};
 	return m$1`<span class="model-edit">
-    ${typing ? m$1`<input type="text" value=${value} placeholder="e.g. claude-opus-4-7"
+    ${typing ? m$1`<input type="text" value=${value} placeholder=${flavor === "claude" ? "e.g. claude-opus-5-6" : "model id"}
           aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
           onInput=${(e) => setValue(e.target.value)} onKeyDown=${keys} />` : m$1`<select value=${value} aria-label=${`Model for ${r.user_id}`} disabled=${busy} ref=${inputRef}
           onChange=${(e) => e.target.value === OTHER_MODEL ? (setOther(true), setValue("")) : setValue(e.target.value)}
@@ -14239,6 +14242,7 @@ function RestartAgentButton({ r, refresh }) {
 		try {
 			const result = await restartRequest(user, force, false);
 			if (result.ok === true && result.status === "restarted") setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
+			else if (result.ok === true && result.status === "registering") setMessage(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
 			else if (result.status === "skipped") setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
 			else if (result.status === "unknown" || !result.reason) setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
 			else setMessage(`Could not restart agent: ${result.reason}`);
@@ -14896,6 +14900,14 @@ function deliveryOutcome(httpOk, body) {
 		status: "unknown",
 		reason: b.delivery_error || "result lost"
 	};
+	if (b.status === "held") return {
+		status: "held",
+		reason: b.delivery_error || "waiting for the agent"
+	};
+	if (b.status === "cancelled") return {
+		status: "cancelled",
+		reason: b.delivery_error || "cancelled"
+	};
 	if (b.status === "failed") return {
 		status: "failed",
 		reason: b.delivery_error || "delivery failed"
@@ -15013,7 +15025,12 @@ function classify(httpStatus, body) {
 		messageId
 	};
 	const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
-	if (outcome.status === "delivered" || outcome.status === "unknown") return {
+	if ([
+		"delivered",
+		"unknown",
+		"held",
+		"cancelled"
+	].includes(outcome.status)) return {
 		done: true,
 		status: outcome.status,
 		reason: outcome.reason,
@@ -16542,6 +16559,37 @@ function Resend({ m, refresh }) {
 	return m$1`<button type="button" class="resend" disabled=${busy || sent} onClick=${resend}
     aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
     title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
+}
+function CancelHeld({ m, refresh }) {
+	const [busy, setBusy] = d(false);
+	const [note, setNote] = d("");
+	const cancel = async () => {
+		if (busy) return;
+		setBusy(true);
+		setNote("");
+		const result = await controlRequest(`/api/messages/${m.id}/cancel`);
+		if (!result.ok) setNote(result.error ? `not cancelled: ${result.error}` : "cancel not confirmed");
+		setBusy(false);
+		refresh();
+	};
+	return m$1`<button type="button" class="resend" disabled=${busy} onClick=${cancel}
+    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy ? "cancelling…" : "cancel"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
+}
+function MarkSeen({ m, refresh }) {
+	const [busy, setBusy] = d(false);
+	const [note, setNote] = d("");
+	const seen = async () => {
+		if (busy) return;
+		setBusy(true);
+		setNote("");
+		const result = await controlRequest(`/api/messages/${m.id}/seen`);
+		if (!result.ok) setNote(result.error ? `not marked: ${result.error}` : "not confirmed");
+		setBusy(false);
+		refresh();
+	};
+	return m$1`<button type="button" class="resend" disabled=${busy} onClick=${seen}
+    aria-label=${`Mark message ${m.id} seen`}
+    title="The agent has this message (or it does not matter): a restart or switch no longer waits for it in the transcript">${busy ? "marking…" : "seen"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
 }
 var draftEvents = new EventTarget();
 var mountedDrafts = /* @__PURE__ */ new Set();
@@ -18084,11 +18132,18 @@ function createWalkie(deps) {
 		},
 		settled({ clientId, ok, status, kind, reason, messageId }) {
 			if (off() || !pending || clientId !== pending.clientId) return;
-			if (ok) {
+			if (ok && status === "cancelled") {
+				pending = null;
+				set({
+					phase: rest(),
+					note: "Cancelled. Nothing was sent."
+				});
+			} else if (ok) {
 				pending.sent = true;
+				pending.typed = status === "delivered" || status === "unknown";
 				pending.ownId = typeof messageId === "number" ? messageId : null;
 				set({
-					note: status === "delivered" ? "" : `Outcome unknown: ${reason || status}. The agent may have it.`,
+					note: status === "delivered" ? "" : status === "held" ? `Waiting: ${reason || "held"}. The hub delivers it when the agent is ready.` : `Outcome unknown: ${reason || status}. The agent may have it.`,
 					phase: s.phase === "sending" ? "waiting" : s.phase
 				});
 				api.messages(latest);
@@ -18105,19 +18160,37 @@ function createWalkie(deps) {
 			latest = list;
 			if (off() || !pending) return;
 			if (!pending.sent) {
-				const row = list.find((m) => typeof m.id === "number" && m.sender === "owner" && m.client_id === pending.clientId && (m.status === "delivered" || m.status === "unknown"));
+				const row = list.find((m) => typeof m.id === "number" && m.sender === "owner" && m.client_id === pending.clientId && [
+					"delivered",
+					"unknown",
+					"held"
+				].includes(m.status));
 				if (!row) return;
 				pending.sent = true;
 				pending.failed = false;
 				pending.ownId = row.id;
+				pending.typed = row.status !== "held" && row.status !== "pending";
 				set({
-					note: row.status === "unknown" ? "Outcome unknown: the agent may have it." : "",
+					note: row.status === "unknown" ? "Outcome unknown: the agent may have it." : row.status === "held" ? "Waiting: the hub delivers it when the agent is ready." : "",
 					phase: s.phase === "sending" || s.phase === "idle" && !pending.answered ? "waiting" : s.phase
 				});
 			}
 			if (!pending.sent) return;
+			const own = pending.ownId == null ? null : list.find((m) => m.id === pending.ownId);
+			if (own?.status === "cancelled" || own?.status === "failed") {
+				const note = own.status === "cancelled" ? "Cancelled. Nothing was sent." : `Not delivered: ${own.delivery_error || "failed"}.`;
+				pending = null;
+				set({
+					phase: rest(),
+					note
+				});
+				return;
+			}
+			if (own) pending.typed = own.status !== "held" && own.status !== "pending";
+			if (!pending.typed) return;
+			const since = typeof own?.typed_at === "number" ? own.typed_at : null;
 			const floor = Math.max(pending.ownId ?? pending.floor, heard);
-			const fresh = list.filter((m) => typeof m.id === "number" && m.id > floor && m.sender === deps.agent && m.content).sort((x, y) => x.id - y.id);
+			const fresh = list.filter((m) => typeof m.id === "number" && m.id > floor && m.sender === deps.agent && m.content && (since === null || typeof m.ts === "number" && m.ts >= since)).sort((x, y) => x.id - y.id);
 			if (!fresh.length) return;
 			heard = fresh[fresh.length - 1].id;
 			pending.answered = true;
@@ -18364,7 +18437,9 @@ function awaitingReply(msgs, agent) {
 	const i = msgs.findLastIndex((m) => m.sender === "owner" && m.recipient === agent);
 	if (i < 0) return false;
 	const m = msgs[i];
-	return m.status === "delivered" && !m.outbox && !m.pending && !msgs.slice(i + 1).some((x) => x.sender === agent);
+	if (m.status !== "delivered" || m.outbox || m.pending) return false;
+	const since = typeof m.typed_at === "number" ? m.typed_at : null;
+	return !msgs.slice(i + 1).some((x) => x.sender === agent && (since == null || typeof x.ts !== "number" || x.ts >= since));
 }
 function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false }) {
 	_(() => {
@@ -18420,6 +18495,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
 	const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
 	const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
+	const held = msgs.filter((m) => m.status === "held").length;
 	const peer = other && agents?.has(other) ? other : null;
 	const [expanded, setExpanded] = d(() => returnState?.expanded ?? (!!recipient || isServiceSender(page || "")));
 	const [focused, setFocused] = d(() => !!recipient && (savedFocus(recipient) ?? !!switchCarry?.focus));
@@ -18694,7 +18770,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
           disabled=${focused} onClick=${() => setExpanded((v) => !v)}>
         <span class="thread-chevron" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
         <span class="thread-participants">${disp(a)} <span class="swap">⇄</span> ${disp(b)}</span>
-        <span class="n">${plural(msgs.length, "msg")}${lastActive && m$1`${" · "}<time datetime=${(/* @__PURE__ */ new Date(lastPeerMessage.ts * 1e3)).toISOString()}
+        <span class="n">${plural(msgs.length, "msg")}${held > 0 && m$1` · <span class="held-count" title="Messages waiting until the agent is ready">${held} held</span>`}${lastActive && m$1`${" · "}<time datetime=${(/* @__PURE__ */ new Date(lastPeerMessage.ts * 1e3)).toISOString()}
             title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
       </button>
       ${search && m$1`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
@@ -18729,6 +18805,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
             words=${search?.words} onContextMenu=${(e) => openMenu(e, m)}>
           ${m.outbox && m$1` <${OutboxControls} item=${m.outbox} />`}
           ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && m$1` <${Resend} m=${m} refresh=${refresh} />`}
+          ${m.status === "held" && typeof m.id === "number" && m$1` <${CancelHeld} m=${m} refresh=${refresh} />`}
+          ${typeof m.id === "number" && m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status) && m$1` <${MarkSeen} m=${m} refresh=${refresh} />`}
           ${canReply(m) && m$1` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && m$1`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}

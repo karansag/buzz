@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS recipients (
     pane_label  TEXT,
     -- The machine the agent's pane is on.
     node        TEXT,
+    -- Changes when the handle passes to a harness in another place without
+    -- a launch Buzz made (db.held). A held message keeps the lineage it was
+    -- sent to and is never typed into another one.
+    lineage     TEXT,
     -- A reservation: a handle imported from another hub, holding its history
     -- until the agent registers here. It has no pane yet, so it is offline,
     -- and prune leaves it alone.
@@ -64,6 +68,27 @@ CREATE TABLE IF NOT EXISTS messages (
     -- The handle the sender named, kept as it was: renames move `recipient`
     -- only, so a retry under a client id is matched against this.
     requested_recipient TEXT,
+    -- A held message (status 'held') was stored before any input reached the
+    -- agent's pane; the hub delivers it, oldest first, once the agent is
+    -- ready. held_reason says what it waits for; reminder is the owner-reply
+    -- reminder policy the sender asked for (1, 0, or NULL for the default).
+    held_since  REAL,
+    held_reason TEXT,
+    reminder    INTEGER,
+    -- 1 once the message is seen as its own user turn in the agent's
+    -- transcript (history_key names that turn, so no other message can use
+    -- it), or the owner marked it seen; a restart or switch then knows it
+    -- reached the session. typed_* record what was typed, when, and into
+    -- which session of which harness; lineage is the recipient's when sent.
+    in_history  INTEGER NOT NULL DEFAULT 0,
+    typed_at    REAL,
+    typed_text  TEXT,
+    typed_session TEXT,
+    typed_flavor TEXT,
+    history_key TEXT,
+    -- 1 while a restart or switch waits for this message in the transcript.
+    history_wait INTEGER NOT NULL DEFAULT 0,
+    lineage     TEXT,
     -- Bumped from counters.message_rev by the triggers below on every insert
     -- and update, so /api/state can send only the messages that changed.
     rev         INTEGER NOT NULL DEFAULT 0
@@ -83,6 +108,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_recipient_sender_ts ON messages(recipien
 CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_client
     ON messages(sender, client_id) WHERE client_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_reply_to ON messages(reply_to) WHERE reply_to IS NOT NULL;
+-- The hold queue: each agent's held messages, oldest first.
+CREATE INDEX IF NOT EXISTS idx_messages_held ON messages(recipient, id) WHERE status='held';
 
 -- Counters that only go up. message_rev stamps message rows: a changed row
 -- gets the next value, so "rev > N" is every row changed since a poll saw N.
@@ -257,6 +284,38 @@ CREATE TABLE IF NOT EXISTS idle_compactions (
 );
 CREATE INDEX IF NOT EXISTS idx_idle_compactions_user ON idle_compactions(user_id, id);
 
+-- The latest restart or switch of each agent, written before its pane is
+-- respawned. Until the new harness registers from that pane (state
+-- 'registered'), messages to the agent are held. generation counts launches
+-- per agent; expected_session is the session id the launch resumes, when
+-- the harness keeps it; expected_argv is the tokens the new foreground
+-- process must carry (JSON list); resume_used is set once the one message
+-- allowed before an agy resume registers has gone out. token is a random
+-- value only the launched process gets (AGENT_SWARM_LAUNCH): a registration
+-- counts only when it sends it back. respawned is set once the pane runs
+-- (or may run) the new process.
+CREATE TABLE IF NOT EXISTS launches (
+    user_id     TEXT PRIMARY KEY,
+    generation  INTEGER NOT NULL,
+    kind        TEXT NOT NULL,
+    node        TEXT,
+    tmux_pane   TEXT NOT NULL,
+    tmux_server TEXT,
+    flavor      TEXT NOT NULL,
+    expected_session TEXT,
+    expected_argv TEXT,
+    started_at  REAL NOT NULL,
+    state       TEXT NOT NULL,
+    registered_at REAL,
+    resume_used INTEGER NOT NULL DEFAULT 0,
+    token       TEXT NOT NULL,
+    respawned   INTEGER NOT NULL DEFAULT 0,
+    -- The harness registered from the launched pane without the token.
+    untokened   INTEGER NOT NULL DEFAULT 0,
+    -- The earlier launch, never registered, that this one replaced (JSON row).
+    prior       TEXT
+);
+
 -- Messages the owner pinned in the dashboard.
 CREATE TABLE IF NOT EXISTS pins (
     message_id  INTEGER PRIMARY KEY,
@@ -272,6 +331,18 @@ ADDED_COLUMNS = (
     ("recipients", "effort_pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "requested_recipient", "TEXT"),
     ("messages", "rev", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "held_since", "REAL"),
+    ("messages", "held_reason", "TEXT"),
+    ("messages", "reminder", "INTEGER"),
+    ("messages", "in_history", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "typed_at", "REAL"),
+    ("messages", "typed_text", "TEXT"),
+    ("messages", "typed_session", "TEXT"),
+    ("messages", "typed_flavor", "TEXT"),
+    ("messages", "history_key", "TEXT"),
+    ("messages", "history_wait", "INTEGER NOT NULL DEFAULT 0"),
+    ("messages", "lineage", "TEXT"),
+    ("recipients", "lineage", "TEXT"),
 )
 
 

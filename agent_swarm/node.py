@@ -323,7 +323,8 @@ class Executor:
                 message_prefix=a.get("message_prefix"),
                 submit_key=a.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
                 flavor=a.get("flavor"),
-                retry_submit=a.get("retry_submit", True),
+                purpose=a.get("purpose") or "message",
+                expect_argv=a.get("expect_argv"),
             )
             return protocol.result(op_id, r.status, r.error)
         if kind == "spawn":
@@ -341,7 +342,8 @@ class Executor:
             return protocol.result(op_id, r.status, r.error)
         if kind == "send_key":
             r = self.local.send_key(op_id, a["pane"], a.get("tmux_server"), a["key"],
-                                    literal=bool(a.get("literal")))
+                                    literal=bool(a.get("literal")), purpose=a.get("purpose") or "dialog",
+                                    flavor=a.get("flavor"), expect=a.get("expect"))
             return protocol.result(op_id, r.status, r.error)
         if kind == "tag_pane":
             r = self.local.tag_pane(op_id, a["pane"], a.get("tmux_server"), a["handle"])

@@ -257,6 +257,13 @@ def _report(r: httpx.Response, pretty: bool = False) -> int:
     return 0
 
 
+def _add_launch(payload: dict) -> None:
+    """The launch token of the restart, switch or resume that started this
+    harness, which only a process it started has."""
+    if launch := os.environ.get(config.LAUNCH_ENV):
+        payload["launch"] = launch
+
+
 def cmd_register(args: argparse.Namespace) -> int:
     who = caller(args.pane, args.agent_id)
     if not who["pane"]:
@@ -274,6 +281,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         payload["requested_user"] = args.name
     if who["agent_id"]:
         payload["agent_id"] = who["agent_id"]
+    _add_launch(payload)
     # Without --flavor, the harness this runs under decides how messages are
     # typed into the pane; one skill then serves every harness.
     flavor = args.flavor or nearest_harness() or who["harness"]
@@ -452,6 +460,7 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     payload: dict = {"tmux_pane": pane, "node": local_node(), "flavor": harness}
     if session:
         payload["agent_id"] = session
+    _add_launch(payload)
     model = hook.get("model") if isinstance(hook.get("model"), str) else None
     if not model and isinstance(hook.get("modelName"), str):
         # Antigravity CLI names the model modelName.
@@ -691,6 +700,9 @@ def cmd_restart(args: argparse.Namespace) -> int:
         elif status == "restarted":
             started = True
             print(f"  restarted {handle} on {result['node']}", flush=True)
+        elif status == "registering":
+            started = True
+            print(f"  restarted {handle} on {result['node']}: {result['reason']}", flush=True)
         else:
             failed = True
             detail = result.get("detail")

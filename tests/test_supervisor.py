@@ -35,14 +35,14 @@ def test_appoint_delivers_prompt_and_shows_on_state(client):
     assert state["supervisor"]["objective"] == "watch the release"
 
 
-def test_appointing_an_offline_supervisor_succeeds_and_reports_the_failed_prompt(client):
+def test_appointing_an_offline_supervisor_succeeds_and_holds_its_prompt(client):
     register(client, "0:2.0", "heron")  # a bare shell: registered, not running
     r = client.put("/supervisor", json={"user_id": "heron"})
     # The role is saved, so the answer must not be an error status.
     assert r.status_code == 200
     body = r.json()
     assert body["ok"] is True and body["supervisor"]["user_id"] == "heron"
-    assert body["delivery"]["ok"] is False and body["delivery"]["status"] == "failed"
+    assert body["delivery"]["ok"] is False and body["delivery"]["status"] == "held"
     assert client.get("/supervisor").json()["supervisor"]["user_id"] == "heron"
 
 

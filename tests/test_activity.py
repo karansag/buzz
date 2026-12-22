@@ -208,13 +208,28 @@ def test_prose_about_questions_is_not_a_question_form():
 CLAUDE_TRUST = """\
  Accessing workspace:
 
- /home/karan
+ /home/user
 
  Quick safety check: Is this a project you created or one you trust?
  ❯ No, exit
    Yes, I trust this folder
 
  Enter to confirm · Esc to cancel
+"""
+
+CLAUDE_HOME_TRUST = """\
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ Trust this folder?
+
+ /home/user
+
+ This is your home folder, so Yes lasts for this session only.
+ Files here can run code without asking. Learn more
+
+ ❯ No, exit
+   Yes, I trust this folder
+
+ enter to confirm · esc to cancel
 """
 
 CODEX_TRUST = """\
@@ -226,25 +241,29 @@ CODEX_TRUST = """\
 
 
 def test_trust_prompts_are_recognized_with_their_folder():
-    assert activity.trust_prompt(CLAUDE_TRUST) == "Claude's workspace trust prompt for /home/karan"
+    assert activity.trust_prompt(CLAUDE_TRUST) == "Claude's workspace trust prompt for /home/user"
+    assert activity.trust_prompt(CLAUDE_HOME_TRUST) == "Claude's workspace trust prompt for /home/user"
     assert activity.trust_prompt(CODEX_TRUST) == "Codex's workspace trust prompt"
 
 
 def test_quoting_a_trust_prompt_is_not_one():
     # An agent's own prose can mention the words; only the title with its answer counts.
     assert activity.trust_prompt("● It stopped at Accessing workspace: and I said Yes, I trust this folder.") is None
-    assert activity.trust_prompt("Accessing workspace:\n/home/karan\n") is None
+    assert activity.trust_prompt("● It asked Trust this folder? Yes, I trust this folder.") is None
+    assert activity.trust_prompt("Accessing workspace:\n/home/user\n") is None
+    assert activity.trust_prompt("Trust this folder?\n/home/user\n") is None
     assert activity.trust_prompt("") is None
 
 
 def test_a_trust_prompt_shows_as_needing_attention_with_a_clear_reason():
-    registry = {}
-    obs = [activity.Observation("smew", "claude", True, CLAUDE_TRUST)]
-    for now in (0.0, 2.0, 4.0, 6.0):
-        activity.step(registry, obs, now, interval=2.0, grace=0.0)
-    assert registry["smew"]["status"] == "needs_attention"
-    assert registry["smew"]["detail"] == (
-        "waiting at Claude's workspace trust prompt for /home/karan: answer it in the pane")
+    for prompt in (CLAUDE_TRUST, CLAUDE_HOME_TRUST):
+        registry = {}
+        obs = [activity.Observation("smew", "claude", True, prompt)]
+        for now in (0.0, 2.0, 4.0, 6.0):
+            activity.step(registry, obs, now, interval=2.0, grace=0.0)
+        assert registry["smew"]["status"] == "needs_attention"
+        assert registry["smew"]["detail"] == (
+            "waiting at Claude's workspace trust prompt for /home/user: answer it in the pane")
 
 
 def test_registry_carries_the_footer_context_and_drops_it_with_the_pane():

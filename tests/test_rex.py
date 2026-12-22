@@ -5,17 +5,19 @@ need Rex installed and never reach a real Rex server.
 """
 
 import json
+import re
 import subprocess
 
 import pytest
 
-from agent_swarm import client as buzz, db, handoff, harnesses, nodes, rex, tmux
+from agent_swarm import client as buzz, db, handoff, harnesses, input_guard, nodes, rex, tmux
 
 HOST = "8f89052d-0000-0000-0000-000000000001"
 B1 = "block:01a27a90-0000-7000-8000-000000000001"
 B2 = "block:01a27a90-0000-7000-8000-000000000002"
 B3 = "block:01a27a90-0000-7000-8000-000000000003"
 B4 = "block:01a27a90-0000-7000-8000-000000000004"  # never existed
+RULE = "─" * 40
 NEW = "block:01a27a90-0000-7000-8000-0000000000ff"
 
 
@@ -41,8 +43,27 @@ class FakeRex:
             B3: {"session": "session:s1", "label": "done", "flavor": "com.superlogical.terminal.shell",
                  "child": None, "fg": None, "exit": {"exit_code": 0}, "cwd": ""},
         }
-        self.screen = ["line one", "› hello", "", ""]
-        self.cursor_row = 2
+        # A Claude Code at rest: its input box between two rules. A paste
+        # fills the box; Enter submits it, unless `sticky` Enters are taken
+        # by something else first.
+        self.above = ["line one"]
+        self.box = ""
+        self.sticky = 0
+        self.drawn = None  # rows a test draws itself, in place of the input box
+
+    @property
+    def screen(self):
+        if self.drawn is not None:
+            return self.drawn
+        return [*self.above, RULE, "❯\xa0" + self.box.replace("\n", " ").replace("\r", " "), RULE]
+
+    @screen.setter
+    def screen(self, rows):
+        self.drawn = rows
+
+    @property
+    def cursor(self):
+        return 2 + len(self.box), len(self.above) + 1
 
     def run(self, *args, input=None, timeout=5):
         self.calls.append((args, input))
@@ -68,6 +89,12 @@ class FakeRex:
             self.keys.append((args[2], *args[3:]))
             if self.fail_keys:
                 raise rex._Failed("no such key")
+            if args[3:] == ("enter",):
+                if self.sticky:
+                    self.sticky -= 1
+                elif self.box:
+                    self.above.append("❯ " + self.box)
+                    self.box = ""
             return ""
         if args[:2] == ("block", "close"):
             self.closed.append(args[2])
@@ -99,12 +126,17 @@ class FakeRex:
             return {"modes": [{"name": "bracketed_paste", "set": self.bracketed}]}
         if name == "format":
             if data.get("format") == "vt":
-                return {"content": "\r\n".join(self.screen) + f"\x1b[{self.cursor_row + 1};1H"}
-            return {"content": "scrollback\n" + "\n".join(self.screen) + "\n"}
+                x, y = self.cursor
+                return {"content": "\r\n".join(self.screen) + f"\x1b[{y + 1};{x + 1}H"}
+            rows = [re.sub(r"\x1b\[[0-9;]*m", "", r) for r in self.screen]  # text has no colors
+            while data.get("trim") and rows and not rows[-1]:
+                rows.pop()  # as Rex does: trimmed output drops blank rows at the bottom
+            return {"content": "scrollback\n" + "\n".join(rows) + "\n"}
         if name == "write":
             if self.fail_write:
                 raise self.fail_write
             self.writes.append((block, data["data"]))
+            self.box += data["data"].replace(rex.PASTE_START, "").replace(rex.PASTE_END, "")
             return {"bytes_written": len(data["data"].encode())}
         if name == "resize":
             return {}
@@ -116,7 +148,8 @@ def fake_rex(monkeypatch):
     fake = FakeRex()
     monkeypatch.setattr(rex, "installed", lambda: True)
     monkeypatch.setattr(rex, "_run", fake.run)
-    monkeypatch.setattr(rex.time, "sleep", lambda s: None)
+    monkeypatch.setattr(input_guard, "argv_of", lambda pid: (["claude"], True))
+    monkeypatch.setattr(rex.input_guard.time, "sleep", lambda s: None)
     return fake
 
 
@@ -229,8 +262,8 @@ def test_hub_reads_rex_agents_as_unobserved_when_rex_fails(client, fake_rex, mon
 
 
 def test_deliver_pastes_with_markers_and_presses_enter(fake_rex):
-    fake_rex.screen[2] = "› "  # the composer is empty after the submit
-    ok, err = rex.deliver(B1, "two\nlines", message_prefix="[agent-msg] ", submit_key="Enter", flavor="claude")
+    ok, err = rex.deliver(B1, "two\nlines", purpose="message", message_prefix="[agent-msg] ",
+                          submit_key="Enter", flavor="claude")
     assert (ok, err) == (True, None)
     assert fake_rex.writes == [(B1, "\x1b[200~[agent-msg] two\nlines\x1b[201~")]
     assert fake_rex.keys == [(B1, "enter")]
@@ -240,16 +273,33 @@ def test_deliver_pastes_with_markers_and_presses_enter(fake_rex):
 
 def test_deliver_without_bracketed_paste_types_returns(fake_rex):
     fake_rex.bracketed = False
-    fake_rex.screen[2] = "$"
-    rex.deliver(B1, "a\nb", flavor="claude")
+    rex.deliver(B1, "a\nb", purpose="message", flavor="claude")
     assert fake_rex.writes == [(B1, "a\rb")]
 
 
 def test_deliver_refuses_a_block_whose_harness_has_exited(fake_rex):
     fake_rex.blocks[B1]["fg"] = "bash"  # the harness exited back to its shell
-    ok, err = rex.deliver(B1, "rm -rf ~", flavor="claude")
-    assert ok is False and "not the agent's harness" in err
+    ok, err = rex.deliver(B1, "rm -rf ~", purpose="message", flavor="claude")
+    assert ok is False and "bash is in front" in err
     assert fake_rex.writes == [] and fake_rex.keys == []
+
+
+def test_deliver_refuses_a_draft_in_the_box(fake_rex):
+    fake_rex.box = "half a thought"
+    ok, err = rex.deliver(B1, "hello", purpose="message", flavor="claude")
+    assert ok is False and "already holds text" in err and fake_rex.writes == []
+
+
+@pytest.mark.parametrize("box, refused", [("\x1b[2mAsk Codex to do anything\x1b[0m", None),
+                                          ("half a thought", "already holds text")])
+def test_codex_between_rules_in_a_rex_block(fake_rex, box, refused):
+    # Codex 0.177 under Rex: a rule above and below the box, then the footer.
+    fake_rex.blocks[B1]["fg"] = "codex"
+    fake_rex.screen = ["line one", RULE, "› " + box, RULE, "  GPT-6.3 medium · ~/work", "  ? for shortcuts"]
+    view, err = rex.look(B1)
+    assert err is None and view.cursor == (2, 2)
+    why = input_guard.refusal(view, "codex", "message")
+    assert why == refused or (refused and refused in why), why
 
 
 def test_deliver_refuses_when_the_paste_mode_is_unknown(fake_rex):
@@ -261,40 +311,40 @@ def test_deliver_refuses_when_the_paste_mode_is_unknown(fake_rex):
         return real(block, name, data)
 
     fake_rex.method = method
-    ok, err = rex.deliver(B1, "a\nb", flavor="claude")
+    ok, err = rex.deliver(B1, "a\nb", purpose="message", flavor="claude")
     assert ok is False and "paste mode" in err
     assert fake_rex.writes == []
 
 
-def test_deliver_presses_submit_again_when_the_composer_keeps_the_text(fake_rex):
-    fake_rex.cursor_row = 1  # the row "› hello" stays under the cursor
-    rex.deliver(B1, "hello", flavor="claude")
+def test_deliver_presses_submit_again_only_while_the_box_holds_our_text(fake_rex):
+    fake_rex.sticky = 1  # the first Enter is taken before the paste settles
+    assert rex.deliver(B1, "hello", purpose="message", flavor="claude") == (True, None)
     assert fake_rex.keys == [(B1, "enter"), (B1, "enter")]
 
 
 def test_deliver_outcomes_follow_the_tmux_contract(fake_rex):
     fake_rex.fail_write = rex._Failed("block is closing")
-    assert rex.deliver(B1, "x", flavor="claude") == (False, "block is closing")
+    assert rex.deliver(B1, "x", purpose="message", flavor="claude") == (False, "block is closing")
     fake_rex.fail_write = subprocess.TimeoutExpired("rex", 10)
     with pytest.raises(tmux.Uncertain):
-        rex.deliver(B1, "x", flavor="claude")
-    assert rex.deliver(B4, "x", flavor="claude")[0] is False  # no such block: nothing sent
+        rex.deliver(B1, "x", purpose="message", flavor="claude")
+    assert rex.deliver(B4, "x", purpose="message", flavor="claude")[0] is False  # no such block: nothing sent
 
 
 def test_capture_is_the_visible_screen_only(fake_rex):
     text, err = rex.capture_pane(B1)
     assert err is None
-    assert text == "line one\n› hello\n\n\n"
+    assert text == f"line one\n{RULE}\n❯\xa0\n{RULE}\n"
 
 
 def test_node_routes_each_pane_to_its_terminal(fake_rex, monkeypatch):
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
     monkeypatch.setattr(tmux, "send_key", lambda pane, key, literal=False: pytest.fail("tmux was used"))
     node = nodes.LocalNode("here")
-    assert node.send_key("op", B1, f"rex:{HOST}", "C-c").ok
+    assert node.send_key("op", B1, f"rex:{HOST}", "C-c", purpose="owner").ok
     assert fake_rex.keys == [(B1, "ctrl+c")]
     # A block id from another Rex server is never acted on.
-    stale = node.send_key("op", B1, "rex:other-host", "C-c")
+    stale = node.send_key("op", B1, "rex:other-host", "C-c", purpose="owner")
     assert stale.status == "failed" and "Rex server changed" in stale.error
     assert node.kill("op", B1, f"rex:{HOST}").ok and fake_rex.closed == [B1]
 
@@ -562,6 +612,14 @@ def test_a_harness_that_hides_its_folder_gets_its_shells(fake_rex):
 
     fake_rex.method = method
     assert rex.pane_table()[B1]["cwd"] == "/work"
+
+
+def test_blank_rows_at_the_bottom_keep_every_row_in_its_place(fake_rex):
+    # Trimmed output drops them but keeps scrollback: taking its last rows
+    # would shift the screen up and put the wrong row under the cursor.
+    fake_rex.screen = ["one", "two", "", ""]
+    text, err = rex.capture_pane(B1)
+    assert err is None and text == "one\ntwo\n\n\n"
 
 
 def test_colored_capture_keeps_only_color_codes(fake_rex):

@@ -10,7 +10,7 @@ import { createBottomFollower } from "./scroll-follow.js";
 import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
-import { Resend, MessageComposer, editIntoDraft } from "./composer.js";
+import { CancelHeld, MarkSeen, Resend, MessageComposer, editIntoDraft } from "./composer.js";
 import { remove as removeFromOutbox, retry as retryOutbox } from "./outbox.js";
 import { confirmDialog } from "./dialogs.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
@@ -54,14 +54,17 @@ export const gapLabel = ({ count, after, before }) =>
   `${plural(count, "message")} between #${after} and #${before} ${count === 1 ? "is" : "are"} not loaded`;
 
 // The agent is working on the owner's latest message: the owner's last
-// message was delivered and the agent has not answered since. A held, failed
-// or unsent message does not count.
+// message was delivered and the agent has not answered since it was typed.
+// A held, failed or unsent message does not count. A held message keeps
+// its place in the thread, so an agent post below it may have come before
+// it was typed: typed_at, not thread order, says what came after.
 export function awaitingReply(msgs, agent) {
   const i = msgs.findLastIndex(m => m.sender === "owner" && m.recipient === agent);
   if (i < 0) return false;
   const m = msgs[i];
-  return m.status === "delivered" && !m.outbox && !m.pending
-    && !msgs.slice(i + 1).some(x => x.sender === agent);
+  if (m.status !== "delivered" || m.outbox || m.pending) return false;
+  const since = typeof m.typed_at === "number" ? m.typed_at : null;
+  return !msgs.slice(i + 1).some(x => x.sender === agent && (since == null || typeof x.ts !== "number" || x.ts >= since));
 }
 
 export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false }) {
@@ -119,6 +122,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
   const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
   const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
+  const held = msgs.filter(m => m.status === "held").length;
   // Only a registered agent has a page; the hub (supervisor nudges) has none.
   const peer = other && agents?.has(other) ? other : null;
   const [expanded, setExpanded] = useState(() => returnState?.expanded ?? (!!recipient || isServiceSender(page || "")));
@@ -393,7 +397,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
           disabled=${focused} onClick=${() => setExpanded(v => !v)}>
         <span class="thread-chevron" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
         <span class="thread-participants">${disp(a)} <span class="swap">⇄</span> ${disp(b)}</span>
-        <span class="n">${plural(msgs.length, "msg")}${lastActive && html`${" · "}<time datetime=${new Date(lastPeerMessage.ts * 1000).toISOString()}
+        <span class="n">${plural(msgs.length, "msg")}${held > 0 && html` · <span class="held-count" title="Messages waiting until the agent is ready">${held} held</span>`}${lastActive && html`${" · "}<time datetime=${new Date(lastPeerMessage.ts * 1000).toISOString()}
             title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
       </button>
       ${search && html`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
@@ -428,6 +432,9 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
             words=${search?.words} onContextMenu=${e => openMenu(e, m)}>
           ${m.outbox && html` <${OutboxControls} item=${m.outbox} />`}
           ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
+          ${m.status === "held" && typeof m.id === "number" && html` <${CancelHeld} m=${m} refresh=${refresh} />`}
+          ${typeof m.id === "number" && m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
+            && html` <${MarkSeen} m=${m} refresh=${refresh} />`}
           ${canReply(m) && html` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}

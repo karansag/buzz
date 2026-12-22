@@ -104,7 +104,6 @@ from .messages import (  # noqa: F401
     agent_messages_page,
     attachment_last_used,
     count_agent_messages_between,
-    claim_failed_message,
     delete_messages_before,
     fetch_messages,
     fetch_messages_after,
@@ -122,6 +121,7 @@ from .messages import (  # noqa: F401
     set_message_status,
     set_pinned,
 )
+from . import held  # noqa: F401,E402 - the hold queue and launch records
 from .nodes import (  # noqa: F401
     delete_node,
     hash_token,

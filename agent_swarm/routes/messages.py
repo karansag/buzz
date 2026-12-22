@@ -199,8 +199,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         recipient = db.get_recipient(hub.conn, target)
         if recipient is None:
             hub.missing_recipient(sender, target, req.context, content, files, reply_to=req.reply_to)
-        node = hub.reach(sender, recipient, req.context, content, files, reply_to=req.reply_to)
-        mid, status, err = hub.dispatch(node, sender, recipient, req.context, content, files, reply_original=original)
+        mid, status, err = hub.enqueue(sender, recipient, req.context, content, files, reply_original=original)
         return {
             "ok": status == "delivered",
             "status": status,
@@ -245,6 +244,26 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=404, detail={"error": f"no message {message_id}"})
         return {"ok": True, "pins": db.list_pins(hub.conn)}
 
+    @app.post("/api/messages/{message_id}/cancel")
+    def cancel_message(message_id: int, _: None = Depends(hub.require_owner)):
+        """Cancel a held message for good: it is never typed, and a retry
+        with its client id reports it cancelled."""
+        if not db.held.cancel(hub.conn, message_id):
+            found = db.get_message(hub.conn, message_id)
+            raise HTTPException(status_code=404 if found is None else 409, detail={
+                "error": f"no message {message_id}" if found is None
+                else f"message {message_id} is {found['status']}; only a held message can be cancelled"})
+        return {"ok": True, "message": db.get_message(hub.conn, message_id)}
+
+    @app.post("/api/messages/{message_id}/seen")
+    def message_seen(message_id: int, _: None = Depends(hub.require_owner)):
+        """The owner checked a typed message: a restart or switch no longer
+        waits to find it in the agent's transcript."""
+        if not db.held.mark_seen(hub.conn, message_id):
+            raise HTTPException(status_code=409, detail={
+                "error": f"message {message_id} is not a delivered or unknown message"})
+        return {"ok": True}
+
     @app.get("/api/agents/{user_id}/messages/count")
     def agent_messages_count(user_id: str, after: int = Query(..., ge=0), before: int = Query(..., ge=1),
                              _: None = Depends(hub.require_owner)):
@@ -266,11 +285,16 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         content = _checked_content(req.content, req.attachments)
         if req.client_id and (earlier := db.message_by_client_id(hub.conn, OWNER, req.client_id)):
             hub.require_same(earlier, req.recipient, content, req.context, req.attachments, req.reply_to)
-            # A failed message is tried again in its own row. Any other
+            # A failed message is queued again in its own row. Any other
             # earlier attempt is reported as it stands, even if the recipient
-            # has gone offline since: the agent may already have it.
+            # has gone offline since: the agent may already have it. A
+            # cancelled one stays cancelled, whatever retries arrive.
             if earlier["status"] == "failed":
                 return hub.redeliver(earlier)
+            if earlier["status"] == "held":
+                # Without waiting: an attempt typing it now holds the lock.
+                hub.drain(earlier["recipient"], until=earlier["id"], wait=0)
+                earlier = db.get_message(hub.conn, earlier["id"])
             mid, status, err = hub.replayed(earlier)
             return {"ok": status == "delivered", "status": status,
                     "message_id": mid, "delivery_error": err}

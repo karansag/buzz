@@ -665,6 +665,8 @@
   .msg.failed .tag .ctx { color: var(--alert); }
   .msg.unknown .bubble { border-style: dashed; border-color: var(--honey); }
   .msg.unknown .tag .ctx { color: var(--honey); }
+  .msg.held .bubble { border-style: dotted; }
+  .msg.cancelled .bubble { opacity: .6; text-decoration: line-through; }
   .msg .resend { font-size: 10px; padding: 0 6px; margin-left: 4px; border: 1px solid var(--honey-dim); border-radius: 8px; background: transparent; color: var(--honey); cursor: pointer; }
   .msg .resend:disabled { opacity: .5; cursor: default; }
   .msg.failed.pending .bubble { opacity: .85; }

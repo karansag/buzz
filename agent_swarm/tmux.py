@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from . import harnesses
+from . import harnesses, input_guard
+from .input_guard import Uncertain  # noqa: F401 - raised by this module's operations
 
 # Panes are addressed by tmux's pane id (%N), which never changes or gets
 # reused while the tmux server runs. The positional session:window.pane form
@@ -40,7 +41,7 @@ def current_pane() -> str | None:
     return val or None
 
 
-SUBMIT_VERIFY_DELAY = float(os.environ.get("AGENT_SWARM_SUBMIT_VERIFY_DELAY", "1.5"))
+SUBMIT_VERIFY_DELAY = input_guard.SUBMIT_VERIFY_DELAY
 
 
 def local_node() -> str:
@@ -123,64 +124,113 @@ def rename_window(pane: str, name: str) -> tuple[bool, str | None]:
     return True, None
 
 
-def _composer_holds_text(pane: str) -> bool:
-    """True when the row under the cursor is more than a bare prompt.
+def _foreground(pane_pid: str) -> tuple[str, list[str], bool] | None:
+    """The foreground job of a pane's terminal: (job id, argv, argv exact).
 
-    After a successful submit the composer collapses to an empty prompt line.
-    When the submit key was swallowed (e.g. Codex still consuming a paste burst)
-    the text — or Codex's "[Pasted Content N chars]" placeholder — is still there.
+    The pane's own process is usually a shell that stays, so its pid says
+    nothing about what runs in front; the terminal's foreground process
+    group does. ps works the same on Linux and macOS.
     """
     try:
-        pos = subprocess.run(
-            ["tmux", "display-message", "-p", "-t", pane, "#{cursor_y}"],
-            capture_output=True, text=True, check=True, timeout=2,
-        )
-        y = int(pos.stdout.strip())
-        screen = subprocess.run(
-            ["tmux", "capture-pane", "-p", "-t", pane],
-            capture_output=True, text=True, check=True, timeout=3,
-        )
-    except (ValueError, subprocess.SubprocessError, FileNotFoundError):
-        return False
-    rows = screen.stdout.splitlines()
-    if y < 0 or y >= len(rows):
-        return False
-    row = rows[y].strip()
-    return len(re.sub(r"^[>›❯$%#]+", "", row).strip()) > 0
+        tpgid = subprocess.run(["ps", "-o", "tpgid=", "-p", pane_pid],
+                               capture_output=True, text=True, check=True, timeout=2).stdout.strip()
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+    if not tpgid or tpgid in ("-1", "0"):
+        return None
+    argv, exact = input_guard.argv_of(tpgid)
+    return tpgid, argv, exact
 
 
-SUBMIT_POLL_INTERVAL = 0.1
+_LOOK_FORMAT = ("#{pane_pid}\t#{pane_current_command}\t#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{pane_in_mode}"
+                "\t#{pane_height}\t#{pane_width}")
 
 
-def _await_submit(pane: str, timeout: float) -> bool:
-    """Wait up to `timeout` for the composer to clear after the submit key.
+def _pane_info(pane: str) -> list[str] | None:
+    try:
+        out = subprocess.run(["tmux", "display-message", "-p", "-t", pane, _LOOK_FORMAT],
+                             capture_output=True, text=True, check=True, timeout=2).stdout.rstrip("\n")
+    except (subprocess.SubprocessError, FileNotFoundError):
+        return None
+    parts = out.split("\t")
+    return parts if len(parts) == 8 else None
 
-    Polls rather than sleeping the whole window: a harness usually takes the
-    submit within a couple of polls, so a send returns in a few hundred ms.
-    True once the composer is empty; False if text is still there at the end.
+
+def _screen_rows(capture: str, height: str) -> list[str]:
+    """One string per physical row of the screen, blank rows at the bottom kept."""
+    rows = capture.split("\n")
+    if rows and rows[-1] == "":
+        rows.pop()
+    want = int(height) if height.isdigit() else len(rows)
+    return (rows + [""] * want)[:want]
+
+
+def look(pane: str) -> tuple[input_guard.View | None, str | None]:
+    """One look at a pane for the input check: foreground job, screen, cursor.
+
+    The foreground is read before and after the screen, so a change while
+    the screen is read shows as an unstable look.
     """
-    deadline = time.monotonic() + timeout
-    while True:
-        time.sleep(SUBMIT_POLL_INTERVAL)
-        if not _composer_holds_text(pane):
-            return True
-        if time.monotonic() >= deadline:
-            return False
+    before = _pane_info(pane)
+    if before is None:
+        return None, "tmux did not describe the pane"
+    job_before = _foreground(before[0])
+    plain, err = capture_pane(pane, join=False)
+    colored, err2 = capture_pane(pane, colors=True, join=False)
+    after = _pane_info(pane)
+    job_after = _foreground(after[0]) if after else None
+    if plain is None or colored is None:
+        return None, err or err2 or "empty capture"
+    if after is None or job_before is None or job_after is None:
+        return None, "could not read the pane's foreground job"
+    cursor = (int(before[2]), int(before[3])) if before[2].isdigit() and before[3].isdigit() else None
+    return input_guard.View(
+        foreground=before[1], job=job_before[0], argv=job_before[1], argv_exact=job_before[2],
+        rows=_screen_rows(plain, before[6]), colored=_screen_rows(colored, before[6]),
+        cursor=cursor, stable=before[1:4] == after[1:4] and before[6:8] == after[6:8] and job_before[0] == job_after[0],
+        in_mode=before[5] == "1", width=int(before[7]) if before[7].isdigit() else None,
+    ), None
 
 
-class Uncertain(Exception):
-    """An operation's side effect may have happened; whether it did could not
-    be established. Never retry an operation that ended this way on its own:
-    a message may already be in the pane, a window may already exist.
+def paste(pane: str, text: str) -> tuple[bool, str | None]:
+    """Paste text as one bracketed paste (tmux adds the markers only when the
+    program turned them on), so TUIs that detect typing bursts as pastes get
+    one paste event. (False, why) while nothing reached the pane; Uncertain
+    once it may have."""
+    buf = f"agent-swarm-{os.getpid()}-{time.monotonic_ns()}"
+    try:
+        subprocess.run(
+            ["tmux", "load-buffer", "-b", buf, "-"],
+            input=text, capture_output=True, text=True, check=True, timeout=5,
+        )
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        return False, _error_text(e)
+    try:
+        subprocess.run(
+            ["tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", pane],
+            capture_output=True, text=True, check=True, timeout=5,
+        )
+    except subprocess.CalledProcessError as e:
+        # tmux answered and said no (bad target, no such buffer): no paste.
+        _drop_buffer(buf)
+        return False, _error_text(e)
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        raise Uncertain(f"paste did not report back: {_error_text(e)}") from e
+    return True, None
 
-    `created` is set when the operation got far enough to know which pane it
-    made (a spawn whose launch command timed out): a Created, with the server
-    that made it, so the pane is never rebound to whatever tmux runs later.
-    """
 
-    def __init__(self, message: str, created: "Created | None" = None):
-        super().__init__(message)
-        self.created = created
+def press(pane: str, key: str) -> None:
+    """Press one key; Uncertain when tmux does not confirm it."""
+    try:
+        subprocess.run(["tmux", "send-keys", "-t", pane, key],
+                       capture_output=True, text=True, check=True, timeout=5)
+    except (subprocess.SubprocessError, FileNotFoundError) as e:
+        raise Uncertain(f"the key {key} may have been pressed: {_error_text(e)}") from e
+
+
+# Looked up at call time, so tests that patch look, paste or press apply.
+BACKEND = input_guard.Backend(look=lambda pane: look(pane), paste=lambda pane, text: paste(pane, text),
+                              press=lambda pane, key: press(pane, key))
 
 
 class Created(NamedTuple):
@@ -214,63 +264,18 @@ def _drop_buffer(buf: str) -> None:
 def deliver(
     pane: str,
     text: str,
+    *,
+    purpose: str,
     message_prefix: str | None = None,
     submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
     flavor: str | None = None,
-    retry_submit: bool = True,
+    expect_argv: list[str] | None = None,
 ) -> tuple[bool, str | None]:
-    """Paste text into a tmux pane, then submit it.
-
-    The text goes in as a bracketed paste (tmux only adds the paste markers when
-    the pane's application has enabled them), so TUIs that detect typing bursts
-    as pastes — Codex in particular — receive one atomic paste event and the
-    following submit key is unambiguous.
-
-    If the composer still holds text after the submit key, the key is sent
-    once more. retry_submit=False skips that: a command that opens a menu
-    (Codex's /model) leaves a menu row under the cursor, which looks like
-    unsent text, and a second key would pick from the menu.
-
-    Returns (ok, error) only when the outcome is certain: loading the buffer
-    failed, or tmux refused the paste, so nothing reached the pane. Once the
-    paste may have happened, any error raises Uncertain instead: a timeout
-    on the paste itself, or anything wrong with the submit key afterwards.
-    """
-    injected = f"{message_prefix or ''}{text}"
-    buf = f"agent-swarm-{os.getpid()}-{time.monotonic_ns()}"
-    try:
-        subprocess.run(
-            ["tmux", "load-buffer", "-b", buf, "-"],
-            input=injected, capture_output=True, text=True, check=True, timeout=5,
-        )
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
-        return False, _error_text(e)
-    try:
-        subprocess.run(
-            ["tmux", "paste-buffer", "-p", "-d", "-b", buf, "-t", pane],
-            capture_output=True, text=True, check=True, timeout=5,
-        )
-    except subprocess.CalledProcessError as e:
-        # tmux answered and said no (bad target, no such buffer): no paste.
-        _drop_buffer(buf)
-        return False, _error_text(e)
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
-        raise Uncertain(f"paste did not report back: {_error_text(e)}") from e
-    try:
-        time.sleep(max(0.05, harnesses.submit_delay_for_flavor(flavor)))
-        subprocess.run(
-            ["tmux", "send-keys", "-t", pane, submit_key],
-            capture_output=True, text=True, check=True, timeout=5,
-        )
-        if retry_submit and not _await_submit(pane, SUBMIT_VERIFY_DELAY):
-            # Retry only the submit key once; re-pasting would duplicate text.
-            subprocess.run(
-                ["tmux", "send-keys", "-t", pane, submit_key],
-                capture_output=True, text=True, check=True, timeout=5,
-            )
-    except (subprocess.SubprocessError, FileNotFoundError) as e:
-        raise Uncertain(f"pasted, but the submit key failed: {_error_text(e)}") from e
-    return True, None
+    """Type `text` into a pane and submit it, through the input check
+    (input_guard.submit): (False, why) when nothing was typed; Uncertain
+    once input may have landed without a proven outcome."""
+    return input_guard.submit(BACKEND, pane, f"{message_prefix or ''}{text}", flavor=flavor, purpose=purpose,
+                              submit_key=submit_key, expect_argv=expect_argv)
 
 
 AGENTS_SESSION = "agents"
@@ -603,15 +608,17 @@ def respawn_pane(pane: str, cwd: str | None = None, *, launch: str | None = None
     return True, None
 
 
-def capture_pane(pane: str, colors: bool = False) -> tuple[str | None, str | None]:
+def capture_pane(pane: str, colors: bool = False, *, join: bool = True) -> tuple[str | None, str | None]:
     """Return the pane's visible screen as text. Returns (text, error_or_None).
 
     With `colors`, the text keeps tmux's SGR escape codes (colors, bold, ...)
-    for the dashboard's terminal view. Screen checks want plain text.
+    for the dashboard's terminal view. Screen checks want plain text. With
+    `join`, a line the terminal wrapped comes back as one line; the input
+    check needs physical rows (join=False), so the cursor row lines up.
     """
     try:
         out = subprocess.run(
-            ["tmux", "capture-pane", "-p", "-J", *(["-e"] if colors else []), "-t", pane],
+            ["tmux", "capture-pane", "-p", *(["-J"] if join else []), *(["-e"] if colors else []), "-t", pane],
             capture_output=True,
             text=True,
             check=True,

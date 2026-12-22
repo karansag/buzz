@@ -4,7 +4,7 @@ import { confirmDialog } from "./dialogs.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { newClientId, plural } from "./shared.js";
-import { api } from "./api.js";
+import { api, controlRequest } from "./api.js";
 import { deliveryOutcome, unansweredOutcome } from "./outcome.js";
 import { enqueue, onSettled, outboxError, outboxItems, remove as removeFromOutbox } from "./outbox.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
@@ -46,6 +46,43 @@ export function Resend({ m, refresh }) {
   return html`<button type="button" class="resend" disabled=${busy || sent} onClick=${resend}
     aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
     title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
+}
+
+// Withdraw a message the hub is still holding. Once the hub takes it to
+// type, it can no longer be cancelled and the hub says so.
+export function CancelHeld({ m, refresh }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const cancel = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNote("");
+    const result = await controlRequest(`/api/messages/${m.id}/cancel`);
+    if (!result.ok) setNote(result.error ? `not cancelled: ${result.error}` : "cancel not confirmed");
+    setBusy(false);
+    refresh();
+  };
+  return html`<button type="button" class="resend" disabled=${busy} onClick=${cancel}
+    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy ? "cancelling…" : "cancel"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
+}
+
+// A typed message a restart or switch waits for until it shows in the
+// agent's transcript: the owner may say it reached the agent, or does not matter.
+export function MarkSeen({ m, refresh }) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const seen = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNote("");
+    const result = await controlRequest(`/api/messages/${m.id}/seen`);
+    if (!result.ok) setNote(result.error ? `not marked: ${result.error}` : "not confirmed");
+    setBusy(false);
+    refresh();
+  };
+  return html`<button type="button" class="resend" disabled=${busy} onClick=${seen}
+    aria-label=${`Mark message ${m.id} seen`}
+    title="The agent has this message (or it does not matter): a restart or switch no longer waits for it in the transcript">${busy ? "marking…" : "seen"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
 }
 
 // A draft changed outside its composer (an outbox message edited back).

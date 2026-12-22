@@ -74,90 +74,6 @@ def test_flavor_defaults_cover_pi_and_hermes():
     assert harnesses.infer_flavor("github-copilot/gpt-5.5") == "generic"
 
 
-def _paste_calls(pane, text):
-    return [
-        ["tmux", "load-buffer", "-b", ANY_BUF, "-"],
-        ["tmux", "paste-buffer", "-p", "-d", "-b", ANY_BUF, "-t", pane],
-    ]
-
-
-class _AnyBuf(str):
-    def __eq__(self, other):
-        return isinstance(other, str) and other.startswith("agent-swarm-")
-
-
-ANY_BUF = _AnyBuf()
-
-
-def _fake_run(calls):
-    def fake_run(cmd, capture_output, text, check, timeout, input=None):
-        calls.append(cmd)
-        return SimpleNamespace(stdout="")
-    return fake_run
-
-
-def test_deliver_pastes_then_submits_with_configured_key(monkeypatch):
-    calls = []
-    monkeypatch.setattr(tmux.subprocess, "run", _fake_run(calls))
-    monkeypatch.setattr(tmux, "_composer_holds_text", lambda pane: False)
-    monkeypatch.setattr(tmux.time, "sleep", lambda seconds: None)
-
-    assert tmux.deliver("session-a:9.0", "hello", submit_key="Enter", flavor="pi") == (
-        True,
-        None,
-    )
-    assert calls == _paste_calls("session-a:9.0", "hello") + [
-        ["tmux", "send-keys", "-t", "session-a:9.0", "Enter"],
-    ]
-
-
-def test_deliver_retries_submit_once_when_composer_still_holds_text(monkeypatch):
-    calls = []
-    monkeypatch.setattr(tmux.subprocess, "run", _fake_run(calls))
-    monkeypatch.setattr(tmux, "_composer_holds_text", lambda pane: True)
-    clock = _FakeClock()
-    monkeypatch.setattr(tmux.time, "sleep", clock.sleep)
-    monkeypatch.setattr(tmux.time, "monotonic", clock.monotonic)
-
-    assert tmux.deliver(
-        "session-a:9.0", "[agent-msg from manatee] hello", submit_key="Enter"
-    ) == (True, None)
-    assert calls.count(["tmux", "send-keys", "-t", "session-a:9.0", "Enter"]) == 2
-
-
-def test_deliver_without_retry_submits_once(monkeypatch):
-    # A menu row under the cursor looks like unsent text; no second key.
-    calls = []
-    monkeypatch.setattr(tmux.subprocess, "run", _fake_run(calls))
-    monkeypatch.setattr(tmux, "_composer_holds_text", lambda pane: True)
-    monkeypatch.setattr(tmux.time, "sleep", lambda s: None)
-
-    assert tmux.deliver(
-        "session-a:9.0", "/model", submit_key="Enter", retry_submit=False
-    ) == (True, None)
-    assert calls.count(["tmux", "send-keys", "-t", "session-a:9.0", "Enter"]) == 1
-
-
-def test_deliver_does_not_retry_after_composer_clears(monkeypatch):
-    calls = []
-    monkeypatch.setattr(tmux.subprocess, "run", _fake_run(calls))
-    monkeypatch.setattr(tmux, "_composer_holds_text", lambda pane: False)
-    monkeypatch.setattr(tmux.time, "sleep", lambda seconds: None)
-
-    assert tmux.deliver(
-        "session-a:9.0", "[agent-msg from manatee] hello", submit_key="Enter"
-    ) == (True, None)
-    assert calls.count(["tmux", "send-keys", "-t", "session-a:9.0", "Enter"]) == 1
-
-
-def test_deliver_reports_tmux_failure(monkeypatch):
-    def failing_run(cmd, capture_output, text, check, timeout, input=None):
-        raise tmux.subprocess.CalledProcessError(1, cmd, stderr="can't find pane")
-
-    monkeypatch.setattr(tmux.subprocess, "run", failing_run)
-    assert tmux.deliver("session-a:9.0", "hello") == (False, "can't find pane")
-
-
 def test_cmd_register_uses_detected_current_pane(monkeypatch, capsys, fake_hub):
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane: None)
     fake_hub.handler = lambda method, path, kwargs: (200, '{"ok": true}')
@@ -299,47 +215,6 @@ def test_cmd_task_update_forwards_the_closing_note(monkeypatch, capsys, fake_hub
         "note": "Run the suite; see tests/test_server.py.",
     }
     capsys.readouterr()
-
-
-class _FakeClock:
-    def __init__(self):
-        self.now = 0.0
-        self.sleeps = []
-
-    def sleep(self, seconds):
-        self.sleeps.append(seconds)
-        self.now += seconds
-
-    def monotonic(self):
-        return self.now
-
-
-def test_deliver_returns_as_soon_as_the_submit_lands(monkeypatch):
-    calls = []
-    clock = _FakeClock()
-    checks = iter([True, True, False])  # the composer clears on the third poll
-    monkeypatch.setattr(tmux.subprocess, "run", _fake_run(calls))
-    monkeypatch.setattr(tmux, "_composer_holds_text", lambda pane: next(checks))
-    monkeypatch.setattr(tmux.time, "sleep", clock.sleep)
-    monkeypatch.setattr(tmux.time, "monotonic", clock.monotonic)
-
-    assert tmux.deliver("s:0.0", "hello", submit_key="Enter") == (True, None)
-    assert calls.count(["tmux", "send-keys", "-t", "s:0.0", "Enter"]) == 1
-    # Three polls, not the whole verify window.
-    assert clock.now < 0.5 < tmux.SUBMIT_VERIFY_DELAY
-
-
-def test_deliver_retries_only_after_the_whole_verify_window(monkeypatch):
-    calls = []
-    clock = _FakeClock()
-    monkeypatch.setattr(tmux.subprocess, "run", _fake_run(calls))
-    monkeypatch.setattr(tmux, "_composer_holds_text", lambda pane: True)
-    monkeypatch.setattr(tmux.time, "sleep", clock.sleep)
-    monkeypatch.setattr(tmux.time, "monotonic", clock.monotonic)
-
-    tmux.deliver("s:0.0", "hello", submit_key="Enter")
-    assert calls.count(["tmux", "send-keys", "-t", "s:0.0", "Enter"]) == 2
-    assert clock.now >= tmux.SUBMIT_VERIFY_DELAY
 
 
 @pytest.mark.parametrize(

@@ -18,6 +18,10 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+# A process that a Buzz restart, switch or resume started carries its
+# launch token here; `buzz register` sends it back.
+LAUNCH_ENV = "AGENT_SWARM_LAUNCH"
+
 DEFAULT_HUB = "http://127.0.0.1:8765"
 
 
@@ -56,6 +60,27 @@ def harness_command(flavor: str) -> str | None:
     if isinstance(value, str):
         return value.strip() or None
     return None
+
+
+def extra_models(flavor: str) -> list[str]:
+    """Extra full model ids to show in the model dropdown for `flavor`.
+
+    Reads AGENT_SWARM_<FLAVOR>_MODELS (comma-separated) first, then
+    [models] <flavor> in node.toml. Blank or invalid entries are skipped.
+    """
+    env = os.environ.get(f"AGENT_SWARM_{flavor.upper()}_MODELS", "").strip()
+    if env:
+        raw: object = [m.strip() for m in env.split(",")]
+    else:
+        models = _file().get("models", {})
+        raw = models.get(flavor) if isinstance(models, dict) else []
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and (model := item.strip()) and model not in out:
+            out.append(model)
+    return out
 
 
 def spawn_dirs() -> list[str]:
@@ -134,13 +159,22 @@ def write(hub: str, token: str | None, node: str) -> Path:
     if token:
         lines.append(f"token = {_toml_string(token)}")
     # Joining a hub or remembering our hostname must not erase launch settings.
-    commands = _file().get("harness_commands", {})
+    saved = _file()
+    commands = saved.get("harness_commands", {})
     if isinstance(commands, dict) and commands:
         lines.extend(["", "[harness_commands]"])
         lines.extend(
             f"{_toml_string(key)} = {_toml_string(value)}"
             for key, value in commands.items() if isinstance(value, str)
         )
+    models = saved.get("models", {})
+    if isinstance(models, dict):
+        rows = [
+            f"{_toml_string(key)} = [{', '.join(_toml_string(m) for m in value if isinstance(m, str))}]"
+            for key, value in models.items() if isinstance(value, list)
+        ]
+        if rows:
+            lines.extend(["", "[models]", *rows])
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".node.toml.")
     try:
         with os.fdopen(fd, "w") as f:

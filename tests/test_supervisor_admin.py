@@ -220,6 +220,7 @@ def test_a_supervisor_revoked_while_the_hub_looks_at_the_pane_resumes_nothing(sw
     r = swarm.post("/agents/newt/resume", json=HERON)
     assert r.status_code == 403 and "no longer the swarm supervisor" in r.json()["detail"]["error"]
     assert swarm._spawn_cwds == [] and notices(swarm) == []
+    assert db.held.launch(hub.conn, "newt") is None  # its messages are not held for a launch that never comes
 
 
 @pytest.mark.parametrize("how", ["cleared", "replaced"])
@@ -237,6 +238,7 @@ def test_a_supervisor_revoked_while_the_switch_is_planned_respawns_nothing(swarm
     r = swarm.post("/agents/vole/switch", json={"to": "pi", **HERON})
     assert r.status_code == 502 and "no longer the swarm supervisor" in r.json()["detail"]["error"]
     assert respawned == [] and db.get_recipient(conn, "vole")["flavor"] == "claude"
+    assert db.held.launch(conn, "vole") is None
     assert notices(swarm) == []
 
 
@@ -257,6 +259,21 @@ def test_a_supervisor_revoked_while_waiting_for_the_pane_switches_no_model(swarm
     r = swarm.post("/agents/vole/switch-model", json={"model": "gpt-6-luna", **HERON})
     assert r.status_code == 403 and "no longer the swarm supervisor" in r.json()["detail"]["error"]
     assert switched == [] and not real.locked()
+
+
+def test_a_supervisor_revoked_during_the_last_look_at_the_pane_switches_no_model(swarm, switched, monkeypatch):
+    hub = swarm.app.state.hub
+    look = hub.blocking_prompt_error
+
+    def look_then_revoke(*args):
+        if hub.pane_lock("vole").locked():
+            revoke(swarm, "cleared")
+        return look(*args)
+
+    monkeypatch.setattr(hub, "blocking_prompt_error", look_then_revoke)
+    r = swarm.post("/agents/vole/switch-model", json={"model": "gpt-6-luna", **HERON})
+    assert r.status_code == 403 and "no longer the swarm supervisor" in r.json()["detail"]["error"]
+    assert switched == [] and not hub.pane_lock("vole").locked()
 
 
 def test_a_model_change_whose_effort_fails_is_still_reported(swarm, monkeypatch, caplog):

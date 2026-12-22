@@ -18,7 +18,7 @@ FAKE = Path(__file__).parent / "fixtures" / "fake_claude_tui.py"
 
 
 @pytest.fixture
-def server(monkeypatch):
+def server(monkeypatch, tmp_path):
     if not shutil.which("tmux"):
         pytest.skip("tmux is not installed")
     monkeypatch.delenv("TMUX", raising=False)
@@ -38,6 +38,12 @@ def server(monkeypatch):
     def out(*args):
         return run(["tmux", *args], capture_output=True, text=True, check=True, timeout=10).stdout.strip()
 
+    # The fake runs under the name `claude`, as Claude Code does: the input
+    # check types only into the agent's own harness.
+    alias = tmp_path / "claude"
+    alias.symlink_to(sys.executable)
+    out.python = str(alias)
+
     try:
         yield out
     finally:
@@ -50,7 +56,7 @@ def start(out, *flags, model="Fable 5.2", width=56, height=16, neighbour=9):
     With `neighbour`, a second pane takes that many rows under it, which
     leaves the agent `height - neighbour - 1` rows.
     """
-    command = " ".join([sys.executable, str(FAKE), f"'{model}'", *flags])
+    command = " ".join([out.python, str(FAKE), f"'{model}'", *flags])
     out("new-session", "-d", "-s", "t", "-x", str(width), "-y", str(height), command)
     pane = out("display-message", "-p", "-t", "t", "#{pane_id}")
     if neighbour:

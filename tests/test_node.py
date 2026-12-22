@@ -54,7 +54,7 @@ class FakeLocal(nodes.LocalNode):
         self.calls.append(("kill", op_id, pane, tmux_server))
         return nodes.Result("ok")
 
-    def send_key(self, op_id, pane, tmux_server, key, literal=False):
+    def send_key(self, op_id, pane, tmux_server, key, literal=False, **kw):
         self.calls.append(("send_key", op_id, pane, tmux_server, key) + (("literal",) if literal else ()))
         return nodes.Result("ok")
 

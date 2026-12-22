@@ -27,7 +27,10 @@ def draw():
         lines += [f"  ● [12:41:51] {job} running", rule]
     footer = "Gemini Neon · medium" + (" · 1 task(s) · /tasks" if job else "")
     lines += ["? for shortcuts" + footer.rjust(width - 15), f"ctx [██░░░░░░░░] 51.2% ({tokens} / 1.0M)"]
-    sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(line[:width] for line in lines))
+    # The cursor sits in the input box, after what was typed.
+    row = len(transcript) + 1
+    sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(line[:width] for line in lines)
+                     + f"\x1b[{row + 1};{min(width, 3 + len(typed))}H")
     sys.stdout.flush()
 
 

@@ -26,7 +26,8 @@ export function ChatMessage({
       onAnimationEnd=${e => e.currentTarget.classList.remove("reply-highlight")}
       onContextMenu=${onContextMenu} class=${[
         "msg", right ? "right" : "", fresh ? "fresh" : "",
-        m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : "",
+        m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown"
+          : m.status === "held" ? "held" : m.status === "cancelled" ? "cancelled" : "",
         m.sender === "owner" ? "from-owner" : "", m.pending ? "pending" : "",
       ].join(" ")}>
     <div class="bubble">
@@ -43,6 +44,8 @@ export function ChatMessage({
       ${disp(m.sender)}${m.context && html` · <span class="ctx">${contextLabel(m.context)}</span>`} · ${m.outbox ? html`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
       ${m.status === "failed" && !m.outbox && html` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${m.status === "unknown" && html` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
+      ${m.status === "held" && html` · <span class="ctx" role="status">${m.held_reason || m.delivery_error || "held"}</span>`}
+      ${m.status === "cancelled" && html` · <span class="ctx">cancelled, not delivered</span>`}
       ${children}
     </div>
   </div>`;

@@ -166,7 +166,7 @@ class FakeAgy:
             self.model, self.running = f"{family} · {effort.lower()}", True
         return nodes.Result("ok")
 
-    def send_key(self, op_id, pane, tmux_server, key, literal=False):
+    def send_key(self, op_id, pane, tmux_server, key, literal=False, **kw):
         raise AssertionError(f"agy's switch presses no keys, got {key}")
 
 

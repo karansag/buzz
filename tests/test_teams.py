@@ -186,7 +186,7 @@ def _queen_messages(client, user):
             if m["context"] in ("queen-promotion", "queen-handover", "queen-status")]
 
 
-def test_promoting_an_offline_queen_succeeds_and_reports_the_failed_prompt(client):
+def test_promoting_an_offline_queen_succeeds_and_holds_its_prompt(client):
     shell = register(client, "0:2.0")  # a bare shell: registered, not running
     team = _make_team(client)
     client.post(f"/agents/{shell}/team", json={"team_id": team["id"]})
@@ -195,8 +195,8 @@ def test_promoting_an_offline_queen_succeeds_and_reports_the_failed_prompt(clien
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is True and body["team"]["queen"] == shell
-    assert body["promotion"]["ok"] is False and body["promotion"]["status"] == "failed"
-    assert body["promotion"]["error"] and body["promotion"]["message_id"]
+    assert body["promotion"]["ok"] is False and body["promotion"]["status"] == "held"
+    assert body["promotion"]["delivery_error"] and body["promotion"]["message_id"]
 
 
 @pytest.mark.parametrize("offline", ["old", "member"])
@@ -214,9 +214,9 @@ def test_offline_handover_recipient_does_not_block_promotion(client, offline):
     assert response.status_code == 200
     assert response.json()["promotion"]["ok"] is True
     assert _queen_messages(client, new)[0]["context"] == "queen-promotion"
-    failed = _queen_messages(client, shell)[0]
-    assert failed["status"] == "failed"
-    assert failed["context"] == ("queen-handover" if offline == "old" else "queen-status")
+    waiting = _queen_messages(client, shell)[0]
+    assert waiting["status"] == "held"
+    assert waiting["context"] == ("queen-handover" if offline == "old" else "queen-status")
 
 
 def test_rejected_or_unchanged_queen_membership_does_not_notify(client):
@@ -580,16 +580,16 @@ def test_send_to_queen_reports_unknown_team_and_missing_queen_without_storing(cl
     assert client.get("/messages", params={"limit": 100}).json()["messages"] == before
 
 
-def test_send_to_queen_who_cannot_receive_is_recorded_as_undelivered(client):
+def test_send_to_queen_who_cannot_receive_now_is_held_for_it(client):
     register(client, pane="0:0.0")
     shell = register(client, pane="0:2.0")  # a bare shell: not a live agent
     team = _make_team(client)
     client.post(f"/agents/{shell}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": shell})
     r = client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "queen:hivemind", "content": "hello?"})
-    assert r.status_code == 409
+    assert r.status_code == 200 and r.json()["status"] == "held"
     msg = client.get("/messages", params={"limit": 1}).json()["messages"][0]
-    assert msg["recipient"] == shell and msg["content"] == "hello?" and msg["status"] == "failed"
+    assert msg["recipient"] == shell and msg["content"] == "hello?" and msg["status"] == "held"
 
 
 def test_send_to_queen_after_the_queen_leaves_says_the_team_has_none(client):

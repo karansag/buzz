@@ -519,11 +519,76 @@ def test_a_message_is_never_pasted_into_a_workspace_trust_prompt(client, monkeyp
     before = len(client._calls)
     r = client.post("/owner/send", json={"recipient": user, "content": "hello"})
     body = r.json()
-    assert body["ok"] is False and body["status"] == "failed"
+    assert body["ok"] is False and body["status"] == "held"
     assert "waiting at Claude's workspace trust prompt for /home/karan" in body["delivery_error"]
     assert len(client._calls) == before  # nothing reached the pane
     msgs = client.get("/messages", params={"user": user}).json()["messages"]
-    assert msgs[0]["status"] == "failed"
+    assert msgs[0]["status"] == "held"
+
+
+def test_claude_home_trust_prompt_blocks_messages_and_spawn_options_reads_models_config(client, monkeypatch, tmp_path):
+    screen = (
+        " Trust this folder?\n\n"
+        " /home/user\n\n"
+        " This is your home folder, so Yes lasts for this session only.\n"
+        " ❯ No, exit\n"
+        "   Yes, I trust this folder\n"
+    )
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (screen, None))
+    user = register(client, "0:1.0")
+    before = len(client._calls)
+    body = client.post("/owner/send", json={"recipient": user, "content": "hello"}).json()
+    assert body["ok"] is False and body["status"] == "held"
+    assert "waiting at Claude's workspace trust prompt for /home/user" in body["delivery_error"]
+    assert len(client._calls) == before
+
+    cfg = tmp_path / "node.toml"
+    cfg.write_text('hub = "http://127.0.0.1:8765"\nnode = "box"\n[models]\nclaude = ["claude-opus-5-6", "opus"]\n')
+    monkeypatch.setenv("AGENT_SWARM_CONFIG", str(cfg))
+    monkeypatch.delenv("AGENT_SWARM_CLAUDE_MODELS", raising=False)
+    opts = client.get("/api/spawn-options").json()
+    claude = next(h for h in opts["harnesses"] if h["flavor"] == "claude")
+    assert claude["models"] == ["opus", "sonnet", "haiku", "fable", "claude-opus-5-6"]
+
+    monkeypatch.setenv("AGENT_SWARM_CLAUDE_MODELS", "claude-sonnet-5-6, claude-opus-5-6")
+    opts = client.get("/api/spawn-options").json()
+    claude = next(h for h in opts["harnesses"] if h["flavor"] == "claude")
+    assert claude["models"] == ["opus", "sonnet", "haiku", "fable", "claude-sonnet-5-6", "claude-opus-5-6"]
+
+    # config.write() preserves [models].
+    from agent_swarm import config as swarm_config
+    swarm_config.write("http://127.0.0.1:8765", None, "box")
+    assert '"claude" = ["claude-opus-5-6", "opus"]' in cfg.read_text()
+
+
+def test_delivery_waits_while_restarting_or_at_a_bare_shell(client, monkeypatch):
+    from agent_swarm import nodes
+    user = register(client, "0:1.0")
+    before = len(client._calls)
+    hub = client.app.state.hub
+
+    with hub.restart_lock:
+        hub.restarting.add(user)
+    try:
+        body = client.post("/owner/send", json={"recipient": user, "content": "during restart"}).json()
+    finally:
+        with hub.restart_lock:
+            hub.restarting.discard(user)
+    assert body["ok"] is False and body["status"] == "held"
+    assert "restarting or switching harnesses" in body["delivery_error"]
+    assert len(client._calls) == before
+
+    # Bare shell between sessions: pane exists, but is not in live.
+    snap = nodes.PaneSnapshot(
+        server=hub.fleet.local.snapshot().server,
+        existing=frozenset({"0:1.0"}),
+        live=frozenset(),
+        table={"0:1.0": {"label": "0:1.0", "command": "bash", "title": ""}},
+    )
+    monkeypatch.setattr(hub, "try_snapshot", lambda node, fresh=False: snap)
+    body = client.post("/owner/send", json={"recipient": user, "content": "into shell"}).json()
+    assert body["status"] == "held" and "offline" in body["delivery_error"]
+    assert len(client._calls) == before
 
 
 @pytest.mark.parametrize("screen,expected_label", [
@@ -544,7 +609,7 @@ def test_a_message_is_never_pasted_into_a_codex_downgrade_prompt(client, monkeyp
     before = len(client._calls)
     r = client.post("/owner/send", json={"recipient": user, "content": "hello"})
     body = r.json()
-    assert body["ok"] is False and body["status"] == "failed"
+    assert body["ok"] is False and body["status"] == "held"
     assert expected_label in body["delivery_error"]
     assert "model downgrade" in body["delivery_error"]
     assert len(client._calls) == before
@@ -557,7 +622,7 @@ def test_a_message_is_never_pasted_into_codex_update_prompt(client, monkeypatch)
     user = register(client, "0:1.0")
     before = len(client._calls)
     body = client.post("/owner/send", json={"recipient": user, "content": "hello"}).json()
-    assert body["ok"] is False and body["status"] == "failed"
+    assert body["ok"] is False and body["status"] == "held"
     assert "waiting at Codex's update prompt" in body["delivery_error"]
     assert "Choose Skip" in body["delivery_error"]
     assert len(client._calls) == before
@@ -641,11 +706,11 @@ def test_owner_send_retry_with_same_client_id_delivers_once(client):
     assert len(client._calls) == 2
 
 
-def test_owner_send_retry_after_definite_failure_delivers(client, monkeypatch):
+def test_owner_send_retry_after_nothing_was_typed_delivers(client, monkeypatch):
     user = register(client, "0:1.0")
     body = {"recipient": user, "content": "deploy it", "client_id": "c-1"}
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
-    assert client.post("/owner/send", json=body).json()["status"] == "failed"
+    assert client.post("/owner/send", json=body).json()["status"] == "held"
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))
     assert client.post("/owner/send", json=body).json()["status"] == "delivered"
 
@@ -654,13 +719,13 @@ def _owner_rows(client, user):
     return [m for m in client.get("/messages", params={"user": user}).json()["messages"] if m["sender"] == "owner"]
 
 
-def test_owner_send_retry_after_failure_reuses_the_failed_row(client, monkeypatch):
+def test_owner_send_retry_while_held_reuses_the_held_row(client, monkeypatch):
     user = register(client, "0:1.0")
     body = {"recipient": user, "content": "deploy it", "client_id": "c-1"}
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "no such pane"))
     first = client.post("/owner/send", json=body).json()
     again = client.post("/owner/send", json=body).json()
-    assert first["status"] == again["status"] == "failed"
+    assert first["status"] == again["status"] == "held"
     assert again["message_id"] == first["message_id"]
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))
     done = client.post("/owner/send", json=body).json()
@@ -678,11 +743,11 @@ def test_owner_send_retry_to_an_offline_agent_keeps_one_row_until_it_is_back(cli
     shell = register(client, "0:2.0")  # a bare shell: offline
     original = client.post("/send", json={"tmux_pane": "0:2.0", "recipient": "owner", "content": "q"})
     body = {"recipient": shell, "content": "the answer", "client_id": "c-9"}
-    first = client.post("/owner/send", json=body)
-    assert first.status_code == 409
-    mid = first.json()["detail"]["message_id"]
-    again = client.post("/owner/send", json=body)
-    assert again.status_code == 409 and again.json()["detail"]["message_id"] == mid
+    first = client.post("/owner/send", json=body).json()
+    assert first["status"] == "held"
+    mid = first["message_id"]
+    again = client.post("/owner/send", json=body).json()
+    assert again["status"] == "held" and again["message_id"] == mid
     assert client._calls == []
     table = dict(tmux.pane_table())
     table["0:2.0"] = {"label": "0:2.0", "command": "claude", "title": ""}
@@ -703,7 +768,7 @@ def test_owner_send_retry_to_a_missing_agent_keeps_one_row(client):
     assert len(_owner_rows(client, "ghost-agent")) == 1
 
 
-def test_concurrent_retries_of_a_failed_message_paste_once(client, monkeypatch):
+def test_concurrent_retries_of_a_held_message_paste_once(client, monkeypatch):
     import threading
     user = register(client, "0:1.0")
     body = {"recipient": user, "content": "deploy it", "client_id": "c-r"}
@@ -730,19 +795,30 @@ def test_concurrent_retries_of_a_failed_message_paste_once(client, monkeypatch):
     assert len(pasted) == 1
 
 
-def test_only_one_retry_claims_a_failed_message(tmp_path):
+def test_only_one_drain_claims_a_held_message(tmp_path):
     from agent_swarm import db
     conn = db.connect(tmp_path / "claim.sqlite")
-    mid = db.record_message(conn, "owner", "x", None, "hi", status="failed", delivery_error="offline", client_id="c")
-    assert db.message_by_client_id(conn, "owner", "c")["id"] == mid  # a failure keeps its client id
-    assert db.claim_failed_message(conn, mid, "x") == ("missing", None)  # no agent x: not claimed
-    assert db.get_message(conn, mid)["status"] == "failed"
+    mid = db.record_message(conn, "owner", "x", None, "hi", status="held", delivery_error="held: x", client_id="c")
+    assert db.message_by_client_id(conn, "owner", "c")["id"] == mid  # a held message keeps its client id
     db.register(conn, "x", "%1")
-    assert db.claim_failed_message(conn, mid, "y") == ("moved", None)
-    state, agent = db.claim_failed_message(conn, mid, "x")
-    assert state == "claimed" and agent["user_id"] == "x"
-    assert db.claim_failed_message(conn, mid, "x") == ("taken", None)
+    db.register(conn, "y", "%2")
+    x, y = db.get_recipient(conn, "x"), db.get_recipient(conn, "y")
+    conn.execute("UPDATE messages SET lineage=? WHERE id=?", (x["lineage"], mid))
+    assert db.held.claim_head(conn, "y", mid, y, None) is None  # another agent's queue
+    assert db.held.claim_head(conn, "x", mid, y, None) is None  # checked for another registration
+    assert db.held.claim_head(conn, "x", mid, x, {"generation": 1, "state": "launching"}) is None
+    assert db.held.claim_head(conn, "x", mid, x, None)["id"] == mid
+    assert db.held.claim_head(conn, "x", mid, x, None) is None
     assert db.get_message(conn, mid)["status"] == "pending"
+
+
+def test_a_failed_message_is_queued_again_once(tmp_path):
+    from agent_swarm import db
+    conn = db.connect(tmp_path / "claim.sqlite")
+    mid = db.record_message(conn, "owner", "x", None, "hi", status="failed", delivery_error="offline")
+    assert db.held.hold_failed(conn, mid, "held: again", None)
+    assert not db.held.hold_failed(conn, mid, "held: again", None)
+    assert db.get_message(conn, mid)["status"] == "held"
 
 
 def test_owner_send_retry_while_first_attempt_in_flight_does_not_paste(client, tmp_path):
@@ -822,7 +898,7 @@ def test_a_renamed_agent_still_matches_its_messages_client_id(client):
     assert again["status"] == "delivered" and again["message_id"] == first["message_id"]
 
 
-def test_a_handle_swap_during_a_retry_is_refused_not_pasted_to_the_new_owner(client, monkeypatch):
+def test_a_handle_swap_never_sends_a_held_message_to_the_new_owner_of_the_name(client, monkeypatch):
     from agent_swarm import db as dbm
     a = register(client, "0:1.0")
     b = register(client, "0:0.0")
@@ -831,19 +907,15 @@ def test_a_handle_swap_during_a_retry_is_refused_not_pasted_to_the_new_owner(cli
     mid = client.post("/owner/send", json=body).json()["message_id"]
     pasted = []
     monkeypatch.setattr(tmux, "deliver", lambda pane, *x, **k: pasted.append(pane) or (True, None))
-    real = dbm.claim_failed_message
-
-    def swap_first(conn, message_id, recipient):
-        # Between the route's check and the claim: a takes a new handle and b takes a's.
-        dbm.rename_recipient(conn, a, "new-name")
-        dbm.rename_recipient(conn, b, a)
-        return real(conn, message_id, recipient)
-
-    monkeypatch.setattr(dbm, "claim_failed_message", swap_first)
-    r = client.post("/owner/send", json=body)
-    assert r.status_code == 422 and r.json()["detail"]["message_id"] == mid
+    # a takes a new handle and b takes a's: the held message follows a.
+    hub = client.app.state.hub
+    dbm.rename_recipient(hub.conn, a, "new-name")
+    dbm.rename_recipient(hub.conn, b, a)
+    assert dbm.get_message(hub.conn, mid)["recipient"] == "new-name"
+    hub.drain(a)
     assert pasted == []
-    assert dbm.get_message(client.app.state.hub.conn, mid)["status"] == "failed"
+    hub.drain("new-name")
+    assert pasted == ["0:1.0"]
 
 
 def test_an_unknown_name_is_not_taken_for_a_rename(client, monkeypatch):
@@ -881,20 +953,21 @@ def test_a_claim_waits_for_another_process_write_and_sees_it(tmp_path):
     path = tmp_path / "claim.sqlite"
     conn = db.connect(path)
     db.register(conn, "x", "%1")
-    mid = db.record_message(conn, "owner", "x", None, "hi", status="failed")
+    x = db.get_recipient(conn, "x")
+    mid = db.record_message(conn, "owner", "x", None, "hi", status="held", lineage=x["lineage"])
     other = sq.connect(str(path), timeout=30, isolation_level=None)
     other.execute("BEGIN IMMEDIATE")
     other.execute("UPDATE messages SET status='pending' WHERE id=?", (mid,))
     result = []
-    t = threading.Thread(target=lambda: result.append(db.claim_failed_message(conn, mid, "x")))
+    t = threading.Thread(target=lambda: result.append(db.held.claim_head(conn, "x", mid, x, None)))
     t.start()
     time.sleep(0.3)  # the claim is now waiting on the other connection's write lock
     other.execute("COMMIT")
     t.join(10)
-    assert result == [("taken", None)]
+    assert result == [None]
 
 
-def test_each_retry_of_a_failed_message_gets_its_own_operation_id(client, monkeypatch):
+def test_each_attempt_at_a_message_gets_its_own_operation_id(client, monkeypatch):
     from agent_swarm import nodes as nodes_mod
     user = register(client, "0:1.0")
     body = {"recipient": user, "content": "deploy it", "client_id": "c-o"}
@@ -911,9 +984,9 @@ def test_each_retry_of_a_failed_message_gets_its_own_operation_id(client, monkey
     client.post("/owner/send", json=body)
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))
     assert client.post("/owner/send", json=body).json()["status"] == "delivered"
-    assert ops[0] == str(mid)
+    # A node answers a repeated id with its old result, so each try is new.
     assert len(ops) == 3 and len(set(ops)) == 3
-    assert all(op.startswith(f"{mid}.retry-") for op in ops[1:])
+    assert all(op.startswith(f"{mid}.") for op in ops)
 
 
 def test_owner_send_unknown_recipient_404(client):
@@ -922,7 +995,7 @@ def test_owner_send_unknown_recipient_404(client):
 
 
 @pytest.mark.parametrize("path", ["/send", "/owner/send"])
-def test_a_reply_that_fails_to_an_offline_agent_keeps_its_reply_link(client, path):
+def test_a_reply_held_for_an_offline_agent_keeps_its_reply_link(client, path):
     sender = register(client, "0:0.0")
     shell = register(client, "0:2.0")  # not running
     original = client.post(
@@ -932,10 +1005,10 @@ def test_a_reply_that_fails_to_an_offline_agent_keeps_its_reply_link(client, pat
     if path == "/send":
         payload["tmux_pane"] = "0:0.0"
     response = client.post(path, json=payload)
-    assert response.status_code == 409
-    failed = client.get("/messages", params={"id": response.json()["detail"]["message_id"]}).json()["messages"][0]
-    assert failed["status"] == "failed" and failed["sender"] in (sender, "owner")
-    assert failed["reply_to"] == original
+    assert response.status_code == 200
+    held = client.get("/messages", params={"id": response.json()["message_id"]}).json()["messages"][0]
+    assert held["status"] == "held" and held["sender"] in (sender, "owner")
+    assert held["reply_to"] == original
 
 
 def test_agent_can_reply_to_owner_without_tmux_delivery(client):
@@ -1308,15 +1381,15 @@ def _switch_while(client, monkeypatch, user, change, **body):
     return client.post(f"/agents/{user}/switch", json={"to": "pi", **body}), respawned
 
 
-def test_switch_refuses_when_a_message_arrives_while_it_is_prepared(client, monkeypatch, tmp_path):
-    # The message went to the old harness's input, not into the handoff.
+def test_switch_refuses_when_the_agent_sends_while_it_is_prepared(client, monkeypatch, tmp_path):
+    # The agent is still at work: its turn would not be in the handoff.
     user, conn = _switchable(client, monkeypatch, tmp_path)
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     before = db.get_recipient(conn, user)
     r, respawned = _switch_while(client, monkeypatch, user,
-                                 lambda: db.record_message(conn, "owner", user, None, "hold", "delivered"))
+                                 lambda: db.record_message(conn, user, "owner", None, "still here", "delivered"))
     assert r.status_code == 502 and respawned == []
-    assert "got a message while the switch was prepared" in r.json()["detail"]["error"]
+    assert "sent a message while the switch was prepared" in r.json()["detail"]["error"]
     assert db.get_recipient(conn, user) == before
 
 
@@ -1393,7 +1466,7 @@ def test_terminal_text_is_typed_bare(client):
     # No message envelope and no prefix: the harness must see a slash command.
     assert client._calls[-1][:3] == ("0:0.0", "/fast", None)
     # A second Enter would pick from a menu the command opened.
-    assert client._retries[-1] is False
+    assert client._purposes[-1] == "owner"
     assert all(m["content"] != "/fast" for m in client.get("/api/state").json()["messages"])
 
 
@@ -1449,8 +1522,11 @@ def test_terminal_input_rechecks_the_agent_after_waiting_for_its_pane(client, mo
     pane_lock.acquire()
 
     def reregister():
+        # A registration through the API waits for the pane; this one is
+        # written while the pane is taken, as if it had come just before.
         time.sleep(0.3)
-        register(client, "0:0.0", name="otter", flavor="pi")
+        db.register(client.app.state.hub.conn, "otter", "0:0.0", flavor="pi", tmux_server="srv-1",
+                    node=client.app.state.hub.fleet.local.name)
         pane_lock.release()
 
     threading.Thread(target=reregister).start()
@@ -1524,13 +1600,13 @@ def test_a_chord_is_refused_on_a_node_without_key_chords(client, monkeypatch):
     remote = nodes.RemoteNode("old-mac", 1, None, None, None, 1.0)
     remote.hello(protocol.hello("old-mac", "0.1", "srv-1", ["claude"], features=()))
     monkeypatch.setattr(remote, "_call", lambda *a, **k: pytest.fail("sent the chord to an old node"))
-    r = remote.send_key("op", "%1", "srv-1", "C-x C-s")
+    r = remote.send_key("op", "%1", "srv-1", "C-x C-s", purpose="owner")
     assert r.status == "failed" and "older Buzz" in r.error
     calls = []
     monkeypatch.setattr(remote, "_call", lambda kind, ttl, **a: calls.append(a["key"]) or {"status": "ok"})
-    assert remote.send_key("op", "%1", "srv-1", "Escape").status == "ok"
+    assert remote.send_key("op", "%1", "srv-1", "Escape", purpose="owner").status == "ok"
     remote.hello(protocol.hello("old-mac", "0.2", "srv-1", ["claude"]))
-    assert remote.send_key("op", "%1", "srv-1", "C-x C-s").status == "ok"
+    assert remote.send_key("op", "%1", "srv-1", "C-x C-s", purpose="owner").status == "ok"
     assert calls == ["Escape", "C-x C-s"]
 
 
@@ -1559,7 +1635,7 @@ def test_control_key_routes_to_the_agents_node(client, monkeypatch, key):
     remote = _connect_node(client, "macbook")
     user = register(client, "0:1.0", node="macbook", flavor="claude")
     pressed = []
-    monkeypatch.setattr(remote, "send_key", lambda op, pane, server_id, key: pressed.append(
+    monkeypatch.setattr(remote, "send_key", lambda op, pane, server_id, key, **kw: pressed.append(
         (pane, server_id, key)) or nodes.Result("ok"))
     monkeypatch.setattr(tmux, "send_key", lambda *args: pytest.fail("used the local pane"))
     assert client.post(f"/agents/{user}/terminal", json={"key": key}).status_code == 200
@@ -1717,7 +1793,7 @@ def test_recipients_report_liveness(client, monkeypatch):
     assert not rows[gone]["alive"] and "no longer exists" in rows[gone]["offline_reason"]
 
 
-def test_send_to_bare_shell_pane_is_refused_and_recorded(client):
+def test_send_to_bare_shell_pane_is_held_and_recorded(client):
     register(client, "0:0.0")
     shell = register(client, "0:2.0")
     before = len(client._calls)
@@ -1725,21 +1801,20 @@ def test_send_to_bare_shell_pane_is_refused_and_recorded(client):
         "/send",
         json={"tmux_pane": "0:0.0", "recipient": shell, "content": "hello"},
     )
-    assert r.status_code == 409
-    assert "bare shell" in r.json()["detail"]["error"]
+    assert r.status_code == 200 and r.json()["status"] == "held"
+    assert "bare shell" in r.json()["delivery_error"]
     assert len(client._calls) == before  # nothing typed into the shell
     msg = client.get("/messages", params={"limit": 1}).json()["messages"][0]
-    assert msg["recipient"] == shell and msg["status"] == "failed"
+    assert msg["recipient"] == shell and msg["status"] == "held"
     assert "bare shell" in msg["delivery_error"]
 
 
-def test_owner_send_to_gone_pane_is_refused(client, monkeypatch):
+def test_owner_send_to_gone_pane_is_held(client, monkeypatch):
     # Registration sees the pane; the subsequent snapshot no longer contains it.
     monkeypatch.setattr(tmux, "resolve_pane", lambda target: (target, target))
     gone = register(client, "9:9.9")
-    r = client.post("/owner/send", json={"recipient": gone, "content": "hi"})
-    assert r.status_code == 409
-    assert "no longer exists" in r.json()["detail"]["error"]
+    r = client.post("/owner/send", json={"recipient": gone, "content": "hi"}).json()
+    assert r["status"] == "held" and "no longer exists" in r["delivery_error"]
 
 
 def test_register_brief_tags_offline_peers(client):
@@ -1969,9 +2044,8 @@ def test_agents_on_a_disconnected_node_read_offline_and_are_never_pruned(client)
     assert row["alive"] is False
     assert row["offline_reason"] == "recipient offline: node macbook is not connected"
     register(client, "0:1.0", "otter")
-    r = client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"})
-    assert r.status_code == 409
-    assert "node macbook is not connected" in r.json()["detail"]["error"]
+    r = client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"}).json()
+    assert r["status"] == "held" and "node macbook is not connected" in r["delivery_error"]
     assert client._calls == []
     # Unreachable is not confirmed gone: prune must leave the registration.
     assert client.post("/recipients/prune", json={"include_shells": True}).json()["removed"] == []
@@ -2065,7 +2139,7 @@ class _AnsweringNode(nodes.LocalNode):
 
         # The message row must already exist, pending, under this op id.
         with sqlite3.connect(self.db_path) as c:
-            row = c.execute("SELECT status FROM messages WHERE id=?", (int(op_id),)).fetchone()
+            row = c.execute("SELECT status FROM messages WHERE id=?", (int(op_id.split(".")[0]),)).fetchone()
         self.seen.append((op_id, pane, tmux_server, row[0] if row else None))
         return self.result
 
@@ -2081,7 +2155,8 @@ def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(clie
     assert body["ok"] is False and body["status"] == "unknown"
     assert body["delivery_error"] == "socket closed"
     # The node saw the pending row, keyed by the message id, before pasting.
-    assert node.seen == [(str(body["message_id"]), "0:0.0", "srv-1", "pending")]
+    assert [(op.split(".")[0], *rest) for op, *rest in node.seen] == [
+        (str(body["message_id"]), "0:0.0", "srv-1", "pending")]
     msg = client.get("/messages").json()["messages"][0]
     assert msg["status"] == "unknown"
     assert msg["delivery_error"] == "socket closed"
@@ -2091,17 +2166,19 @@ def test_delivery_is_recorded_before_dispatch_and_an_unknown_result_is_kept(clie
     assert len(node.seen) == 2
 
 
-def test_failed_and_delivered_results_settle_the_message(client, tmp_path):
+def test_nothing_typed_holds_the_message_and_delivered_settles_it(client, tmp_path):
     node = _AnsweringNode("macbook", nodes.Result("failed", "pane vanished"), tmp_path / "db.sqlite")
     client.app.state.hub.fleet.add(node)
     register(client, "0:0.0", "puffin", node="macbook")
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "x"})
-    assert r.json()["status"] == "failed" and r.json()["ok"] is False
+    assert r.json()["status"] == "held" and r.json()["ok"] is False
     node.result = nodes.Result("ok")
     r = client.post("/owner/send", json={"recipient": "puffin", "content": "y"})
     assert r.json()["status"] == "delivered" and r.json()["ok"] is True
+    # The held one went first.
     statuses = [m["status"] for m in client.get("/messages").json()["messages"]]
-    assert statuses == ["delivered", "failed"]
+    assert statuses == ["delivered", "delivered"]
+    assert [text for _, _, _, text in node.seen][-2:] == ["pending", "pending"]
 
 
 def test_refused_and_owner_bound_messages_carry_a_status(client):
@@ -2111,7 +2188,7 @@ def test_refused_and_owner_bound_messages_carry_a_status(client):
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "shell", "content": "to a shell"})
     client.post("/send", json={"tmux_pane": "0:0.0", "recipient": "ghost", "content": "to no one"})
     statuses = {m["recipient"]: m["status"] for m in client.get("/messages").json()["messages"]}
-    assert statuses == {"owner": "delivered", "shell": "failed", "ghost": "failed"}
+    assert statuses == {"owner": "delivered", "shell": "held", "ghost": "failed"}
 
 
 def test_worktree_is_recorded_with_the_node_it_is_on(client):
@@ -2168,7 +2245,8 @@ def test_a_node_that_cannot_observe_its_tmux_is_unavailable_not_empty(client):
     assert row["alive"] is False and row["observed"] is False
     assert "cannot observe its tmux" in row["offline_reason"]
     register(client, "0:1.0", "otter")
-    assert client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin", "content": "hi"}).status_code == 409
+    assert client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "puffin",
+                                      "content": "hi"}).json()["status"] == "held"
     assert client.post("/recipients/prune", json={"include_shells": True}).json()["removed"] == []
     assert client.post("/agents/puffin/stop").status_code == 409
     peek = client.get("/api/peek/puffin")
@@ -2320,8 +2398,8 @@ def test_unsuccessful_owner_delivery_does_not_suppress_reminder(client, monkeypa
     monkeypatch.setattr(tmux, 'deliver', fail)
     for _ in range(2):
         r = client.post('/owner/send', json={'recipient': user, 'content': 'hello'})
-        assert r.json()['status'] == 'failed'
-    assert all('Reply via `buzz send --to owner' in body for body in calls)
+        assert r.json()['status'] == 'held'
+    assert len(calls) == 2 and all('Reply via `buzz send --to owner' in body for body in calls)
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -2535,11 +2613,23 @@ def test_resume_starts_a_stopped_agents_session_in_its_folder(client, monkeypatc
     assert client._spawn_cwds == [str(folder)]
     row = db.get_recipient(conn, user)
     assert (row["tmux_pane"], row["agent_id"]) == ("agents:1.0", "sess-b")
-    # The harness registering from the new pane keeps the same handle.
-    table = {**tmux.pane_table(), "agents:1.0": {"label": "agents:1.0", "command": "claude", "title": ""}}
+    # A message waits for the resumed harness itself, even with a live
+    # Claude in the new pane.
+    table = {**tmux.pane_table(),
+             "agents:1.0": {"label": "agents:1.0", "command": "claude", "title": ""}}
     monkeypatch.setattr(tmux, "pane_table", lambda: table)
-    again = client.post("/register", json={"tmux_pane": "agents:1.0", "agent_id": "sess-b", "flavor": "claude"})
+    sent = client.post("/owner/send", json={"recipient": user, "content": "after resume"}).json()
+    assert sent["status"] == "held" and "register" in sent["delivery_error"], sent
+    # The harness registering from the new pane keeps the same handle, and
+    # its message goes in.
+    # The resume's command handed the new harness its launch token.
+    token = db.held.launch(conn, user)["token"]
+    assert client._spawns[-1][1].startswith(f"(export AGENT_SWARM_LAUNCH={token} && ")
+    again = client.post("/register", json={"tmux_pane": "agents:1.0", "agent_id": "sess-b", "flavor": "claude",
+                                           "launch": token})
     assert again.json().get("user_id") == user, again.text
+    client.app.state.hub.drain(user)
+    assert db.get_message(conn, sent["message_id"])["status"] == "delivered"
 
 
 def test_resume_refuses_running_unknown_folder_and_sessionless_agents(client):
@@ -2664,3 +2754,46 @@ def test_the_monitor_reads_all_panes_at_once(client, monkeypatch):
     assert not together.broken
     activity = client.get("/api/state").json()["activity"]
     assert len(activity) == 2 and all(a and a["status"] != "stopped" for a in activity.values())
+
+
+@pytest.mark.parametrize("when", ["during the respawn", "after the switch"])
+def test_a_tokenless_registration_of_a_switch_keeps_its_queue(client, monkeypatch, tmp_path, when):
+    """serval: the switched-to harness registers from the expected pane and
+    session without the token. Its messages wait, keep their lineage, and
+    go in once a registration brings the token."""
+    user, conn = _switchable(client, monkeypatch, tmp_path)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    hub = client.app.state.hub
+    lineage = db.get_recipient(conn, user)["lineage"]
+    sent = {}
+
+    def tokenless():
+        launch = db.held.launch(conn, user)
+        # As serval sent it: no handle asked for; the pane says whose it is.
+        assert register(client, "0:0.0", flavor="pi", agent_id=launch["expected_session"]) == user
+        return launch
+
+    def respawn(pane, cwd, *, launch):
+        sent["body"] = client.post("/owner/send", json={"recipient": user, "content": "while switching"}).json()
+        if when == "during the respawn":
+            sent["launch"] = tokenless()
+        return True, None
+
+    monkeypatch.setattr(tmux, "respawn_pane", respawn)
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    r = client.post(f"/agents/{user}/switch", json={"to": "pi"})
+    assert r.status_code == 200, r.text
+    if when == "after the switch":
+        sent["launch"] = tokenless()
+    mid = sent["body"]["message_id"]
+    before = len(client._calls)
+    hub.drain(user)
+    m = db.get_message(conn, mid)
+    assert m["status"] == "held" and "sent no launch token" in m["delivery_error"], m
+    assert len(client._calls) == before
+    assert db.get_recipient(conn, user)["lineage"] == lineage
+    # The harness's own registration, with the token, lets it go in.
+    launch = sent["launch"]
+    register(client, "0:0.0", name=user, flavor="pi", agent_id=launch["expected_session"], launch=launch["token"])
+    hub.drain(user)
+    assert db.get_message(conn, mid)["status"] == "delivered"

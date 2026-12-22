@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, harnesses, protocol, rex, tmux
+from . import activity, config, harnesses, input_guard, protocol, rex, tmux
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -184,8 +184,12 @@ class Node(Protocol):
         message_prefix: str | None = None,
         submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
         flavor: str | None = None,
-        retry_submit: bool = True,
-    ) -> Result: ...
+        purpose: str,
+        expect_argv: list[str] | None = None,
+    ) -> Result:
+        """Type `text` and submit it, through the input check on the machine
+        that types (input_guard). "failed" means nothing was typed."""
+        ...
     def spawn(
         self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False, terminal: str = "tmux"
     ) -> Spawned: ...
@@ -195,7 +199,11 @@ class Node(Protocol):
         ...
     def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result: ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
-    def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result: ...
+    def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
+                 purpose: str, flavor: str | None = None, expect: str | None = None) -> Result:
+        """Press a key (or type `key` as text with `literal`), through the
+        input check for `purpose`; "failed" means nothing was typed."""
+        ...
     def tag_pane(self, op_id: str, pane: str, tmux_server: str | None, handle: str) -> Result: ...
     def rename_window(self, op_id: str, pane: str, tmux_server: str | None, name: str) -> Result: ...
     def grow_pane(self, op_id: str, pane: str, tmux_server: str | None, rows: int) -> Grown:
@@ -325,7 +333,8 @@ class LocalNode:
         message_prefix: str | None = None,
         submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
         flavor: str | None = None,
-        retry_submit: bool = True,
+        purpose: str,
+        expect_argv: list[str] | None = None,
     ) -> Result:
         if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
@@ -334,13 +343,14 @@ class LocalNode:
             text = self.render_attachments(
                 text, [str(root / name) if root else name for name in attachments]
             )
-        # tmux.deliver is several subprocesses. It reports failure only while
-        # nothing has reached the pane; once the paste may have landed it
-        # raises Uncertain, which is exactly the unknown outcome.
+        # The input check runs inside, right before the paste: after any
+        # slow attachment fetch, on the machine that types. It refuses
+        # ("failed") only while nothing reached the pane; once the paste may
+        # have landed, any doubt is Uncertain, the unknown outcome.
         try:
             ok, err = rex.terminal_for(pane).deliver(
-                pane, text, message_prefix=message_prefix, submit_key=submit_key,
-                flavor=flavor, retry_submit=retry_submit,
+                pane, text, purpose=purpose, message_prefix=message_prefix, submit_key=submit_key,
+                flavor=flavor, expect_argv=expect_argv,
             )
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
@@ -406,11 +416,15 @@ class LocalNode:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
 
-    def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result:
+    def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
+                 purpose: str, flavor: str | None = None, expect: str | None = None) -> Result:
         if stale := _stale_server(tmux_server, pane):
             return Result("failed", stale)
+        term = rex.terminal_for(pane)
+        if purpose != "owner" and (why := input_guard.check_key(term.BACKEND, pane, flavor=flavor, purpose=purpose,
+                                                              expect=expect)):
+            return Result("failed", f"{why}; nothing was typed")
         try:
-            term = rex.terminal_for(pane)
             ok, err = term.send_key(pane, key, literal=True) if literal else term.send_key(pane, key)
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
@@ -715,19 +729,25 @@ class RemoteNode:
         message_prefix: str | None = None,
         submit_key: str = harnesses.DEFAULT_SUBMIT_KEY,
         flavor: str | None = None,
-        retry_submit: bool = True,
+        purpose: str,
+        expect_argv: list[str] | None = None,
     ) -> Result:
+        if "input_guard" not in self.features:
+            return Result("failed", f"node {self.name} runs an older Buzz that types without checking the "
+                                    "screen first; update Buzz on that machine")
         r = self._call(
             "deliver", DELIVER_TTL, op_id=op_id,
             pane=pane, tmux_server=tmux_server, text=text, attachments=list(attachments),
             message_prefix=message_prefix, submit_key=submit_key, flavor=flavor,
-            retry_submit=retry_submit,
+            purpose=purpose, expect_argv=expect_argv,
         )
         return Result(r.get("status", "unknown"), r.get("error"))
 
     def spawn(
         self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False, terminal: str = "tmux"
     ) -> Spawned:
+        if resume and (why := self._no_launch_token()):
+            return Spawned("failed", None, why)
         r = self._call("spawn", COMMAND_TTL, op_id=op_id, command=command, cwd=cwd, resume=resume,
                        terminal=terminal)
         data = r.get("data") or {}
@@ -736,7 +756,15 @@ class RemoteNode:
             label=data.get("label"), tmux_server=data.get("tmux_server"),
         )
 
+    def _no_launch_token(self) -> str | None:
+        if "launch_token" in self.features:
+            return None
+        return (f"node {self.name} runs an older Buzz whose agents cannot prove they are the launched "
+                "harness, so its messages would wait forever; update Buzz on that machine first")
+
     def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result:
+        if why := self._no_launch_token():
+            return Result("failed", why)
         r = self._call("respawn", COMMAND_TTL, op_id=op_id, pane=pane,
                        tmux_server=tmux_server, cwd=cwd, command=command)
         return Result(r.get("status", "unknown"), r.get("error"))
@@ -745,12 +773,16 @@ class RemoteNode:
         r = self._call("kill", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server)
         return Result(r.get("status", "unknown"), r.get("error"))
 
-    def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False) -> Result:
+    def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
+                 purpose: str, flavor: str | None = None, expect: str | None = None) -> Result:
+        if purpose != "owner" and "input_guard" not in self.features:
+            return Result("failed", f"node {self.name} runs an older Buzz that types without checking the "
+                                    "screen first; update Buzz on that machine")
         if not literal and " " in key and "key_chords" not in self.features:
             return Result("failed", f"node {self.name} runs an older Buzz that cannot press the key chord "
                                     f"{key}; update Buzz on that machine")
         r = self._call("send_key", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server, key=key,
-                       literal=literal)
+                       literal=literal, purpose=purpose, flavor=flavor, expect=expect)
         return Result(r.get("status", "unknown"), r.get("error"))
 
     def tag_pane(self, op_id: str, pane: str, tmux_server: str | None, handle: str) -> Result:

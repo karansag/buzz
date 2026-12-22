@@ -706,3 +706,27 @@ test('the history resize handle works from the keyboard and by dragging', async 
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('a held message shows why it waits, a held count, and can be cancelled; a waited-for one can be marked seen', async () => {
+  const { page, state, errors } = await setup(1280, 900, false);
+  state.messages.push(
+    { id: 300, sender: 'owner', recipient: 'stoat', content: 'typed, not yet in the transcript', ts: state.now, status: 'delivered',
+      typed_at: state.now, in_history: 0, history_wait: 1, attachments: [] },
+    { id: 301, sender: 'owner', recipient: 'stoat', content: 'waiting for the agent', ts: state.now + 1, status: 'held',
+      held_reason: 'held: pane too small to see the input box (5 rows); enlarge it', attachments: [] });
+  const posts = [];
+  await page.route('**/api/messages/*/*', async route => {
+    posts.push(new URL(route.request().url()).pathname);
+    await route.fulfill({ json: { ok: true } });
+  });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.getByText('pane too small to see the input box (5 rows); enlarge it').waitFor();
+    assert.match(await page.locator('.thread .held-count').first().textContent(), /1 held/);
+    await page.getByRole('button', { name: 'Cancel message 301' }).click();
+    await page.getByRole('button', { name: 'Mark message 300 seen' }).click();
+    await page.waitForFunction(() => true);
+    for (let i = 0; i < 50 && posts.length < 2; i++) await page.waitForTimeout(50);
+    assert.deepEqual(posts.sort(), ['/api/messages/300/seen', '/api/messages/301/cancel']);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

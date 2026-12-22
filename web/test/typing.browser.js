@@ -134,3 +134,20 @@ test('reduced motion shows still dots', async () => {
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test('an answer written while the message was held does not count once it is typed', async () => {
+  // The owner's message 3 was held; stoat wrote message 4 before it went in.
+  // Delivered later in place, message 3 now waits for an answer.
+  const { page, state, errors } = await open(1280, s => {
+    s.messages.push(owner(3, 'stoat', 'delivered', { typed_at: now + 10 }), reply(4, 'stoat'));
+  });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.locator('.msgs .msg', { hasText: 'answer 4' }).waitFor();
+    await typing(page).waitFor();
+    // An answer after it was typed ends the wait.
+    state.messages.push({ ...reply(5, 'stoat'), ts: now + 11 });
+    await typing(page).waitFor({ state: 'detached', timeout: 8000 });
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

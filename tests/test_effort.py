@@ -257,7 +257,7 @@ class FakeClaude:
         return self.render(), None
 
     def deliver(self, op_id, pane, tmux_server, text, **kw):
-        self.typed.append((text, kw.get("retry_submit")))
+        self.typed.append((text, kw.get("purpose")))
         if text == "/effort" and self.opens:
             self.open, self.at = True, self.levels.index(self.level)
         return nodes.Result("ok")
@@ -274,7 +274,7 @@ class FakeClaude:
         self.layouts.append(("restored to", self.height))
         return nodes.Result("ok")
 
-    def send_key(self, op_id, pane, tmux_server, key, literal=False):
+    def send_key(self, op_id, pane, tmux_server, key, literal=False, **kw):
         self.keys.append(key)
         if not self.open:
             return nodes.Result("ok")
@@ -321,7 +321,7 @@ def test_claude_effort_moves_the_slider_and_applies_it_for_this_session_only():
     fake = FakeClaude("high")
     assert ms.change(_pane(fake), None, "low", sleep=no_sleep) == ms.Changed(None, "low")
     # Never "/effort low", which would save the level as the owner's default, and never Enter.
-    assert fake.typed == [("/effort", False)]
+    assert fake.typed == [("/effort", "command")]
     assert fake.keys == ["Left", "Left", "s"]
     assert (fake.level, fake.saved_default) == ("low", False)
 
@@ -391,7 +391,7 @@ class FakeCodex:
     def rows(self):
         return {"models": self.MODELS, "levels": self.LEVELS, "advanced": self.ADVANCED}.get(self.screen_name, [])
 
-    def send_key(self, op_id, pane, tmux_server, key, literal=False):
+    def send_key(self, op_id, pane, tmux_server, key, literal=False, **kw):
         self.keys.append(key)
         rows = self.rows()
         if key == "Down":
@@ -520,7 +520,7 @@ class FakePi:
                  f"0.0%/1.0M (auto)      (openrouter) meta/muse-spark-1.3 • {self.level}"]
         return "\n".join(lines) + "\n", None
 
-    def send_key(self, op_id, pane, tmux_server, key, literal=False):
+    def send_key(self, op_id, pane, tmux_server, key, literal=False, **kw):
         self.keys.append(("text", key) if literal else key)
         if literal:
             self.input += key

@@ -2,7 +2,7 @@
 
 import pytest
 
-from agent_swarm import harnesses, tmux
+from agent_swarm import harnesses, input_guard, tmux
 
 
 CODEX_STARTUP = "codex -c check_for_update_on_startup=false -c notice.hide_rate_limit_model_nudge=true"
@@ -120,7 +120,8 @@ def test_harness_accepts_probes_the_binary(monkeypatch):
 
 
 def _run_sequence(monkeypatch, outcomes):
-    """Fake subprocess.run for tmux.deliver: one outcome per tmux call, in order."""
+    """Fake subprocess.run for tmux.paste and tmux.press: one outcome per
+    tmux call, in order."""
     import subprocess
 
     calls = []
@@ -134,36 +135,34 @@ def _run_sequence(monkeypatch, outcomes):
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr(tmux.subprocess, "run", run)
-    monkeypatch.setattr(tmux.time, "sleep", lambda s: None)
-    monkeypatch.setattr(tmux, "_await_submit", lambda pane, timeout: True)
     return calls
 
 
-def test_deliver_is_failed_only_while_nothing_reached_the_pane(monkeypatch):
+def test_paste_is_failed_only_while_nothing_reached_the_pane(monkeypatch):
     import subprocess
 
     calls = _run_sequence(monkeypatch, [subprocess.CalledProcessError(1, "tmux", stderr="no server")])
-    assert tmux.deliver("%1", "hi") == (False, "no server")
+    assert tmux.paste("%1", "hi") == (False, "no server")
     assert calls == ["load-buffer"]
     calls = _run_sequence(monkeypatch, [None, subprocess.CalledProcessError(1, "tmux", stderr="can't find pane"), None])
-    assert tmux.deliver("%1", "hi") == (False, "can't find pane")
+    assert tmux.paste("%1", "hi") == (False, "can't find pane")
     assert calls == ["load-buffer", "paste-buffer", "delete-buffer"]
 
 
-def test_deliver_is_uncertain_once_the_paste_may_have_landed(monkeypatch):
+def test_paste_and_press_are_uncertain_once_input_may_have_landed(monkeypatch):
     import subprocess
 
     import pytest
 
     _run_sequence(monkeypatch, [None, subprocess.TimeoutExpired("tmux", 5)])
     with pytest.raises(tmux.Uncertain, match="paste did not report back"):
-        tmux.deliver("%1", "hi")
-    _run_sequence(monkeypatch, [None, None, subprocess.TimeoutExpired("tmux", 5)])
-    with pytest.raises(tmux.Uncertain, match="submit key failed"):
-        tmux.deliver("%1", "hi")
-    calls = _run_sequence(monkeypatch, [None, None, None])
-    assert tmux.deliver("%1", "hi") == (True, None)
-    assert calls == ["load-buffer", "paste-buffer", "send-keys"]
+        tmux.paste("%1", "hi")
+    _run_sequence(monkeypatch, [subprocess.TimeoutExpired("tmux", 5)])
+    with pytest.raises(tmux.Uncertain, match="may have been pressed"):
+        tmux.press("%1", "Enter")
+    calls = _run_sequence(monkeypatch, [None, None])
+    assert tmux.paste("%1", "hi") == (True, None)
+    assert calls == ["load-buffer", "paste-buffer"]
 
 
 def test_spawn_window_is_uncertain_when_tmux_does_not_report_back(monkeypatch):
@@ -315,6 +314,48 @@ def test_spawn_window_does_not_use_a_session_whose_name_only_starts_the_same(scr
 
 
 def test_a_refused_paste_leaves_no_message_in_a_tmux_buffer(scratch_tmux):
-    ok, err = tmux.deliver("%999", "a private message")
+    ok, err = tmux.paste("%999", "a private message")
     assert not ok and "can't find pane" in err
     assert scratch_tmux("list-buffers").stdout == ""
+
+
+COMPOSER_SCRIPT = r"""
+import sys, time
+above, draft = sys.argv[1], sys.argv[2]
+rule = "─" * 80
+# The cursor stays at the end of the draft, as Claude Code leaves it.
+sys.stdout.write(above + "\n\n" + rule + "\n❯\xa0" + draft + "\x1b7\n" + rule + "\x1b8")
+sys.stdout.flush()
+time.sleep(60)
+"""
+
+
+@pytest.mark.parametrize("above, draft, refused", [
+    ("x" * 4, "", None),
+    ("x" * 175, "", None),  # wraps over three rows above the box
+    ("x" * 4, "y" * 175, "already holds text"),  # a draft that wraps inside the box
+])
+def test_the_input_check_reads_wrapped_rows_where_the_terminal_drew_them(scratch_tmux, tmp_path, above, draft, refused):
+    import sys
+    import time
+
+    claude = tmp_path / "claude"
+    claude.symlink_to(sys.executable)
+    script = tmp_path / "composer.py"
+    script.write_text(COMPOSER_SCRIPT)
+    assert scratch_tmux("new-session", "-d", "-s", "w", "-x", "80", "-y", "14",
+                        str(claude), str(script), above, draft).returncode == 0
+    pane = scratch_tmux("display-message", "-p", "-t", "=w:", "#{pane_id}").stdout.strip()
+    deadline = time.monotonic() + 10
+    view = None
+    while time.monotonic() < deadline:
+        view, err = tmux.look(pane)
+        if view and view.stable and view.foreground == "claude" and any(r.startswith("❯") for r in view.rows):
+            break
+        time.sleep(0.1)
+    assert view is not None and view.stable and len(view.rows) == 14
+    why = input_guard.refusal(view, "claude", "message")
+    if refused is None:
+        assert why is None, (why, view.cursor, view.rows)
+    else:
+        assert why is not None and refused in why, (why, view.cursor, view.rows)
