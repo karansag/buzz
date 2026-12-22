@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import time
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from pydantic import ConfigDict, Field
 
 from .. import attachments, db
 from ..hub import OWNER, ActorFields, Hub, NOTE_GUIDANCE, read_json
+
+# A task id in a path, bounded to SQLite's integer range: a larger one is a
+# 422, not an overflow inside the query.
+TaskId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 
 
 class TaskCreateReq(ActorFields):
@@ -161,13 +165,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             )
 
     @app.get("/tasks/{task_id}/comments")
-    def task_comments(task_id: int):
+    def task_comments(task_id: TaskId):
         if db.get_task(hub.conn, task_id) is None:
             raise HTTPException(status_code=404, detail={"error": "unknown task"})
         return read_json({"comments": db.task_comments(hub.conn, task_id)})
 
     @app.post("/tasks/{task_id}/comments", status_code=201)
-    def task_comment(task_id: int, req: TaskCommentReq, request: Request):
+    def task_comment(task_id: TaskId, req: TaskCommentReq, request: Request):
         actor = hub.actor(request, req)
         body = req.body.strip()
         if not body:
@@ -196,7 +200,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True, "comment": comment, "delivery": delivery}
 
     @app.post("/tasks/{task_id}/ping", status_code=201)
-    def task_ping(task_id: int, _: None = Depends(hub.require_owner)):
+    def task_ping(task_id: TaskId, _: None = Depends(hub.require_owner)):
         """Ask whoever holds a picked-up task for a status update on its thread.
 
         The ping is an owner comment of kind 'ping', delivered like any owner
@@ -254,6 +258,19 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     def tasks_list():
         return read_json({"tasks": db.list_tasks(hub.conn)})
 
+    # Every task id, for the dashboard to link "#N" only when task N exists.
+    # GET /tasks has the same ids but weighs megabytes.
+    @app.get("/tasks/ids")
+    def tasks_ids():
+        return read_json({"ids": db.task_ids(hub.conn)})
+
+    @app.get("/tasks/{task_id}")
+    def tasks_get(task_id: TaskId):
+        task = db.get_task(hub.conn, task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown task"})
+        return read_json({"task": task})
+
     @app.post("/tasks")
     def tasks_create(req: TaskCreateReq, request: Request):
         actor = hub.actor(request, req)
@@ -278,7 +295,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True, "task": task}
 
     @app.delete("/tasks/{task_id}")
-    def tasks_delete(task_id: int, _: None = Depends(hub.require_owner)):
+    def tasks_delete(task_id: TaskId, _: None = Depends(hub.require_owner)):
         try:
             removed = db.delete_task(hub.conn, task_id)
         except ValueError as exc:
@@ -288,7 +305,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True}
 
     @app.patch("/tasks/{task_id}")
-    def tasks_update(task_id: int, req: TaskUpdateReq, request: Request):
+    def tasks_update(task_id: TaskId, req: TaskUpdateReq, request: Request):
         actor = hub.actor(request, req)
         before = db.get_task(hub.conn, task_id)
         if before is None:

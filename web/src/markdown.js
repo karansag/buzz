@@ -49,10 +49,170 @@ md.disable("image");
 const renderLinkOpen = md.renderer.rules.link_open
   || ((tokens, i, options, env, self) => self.renderToken(tokens, i, options));
 md.renderer.rules.link_open = (tokens, i, options, env, self) => {
-  tokens[i].attrSet("target", "_blank");
-  tokens[i].attrSet("rel", "noopener noreferrer");
+  if (!tokens[i].meta?.task) {
+    tokens[i].attrSet("target", "_blank");
+    tokens[i].attrSet("rel", "noopener noreferrer");
+  }
   return renderLinkOpen(tokens, i, options, env, self);
 };
+
+// Task references. "#1014", "task #1014" and "tasks #1014, #1015" link to
+// the task when a task with that id exists; the page opens its details popup
+// on a plain click (main.js), and the href is the history route for the
+// task, so a new tab works too. Everything else stays text: GitHub refs
+// (marin#13190, owner/repo#12, PR #12), message ids, hex colors, fenced code,
+// URLs and text already inside a link.
+let taskIds = new Set();
+
+// The ids that exist. Rendered output depends on them, so a new set drops
+// the cache.
+export function setTaskIds(ids) {
+  const next = new Set(ids);
+  if (next.size === taskIds.size && [...next].every(id => taskIds.has(id))) return;
+  taskIds = next;
+  cache.clear();
+}
+
+export const taskHref = (id) => `#/tasks?q=%23${id}`;
+
+// Which "#N" in a message are task references, in one forward pass over
+// each paragraph's inline tokens. Emphasis, link text, code spans and line
+// breaks do not break the context, so "**PR** #12" and "PRs #12, **#13**"
+// stay text like "PR #12, #13".
+//
+// - A "#N" right after a word character (any script), or after one of
+//   & / \ : . @ - = ? % + ~ $ # or a quote that follows = or :, belongs to
+//   something else: marin#13190, owner/repo#12, /path?q=#12, fill="#333".
+// - A word in NOT_TASK_WORDS before a "#N" makes it, and the list that
+//   follows ("PR #12, #13 and #14"), not a task. A list goes on through
+//   commas, "&", "/", "and" and "or"; any other word or mark ends it,
+//   except ":", "=", "(" and "[" ("PR = #12", "PRs (#12, #13)").
+// - After a CSS property and ":" or "=" ("border: 1px solid #333"), nothing
+//   up to the next ";", "}" or line break is a task, nor a list it starts.
+// - Characters are code points, and combining marks count as letters:
+//   "e\u0301#12" is glued like "é#12".
+// - Inside a link nothing is linked, but the context still counts.
+const NOT_TASK_WORDS = new Set(["pr", "prs", "pull", "pulls", "request", "requests", "issue", "issues",
+  "message", "messages", "msg", "msgs", "commit", "commits", "color", "colour", "background", "fill", "stroke", "border"]);
+const CSS_PROP = /^(?:[\w-]*colou?r|background(?:-[\w-]+)?|border(?:-[\w-]+)?|fill|stroke|outline|[\w-]*shadow)$/;
+const LIST_SEPS = new Set([",", "&", "/"]);
+const KEEPS_CONTEXT = new Set([":", "=", "(", "["]);
+const ITEM = /#(\d+)|[\p{L}\p{N}\p{M}_][\p{L}\p{N}\p{M}_-]*|\s+|./gsu;
+const WORDISH = /^[\p{L}\p{N}\p{M}_]/u;
+const GLUED = /^[\p{L}\p{N}\p{M}_&/\\:.@\-=?%+~$#]/u;
+
+// The last code point of a non-empty string, and the one before it.
+function lastTwo(text) {
+  const chars = Array.from(text.length > 8 ? text.slice(-8) : text);
+  return [chars[chars.length - 1], chars[chars.length - 2]];
+}
+
+function taskRefScanner() {
+  let prev = " ";        // the last character seen
+  let beforeQuote = " "; // the character before the last quote
+  let lastWord = null;   // the word before the next "#N", when nothing else came between
+  let list = null;       // { blocked, css } while a list of "#N" goes on
+  let css = false;
+  // A CSS value, and a list it blocked, end with the line.
+  const endLine = () => { css = false; if (list?.css) list = null; };
+  const glued = () => GLUED.test(prev) || (/["']/.test(prev) && /[=:]/.test(beforeQuote));
+  const see = (text) => {
+    const [c, b] = lastTwo(text);
+    if (c === '"' || c === "'") beforeQuote = b ?? prev;
+    prev = c;
+  };
+  // A "#N" (as text or a code span). Returns whether it may be a task.
+  const ref = (text) => {
+    const free = !glued();
+    if (!list) list = { blocked: css || NOT_TASK_WORDS.has(lastWord), css };
+    const { blocked } = list;
+    lastWord = null;
+    see(text);
+    return free && !blocked;
+  };
+  return {
+    ref,
+    other(text) { list = null; lastWord = null; see(text || "x"); },
+    lineBreak() { endLine(); see("\n"); },
+    // Text: returns [start, end, id] for each "#N" that may be a task.
+    text(t) {
+      const found = [];
+      for (const m of t.matchAll(ITEM)) {
+        const s = m[0];
+        if (m[1] !== undefined) {
+          const after = t.slice(m.index + s.length, m.index + s.length + 2);
+          const ends = !WORDISH.test(after) && after[0] !== "#" && !/^\.\d/.test(after);
+          if (ends && m[1][0] !== "0") {
+            if (ref(s)) found.push([m.index, m.index + s.length, Number(m[1])]);
+          } else { list = null; lastWord = null; see(s); }
+        } else if (/^\s+$/.test(s)) {
+          if (s.includes("\n")) endLine();
+          see(s);
+        } else if (WORDISH.test(s[0])) {
+          const w = s.toLowerCase();
+          if (list && (w === "and" || w === "or")) { see(s); continue; }
+          list = null;
+          lastWord = w;
+          see(s);
+        } else {
+          if ((s === ":" || s === "=") && lastWord && CSS_PROP.test(lastWord)) css = true;
+          else if (s === ";" || s === "}") css = false;
+          if (!(list && LIST_SEPS.has(s)) && !KEEPS_CONTEXT.has(s)) { list = null; lastWord = null; }
+          see(s);
+        }
+      }
+      return found;
+    },
+  };
+}
+
+function textToken(state, content) {
+  const t = new state.Token("text", "", 0);
+  t.content = content;
+  return t;
+}
+
+function taskLink(state, id, label) {
+  const open = new state.Token("link_open", "a", 1);
+  open.attrs = [["href", taskHref(id)], ["class", "task-ref"], ["data-task-id", String(id)]];
+  open.meta = { task: id };
+  return [open, textToken(state, label), new state.Token("link_close", "a", -1)];
+}
+
+md.core.ruler.push("task_refs", (state) => {
+  if (!taskIds.size) return;
+  for (const block of state.tokens) {
+    if (block.type !== "inline" || !block.children) continue;
+    const scan = taskRefScanner();
+    const out = [];
+    let depth = 0;
+    for (const tok of block.children) {
+      if (tok.type === "link_open") depth++;
+      else if (tok.type === "link_close") depth--;
+      if (tok.type === "softbreak" || tok.type === "hardbreak") scan.lineBreak();
+      else if (tok.type === "code_inline") {
+        const ref = /^#([1-9]\d*)$/.exec(tok.content.trim());
+        if (ref) {
+          if (scan.ref(tok.content) && depth === 0 && taskIds.has(Number(ref[1]))) tok.meta = { taskRef: Number(ref[1]) };
+        } else scan.other(tok.content);
+      } else if (tok.type === "text") {
+        const found = scan.text(tok.content).filter(([, , id]) => depth === 0 && taskIds.has(id));
+        if (found.length) {
+          let last = 0;
+          for (const [a, b, id] of found) {
+            if (a > last) out.push(textToken(state, tok.content.slice(last, a)));
+            out.push(...taskLink(state, id, tok.content.slice(a, b)));
+            last = b;
+          }
+          if (last < tok.content.length) out.push(textToken(state, tok.content.slice(last)));
+          continue;
+        }
+      } else if (!/_(open|close)$/.test(tok.type)) scan.other(tok.content);
+      out.push(tok);
+    }
+    block.children = out;
+  }
+});
 
 // Agents often put a URL in backticks, and linkify skips code spans. A code
 // span that is one http(s) URL and nothing else becomes a link that keeps the
@@ -68,6 +228,10 @@ const insideLink = (tokens, i) => {
 };
 md.renderer.rules.code_inline = (tokens, i, options, env, self) => {
   const url = tokens[i].content.trim();
+  // A code span the task_refs rule found to be a task reference links like
+  // one, in code style.
+  const id = tokens[i].meta?.taskRef;
+  if (id) return `<a href="${taskHref(id)}" class="task-ref" data-task-id="${id}"><code>#${id}</code></a>`;
   if (/^https?:\/\/\S+$/i.test(url) && !insideLink(tokens, i)) {
     const href = md.normalizeLink(url);
     if (md.validateLink(href)) {

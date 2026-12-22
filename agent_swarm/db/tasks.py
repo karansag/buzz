@@ -120,6 +120,11 @@ def current_tasks(conn: sqlite3.Connection, done_since: float, min_done: int) ->
     )
 
 
+def task_ids(conn: sqlite3.Connection) -> list[int]:
+    """Every task id, ascending."""
+    return [r[0] for r in conn.execute("SELECT id FROM tasks ORDER BY id")]
+
+
 def task_counts(conn: sqlite3.Connection) -> dict[str, int]:
     """Tasks per status, over every task."""
     return {r[0]: r[1] for r in conn.execute("SELECT status, COUNT(*) FROM tasks GROUP BY status")}

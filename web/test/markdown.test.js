@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { renderMarkdown } from "../src/markdown.js";
+import { renderMarkdown, setTaskIds } from "../src/markdown.js";
 
 test("tagged fences are syntax-highlighted", () => {
   const out = renderMarkdown("```python\ndef f():\n    return 'x'  # note\n```");
@@ -46,3 +46,114 @@ test("URLs in fenced code and code inside a link do not become extra links", () 
   assert.equal(out.match(/<a /g).length, 1);
   assert.match(out, /href="https:\/\/y\.test\/b"/);
 });
+
+// Task references link only to tasks that exist.
+const ref = (id) => `<a href="#/tasks?q=%23${id}" class="task-ref" data-task-id="${id}">#${id}</a>`;
+const withTasks = (fn) => () => {
+  setTaskIds([1, 3, 12, 13, 67, 333, 1014, 1015, 13190, 80664]);
+  try { fn(); } finally { setTaskIds([]); }
+};
+
+test("task references to known tasks become task links", withTasks(() => {
+  assert.equal(renderMarkdown("#1014"), `<p>${ref(1014)}</p>\n`);
+  assert.equal(renderMarkdown("task #1014"), `<p>task ${ref(1014)}</p>\n`);
+  assert.equal(renderMarkdown("tasks #1014, #1015"), `<p>tasks ${ref(1014)}, ${ref(1015)}</p>\n`);
+  assert.equal(renderMarkdown("(#1014). **#1015**"), `<p>(${ref(1014)}). <strong>${ref(1015)}</strong></p>\n`);
+  assert.equal(renderMarkdown("`#1014`"),
+    `<p><a href="#/tasks?q=%231014" class="task-ref" data-task-id="1014"><code>#1014</code></a></p>\n`);
+  // A task link opens in the page, not a new tab.
+  assert.doesNotMatch(renderMarkdown("#1014"), /target=/);
+}));
+
+test("unknown task ids stay text", withTasks(() => {
+  assert.equal(renderMarkdown("#9999 and `#9999`"), "<p>#9999 and <code>#9999</code></p>\n");
+  setTaskIds([]);
+  assert.equal(renderMarkdown("#1014"), "<p>#1014</p>\n");
+}));
+
+test("a new set of task ids re-renders cached messages", () => {
+  setTaskIds([]);
+  assert.equal(renderMarkdown("see #77"), "<p>see #77</p>\n");
+  setTaskIds([77]);
+  assert.equal(renderMarkdown("see #77"), `<p>see ${ref(77)}</p>\n`);
+  setTaskIds([]);
+  assert.equal(renderMarkdown("see #77"), "<p>see #77</p>\n");
+});
+
+test("GitHub refs, message ids, code, URLs, links, colors and words never become task links", withTasks(() => {
+  for (const text of [
+    "marin#13190", "marin-logbooks#67", "owner/repo#12",
+    "PR #12", "PRs #12, #13 and #1014", "pull #12", "pull request #12", "issue #3", "issues #3 or #1014",
+    "commit #12", "message #80664", "msg 82848", "messages #80664, #1014",
+    "```\n#1014 and task #1015\n```", "    #1014 indented code",
+    "`task #1014`", "`#1014 #1015`",
+    "https://github.com/o/r/blob/main/x.py#L42", "https://x.test/#1014", "https://x.test/a#1014",
+    "[see #1014](https://x.test/b)", "[`#1014`](https://x.test/b)",
+    "#fff #1a2b3c", "color: #333", "background:#333", "fill=#333",
+    "a#1b", "x#1", "#1st", "#1014a", "#1014.5", "v1.#12", "&#1014;", "#01014",
+  ]) {
+    assert.doesNotMatch(renderMarkdown(text), /task-ref/, text);
+  }
+}));
+
+test("the context before a task reference carries across emphasis, links, code and line breaks", withTasks(() => {
+  for (const text of [
+    "**PR** #12", "message **#12**", "PR `#12`", "PRs #12, **#13** and #1014",
+    "messages #12,\n#13", "PRs [#12](https://github.com/a/b/pull/12), #13", "_issue_ #3",
+    "color: `#333`", "PR #12 /\n#13",
+  ]) {
+    assert.doesNotMatch(renderMarkdown(text), /task-ref/, text);
+  }
+  assert.equal(renderMarkdown("PR #12 and task #13"), `<p>PR #12 and task ${ref(13)}</p>\n`);
+  assert.equal(renderMarkdown("**task** #12, _#13_"), `<p><strong>task</strong> ${ref(12)}, <em>${ref(13)}</em></p>\n`);
+  assert.equal(renderMarkdown("tasks #12,\n#13"), `<p>tasks ${ref(12)},<br>\n${ref(13)}</p>\n`);
+  assert.equal(renderMarkdown("Tasks: #12"), `<p>Tasks: ${ref(12)}</p>\n`);
+  assert.equal(renderMarkdown("issue #3. Then #12"), `<p>issue #3. Then ${ref(12)}</p>\n`);
+}));
+
+test("CSS values, URL and path context, and other scripts are not task references", withTasks(() => {
+  for (const text of [
+    "border: 1px solid #333", 'fill="#333"', "stroke='#333'", "background-color: #333",
+    "/path?q=#12", "?id=#12", "50%#12", "版本#12", "#12é", "#12版本", "é#12",
+  ]) {
+    assert.doesNotMatch(renderMarkdown(text), /task-ref/, text);
+  }
+  // A CSS declaration ends at ";" or the line break.
+  assert.equal(renderMarkdown("border: 1px solid #333; see #12"), `<p>border: 1px solid #333; see ${ref(12)}</p>\n`);
+  assert.equal(renderMarkdown("color: #333\nsee #12"), `<p>color: #333<br>\nsee ${ref(12)}</p>\n`);
+}));
+
+test("a long list of references renders in linear time", () => {
+  setTaskIds(Array.from({ length: 4000 }, (_, i) => i + 1));
+  try {
+    const list = (n) => "PRs " + Array.from({ length: n }, (_, i) => `#${i + 1}`).join(", ") + ` and task #${n + 1}`;
+    for (const n of [800, 3200]) {
+      const start = performance.now();
+      const out = renderMarkdown(list(n));
+      assert.ok(performance.now() - start < 250, `${n} entries took ${performance.now() - start} ms`);
+      assert.equal(out.match(/task-ref/g).length, 1);
+    }
+  } finally { setTaskIds([]); }
+});
+
+test("PR and message context goes on through '=', ':' and opening brackets", withTasks(() => {
+  for (const text of ["PR = #12", "PR: #12", "PRs (#12, #13)", "message (#12)", "issues [#3, #12]"]) {
+    assert.doesNotMatch(renderMarkdown(text), /task-ref/, text);
+  }
+  assert.equal(renderMarkdown("tasks (#12, #13)"), `<p>tasks (${ref(12)}, ${ref(13)})</p>\n`);
+  assert.equal(renderMarkdown("x = #12"), `<p>x = ${ref(12)}</p>\n`);
+}));
+
+test("a CSS value's list ends at the line break; a word's list goes on", withTasks(() => {
+  assert.equal(renderMarkdown("color: #333\n#12 is done"), `<p>color: #333<br>\n${ref(12)} is done</p>\n`);
+  assert.equal(renderMarkdown("fill: #333,\n#12"), `<p>fill: #333,<br>\n${ref(12)}</p>\n`);
+  assert.doesNotMatch(renderMarkdown("PRs #12,\n#13"), /task-ref/);
+}));
+
+test("characters outside the BMP and combining marks are word characters", withTasks(() => {
+  for (const text of ["𐐀#12", "#12𐐀", "é#12", "#12́", "😀x#12"]) {
+    assert.doesNotMatch(renderMarkdown(text), /task-ref/, JSON.stringify(text));
+  }
+  assert.equal(renderMarkdown("😀 #12"), `<p>😀 ${ref(12)}</p>\n`);
+  assert.equal(renderMarkdown("é #12"), `<p>é ${ref(12)}</p>\n`);
+}));

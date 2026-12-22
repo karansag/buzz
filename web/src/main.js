@@ -30,6 +30,8 @@ import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { IdleCompactPanel } from "./idle-compact.js";
+import { setTaskIds } from "./markdown.js";
+import { TaskRefDialog } from "./task-details.js";
 
 // The same machine key drives the hive and roster, including disconnected
 // or removed machines whose agents still have history here.
@@ -117,6 +119,19 @@ function App() {
   const [taskTarget, setTaskTarget] = useState(null);
   const [taskNotice, setTaskNotice] = useState("");
   const openTask = target => { setTaskNotice(""); setTaskTarget(target); };
+  // A "#N" task link in a message: a plain click opens the task's details;
+  // a modified or middle click follows the href as usual.
+  const [refTask, setRefTask] = useState(null);
+  useEffect(() => {
+    const onClick = (e) => {
+      const a = e.target.closest?.("a.task-ref[data-task-id]");
+      if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      setRefTask(Number(a.dataset.taskId));
+    };
+    document.addEventListener("click", onClick);
+    return () => document.removeEventListener("click", onClick);
+  }, []);
   // Drop the removed task-popup preference once so old browsers stay clean.
   useEffect(() => { writeStored("agent-swarm:task-popup", null); }, []);
   // The Alt+T listener is attached once; it reads these as they are now.
@@ -454,6 +469,20 @@ function App() {
 
   taskKeys.current = state?.recipients || [];
 
+  // Messages link "#N" only for tasks that exist. The polled state has the
+  // current tasks; the ids of the rest load again whenever a task is added,
+  // closed or deleted.
+  const [allTaskIds, setAllTaskIds] = useState([]);
+  useEffect(() => {
+    if (!state) return;
+    let live = true;
+    api("/tasks/ids").then(({ ok, body }) => { if (live && ok && Array.isArray(body?.ids)) setAllTaskIds(body.ids); });
+    return () => { live = false; };
+  }, [state ? JSON.stringify(state.task_counts ?? {}) : null]);
+  const knownTaskIds = useMemo(() => [...allTaskIds, ...(state?.tasks || []).map(t => t.id)],
+    [allTaskIds, state?.tasks]);
+  setTaskIds(knownTaskIds);
+
   // messages involving the focused agent count as read
   if (focusUser && seen.current.byAgent[focusUser] !== undefined) {
     seen.current.byAgent[focusUser] = seen.current.maxId;
@@ -551,6 +580,7 @@ function App() {
     ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
+    ${refTask !== null && html`<${TaskRefDialog} key=${refTask} id=${refTask} state=${state} close=${() => setRefTask(null)} />`}
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
   </main>`;
 }

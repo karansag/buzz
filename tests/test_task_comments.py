@@ -426,3 +426,26 @@ def test_the_ping_interval_holds_across_hub_processes_on_one_database(client, mo
     assert answers == [201]
     assert r.status_code == 429 and r.json()["detail"]["last_ping_at"] is not None
     assert [c["kind"] for c in client.get(f"/tasks/{task['id']}/comments").json()["comments"]] == ["ping"]
+
+
+def test_task_ids_and_single_task(client):
+    first = client.post("/tasks", json={"title": "one"}).json()["task"]
+    second = client.post("/tasks", json={"title": "two"}).json()["task"]
+    assert client.get("/tasks/ids").json() == {"ids": [first["id"], second["id"]]}
+    got = client.get(f"/tasks/{second['id']}").json()["task"]
+    assert got == next(t for t in client.get("/tasks").json()["tasks"] if t["id"] == second["id"])
+    assert client.get("/tasks/99999").status_code == 404
+    assert client.get("/tasks/9223372036854775807").status_code == 404
+    for bad in ("9223372036854775808", "0", "-1"):
+        assert client.get(f"/tasks/{bad}").status_code == 422, bad
+    assert client.delete(f"/tasks/{first['id']}").status_code == 200
+    assert client.get("/tasks/ids").json() == {"ids": [second["id"]]}
+
+
+def test_task_routes_refuse_ids_past_sqlite_integers(client):
+    huge = "9223372036854775808"
+    assert client.get(f"/tasks/{huge}/comments").status_code == 422
+    assert client.post(f"/tasks/{huge}/comments", json={"body": "x"}).status_code == 422
+    assert client.patch(f"/tasks/{huge}", json={"status": "open"}).status_code == 422
+    assert client.delete(f"/tasks/{huge}").status_code == 422
+    assert client.post(f"/tasks/{huge}/ping", json={}).status_code == 422

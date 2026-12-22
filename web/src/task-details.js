@@ -5,11 +5,11 @@ import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { AttachmentList } from "./attachments.js";
-import { renderMarkdown } from "./markdown.js";
+import { renderMarkdown, taskHref } from "./markdown.js";
 import { Dialog } from "./dialogs.js";
 import { disp, focusHash, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
-import { TaskPing } from "./task-ping.js";
+import { TaskPing, taskHolder } from "./task-ping.js";
 
 export const fmtDate = (ts) => new Date(ts * 1000).toLocaleString([], {
   month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -161,4 +161,27 @@ export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLab
     ${open && html`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}
   </${Fragment}>`;
+}
+
+// The dialog a "#N" task link in a message opens (main.js catches the click).
+// The polled copy of the task is used when the state has it; an older task
+// is fetched. If that fails, the link's own route shows the task instead.
+export function TaskRefDialog({ id, state, close }) {
+  const live = (state.tasks || []).find(t => t.id === id);
+  const [fetched, setFetched] = useState(null);
+  useEffect(() => {
+    if (live) return;
+    let on = true;
+    api(`/tasks/${id}`).then(({ ok, body }) => {
+      if (!on) return;
+      if (ok && body?.task) setFetched(body.task);
+      else { close(); location.hash = taskHref(id); }
+    });
+    return () => { on = false; };
+  }, [id, !!live]);
+  const t = live || fetched;
+  if (!t) return null;
+  const liveIds = (state.recipients || []).filter(r => r.pane_alive).map(r => r.user_id);
+  return html`<${TaskDetails} task=${t} fields=${taskFields(t, state.teams)} now=${state.now ?? nowSeconds()}
+    agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} close=${close} />`;
 }

@@ -9690,10 +9690,195 @@ md.linkify.set({
 md.disable("image");
 var renderLinkOpen = md.renderer.rules.link_open || ((tokens, i, options, env, self) => self.renderToken(tokens, i, options));
 md.renderer.rules.link_open = (tokens, i, options, env, self) => {
-	tokens[i].attrSet("target", "_blank");
-	tokens[i].attrSet("rel", "noopener noreferrer");
+	if (!tokens[i].meta?.task) {
+		tokens[i].attrSet("target", "_blank");
+		tokens[i].attrSet("rel", "noopener noreferrer");
+	}
 	return renderLinkOpen(tokens, i, options, env, self);
 };
+var taskIds = /* @__PURE__ */ new Set();
+function setTaskIds(ids) {
+	const next = new Set(ids);
+	if (next.size === taskIds.size && [...next].every((id) => taskIds.has(id))) return;
+	taskIds = next;
+	cache$1.clear();
+}
+var taskHref = (id) => `#/tasks?q=%23${id}`;
+var NOT_TASK_WORDS = /* @__PURE__ */ new Set([
+	"pr",
+	"prs",
+	"pull",
+	"pulls",
+	"request",
+	"requests",
+	"issue",
+	"issues",
+	"message",
+	"messages",
+	"msg",
+	"msgs",
+	"commit",
+	"commits",
+	"color",
+	"colour",
+	"background",
+	"fill",
+	"stroke",
+	"border"
+]);
+var CSS_PROP = /^(?:[\w-]*colou?r|background(?:-[\w-]+)?|border(?:-[\w-]+)?|fill|stroke|outline|[\w-]*shadow)$/;
+var LIST_SEPS = /* @__PURE__ */ new Set([
+	",",
+	"&",
+	"/"
+]);
+var KEEPS_CONTEXT = /* @__PURE__ */ new Set([
+	":",
+	"=",
+	"(",
+	"["
+]);
+var ITEM = /#(\d+)|[\p{L}\p{N}\p{M}_][\p{L}\p{N}\p{M}_-]*|\s+|./gsu;
+var WORDISH = /^[\p{L}\p{N}\p{M}_]/u;
+var GLUED = /^[\p{L}\p{N}\p{M}_&/\\:.@\-=?%+~$#]/u;
+function lastTwo(text) {
+	const chars = Array.from(text.length > 8 ? text.slice(-8) : text);
+	return [chars[chars.length - 1], chars[chars.length - 2]];
+}
+function taskRefScanner() {
+	let prev = " ";
+	let beforeQuote = " ";
+	let lastWord = null;
+	let list = null;
+	let css = false;
+	const endLine = () => {
+		css = false;
+		if (list?.css) list = null;
+	};
+	const glued = () => GLUED.test(prev) || /["']/.test(prev) && /[=:]/.test(beforeQuote);
+	const see = (text) => {
+		const [c, b] = lastTwo(text);
+		if (c === "\"" || c === "'") beforeQuote = b ?? prev;
+		prev = c;
+	};
+	const ref = (text) => {
+		const free = !glued();
+		if (!list) list = {
+			blocked: css || NOT_TASK_WORDS.has(lastWord),
+			css
+		};
+		const { blocked } = list;
+		lastWord = null;
+		see(text);
+		return free && !blocked;
+	};
+	return {
+		ref,
+		other(text) {
+			list = null;
+			lastWord = null;
+			see(text || "x");
+		},
+		lineBreak() {
+			endLine();
+			see("\n");
+		},
+		text(t) {
+			const found = [];
+			for (const m of t.matchAll(ITEM)) {
+				const s = m[0];
+				if (m[1] !== void 0) {
+					const after = t.slice(m.index + s.length, m.index + s.length + 2);
+					if (!WORDISH.test(after) && after[0] !== "#" && !/^\.\d/.test(after) && m[1][0] !== "0") {
+						if (ref(s)) found.push([
+							m.index,
+							m.index + s.length,
+							Number(m[1])
+						]);
+					} else {
+						list = null;
+						lastWord = null;
+						see(s);
+					}
+				} else if (/^\s+$/.test(s)) {
+					if (s.includes("\n")) endLine();
+					see(s);
+				} else if (WORDISH.test(s[0])) {
+					const w = s.toLowerCase();
+					if (list && (w === "and" || w === "or")) {
+						see(s);
+						continue;
+					}
+					list = null;
+					lastWord = w;
+					see(s);
+				} else {
+					if ((s === ":" || s === "=") && lastWord && CSS_PROP.test(lastWord)) css = true;
+					else if (s === ";" || s === "}") css = false;
+					if (!(list && LIST_SEPS.has(s)) && !KEEPS_CONTEXT.has(s)) {
+						list = null;
+						lastWord = null;
+					}
+					see(s);
+				}
+			}
+			return found;
+		}
+	};
+}
+function textToken(state, content) {
+	const t = new state.Token("text", "", 0);
+	t.content = content;
+	return t;
+}
+function taskLink(state, id, label) {
+	const open = new state.Token("link_open", "a", 1);
+	open.attrs = [
+		["href", taskHref(id)],
+		["class", "task-ref"],
+		["data-task-id", String(id)]
+	];
+	open.meta = { task: id };
+	return [
+		open,
+		textToken(state, label),
+		new state.Token("link_close", "a", -1)
+	];
+}
+md.core.ruler.push("task_refs", (state) => {
+	if (!taskIds.size) return;
+	for (const block of state.tokens) {
+		if (block.type !== "inline" || !block.children) continue;
+		const scan = taskRefScanner();
+		const out = [];
+		let depth = 0;
+		for (const tok of block.children) {
+			if (tok.type === "link_open") depth++;
+			else if (tok.type === "link_close") depth--;
+			if (tok.type === "softbreak" || tok.type === "hardbreak") scan.lineBreak();
+			else if (tok.type === "code_inline") {
+				const ref = /^#([1-9]\d*)$/.exec(tok.content.trim());
+				if (ref) {
+					if (scan.ref(tok.content) && depth === 0 && taskIds.has(Number(ref[1]))) tok.meta = { taskRef: Number(ref[1]) };
+				} else scan.other(tok.content);
+			} else if (tok.type === "text") {
+				const found = scan.text(tok.content).filter(([, , id]) => depth === 0 && taskIds.has(id));
+				if (found.length) {
+					let last = 0;
+					for (const [a, b, id] of found) {
+						if (a > last) out.push(textToken(state, tok.content.slice(last, a)));
+						out.push(...taskLink(state, id, tok.content.slice(a, b)));
+						last = b;
+					}
+					if (last < tok.content.length) out.push(textToken(state, tok.content.slice(last)));
+					continue;
+				}
+			} else if (!/_(open|close)$/.test(tok.type)) scan.other(tok.content);
+			out.push(tok);
+		}
+		block.children = out;
+	}
+});
 var renderCodeInline = md.renderer.rules.code_inline;
 var insideLink = (tokens, i) => {
 	let depth = 0;
@@ -9703,6 +9888,8 @@ var insideLink = (tokens, i) => {
 };
 md.renderer.rules.code_inline = (tokens, i, options, env, self) => {
 	const url = tokens[i].content.trim();
+	const id = tokens[i].meta?.taskRef;
+	if (id) return `<a href="${taskHref(id)}" class="task-ref" data-task-id="${id}"><code>#${id}</code></a>`;
 	if (/^https?:\/\/\S+$/i.test(url) && !insideLink(tokens, i)) {
 		const href = md.normalizeLink(url);
 		if (md.validateLink(href)) {
@@ -12880,6 +13067,30 @@ function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, hol
     ${open && m$1`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}
   </${S}>`;
+}
+function TaskRefDialog({ id, state, close }) {
+	const live = (state.tasks || []).find((t) => t.id === id);
+	const [fetched, setFetched] = d(null);
+	h(() => {
+		if (live) return;
+		let on = true;
+		api(`/tasks/${id}`).then(({ ok, body }) => {
+			if (!on) return;
+			if (ok && body?.task) setFetched(body.task);
+			else {
+				close();
+				location.hash = taskHref(id);
+			}
+		});
+		return () => {
+			on = false;
+		};
+	}, [id, !!live]);
+	const t = live || fetched;
+	if (!t) return null;
+	const liveIds = (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id);
+	return m$1`<${TaskDetails} task=${t} fields=${taskFields(t, state.teams)} now=${state.now ?? nowSeconds()}
+    agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} close=${close} />`;
 }
 //#endregion
 //#region web/src/agent-chips.js
@@ -18779,6 +18990,17 @@ function App() {
 		setTaskNotice("");
 		setTaskTarget(target);
 	};
+	const [refTask, setRefTask] = d(null);
+	h(() => {
+		const onClick = (e) => {
+			const a = e.target.closest?.("a.task-ref[data-task-id]");
+			if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+			e.preventDefault();
+			setRefTask(Number(a.dataset.taskId));
+		};
+		document.addEventListener("click", onClick);
+		return () => document.removeEventListener("click", onClick);
+	}, []);
 	h(() => {
 		writeStored("agent-swarm:task-popup", null);
 	}, []);
@@ -19107,6 +19329,18 @@ function App() {
 		};
 	}, []);
 	taskKeys.current = state?.recipients || [];
+	const [allTaskIds, setAllTaskIds] = d([]);
+	h(() => {
+		if (!state) return;
+		let live = true;
+		api("/tasks/ids").then(({ ok, body }) => {
+			if (live && ok && Array.isArray(body?.ids)) setAllTaskIds(body.ids);
+		});
+		return () => {
+			live = false;
+		};
+	}, [state ? JSON.stringify(state.task_counts ?? {}) : null]);
+	setTaskIds(T(() => [...allTaskIds, ...(state?.tasks || []).map((t) => t.id)], [allTaskIds, state?.tasks]));
 	if (focusUser && seen.current.byAgent[focusUser] !== void 0) seen.current.byAgent[focusUser] = seen.current.maxId;
 	const unreadFor = (u) => {
 		if (!state || u === focusUser) return false;
@@ -19195,6 +19429,7 @@ function App() {
     ${taskTarget && m$1`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
+    ${refTask !== null && m$1`<${TaskRefDialog} key=${refTask} id=${refTask} state=${state} close=${() => setRefTask(null)} />`}
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
   </main>`;
 }
