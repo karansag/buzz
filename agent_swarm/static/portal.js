@@ -18352,7 +18352,13 @@ function sentByViewer(sender, a, b, page) {
 var JUMP_SHOW_PX = 160;
 var OLDER_PX = 300;
 var gapLabel = ({ count, after, before }) => `${plural(count, "message")} between #${after} and #${before} ${count === 1 ? "is" : "are"} not loaded`;
-function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null }) {
+function awaitingReply(msgs, agent) {
+	const i = msgs.findLastIndex((m) => m.sender === "owner" && m.recipient === agent);
+	if (i < 0) return false;
+	const m = msgs[i];
+	return m.status === "delivered" && !m.outbox && !m.pending && !msgs.slice(i + 1).some((x) => x.sender === agent);
+}
+function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false }) {
 	_(() => {
 		if (search?.open) setExpanded(true);
 	}, [search?.open]);
@@ -18373,6 +18379,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const canWalkie = !!recipient && walkieAvailable(voice);
 	const walkieOn = useWalkieMode(recipient) && canWalkie;
 	const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner, walkieOn);
+	const typing = !!recipient && working && !walkieOn && awaitingReply(msgs, recipient);
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
@@ -18514,7 +18521,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		lastId,
 		historyHeight,
 		expanded,
-		caughtUp
+		caughtUp,
+		typing
 	]);
 	const jumpedTo = A(null);
 	_(() => {
@@ -18717,6 +18725,10 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && m$1`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
         </${ChatMessage}>`)}
+      ${typing && m$1`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
+        <div class="bubble"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>
+        <div class="tag">${disp(recipient)} · working</div>
+      </div>`}
       ${recipient && m$1`<div class="jump-dock">${awayFrom !== null && m$1`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? m$1` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
     </div>`}
@@ -18926,7 +18938,8 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 		}}
       pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
       returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
-      newTask=${pairKey(a, b) === ownerThread ? newTask : null} />`;
+      newTask=${pairKey(a, b) === ownerThread ? newTask : null}
+      working=${pairKey(a, b) === ownerThread && status === "working"} />`;
 	};
 	return m$1`<div>
     <div class="focus-top">

@@ -188,7 +188,8 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       older=${{ more: history.more, busy: history.busy, load: history.loadOlder }}
       pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
       returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
-      newTask=${pairKey(a, b) === ownerThread ? newTask : null} />`;
+      newTask=${pairKey(a, b) === ownerThread ? newTask : null}
+      working=${pairKey(a, b) === ownerThread && status === "working"} />`;
   };
   return html`<div>
     <div class="focus-top">

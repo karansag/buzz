@@ -53,7 +53,18 @@ const OLDER_PX = 300;
 export const gapLabel = ({ count, after, before }) =>
   `${plural(count, "message")} between #${after} and #${before} ${count === 1 ? "is" : "are"} not loaded`;
 
-export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null }) {
+// The agent is working on the owner's latest message: the owner's last
+// message was delivered and the agent has not answered since. A held, failed
+// or unsent message does not count.
+export function awaitingReply(msgs, agent) {
+  const i = msgs.findLastIndex(m => m.sender === "owner" && m.recipient === agent);
+  if (i < 0) return false;
+  const m = msgs[i];
+  return m.status === "delivered" && !m.outbox && !m.pending
+    && !msgs.slice(i + 1).some(x => x.sender === agent);
+}
+
+export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false }) {
   useLayoutEffect(() => { if (search?.open) setExpanded(true); }, [search?.open]);
   const boxRef = useRef(null);
   const follower = useRef(null);
@@ -79,6 +90,9 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const canWalkie = !!recipient && walkieAvailable(voice);
   const walkieOn = useWalkieMode(recipient) && canWalkie;
   const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner, walkieOn);
+  // "…" from the agent while it works on the owner's message, with the same
+  // working signal as the green status. Walkie mode shows its own waiting.
+  const typing = !!recipient && working && !walkieOn && awaitingReply(msgs, recipient);
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
@@ -218,7 +232,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       ro.disconnect();
       for (const type of ["wheel", "touchstart", "pointerdown", "keydown"]) el.removeEventListener(type, releaseScroll);
     };
-  }, [msgs.length, lastId, historyHeight, expanded, caughtUp]);
+  }, [msgs.length, lastId, historyHeight, expanded, caughtUp, typing]);
   // Open at one message: a link like #/agent/<handle>?m=<id>, from the chats
   // search or another search UI. Scroll it to the middle and flash it with the
   // same highlight a reply quote uses, once per request, after the follow
@@ -418,6 +432,10 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
         </${ChatMessage}>`)}
+      ${typing && html`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
+        <div class="bubble"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>
+        <div class="tag">${disp(recipient)} · working</div>
+      </div>`}
       ${recipient && html`<div class="jump-dock">${awayFrom !== null && html`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? html` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
     </div>`}

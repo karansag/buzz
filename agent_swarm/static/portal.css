@@ -644,6 +644,18 @@
   .msg .md th { color: var(--md-th); background: var(--md-th-bg); font-weight: 650; }
   .msg.right .bubble { background: rgba(242,169,59,.09); border-color: rgba(242,169,59,.3); }
   .msg.fresh .bubble { animation: pop .35s ease; }
+  /* The agent working on the owner's message: three dots in an agent bubble,
+     a slow wave in the working green; still dots with reduced motion. */
+  .msg.typing .bubble { display: inline-flex; padding: 9px 13px; }
+  .typing-dots { display: inline-flex; gap: 5px; align-items: center; height: 1em; }
+  .typing-dots span {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--state-working); opacity: .35;
+    animation: typing-dot 1.4s ease-in-out infinite;
+  }
+  .typing-dots span:nth-child(2) { animation-delay: .2s; }
+  .typing-dots span:nth-child(3) { animation-delay: .4s; }
+  @keyframes typing-dot { 0%, 60%, 100% { opacity: .35; transform: none; } 30% { opacity: .9; transform: translateY(-2px); } }
+  @media (prefers-reduced-motion: reduce) { .typing-dots span { animation: none; opacity: .7; } }
   @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.97); } }
   .msg .tag { font-size: 12px; color: var(--cream-dim); margin: 2px 4px 0; }
   .msg .tag .ctx { color: var(--honey-dim); }
