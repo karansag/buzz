@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
-import { openMocked } from './fixtures/page.js';
+import { advanceUntil, freezeClock, openMocked } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -255,25 +255,50 @@ test('the page names what it holds, rebuilds deltas, and starts over when one do
 
 test('a hidden tab stops polling and polls at once when shown again', async () => {
   const {page,errors} = await setup(1440,900,false);
-  const polls = [];
-  page.on('request', r => { if (new URL(r.url()).pathname === '/api/state') polls.push(Date.now()); });
+  // Count state polls in the page, as each fetch starts.
+  await page.addInitScript(() => {
+    window.__polls = 0;
+    const fetch = window.fetch;
+    window.fetch = (url, init) => {
+      if (new URL(url, location.href).pathname === '/api/state') window.__polls++;
+      return fetch(url, init);
+    };
+  });
+  const polls = () => page.evaluate(() => window.__polls);
   const visibility = hidden => page.evaluate(h => {
     Object.defineProperty(document, 'hidden', { configurable: true, get: () => h });
     document.dispatchEvent(new Event('visibilitychange'));
   }, hidden);
   try {
+    // The page's timers run only when the test moves its clock, so a timer
+    // poll cannot land in the window the test counts, however slow the host.
+    await freezeClock(page);
     await page.goto(base+'#/');
-    await page.locator('.hive, .roster').first().waitFor();
+    await advanceUntil(page, () => page.locator('.hive, .roster').first().isVisible());
+    // Find the timer's beat: step until it polls. Its next ticks come every
+    // POLL_MS (2 s) after this one, give or take the 50 ms step.
+    const start = await polls();
+    await advanceUntil(page, async () => (await polls()) > start, { step: 50, limit: 2100 });
     await visibility(true);
-    await page.waitForTimeout(300);
-    const before = polls.length;
-    await page.waitForTimeout(4500);
-    assert.equal(polls.length, before, 'a hidden tab without notifications polled');
-    const shownAt = Date.now();
+    const before = await polls();
+    await page.clock.runFor(10000);
+    assert.equal(await polls(), before, 'a hidden tab without notifications polled');
+    // 10 s on, a timer tick has just passed and the next is about 2 s away.
+    // Shown again: one poll at once, with no time passing on the page...
+    const answered = page.waitForResponse(r => new URL(r.url()).pathname === '/api/state');
     await visibility(false);
-    await page.waitForTimeout(500);
-    assert.equal(polls.length, before + 1);
-    assert.ok(polls.at(-1) - shownAt < 500);
+    assert.equal(await polls(), before + 1, 'showing the tab did not poll at once');
+    // ...and no second one soon after, in half a second clear of the timer.
+    // Let that poll finish first: one asked for while it is in flight joins
+    // it and sends nothing, which would hide a second poll.
+    await (await answered).finished();
+    await page.evaluate(() => new Promise(resolve => {
+      const channel = new MessageChannel(); // a real task, not a frozen timer
+      channel.port1.onmessage = () => resolve();
+      channel.port2.postMessage(0);
+    }));
+    await page.clock.runFor(500);
+    assert.equal(await polls(), before + 1, 'showing the tab polled more than once');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

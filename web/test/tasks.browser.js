@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit } from './fixtures/page.js';
+import { openMocked, answer, fit, freezeClock, advanceUntil } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -170,25 +170,34 @@ test('waggle dance button sends every bee round a figure eight, then home', asyn
 test('a bee fetches a task from the comb, carries it home, then ships it to the corner', async () => {
   const { page, state, errors } = await setup(1440, 900, false);
   try {
+    // The page's clock (animation frames, timers, the state poll) moves only
+    // when the test moves it, however busy the host is. The hive draws every
+    // 32 ms of it, so a sample each 32 ms sees exactly one new frame.
+    await freezeClock(page);
     await page.goto(base);
-    await page.waitForFunction(() => window.__hive?.taskCells().some(c => c.task.id === 74) && window.__hive.bees().has('ferret'));
+    await advanceUntil(page, () => page.evaluate(() =>
+      !!(window.__hive?.taskCells().some(c => c.task.id === 74) && window.__hive.bees().has('ferret'))));
     // Let the comb settle around the team outlines before reading the cell.
-    await page.waitForTimeout(500);
+    await page.clock.runFor(500);
     const cell = await page.evaluate(() => { const c = window.__hive.taskCells().find(c => c.task.id === 74); return { x: c.x, y: c.y }; });
     const home = await page.evaluate(() => { const b = window.__hive.bees().get('ferret'); return { x: b.x, y: b.y }; });
     // Sample ferret's drawn spot (the one hover and drag test against) and its errands.
-    const track = (ms) => page.evaluate(async (ms) => {
+    const STEP = 32;
+    const track = async (ms) => {
       const out = [];
-      for (const end = performance.now() + ms; performance.now() < end;) {
-        const b = window.__hive.bees().get('ferret');
-        out.push({ x: b.x, y: b.y, errands: window.__hive.errands(),
-          inComb: window.__hive.taskCells().some(c => c.task.id === 74) });
-        await new Promise(r => setTimeout(r, 50));
+      for (let t = 0; t < ms; t += STEP) {
+        out.push(await page.evaluate(() => {
+          const b = window.__hive.bees().get('ferret');
+          return { x: b.x, y: b.y, errands: window.__hive.errands(),
+            inComb: window.__hive.taskCells().some(c => c.task.id === 74) };
+        }));
+        await page.clock.runFor(STEP);
       }
       return out;
-    }, ms);
+    };
     const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
-    // No jumps: between two samples 50 ms apart the bee moves a short way.
+    // No jumps: from one frame to the next the bee moves a short way (under
+    // 6 px here at its fastest).
     const smooth = (track) => Math.max(...track.slice(1).map((s, i) => near(s, track[i])));
     Object.assign(state.tasks.find(t => t.id === 74), { assignee: 'ferret', status: 'picked_up' });
     const fetch = await track(9000);
@@ -202,12 +211,13 @@ test('a bee fetches a task from the comb, carries it home, then ships it to the 
     assert.ok(fetch.slice(taken).every(s => !s.inComb));
     const last = fetch.at(-1);
     assert.deepEqual(last.errands, []);
-    assert.ok(smooth(fetch) < 18, `ferret jumped ${smooth(fetch).toFixed(1)}px`);
+    assert.ok(smooth(fetch) < 10, `ferret jumped ${smooth(fetch).toFixed(1)}px`);
     assert.ok(near(last, home) < 60, `ferret ended ${near(last, home).toFixed(1)}px from home`);
-    // Each leg takes 1.5-2.5 s at 50 ms a sample.
+    // Each leg takes 1.5-2.5 s, give or take a quarter second.
     const back = fetch.findIndex((s, i) => i > atCell && s.errands.length === 0);
-    assert.ok(atCell - started >= 25 && atCell - started <= 55, `out leg ${atCell - started} samples`);
-    assert.ok(back - atCell >= 25 && back - atCell <= 55, `home leg ${back - atCell} samples`);
+    const leg = (from, to) => (to - from) * STEP;
+    assert.ok(leg(started, atCell) >= 1250 && leg(started, atCell) <= 2750, `out leg ${leg(started, atCell)} ms`);
+    assert.ok(leg(atCell, back) >= 1250 && leg(atCell, back) <= 2750, `home leg ${leg(atCell, back)} ms`);
 
     const corner = await page.evaluate(() => ({ x: document.querySelector('.hive-panel canvas').clientWidth - 28, y: 28 }));
     Object.assign(state.tasks.find(t => t.id === 74), { status: 'done' });
@@ -218,17 +228,7 @@ test('a bee fetches a task from the comb, carries it home, then ships it to the 
     assert.ok(atCorner > shipping, `ferret never reached the shipped corner (closest ${Math.min(...ship.map(s => near(s, corner))).toFixed(1)}px)`);
     assert.deepEqual(ship.at(-1).errands, []);
     assert.ok(near(ship.at(-1), home) < 60);
-    assert.ok(smooth(ship) < 18, `ferret jumped ${smooth(ship).toFixed(1)}px`);
-    if (process.env.TASK476_FRAMES) {
-      Object.assign(state.tasks.find(t => t.id === 74), { status: 'open', assignee: null });
-      await page.waitForFunction(() => window.__hive.taskCells().some(c => c.task.id === 74));
-      Object.assign(state.tasks.find(t => t.id === 74), { assignee: 'ferret', status: 'picked_up' });
-      await page.waitForFunction(() => window.__hive.errands().length > 0, null, { timeout: 4000 });
-      for (let i = 0; i < 8; i++) {
-        await page.locator('.hive-panel canvas').screenshot({ path: `${process.env.TASK476_FRAMES}/frame-${i}.png` });
-        await page.waitForTimeout(500);
-      }
-    }
+    assert.ok(smooth(ship) < 10, `ferret jumped ${smooth(ship).toFixed(1)}px`);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -291,13 +291,23 @@ test('desktop hive task trash: cancel, failure, success, and card drop', async (
     state.tasks = state.tasks.filter(t => t.id !== 74);
     await route.fulfill({json:{ok:true}});
   });
+  // The page's clock is frozen (below), so the hive draws only when the
+  // test moves it: the cell cannot move between reading it and pressing it.
+  const cellAt = () => page.evaluate(() => {
+    const c = window.__hive?.taskCells().find(c => c.task.id === 74);
+    if (!c) return null;
+    const r = document.querySelector('canvas').getBoundingClientRect();
+    return {x:r.left+c.x,y:r.top+c.y};
+  });
   const drag = async (cancel = false) => {
-    await page.waitForFunction(() => window.__hive?.taskCells().some(c => c.task.id === 74));
-    const cell = await page.evaluate(() => {
-      const c = window.__hive.taskCells().find(c => c.task.id === 74);
-      const r = document.querySelector('canvas').getBoundingClientRect();
-      return {x:r.left+c.x,y:r.top+c.y};
-    });
+    // Wait for the comb to settle: the cell in the same place two frames running.
+    let cell = null;
+    await advanceUntil(page, async () => {
+      const next = await cellAt();
+      const still = !!next && !!cell && next.x === cell.x && next.y === cell.y;
+      cell = next;
+      return still;
+    }, { step: 32 });
     const zoneNode = page.locator('.hive-trash-zone');
     assert.equal(await zoneNode.isVisible(),false);
     await page.mouse.move(cell.x, cell.y);
@@ -314,8 +324,9 @@ test('desktop hive task trash: cancel, failure, success, and card drop', async (
     assert.equal(await zoneNode.isVisible(),false);
   };
   try {
+    await freezeClock(page);
     await page.goto(base+'#/');
-    await page.locator('canvas').waitFor();
+    await advanceUntil(page, () => page.evaluate(() => !!window.__hive));
     await page.evaluate(() => {
       const dataTransfer = new DataTransfer();
       dataTransfer.setData('text/plain','74');
@@ -336,12 +347,13 @@ test('desktop hive task trash: cancel, failure, success, and card drop', async (
     fail = false;
     await drag();
     await answer(page);
-    await page.waitForFunction(() => !window.__hive.taskCells().some(c => c.task.id === 74));
+    await advanceUntil(page, () => page.evaluate(() => !window.__hive.taskCells().some(c => c.task.id === 74)));
     assert.deepEqual(deleted, [74,74]);
     // HTML task-card drops use the same corner and confirmation.
     state.tasks.push({id:74,title:'Long path regression',status:'open',created_at:state.now,depends_on:[]});
     await page.reload();
-    await page.locator('canvas').waitFor();
+    // The hive's listeners are in place once it has published __hive.
+    await advanceUntil(page, () => page.evaluate(() => !!window.__hive));
     await page.evaluate(() => {
       const canvas = document.querySelector('canvas');
       const dataTransfer = new DataTransfer();

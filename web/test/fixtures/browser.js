@@ -25,6 +25,10 @@ export function launch(ready) {
 export async function openPage(browser, options) {
   const page = await browser.newPage(options);
   page.setDefaultTimeout(5000);
+  // Loading the page has nothing to wait out but the host: at 0.3-0.5 s
+  // normally, it passed 5 s only on a machine starved for CPU (load 25-58).
+  // A ceiling, not a sleep: Playwright's own 30 s, for navigation only.
+  page.setDefaultNavigationTimeout(30000);
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.on('dialog', d => { errors.push(`native ${d.type()}: ${d.message()}`); d.dismiss(); });

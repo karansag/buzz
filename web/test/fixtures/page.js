@@ -48,3 +48,22 @@ export async function fit(page) {
   assert.deepEqual(measured.overflow, []);
   assert.deepEqual(measured.small, []);
 }
+
+// Stop the page's clock: timers, animation frames, Date and performance.now
+// then move only when the test calls page.clock.runFor, however busy the
+// host is. Call before page.goto. Preact runs effects on a frame or timer, so
+// a page shown this way starts its polls and animations only once the clock
+// moves: use advanceUntil.
+export async function freezeClock(page) {
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 1000);
+}
+
+// Move a frozen clock `step` ms at a time until `check()` (run in the test)
+// is true; at most `limit` ms of page time.
+export async function advanceUntil(page, check, { step = 100, limit = 10000 } = {}) {
+  for (let t = 0; !(await check()); t += step) {
+    if (t >= limit) throw new Error(`not ready after ${limit} ms of page time`);
+    await page.clock.runFor(step);
+  }
+}

@@ -281,16 +281,23 @@ for (const [how, twice] of Object.entries(TWICE)) for (const [what, typed, sent,
       const box = composer.locator("textarea");
       await arrange(control, page);
       await twice(page, submit, box);
-      await later(300);
+      // Wait for the outcome the page shows, not a fixed time: a send ends
+      // in "delivered", no send in an error. Then watch a while longer, so a
+      // duplicate sent late is still counted.
+      const delivered = composer.locator(".compose-status", { hasText: /^delivered$/ });
+      const DUPLICATE_WINDOW_MS = 300;
+      if (sent.length) await delivered.waitFor();
+      else await composer.locator(".compose-status.error").waitFor();
+      await later(DUPLICATE_WINDOW_MS);
       assert.deepEqual(contents(calls), sent);
       if (!sent.length) {
-        await composer.locator(".compose-status.error").waitFor();
         assert.equal(await box.inputValue(), typed);
-        // A later, separate press sends the draft.
+        // A later, separate press sends the draft, once.
         await later(RETRY_MS);
         if (!typed) await box.fill("Typed after");
         await submit.click();
-        await later(300);
+        await delivered.waitFor();
+        await later(DUPLICATE_WINDOW_MS);
         assert.deepEqual(contents(calls), [typed || "Typed after"]);
       }
       assert.deepEqual(errors, []);
