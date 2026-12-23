@@ -119,6 +119,24 @@ CODEX_FAINT = "› \x1b[2mAsk Codex to do anything\x1b[0m"
 CODEX_FOOTER = ["  GPT-6.3 medium · ~/work · Context 53% used", "  ← for agents · ? for shortcuts"]
 
 
+BACKGROUNDS = ["48;2;65;69;76", "48;2;2;2;2", "48;5;2", "48:2::65:69:76", "58;2;65;69;76"]
+
+
+@pytest.mark.parametrize("bg", BACKGROUNDS)
+def test_a_background_color_does_not_make_text_faint(bg):
+    # Codex fills its box with a background color. The 2 in it is not "dim":
+    # read that way, a draft looked like an empty box.
+    def look(text, style=""):
+        rows = ["done", "", f"› {text}", "", "  gpt-6 medium · ~/work", "  ? for shortcuts"]
+        row = f"\x1b[{bg}m\x1b[1m›\x1b[0m\x1b[{bg}m {style}{text}\x1b[0m"
+        return view(rows, (2, 2), fg="codex", colored=["done", "", row, "", *rows[4:]])
+
+    assert ig.composer("codex", look("PRIVATE DRAFT")).text == "PRIVATE DRAFT"
+    assert "already holds text" in ig.refusal(look("PRIVATE DRAFT"), "codex", "message")
+    assert ig.holds_pasted("codex", ig.composer("codex", look("hello")), "hello")
+    assert ig.refusal(look("Ask Codex to do anything", "\x1b[2m"), "codex", "message") is None
+
+
 def codex(box_rows, *, rules):
     """A Codex screen; `box_rows` are the box's rows, the first one with its "›"."""
     edge = RULE if rules else ""

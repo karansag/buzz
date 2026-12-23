@@ -127,6 +127,10 @@ def _visible(colored: str) -> list[tuple[str, bool]]:
                 grey = code == "90"
             elif code == "39" or (code.isdigit() and 30 <= int(code) <= 36):
                 grey = False
+            elif code in ("48", "58") and i + 1 < len(codes):
+                # A background or underline color: its numbers are not styles
+                # (the 2 in 48;2;R;G;B is not "dim").
+                i += {"5": 2, "2": 4}.get(codes[i + 1], 0)
             elif code == "38" and i + 2 < len(codes) and codes[i + 1] == "5":
                 n = int(codes[i + 2]) if codes[i + 2].isdigit() else 0
                 grey = n == 8 or 240 <= n <= 248
