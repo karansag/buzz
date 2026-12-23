@@ -731,5 +731,6 @@ def test_switch_and_resume_send_who_is_acting(monkeypatch, capsys):
     assert client.main(["switch", "vole", "--to", "pi", "--apply"]) == 0
     assert client.main(["resume", "vole"]) == 0
     assert [(p, b["tmux_pane"], b["pane_verified"]) for p, b in sent] == [
-        ("/agents/vole/switch", "%5", True), ("/agents/vole/resume", "%5", True)]
+        ("/agents/vole/switch", "%5", True), ("/agents/vole/switch", "%5", True),
+        ("/agents/vole/resume", "%5", True)]
     assert "vole: resumed on linux in agents:1.0 (/w)" in capsys.readouterr().out

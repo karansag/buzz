@@ -8,7 +8,7 @@ import pytest
 
 from agent_swarm import db, handoff, tmux
 from agent_swarm import model_switch as ms
-from tests.helpers import in_front, register
+from tests.helpers import in_front, register, switch
 
 PANES = {
     "0:0.0": {"label": "0:0.0", "command": "claude", "title": ""},  # heron, the supervisor
@@ -98,7 +98,7 @@ def claude_vole(swarm, monkeypatch, tmp_path):
 def test_the_supervisor_switches_a_harness_and_the_queen_is_told(swarm, monkeypatch, tmp_path):
     conn = claude_vole(swarm, monkeypatch, tmp_path)
     in_front(monkeypatch, "0:1.0", "pi")
-    r = swarm.post("/agents/vole/switch", json={"to": "pi", **HERON})
+    r = switch(swarm, "vole", to="pi", **HERON)
     assert r.status_code == 200, r.text
     assert db.get_recipient(conn, "vole")["flavor"] == "pi"
     assert notices(swarm) == ["[agent-msg from hub · supervisor-admin] Supervisor heron switched vole to pi."]
@@ -229,13 +229,13 @@ def test_a_supervisor_revoked_while_the_switch_is_planned_respawns_nothing(swarm
     respawned = []
     monkeypatch.setattr(swarm.app.state.hub.fleet.local, "respawn", lambda *a: respawned.append(a))
 
-    def apply(item, respawn):
+    def apply(item, respawn, **options):
         revoke(swarm, how)  # while the transcript is read and written
         result = respawn(item.cwd, item.command)
         return ("ok", None) if result.ok else ("failed", result.error)
 
     monkeypatch.setattr(handoff, "apply", apply)
-    r = swarm.post("/agents/vole/switch", json={"to": "pi", **HERON})
+    r = switch(swarm, "vole", to="pi", **HERON)
     assert r.status_code == 502 and "no longer the swarm supervisor" in r.json()["detail"]["error"]
     assert respawned == [] and db.get_recipient(conn, "vole")["flavor"] == "claude"
     assert db.held.launch(conn, "vole") is None
@@ -323,13 +323,13 @@ def test_after_a_transfer_during_a_harness_switch_the_new_queen_is_told(swarm, m
     in_front(monkeypatch, "0:1.0", "pi")
     real = handoff.apply
 
-    def apply(item, respawn):
-        done = real(item, respawn)
+    def apply(item, respawn, **options):
+        done = real(item, respawn, **options)
         transfer(swarm, "vole")
         return done
 
     monkeypatch.setattr(handoff, "apply", apply)
-    assert swarm.post("/agents/vole/switch", json={"to": "pi", **HERON}).status_code == 200
+    assert switch(swarm, "vole", to="pi", **HERON).status_code == 200
     assert notices(swarm) == []
     assert notices(swarm, "0:4.0") == ["[agent-msg from hub · supervisor-admin] Supervisor heron switched vole to pi."]
 

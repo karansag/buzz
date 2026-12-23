@@ -42,3 +42,12 @@ def in_front(monkeypatch, pane: str, command: str) -> None:
     monkeypatch.setattr(tmux, "pane_table", lambda: {**table, pane: {
         **table[pane], **({"command": command} if respawned else {})}})
     monkeypatch.setattr(tmux, "respawn_pane", lambda *a, **k: respawned.append(a) or (True, None))
+
+
+def switch(client, user, **body):
+    """Preview a switch and apply that plan, as the CLI and the dashboard do.
+    A preview that is refused is sent all the same, for the refusal."""
+    url = f"/agents/{user}/switch"
+    seen = client.post(url, json={**body, "dry_run": True})
+    fingerprint = seen.json()["plan"]["fingerprint"] if seen.status_code == 200 else None
+    return client.post(url, json={**body, "fingerprint": fingerprint})

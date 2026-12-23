@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm.routes import agents as agents_routes
 from agent_swarm import activity, db, handoff, input_guard, occupant, server, tmux
-from helpers import register
+from helpers import register, switch
 
 FAKE = Path(__file__).parent / "fixtures" / "fake_claude_tui.py"
 
@@ -78,7 +78,8 @@ class Pane:
         return self.client.post(f"/agents/{self.user}/restart", json={"dry_run": False, **body}).json()
 
     def switch(self, **body):
-        return self.client.post(f"/agents/{self.user}/switch", json={"to": "pi", **body})
+        return (self.client.post(f"/agents/{self.user}/switch", json={"to": "pi", **body}) if body.get("dry_run")
+                else switch(self.client, self.user, **{"to": "pi", **body}))
 
 
 @pytest.fixture
@@ -127,7 +128,7 @@ def pane(monkeypatch, tmp_path):
 def while_prepared(monkeypatch, change):
     """Run `change` after the plan and before the pane is replaced."""
     real = handoff.apply
-    monkeypatch.setattr(handoff, "apply", lambda item, respawn: (change(), real(item, respawn))[1])
+    monkeypatch.setattr(handoff, "apply", lambda item, respawn, **options: (change(), real(item, respawn, **options))[1])
 
 
 def test_an_idle_agent_switches_and_the_plan_says_what_buzz_cannot_check(pane):

@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import db, occupant, tmux
 from agent_swarm.routes import agents as agents_routes
-from helpers import in_front, register
+from helpers import in_front, register, switch
 
 
 class Switching:
@@ -33,7 +33,7 @@ class Switching:
         in_front(self.patch, "0:1.0", front)
         replace = tmux.respawn_pane
         self.patch.setattr(tmux, "respawn_pane", lambda *a, **k: ((during() if during else None), replace(*a))[1])
-        return self.client.post(f"/agents/{self.user}/switch", json={"to": "pi", **body})
+        return switch(self.client, self.user, **{"to": "pi", **body})
 
     def send(self):
         return self.client.post("/owner/send", json={"recipient": self.user, "content": "hello"}).json()

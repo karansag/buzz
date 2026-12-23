@@ -33,6 +33,7 @@ for (const width of [390, 1280]) {
         budget_note: request.model ? "its summary and last turn alone are 3,200 characters, over the 2,000 budget" : null,
         review_note: request.model ? "1 image was left out" : null,
         unchecked: "Buzz cannot check for subagents or background jobs",
+        fingerprint: `${request.to}-${request.model || "default"}`,
       };
       if (!request.dry_run) {
         await new Promise(resolve => { release = resolve; });
@@ -84,7 +85,7 @@ for (const width of [390, 1280]) {
       assert.deepEqual(requests, [
         { to: "codex", dry_run: true },
         { to: "codex", model: "codex-test-model", dry_run: true },
-        { to: "codex", model: "codex-test-model", dry_run: false },
+        { to: "codex", model: "codex-test-model", dry_run: false, fingerprint: "codex-codex-test-model" },
       ]);
       assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
 
@@ -96,7 +97,7 @@ for (const width of [390, 1280]) {
       await dialog.getByText("Switching to pi…").waitFor();
       release();
       await controls.getByText("now pi · Answer the trust prompt in the pane.", { exact: true }).waitFor();
-      assert.deepEqual(requests.slice(3), [{ to: "pi", dry_run: true }, { to: "pi", dry_run: false }]);
+      assert.deepEqual(requests.slice(3), [{ to: "pi", dry_run: true }, { to: "pi", dry_run: false, fingerprint: "pi-default" }]);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -110,7 +111,7 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
   await page.route("**/agents/stoat/switch", route => {
     const request = route.request().postDataJSON();
     requests.push(request);
-    const plan = { from_flavor: "codex", to: request.to, turns: 3, chars: 151, cwd: "/tmp/demo", dropped: 0 };
+    const plan = { from_flavor: "codex", to: request.to, turns: 3, chars: 151, cwd: "/tmp/demo", dropped: 0, fingerprint: "seen" };
     if (request.to === "pi") {
       return route.fulfill({ status: 409, json: { detail: { error: "No transcript for this session." } } });
     }
@@ -137,7 +138,7 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
     await dialog.getByRole("button", { name: "cancel" }).click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(requests, [
-      { to: "pi", dry_run: true }, { to: "agy", dry_run: true }, { to: "agy", dry_run: false },
+      { to: "pi", dry_run: true }, { to: "agy", dry_run: true }, { to: "agy", dry_run: false, fingerprint: "seen" },
     ]);
 
     const agent = state.recipients.find(row => row.user_id === "stoat");
@@ -164,3 +165,50 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+for (const width of [390, 1280]) {
+  test(`an agent that changed since the preview shows its new plan before a switch at ${width}px`, async () => {
+    const { page, errors } = await openPage(browser, { viewport: { width, height: 800 } });
+    const state = await mock(page);
+    const agent = state.recipients.find(row => row.user_id === "stoat");
+    agent.flavor = "claude";
+    const requests = [];
+    let turns = 3;
+    await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [] } }));
+    await page.route("**/agents/stoat/switch", route => {
+      const request = route.request().postDataJSON();
+      requests.push(request);
+      const plan = { from_flavor: "claude", to: request.to, turns, chars: 151, cwd: "/tmp/demo", dropped: 0,
+        max_chars: 5000, fingerprint: `after-${turns}` };
+      if (!request.dry_run && request.fingerprint !== plan.fingerprint) {
+        return route.fulfill({ status: 409, json: { detail: { changed: true, plan,
+          error: "stoat has another session now since the plan; nothing was switched. Look at the new plan, then switch again" } } });
+      }
+      if (!request.dry_run) agent.flavor = request.to;
+      return route.fulfill({ json: { ok: true, applied: !request.dry_run, plan } });
+    });
+    try {
+      await page.goto(base + "#/agent/stoat");
+      const controls = page.locator(".agent-controls");
+      await controls.getByRole("button", { name: "more", exact: true }).click();
+      await controls.getByRole("button", { name: "switch harness" }).click();
+      const dialog = page.getByRole("dialog", { name: "Switch harness for stoat" });
+      const apply = dialog.getByRole("button", { name: "switch", exact: true });
+      await dialog.getByRole("combobox", { name: "Target harness" }).selectOption("pi");
+      await dialog.getByText(/Moves 3 turns/).waitFor();
+      turns = 8;
+      await apply.click();
+      await dialog.getByRole("alert").getByText("stoat has another session now since the plan; nothing was switched. Look at the new plan, then switch again.", { exact: true }).waitFor();
+      await dialog.getByText(/Moves 8 turns/).waitFor();
+      assert.equal(await dialog.getByText(/Moves 3 turns/).count(), 0);
+      assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      assert.equal(await apply.isEnabled(), true);
+      await apply.click();
+      await dialog.waitFor({ state: "detached" });
+      await controls.getByText("now pi", { exact: true }).waitFor();
+      assert.deepEqual(requests, [{ to: "pi", dry_run: true }, { to: "pi", dry_run: false, fingerprint: "after-3" },
+        { to: "pi", dry_run: false, fingerprint: "after-8" }]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}

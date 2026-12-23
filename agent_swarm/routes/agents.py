@@ -147,6 +147,10 @@ class SwitchReq(ActorFields):
     over_window: bool = Field(default=False, description="Switch even when the conversation would fill more "
                                                          "than half of the target model's window.")
     dry_run: bool = Field(default=False, description="Report the plan without writing or launching.")
+    fingerprint: str | None = Field(default=None, max_length=200, description=(
+        "`plan.fingerprint` of the dry run this switch applies. Required without dry_run: the switch is refused "
+        "(409, with the new plan) when the agent, its session, its conversation or the options are not those of "
+        "that plan. With force, the conversation may have gone on since."))
 
 
 class SpawnReq(BaseModel):
@@ -1314,6 +1318,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 wrong = refused.reason
             if wrong:
                 raise HTTPException(status_code=409, detail={"error": wrong, "plan": item.describe()})
+            if not req.dry_run and (other := handoff.changed_since(item, req.fingerprint, force=req.force)):
+                raise HTTPException(status_code=409, detail={
+                    "error": f"{other}; nothing was switched. Look at the new plan, then switch again",
+                    "changed": True, "plan": item.describe()})
             if not req.dry_run and (gap := transitions.history_gap(hub.conn, row)):
                 raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
             if req.dry_run:
@@ -1359,7 +1367,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
                     db.held.launch_command(command, started), _expected(row, req.force, planned.key)), record)
 
-            status, why = handoff.apply(item, respawn)
+            status, why = handoff.apply(item, respawn, force=req.force)
             if status == "ok":
                 hub.registry.pop(user_id, None)
         if status != "ok":

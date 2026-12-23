@@ -164,6 +164,8 @@ class Switch:
     # The command itself can hold keys.
     shown: str | None = None
     configured: str | None = field(default=None, repr=False)
+    # `shown` without its prompt.
+    shown_launch: str | None = None
     # Said when the switch starts the owner's login shell to look for Codex.
     startup_note: str | None = None
     # The target model's window in tokens, when known.
@@ -183,6 +185,13 @@ class Switch:
     part_lines: list[int] = field(default_factory=list)
     marker: str = ""
     index_lines: int = 0
+    # The turns that travel, and the source file's digest from just before they were read.
+    kept: list[Turn] = field(default_factory=list, repr=False)
+    source_digest: str | None = None
+    # What the plan was made from (see _fingerprint); an apply names it.
+    fingerprint: str | None = None
+    # The conversation as `fingerprint` names it: a digest after each turn.
+    progress: list[str] = field(default_factory=list, repr=False)
 
     def describe(self) -> dict:
         return {
@@ -214,6 +223,7 @@ class Switch:
             "route": self.route,
             "parts": [str(part) for part in self.parts],
             "skip": self.skip,
+            "fingerprint": self.fingerprint,
         }
 
 
@@ -1456,7 +1466,6 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(body)
-    item.command = seed_command(item, item.model)
     return index_path(stem)
 
 
@@ -1738,7 +1747,84 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                     item.session_id = _uuid7(_now())
                 item.command = resume_command(item)
                 item.session_path = target_path(to, item.cwd, item.session_id)
+            if item.skip is None:
+                item.fingerprint = _fingerprint(item, recipient, force)
     return item
+
+
+# What a fingerprint names, in its order, and how a change of it is said.
+_BOUND = {
+    "registration": "{0}'s registration changed",
+    "session": "{0} has another session now",
+    "options": "the options are not those of the plan",
+    "source": "{0}'s conversation changed",
+    "waits": "whether {0} waits for you after the switch changed",
+    "launch": "the command, model provider or model window that {1} starts with changed",
+}
+
+
+def _hash(value) -> str:
+    return hashlib.sha256(json.dumps(value, default=str).encode()).hexdigest()[:16]
+
+
+def _fingerprint(item: Switch, recipient: dict, force: bool) -> str:
+    """What this plan was made from: one part per _BOUND, so that a mismatch
+    can say what changed. Two plans of the same agent have the same one as
+    long as nothing the owner saw in the first has changed. The session id
+    that each plan makes up is not in it, nor the prompt: that follows from
+    the conversation and `waits`, and names files that each plan makes up."""
+    parts = {
+        # Not registered_at: a harness registers again without any change.
+        "registration": [recipient.get(k) for k in (
+            "user_id", "node", "tmux_pane", "tmux_server", "flavor", "lineage")] + [item.cwd],
+        "session": [item.from_agent_id, item.source_path],
+        "options": [item.to, item.model, item.max_chars, force, item.over_window],
+        "launch": [item.route, item.provider, item.codex and item.codex.version, item.window,
+                   (item.shown_launch or "").replace(item.session_id, "")],
+        "waits": bool(item.review_note),
+    }
+    said = {name: _hash(value) for name, value in parts.items()}
+    said["source"] = f"{len(item.progress)}-{item.progress[-1]}-{item.unreadable}"
+    return ".".join(said[name] for name in _BOUND)
+
+
+def _progress(turns: list[Turn]) -> list[str]:
+    """A digest of the conversation up to each turn."""
+    digest, out = hashlib.sha256(), []
+    for turn in turns:
+        # The links between calls and results decide what travels (see fit).
+        digest.update(json.dumps([turn.role, turn.text, turn.summary, turn.images, turn.cut, _voice(turn),
+                                  turn.call_ids, turn.result_ids]).encode())
+        out.append(digest.hexdigest()[:16])
+    return out
+
+
+def changed_since(item: Switch, fingerprint: str | None, *, force: bool = False) -> str | None:
+    """Why `item` is not the plan that `fingerprint` names, or None. With
+    `force` the agent may be at work, so its conversation may have gone on
+    since; it must still begin with the one in the plan."""
+    if not fingerprint:
+        return "a switch needs the fingerprint of its plan, and none was sent (an older buzz or dashboard page does not)"
+    before, now = fingerprint.split("."), item.fingerprint.split(".")
+    if len(before) != len(now):
+        return "that is not the fingerprint of a plan"
+    for name, was, is_now in zip(_BOUND, before, now):
+        if was == is_now:
+            continue
+        if name == "source" and force:
+            count, _, rest = was.partition("-")
+            if count.isdecimal() and 0 < int(count) <= len(item.progress) \
+                    and item.progress[int(count) - 1] == rest.partition("-")[0]:
+                continue
+        return f"{_BOUND[name].format(item.handle, item.to)} since the plan"
+    return None
+
+
+def _file_digest(path: Path) -> str:
+    """The file's content. Size and time miss an edit of the same length
+    within one tick of the clock."""
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _carry(item: Switch) -> list[Turn]:
@@ -1746,11 +1832,13 @@ def _carry(item: Switch) -> list[Turn]:
     travel, and records on `item` what they are and what was lost. Raises
     ValueError when they cannot travel."""
     intake = Intake()
+    item.source_digest = _file_digest(item.source_path)
     try:
         turns = read_turns(item.from_flavor, item.source_path, item.handle, intake)
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError(f"its {item.from_flavor} transcript has records in a form Buzz does not know") from error
     kept, item.dropped = fit(turns, item.max_chars)
+    item.kept, item.progress = kept, _progress(turns)
     item.turns, item.unreadable = len(kept), intake.unreadable
     item.chars = sum(len(turn.text) for turn in kept)
     item.clipped = sum(turn.cut and _voice(turn) != "tool" for turn in kept)
@@ -1792,6 +1880,7 @@ def _use(item: Switch, launch: config.Launch | None, prompt: str) -> str | None:
     """Note what may be shown of `launch` with its prompt; returns the command."""
     if launch is None:
         return None
+    item.shown_launch = launch.shown
     launch = launch.around(after=f" {prompt}")
     item.shown, item.configured = launch.shown, launch.configured
     return launch.command
@@ -1857,25 +1946,20 @@ def target_path(flavor: str, cwd: str, session_id: str) -> Path | None:
 
 
 def write(item: Switch) -> Path:
-    """Write the handoff session and return its path. Reads the source only.
-
-    Trims to the plan's `max_chars`, so the write matches what the dry run
-    showed. Returns the session file, or on the seed route the parts' index.
+    """Write the handoff session: the turns the plan read and checked, so the
+    source is not read again. Nor is the launch command built again: the
+    setting it comes from may have changed since it was checked. Returns the
+    session file, or on the seed route the parts' index.
     """
-    if item.skip or item.source_path is None or not item.cwd:
+    if item.skip or not item.kept or not item.cwd:
         raise ValueError(item.skip or "nothing to write")
-    # The source may have changed since the plan, so the plan's checks and
-    # counts are made again, and the launch prompt follows from them.
-    turns = _carry(item)
+    turns = item.kept
     if item.to == "codex" and (reason := _resolve_codex(item)):
         raise ValueError(reason)
     with_preamble = [preamble(item), *turns]
     item.chars = sum(len(turn.text) for turn in with_preamble)
     if item.route == "seed":
-        # The parts are cut again from what is written now, and the prompt
-        # names their index, so the command is rebuilt here.
         return _write_seed(item, with_preamble[0], turns)
-    item.command = resume_command(item)
     item.session_path = write_session(
         item.to, with_preamble, cwd=item.cwd, model=item.model,
         session_id=item.session_id, provider=item.provider,
@@ -1884,8 +1968,10 @@ def write(item: Switch) -> Path:
     return item.session_path
 
 
-def apply(item: Switch, respawn) -> tuple[str, str | None]:
+def apply(item: Switch, respawn, *, force: bool = False) -> tuple[str, str | None]:
     """Write the session and respawn the pane with the target harness in it.
+    Refused when the source file changed since the plan read it, because what
+    came later would be lost; `force` accepts that.
 
     `respawn(cwd, command)` replaces the pane's process through the agent's
     node and returns its Result, so the node's checks (same tmux server, pane
@@ -1907,6 +1993,9 @@ def apply(item: Switch, respawn) -> tuple[str, str | None]:
         # The command to launch must be the one whose provider was looked up.
         if item.codex and item.codex.command != item.configured:
             raise ValueError("the Codex command changed since the plan")
+        if not force and _file_digest(item.source_path) != item.source_digest:
+            return "failed", (f"{item.handle}'s conversation changed while the switch was prepared; "
+                              "nothing was switched, try again")
     except (OSError, ValueError) as error:
         return "failed", f"could not write the {item.to} session: {error}"
     result = respawn(item.cwd, item.command)

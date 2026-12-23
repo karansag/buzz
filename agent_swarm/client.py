@@ -1363,9 +1363,23 @@ def cmd_switch(args: argparse.Namespace) -> int:
         payload["max_chars"] = args.max_chars
     if args.over_window:
         payload["over_window"] = True
+    if args.plan is not None and not args.plan.strip():
+        print("error: --plan is empty; nothing was switched", file=sys.stderr)
+        return 2
+    if args.plan and (not args.apply or len(ordered) != 1):
+        print("error: --plan goes with --apply and one agent: each plan is of one agent", file=sys.stderr)
+        return 2
+
+    def request(h: str, **over):
+        return hub_request("POST", f"/agents/{quote(h, safe='')}/switch", json={**payload, **over}, timeout=120,
+                           ok=ANY_STATUS)
+
     failed = 0
     for h in ordered:
-        r = hub_request("POST", f"/agents/{quote(h, safe='')}/switch", json=payload, timeout=120, ok=ANY_STATUS)
+        # Without --plan, --apply makes a plan and applies that one.
+        r = request(h, dry_run=True) if not args.plan else None
+        if args.apply and (r is None or r.is_success):
+            r = request(h, fingerprint=args.plan or r.json()["plan"].get("fingerprint"))
         if not r.is_success:
             failed += 1
             print(f"{h}: failed: {_error_text(r)}", file=sys.stderr)
@@ -1374,6 +1388,13 @@ def cmd_switch(args: argparse.Namespace) -> int:
         plan = body.get("plan") or {}
         if not args.apply:
             print(json.dumps(body, indent=2))
+            if plan.get("fingerprint"):
+                options = [*(["--model", args.model] if args.model else []),
+                           *(["--max-chars", str(args.max_chars)] if args.max_chars is not None else []),
+                           *(["--force"] if args.force else []), *(["--over-window"] if args.over_window else [])]
+                print("to apply exactly this plan: " + shlex.join(
+                    ["buzz", "switch", h, "--to", args.to, *options, "--apply", "--plan", plan["fingerprint"]]),
+                    file=sys.stderr)
             continue
         session = plan.get("session_id") if plan.get("route") != "seed" else None
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
@@ -1930,6 +1951,9 @@ def main(argv: list[str] | None = None) -> int:
     swt.add_argument("--over-window", action="store_true",
                      help="switch even when the conversation would fill more than half of the target model's window")
     swt.add_argument("--apply", action="store_true", help="do it; without this, only print the plan")
+    swt.add_argument("--plan", metavar="FINGERPRINT",
+                     help="with --apply: only if the agent is still as in the plan with this fingerprint "
+                          "(a dry run prints the command). Without it, --apply makes a new plan and applies that")
     swt.set_defaults(func=cmd_switch)
 
     rsm = sub.add_parser(

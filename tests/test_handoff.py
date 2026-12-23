@@ -7,6 +7,7 @@ PI_CODING_AGENT_DIR, so no real session is ever read, written or resumed.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import time
@@ -223,6 +224,7 @@ def test_written_session_is_resumable_and_the_source_is_untouched(target, fake_h
                           from_agent_id=session_id, source_path=source, cwd=CWD, pane="%1",
                           provider="openai")
     item.command = handoff.restore.resume_command({"flavor": target, "agent_id": item.session_id})
+    handoff._carry(item)
     path = handoff.write(item)
     assert path == item.session_path if item.session_path else True
     assert path.is_file() and path.stat().st_mode & 0o777 == 0o600
@@ -1409,16 +1411,37 @@ def test_a_message_agy_shortened_in_its_own_log_makes_the_new_session_wait(conte
     assert item.clipped == 1 and handoff.WAIT in prompt and "<truncated 900 bytes>" in carried(item)
 
 
-def test_a_source_that_changes_after_the_plan_changes_the_prompt(fake_homes):
+@pytest.mark.parametrize("to", ["pi", "agy"])
+@pytest.mark.parametrize("later", ["one more line", "replaced", "gone"])
+def test_a_source_that_changes_after_the_plan_is_not_switched_without_its_changes(to, later, fake_homes):
     path = message_session("claude", fake_homes, "late", [("user", "Build it.")])
-    for to in ("pi", "agy"):
-        path.write_text(path.read_text().splitlines()[0] + "\n")
-        item = handoff.plan(recipient(agent_id="late"), to)
-        assert handoff.WAIT not in item.command
+    item = handoff.plan(recipient(agent_id="late"), to)
+    if later == "one more line":
         path.write_text(path.read_text() + '{"type": "user"')
-        calls = []
-        handoff.apply(item, lambda cwd, command: calls.append(command) or OK)
-        assert item.unreadable == 1 and handoff.WAIT in calls[0]
+    elif later == "replaced":
+        before = path.stat()
+        path.write_text(path.read_text().replace("Build it.", "Break it."))
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))  # same length, same clock tick
+    else:
+        path.unlink()
+    calls = []
+    state, why = handoff.apply(item, lambda cwd, command: calls.append(command) or OK)
+    assert state == "failed" and calls == []
+    assert ("No such file" if later == "gone" else "changed while the switch was prepared") in why
+
+
+@pytest.mark.parametrize("to", ["pi", "agy"])
+def test_the_write_uses_the_turns_that_the_plan_checked(to, fake_homes, monkeypatch):
+    path = message_session("claude", fake_homes, "late", [("user", "Build it.")])
+    item = handoff.plan(recipient(agent_id="late"), to)
+    path.write_text(path.read_text().replace("Build it.", "Break it."))
+    monkeypatch.setattr(handoff, "read_turns", lambda *a, **k: pytest.fail("read twice"))
+    calls = []
+    # Forced: the agent was at work, and its owner accepts to lose what came later.
+    assert handoff.apply(item, lambda cwd, command: calls.append(command) or OK, force=True)[0] == "ok"
+    files = [item.session_path] if to == "pi" else item.parts
+    written = "".join(f.read_text() for f in files)
+    assert "Build it." in written and "Break it." not in written and len(calls) == 1
 
 
 @pytest.mark.parametrize("middle", ["codex", "agy"])
@@ -1554,30 +1577,6 @@ def test_a_second_switch_still_knows_tool_notes_from_messages(middle, fake_homes
     item, prompt = switched(to="pi", flavor=middle, agent_id=session, max_chars=4_000)
     assert typed in carried(item) and item.dropped >= 6
     assert item.review_note is None and prompt == handoff.continue_prompt("pi")
-
-
-@pytest.mark.parametrize("to", ["pi", "agy"])
-def test_the_write_makes_the_plans_checks_again(to, catalogs, monkeypatch):
-    monkeypatch.setattr(handoff, "AGY_WINDOW", 32_768)
-    model = "qwen-steer/qwen-test" if to == "pi" else None
-    path = message_session("claude", catalogs, "grows", [("user", "x" * 100)])
-    small = path.read_text()
-
-    def attempt(text, **over):
-        path.write_text(small)
-        item = handoff.plan(recipient(agent_id="grows"), to, model, **over)
-        assert item.skip is None
-        path.write_text(text)
-        launched = []
-        return handoff.apply(item, lambda cwd, command: launched.append(command) or OK), launched, item
-
-    big = small.replace("x" * 100, "x" * 70_000)
-    (state, reason), launched, item = attempt(big)
-    assert state == "failed" and "over half of" in reason and launched == []
-    assert not item.session_path.exists() and not any(part.exists() for part in item.parts)
-    assert attempt(big, over_window=True)[0][0] == "ok"
-    (state, reason), launched, _ = attempt("")
-    assert state == "failed" and "holds no conversation" in reason and launched == []
 
 
 @pytest.mark.parametrize("row", [
@@ -1742,19 +1741,28 @@ def test_a_codex_that_changed_since_the_plan_stops_the_switch(now, fake_homes, m
     assert respawned == [] and not item.session_path.exists()
 
 
-@pytest.mark.parametrize("restored", [False, True])
-def test_a_codex_command_other_than_the_one_looked_up_is_not_launched(restored, fake_homes, monkeypatch):
-    """The setting is edited after the provider was looked up, and maybe put back after the launch was built."""
+def test_a_codex_command_other_than_the_one_looked_up_is_not_launched(fake_homes, monkeypatch):
+    """The setting is edited after the provider was looked up."""
     source_for("claude", fake_homes)
-    item = handoff.plan(recipient(), "codex")
-    look, write = handoff.codex_launch.resolve, handoff.write_session
-    monkeypatch.setattr(handoff.codex_launch, "resolve", lambda *a: (
-        look(*a), monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --oss"))[0])
-    monkeypatch.setattr(handoff, "write_session", lambda *a, **k: (
-        restored and monkeypatch.delenv("AGENT_SWARM_CODEX_COMMAND"), write(*a, **k))[1])
-    respawned = []
+    look = handoff.codex_launch.resolve
+
+    def then_edited(*args):
+        found = look(*args)
+        monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --oss")
+        return found
+
+    # While it is planned: the command was built from the new setting.
+    monkeypatch.setattr(handoff.codex_launch, "resolve", then_edited)
+    item, respawned = handoff.plan(recipient(), "codex"), []
     state, reason = handoff.apply(item, lambda *args: respawned.append(args) or OK)
     assert state == "failed" and "command changed" in reason and respawned == []
+    # While it is written: the command that was checked is the one that runs.
+    monkeypatch.delenv("AGENT_SWARM_CODEX_COMMAND")
+    monkeypatch.setattr(handoff.codex_launch, "resolve", look)
+    item = handoff.plan(recipient(), "codex")
+    monkeypatch.setattr(handoff.codex_launch, "resolve", then_edited)
+    assert handoff.apply(item, lambda cwd, command: respawned.append(command) or OK)[0] == "ok"
+    assert respawned == [item.command] and "--oss" not in respawned[0]
 
 
 SECRET_COMMANDS = [

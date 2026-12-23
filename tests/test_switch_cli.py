@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from types import SimpleNamespace
 
 import pytest
@@ -36,10 +37,11 @@ def switch_hub(monkeypatch, fake_hub):
             return 409, {"detail": {"error": "otter is not running"}}
         return 200, {"ok": True, "applied": body.get("dry_run") is False,
                      "plan": {"handle": handle, "to": body["to"], "route": "native",
-                              "session_id": f"session-{handle}", "turns": 3, "chars": 900}}
+                              "session_id": f"session-{handle}", "turns": 3, "chars": 900,
+                              "fingerprint": f"plan-{handle}"}}
 
     fake_hub.handler = answer
-    return SimpleNamespace(posts=posts, failing=failing)
+    return SimpleNamespace(posts=posts, failing=failing, applied=lambda: [p for p in posts if not p[1]["dry_run"]])
 
 
 def run(*handles, to="codex", apply=False, team=False) -> int:
@@ -49,8 +51,10 @@ def run(*handles, to="codex", apply=False, team=False) -> int:
 
 def test_several_handles_switch_one_after_another(switch_hub, capsys):
     assert run("stoat", "marten", to="codex", apply=True) == 0
-    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
-    assert all(p["to"] == "codex" and p["dry_run"] is False for _, p in switch_hub.posts)
+    # Each is planned and then switched as in that plan, before the next one.
+    assert [(h, p["dry_run"], p.get("fingerprint")) for h, p in switch_hub.posts] == [
+        ("stoat", True, None), ("stoat", False, "plan-stoat"), ("marten", True, None), ("marten", False, "plan-marten")]
+    assert all(p["to"] == "codex" for _, p in switch_hub.posts)
     # Who is acting, so the hub can check the caller may switch each agent.
     assert all((p["tmux_pane"], p["pane_verified"], p["node"]) == ("%1", True, "laptop")
                for _, p in switch_hub.posts)
@@ -81,7 +85,7 @@ def test_an_unknown_handle_switches_nothing(switch_hub, capsys):
 def test_a_failure_does_not_stop_the_rest_and_exits_one(switch_hub, capsys):
     switch_hub.failing.add("stoat")
     assert run("stoat", "marten", apply=True) == 1
-    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
+    assert [h for h, _ in switch_hub.posts] == ["stoat", "marten", "marten"]
     err = capsys.readouterr().err
     # switch reads its own failures: one line per agent, and no "buzz:" abort.
     assert "stoat: failed: otter is not running" in err and "buzz:" not in err
@@ -100,7 +104,7 @@ def test_team_and_handles_add_up(switch_hub):
 
 def test_the_caller_is_switched_last(switch_hub, capsys):
     assert run("marten", "otter", "stoat", apply=True) == 0
-    assert [h for h, _ in switch_hub.posts] == ["marten", "stoat", "otter"]
+    assert [h for h, _ in switch_hub.applied()] == ["marten", "stoat", "otter"]
     err = capsys.readouterr().err
     assert "otter: switching last" in err
 
@@ -137,3 +141,35 @@ def test_an_applied_switch_says_the_agent_waits_and_why(switch_hub, fake_hub, ca
     assert run("stoat", "marten", apply=True) == 0
     out = capsys.readouterr().out
     assert "stoat: waits for you before going on: 1 image was left out" in out and "marten: waits" not in out
+
+
+def test_a_dry_run_prints_the_command_that_applies_exactly_its_plan(switch_hub, capsys):
+    options = ["--model", "a b", "--max-chars", "5000", "--force", "--over-window"]
+    assert client.main(["switch", "stoat", "--to", "pi", *options]) == 0
+    command = capsys.readouterr().err.split("exactly this plan: ")[1]
+    assert client.main(shlex.split(command)[1:]) == 0
+    seen, done = (p for _, p in switch_hub.posts)  # no other plan is made
+    assert done == {**seen, "dry_run": False, "fingerprint": "plan-stoat"}
+
+
+@pytest.mark.parametrize("argv", [["stoat"], ["stoat", "marten", "--apply"], ["--team", "--apply"]])
+def test_a_plan_is_applied_to_one_agent(switch_hub, capsys, argv):
+    assert client.main(["switch", *argv, "--to", "pi", "--plan", "x"]) == 2
+    assert switch_hub.posts == [] and "--plan goes with --apply and one agent" in capsys.readouterr().err
+
+
+def test_a_refused_plan_prints_why_and_exits_one(switch_hub, fake_hub, capsys):
+    fake_hub.handler = lambda method, path, kwargs, answer=fake_hub.handler: (
+        (409, {"detail": {"error": "stoat has another session now", "changed": True}})
+        if method == "POST" and not kwargs["json"]["dry_run"] else answer(method, path, kwargs))
+    assert run("stoat", apply=True) == 1
+    out = capsys.readouterr()
+    assert "stoat: failed: stoat has another session now" in out.err and "now codex" not in out.out
+
+
+@pytest.mark.parametrize("plan", ["", "  "])
+@pytest.mark.parametrize("handles", [["stoat"], ["stoat", "marten"]])
+def test_an_empty_plan_switches_nothing(switch_hub, capsys, plan, handles):
+    """serval: `--plan "$PLAN"` with PLAN unset made a new plan and applied it."""
+    assert client.main(["switch", *handles, "--to", "pi", "--apply", "--plan", plan]) == 2
+    assert switch_hub.posts == [] and "--plan is empty" in capsys.readouterr().err

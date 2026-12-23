@@ -236,11 +236,12 @@ def test_a_restart_is_not_reported(crew, monkeypatch, ok):
 def test_a_harness_switch_is_not_reported(crew, monkeypatch):
     from agent_swarm import handoff
 
-    plan = SimpleNamespace(skip=None, route="seed", session_id=None, describe=lambda: "plan")
+    plan = SimpleNamespace(skip=None, route="seed", session_id=None, fingerprint="a",
+                           describe=lambda: {"fingerprint": "a"})
     monkeypatch.setattr(nodes.LocalNode, "respawn", lambda *a: nodes.Result("ok"))
     monkeypatch.setattr(handoff, "plan", lambda *a, **k: plan)
 
-    def apply(item, respawn):
+    def apply(item, respawn, **options):
         respawn("/w", "codex")
         del crew.panes["%2"]
         crew.tick(3)
@@ -249,7 +250,7 @@ def test_a_harness_switch_is_not_reported(crew, monkeypatch):
 
     monkeypatch.setattr(handoff, "apply", apply)
     settle_history(crew, "otter")
-    r = crew.client.post("/agents/otter/switch", json={"to": "codex", "force": True})
+    r = crew.client.post("/agents/otter/switch", json={"to": "codex", "force": True, "fingerprint": "a"})
     assert r.status_code == 200, r.text
     crew.tick(20)
     assert crew.reports("owner") == []

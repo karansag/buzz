@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import activity, db, handoff, hub, nodes, server, tmux
 from agent_swarm.routes import agents as agents_routes
-from tests.helpers import in_front, register
+from tests.helpers import in_front, register, switch
 
 
 WEB_ROOT = Path(__file__).parents[1] / "web"
@@ -1331,7 +1331,7 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     in_front(monkeypatch, "0:0.0", to)
     old = db.get_recipient(conn, user)
     client.app.state.hub.registry[user] = {"status": "idle", "context": {"percent": 90}}
-    r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
+    r = switch(client, user, to=to, model=model)
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "registering" and "has not registered yet" in r.json()["warning"]
     row = db.get_recipient(conn, user)
@@ -1370,8 +1370,8 @@ def _switch_while(client, monkeypatch, user, change, **body):
     replace = tmux.respawn_pane
     monkeypatch.setattr(tmux, "respawn_pane", lambda *a, launch: respawned.append(launch) or replace(*a))
     real = handoff.apply
-    monkeypatch.setattr(handoff, "apply", lambda item, respawn: (change(), real(item, respawn))[1])
-    return client.post(f"/agents/{user}/switch", json={"to": "pi", **body}), respawned
+    monkeypatch.setattr(handoff, "apply", lambda item, respawn, **options: (change(), real(item, respawn, **options))[1])
+    return switch(client, user, to="pi", **body), respawned
 
 
 def test_switch_refuses_when_the_agent_sends_while_it_is_prepared(client, monkeypatch, tmp_path):
@@ -1418,7 +1418,7 @@ def test_switch_reports_a_tmux_timeout_and_keeps_the_registration(client, monkey
 
     monkeypatch.setattr(tmux, "respawn_pane", timed_out)
     before = db.get_recipient(conn, user)
-    response = client.post(f"/agents/{user}/switch", json={"to": "codex"})
+    response = switch(client, user, to="codex")
     assert response.status_code == 502
     assert "tmux did not answer" in response.json()["detail"]["error"]
     assert db.get_recipient(conn, user) == before
@@ -1431,16 +1431,16 @@ def test_switch_refuses_while_another_switch_of_the_agent_runs(client, monkeypat
     in_front(monkeypatch, "0:0.0", "codex")
     real = handoff.apply
 
-    def apply(item, respawn):
-        second.append(client.post(f"/agents/{user}/switch", json={"to": "codex"}))
-        return real(item, respawn)
+    def apply(item, respawn, **options):
+        second.append(switch(client, user, to="codex"))
+        return real(item, respawn, **options)
 
     monkeypatch.setattr(handoff, "apply", apply)
-    assert client.post(f"/agents/{user}/switch", json={"to": "codex"}).status_code == 200
+    assert switch(client, user, to="codex").status_code == 200
     assert second[0].status_code == 409
     assert "already in progress" in second[0].json()["detail"]["error"]
     # The guard is released afterwards.
-    later = client.post(f"/agents/{user}/switch", json={"to": "pi"})
+    later = switch(client, user, to="pi")
     assert "already in progress" not in later.text
 
 
@@ -2778,7 +2778,7 @@ def test_a_tokenless_registration_of_a_switch_keeps_its_queue(client, monkeypatc
         return replace(pane, cwd)
 
     monkeypatch.setattr(tmux, "respawn_pane", respawn)
-    r = client.post(f"/agents/{user}/switch", json={"to": "pi"})
+    r = switch(client, user, to="pi")
     assert r.status_code == 200, r.text
     if when == "after the switch":
         sent["launch"] = tokenless()

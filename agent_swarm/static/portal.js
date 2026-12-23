@@ -14267,17 +14267,23 @@ var TARGETS = [
 	"pi",
 	"agy"
 ];
-async function switchRequest(user, { to, model }, dryRun, signal) {
+async function switchRequest(user, { to, model }, fingerprint, signal) {
+	const dryRun = fingerprint === null;
 	const res = await api(`/agents/${encodeURIComponent(user)}/switch`, {
 		json: {
 			to,
 			...model && { model },
-			dry_run: dryRun
+			dry_run: dryRun,
+			...!dryRun && { fingerprint }
 		},
 		signal
 	});
 	if (!res.status) throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
-	if (res.status < 200 || res.status >= 300) throw new Error(errorText(res.body) || res.body?.error || `The hub returned HTTP ${res.status}.`);
+	if (res.status < 200 || res.status >= 300) {
+		const error = new Error(errorText(res.body) || res.body?.error || `The hub returned HTTP ${res.status}.`);
+		if (res.body?.detail?.changed) error.newPlan = res.body.detail.plan;
+		throw error;
+	}
 	return res.body;
 }
 function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
@@ -14292,6 +14298,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 	const [preview, setPreview] = d(null);
 	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
+	const [changed, setChanged] = d("");
 	const user = r.user_id;
 	const targets = TARGETS.filter((target) => target !== r.flavor);
 	const models = harnesses.find((h) => h.flavor === choice.to)?.models ?? [];
@@ -14317,7 +14324,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 				...result
 			});
 		};
-		switchRequest(user, choice, true, controller.signal).then((result) => {
+		switchRequest(user, choice, null, controller.signal).then((result) => {
 			const plan = result?.plan;
 			if (result?.applied !== false || plan?.from_flavor !== r.flavor || plan?.to !== choice.to) save({ error: "The hub did not return a matching switch plan." });
 			else save({ plan });
@@ -14331,6 +14338,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 	]);
 	const changeChoice = (next) => {
 		setError("");
+		setChanged("");
 		setChoice(next);
 	};
 	const apply = async () => {
@@ -14338,14 +14346,22 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
 		applying.current = true;
 		setBusy(true);
 		setError("");
+		setChanged("");
 		try {
-			const result = await switchRequest(user, choice, false);
+			const result = await switchRequest(user, choice, plan.fingerprint);
 			if (result?.applied !== true || result.plan?.to !== choice.to) throw new Error("Switch not confirmed. Check the agent before retrying.");
 			dialog.current?.close();
 			const waits = result.plan.review_note && `waits for you: ${result.plan.review_note}`;
 			onApplied(choice.to, [result.warning, waits].filter(Boolean).join(" · "));
 		} catch (error) {
-			setError(error.message);
+			if (error.newPlan?.from_flavor === r.flavor) {
+				setPreview({
+					choice,
+					flavor: r.flavor,
+					plan: error.newPlan
+				});
+				setChanged(error.message);
+			} else setError(error.message);
 		} finally {
 			applying.current = false;
 			setBusy(false);
@@ -14378,6 +14394,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     ${(error || reason || currentPreview?.error) && m$1`<p class="switch-harness-error" role="alert">
       ${error || reason || currentPreview?.error}
     </p>`}
+    ${changed && m$1`<p class="switch-harness-warning" role="alert">${changed}.</p>`}
     ${plan && m$1`<p class="switch-harness-plan" aria-live="polite">
       Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
       ${plan.cwd && m$1` in <code>${plan.cwd}</code>`}.${" "}

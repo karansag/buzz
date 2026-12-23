@@ -102,14 +102,17 @@ Levels are the harness's own names, and a level the harness or the model does no
 Move an agent to another supported harness (`claude`, `codex`, `pi`, `agy`) without losing its conversation, for example when hitting provider quota:
 
 ```bash
-buzz switch otter --to pi                 # dry run: prints the plan
-buzz switch otter --to pi --apply         # respawns the pane on the new harness
+buzz switch otter --to pi                 # dry run: prints the plan, and the command that applies exactly it
+buzz switch otter --to pi --apply --plan …  # only if otter is still as in that plan
+buzz switch otter --to pi --apply         # makes a new plan and applies it at once
 buzz switch --team --to claude --apply    # switch every member of your team
 ```
 
 A switch, like a restart, kills only the agent's own harness process. That must be the process that registered the agent, or one whose command line resumes its session. If another program, or another copy of the harness, has taken the pane, it refuses, with `--force` too; `buzz register` from inside the harness fixes a wrong record. Without `--force` the agent must also be idle on a fresh look, with no turn in progress on screen and an empty input box. Buzz cannot see subagents or background jobs, and each plan says so.
 
 `buzz switch` reads the source transcript (read-only), preserves the latest compaction summary if present, and launches the target harness in the same pane under the same handle. Claude, Pi and Codex (0.177.3 or later) resume a session Buzz writes for them. agy, and an older Codex, start fresh and read the conversation from handoff files in `~/.agent-swarm/handoffs`, in parts small enough for one read each.
+
+A switch is bound to its plan. The plan has a fingerprint of the agent's registration and session, its conversation, the options, and what will be launched. The hub refuses a switch when one of these is different now, says which, and returns the new plan; the dashboard then shows that one before you can switch. With `--force` the conversation may have gone on since the plan, but it must still begin with what the plan showed. The switch writes the conversation that it checked. If the agent's transcript changes while that happens, nothing is switched, unless forced.
 
 If the new harness never registers, the agent's messages stay held. `buzz resume otter --source`, or **go back to claude** on the agent's page, starts the harness and session from before the switch, in a new window. The conversation there is as it was. Nothing of the new harness may still run: stop it first with `buzz stop otter`. Buzz never goes back on its own, and only agents on the hub's machine can.
 
