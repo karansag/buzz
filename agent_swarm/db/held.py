@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from .. import config
 from .connection import _writes
 from .messages import _message, record_message
-from .recipients import SESSION_FIELDS, get_recipient, is_retired, record_harness_switch, set_session
+from .recipients import SESSION_FIELDS, WAY_BACK, get_recipient, is_retired, record_harness_switch, set_session
 
 
 @_writes
@@ -237,19 +237,22 @@ def begin_launch(conn: sqlite3.Connection, user_id: str, kind: str, *, node: str
     row = conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()
     # Only the launch just before, never its own earlier one: the pane ran
     # that one's process last, so it is the only one that can still prove itself.
-    prior = {**dict(row), "prior": None} if row is not None and row["state"] == "launching" else None
+    # One that registered but can still be undone (WAY_BACK) is kept as well.
+    prior = {**dict(row), "prior": None} if row is not None and (
+        row["state"] == "launching" or user_id in ways_back(conn)) else None
+    now, lineage, switched_at = time.time(), None, None
     if source is not None:
-        source = json.dumps({k: source[k] for k in SESSION_FIELDS})
+        source, lineage, switched_at = json.dumps({k: source[k] for k in SESSION_FIELDS}), source["lineage"], now
     elif prior:
-        source = prior["source"]
+        source, lineage, switched_at = prior["source"], prior["source_lineage"], prior["switched_at"]
     started = Launch((row["generation"] if row else 0) + 1, secrets.token_hex(16))
     conn.execute(
         "INSERT OR REPLACE INTO launches(user_id, generation, kind, node, tmux_pane, tmux_server, flavor, "
-        "expected_session, expected_argv, started_at, state, registered_at, resume_used, token, respawned, prior, source) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?, ?)",
+        "expected_session, expected_argv, started_at, state, registered_at, resume_used, token, respawned, prior, source, "
+        "source_lineage, switched_at) VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?, ?, ?, ?)",
         (user_id, started.generation, kind, node, tmux_pane, tmux_server, flavor, expected_session,
-         json.dumps(expected_argv) if expected_argv else None, time.time(), started.token,
-         json.dumps(prior) if prior else None, source),
+         json.dumps(expected_argv) if expected_argv else None, now, started.token,
+         json.dumps(prior) if prior else None, source, lineage, switched_at),
     )
     return started
 
@@ -278,7 +281,7 @@ def begin_return(conn: sqlite3.Connection, recipient: dict, failed: dict, kind: 
     puts both back, and until the outcome no other agent gets it (displaced)."""
     user_id, source = recipient["user_id"], failed["source"]
     if _launch_row(conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()) != failed \
-            or way_back(failed) is None or get_recipient(conn, user_id) != recipient \
+            or user_id not in ways_back(conn) or get_recipient(conn, user_id) != recipient \
             or conn.execute("SELECT 1 FROM recipients WHERE agent_id=? AND user_id<>?",
                             (source["agent_id"], user_id)).fetchone() \
             or is_retired(conn, agent_id=source["agent_id"]):
@@ -291,15 +294,19 @@ def begin_return(conn: sqlite3.Connection, recipient: dict, failed: dict, kind: 
     return started
 
 
-def way_back(launch_row: dict | None) -> dict | None:
-    """The session before a switch that never registered, or None."""
-    return launch_row["source"] if launch_row and launch_row["state"] == "launching" else None
-
-
 def ways_back(conn: sqlite3.Connection) -> dict[str, dict]:
-    """way_back for every agent that has one."""
+    """The session before the switch, for each agent whose last switch can
+    still be undone (WAY_BACK)."""
     return {row["user_id"]: json.loads(row["source"]) for row in conn.execute(
-        "SELECT user_id, source FROM launches WHERE state='launching' AND source IS NOT NULL")}
+        f"SELECT user_id, source FROM launches WHERE {WAY_BACK}")}
+
+
+def taken_in_since_switch(conn: sqlite3.Connection, user_id: str) -> int:
+    """How many messages were typed into the agent since the switch its last
+    launch is of, or is a later try of. The session before does not have them."""
+    return conn.execute(
+        "SELECT COUNT(*) FROM messages JOIN launches ON launches.user_id=messages.recipient WHERE recipient=? "
+        "AND typed_at>=switched_at AND status IN ('delivered', 'unknown')", (user_id,)).fetchone()[0]
 
 
 @_writes

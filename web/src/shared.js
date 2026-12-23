@@ -14,6 +14,10 @@ export function stopAgentPrompt(agent) {
   return `Stop ${agent.user_id} on ${machineName(agent.node)}? This kills its tmux pane and ends its session. Messages and tasks are kept. "resume agent" on its page brings it back.`;
 }
 
+export function goBackPrompt({ user_id, flavor, switched_from, since_switch: count }) {
+  return `Go back to ${switched_from} for ${user_id}? Its session from before the switch does not have what ${flavor} received and did since: ${count} message${count === 1 ? "" : "s"}. They stay in the history here.`;
+}
+
 // Harness glyphs identify the runtime; machine colors live in machines.js.
 export const HARNESSES = Object.freeze({
   claude:  { key: "claude",  label: "Claude",  color: "#d8905f", mark: "✳" },

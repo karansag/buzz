@@ -232,6 +232,103 @@ def test_there_is_no_way_back_once_the_new_harness_registered(failed):
     assert failed.launch["source"] is not None and not failed.spawned
 
 
+@pytest.fixture
+def nameless(agent, monkeypatch, tmp_path):
+    """claude was switched to agy, which registered without a session id."""
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "agy"))
+    db.set_session(agent.hub.conn, agent.user, SOURCE)
+    r = agent.switch(lambda: agent.register(flavor="agy"), front="agy", to="agy")
+    assert r.status_code == 200, r.text
+    assert (agent.row["flavor"], agent.row["agent_id"], agent.launch["state"]) == ("agy", None, "registered")
+    agent.spawned, agent.answer = [], None
+    monkeypatch.setattr(tmux, "spawn_window", lambda **kwargs: (
+        agent.spawned.append(kwargs["command"]), agent.answer or (tmux.Created("0:0.0", "0:0.0", "srv-1"), None))[1])
+    return agent
+
+
+def switched_from(agent):
+    return next(r for r in agent.hub.recipients_with_activity() if r["user_id"] == agent.user)["switched_from"]
+
+
+@pytest.mark.parametrize("how", ["registers", "calls the hub"])
+def test_the_way_back_stays_until_the_agent_has_a_session_id(nameless, how):
+    assert switched_from(nameless) == "claude"
+    status, why = go_back(nameless)
+    assert status == 409 and "agy still runs" in why and not nameless.spawned
+    if how == "registers":
+        assert nameless.register(flavor="agy", agent_id="agy-1", launch=None).status_code == 200
+    else:  # its id is taken over from any call it makes
+        nameless.hub.resolve_caller(nameless.hub.fleet.local, "0:1.0", "agy-1", True, True, "agy")
+    assert nameless.row["agent_id"] == "agy-1" and switched_from(nameless) is None
+    assert go_back(nameless) == (409, f"{nameless.user} has no failed switch to go back from")
+
+
+@pytest.mark.parametrize("adopted", [False, True])
+def test_another_agent_in_the_pane_gets_no_way_back(nameless, adopted):
+    lineage = nameless.row["lineage"]
+    if adopted:
+        nameless.hub.resolve_caller(nameless.hub.fleet.local, "0:1.0", "agy-1", True, True, "agy")
+    assert nameless.register(flavor="pi", launch=None).status_code == 200
+    assert nameless.row["lineage"] != lineage and nameless.row["agent_id"] is None
+    assert switched_from(nameless) is None
+    assert go_back(nameless) == (409, f"{nameless.user} has no failed switch to go back from")
+    # Nor does a later try, or one that is dropped again.
+    started = db.held.begin_launch(nameless.hub.conn, nameless.user, "restart", node=nameless.row["node"],
+                                   tmux_pane="0:1.0", tmux_server="srv-1", flavor="pi")
+    assert switched_from(nameless) is None
+    db.held.drop_launch(nameless.hub.conn, started.token)
+    assert switched_from(nameless) is None and not nameless.spawned
+
+
+def test_another_agent_after_a_switch_that_never_registered_gets_no_way_back(failed):
+    assert failed.register(flavor="codex", agent_id="someone-else", launch=None).status_code == 200
+    assert failed.row["agent_id"] == "someone-else" and switched_from(failed) is None
+
+
+def test_the_way_back_goes_with_a_rename(nameless):
+    db.rename_recipient(nameless.hub.conn, nameless.user, "wren")
+    assert db.held.ways_back(nameless.hub.conn) == {"wren": SOURCE}
+
+
+def test_going_back_says_how_many_messages_stay_behind(nameless):
+    assert nameless.send()["status"] == "delivered" and nameless.send()["status"] == "delivered"
+    listed = next(r for r in nameless.hub.recipients_with_activity() if r["user_id"] == nameless.user)
+    assert listed["since_switch"] == 2
+    # A second try of agy is still the same switch.
+    db.held.begin_launch(nameless.hub.conn, nameless.user, "restart", node=nameless.row["node"], tmux_pane="0:1.0",
+                         tmux_server="srv-1", flavor="agy")
+    assert nameless.register(flavor="agy").status_code == 200
+    assert db.held.taken_in_since_switch(nameless.hub.conn, nameless.user) == 2
+    table = tmux.pane_table()
+    nameless.patch.setattr(tmux, "pane_table", lambda: {**table, "0:1.0": {**table["0:1.0"], "command": "bash"}})
+    before = nameless.launch
+    r = nameless.client.post(f"/agents/{nameless.user}/resume", json={"source": True})
+    assert r.status_code == 200 and r.json() == {"ok": True, "status": "planned", "user_id": nameless.user,
+                                                 "to": "claude", "left": "agy", "left_behind": 2}
+    assert not nameless.spawned and nameless.launch == before and nameless.row["flavor"] == "agy"
+    r = nameless.client.post(f"/agents/{nameless.user}/resume", json={"source": True, "apply": True})
+    assert r.json()["launch"] == "ok" and session(nameless) == SOURCE
+
+
+def test_going_back_from_a_harness_that_registered_without_a_session(nameless):
+    table = tmux.pane_table()
+    nameless.patch.setattr(tmux, "pane_table", lambda: {**table, "0:1.0": {**table["0:1.0"], "command": "bash"}})
+    before = nameless.launch
+    assert not db.add_stopped(nameless.hub.conn, "heron", agent_id="switch-src", flavor="claude", model=None,
+                              submit_key="C-m", cwd=None, node="n")  # that session is still this agent's
+    # A window that never opened changes nothing, so it can be tried again.
+    nameless.answer = (None, "no room")
+    status, why = go_back(nameless)
+    assert status >= 500, why
+    assert nameless.row["agent_id"] is None and db.held.ways_back(nameless.hub.conn)[nameless.user] == SOURCE
+    assert nameless.launch["state"] == "registered" and nameless.launch["token"] == before["token"]
+    nameless.answer = None
+    assert go_back(nameless) == (200, None)
+    assert "--resume switch-src" in nameless.spawned[-1] and session(nameless) == SOURCE
+    r = nameless.register(tmux_pane="0:0.0", flavor="claude", agent_id="switch-src", submit_key="C-j")
+    assert r.status_code == 200 and switched_from(nameless) is None
+
+
 def test_no_second_copy_when_another_agent_has_the_old_session(failed):
     other = register(failed.client, "0:0.0", flavor="claude", agent_id="switch-src")
     assert other != failed.user
@@ -267,8 +364,25 @@ def test_the_dashboard_knows_the_way_back_but_not_the_token(failed):
     assert listed()["switched_from"] is None
 
 
-def test_the_cli_asks_for_the_source_only_when_told(fake_hub, capsys):
-    fake_hub.handler = lambda *a: (200, {"node": "n", "pane_label": "agents:1.0", "cwd": "/w", "launch": "ok"})
-    for source in (False, True):
-        assert cli.cmd_resume(SimpleNamespace(handle="otter", source=source)) == 0
-    assert [kw["json"].get("source") for _, _, kw in fake_hub.calls] == [None, True]
+def test_the_cli_warns_before_it_goes_back(fake_hub, capsys):
+    done = {"node": "n", "pane_label": "agents:1.0", "cwd": "/w", "launch": "ok"}
+    planned = {"status": "planned", "to": "claude", "left": "agy", "left_behind": 1}
+    fake_hub.handler = lambda method, path, kw: (200, planned if kw["json"].get("source") and not kw["json"]["apply"] else done)
+    said = []
+    for source, apply in ((False, False), (True, False), (True, True)):
+        assert cli.cmd_resume(SimpleNamespace(handle="otter", source=source, apply=apply)) == 0
+        said.append(capsys.readouterr().out)
+    assert ["resumed on n" in out for out in said] == [True, False, True]
+    assert "does not have what agy received and did since: 1 message (" in said[1] and "Run again with --apply" in said[1]
+    assert [(kw["json"].get("source"), kw["json"].get("apply")) for _, _, kw in fake_hub.calls] == [
+        (None, None), (True, False), (True, True)]
+    assert cli.cmd_resume(SimpleNamespace(handle="otter", source=False, apply=True)) == 2 and len(fake_hub.calls) == 3
+    # An older hub knows no `apply` and would go back at once.
+    capsys.readouterr()
+    fake_hub.calls.clear()
+    fake_hub.handler = lambda method, path, kw: (422, {"detail": "extra"}) if "apply" in kw["json"] else (200, done)
+    assert cli.cmd_resume(SimpleNamespace(handle="otter", source=True, apply=False)) == 0
+    said = capsys.readouterr().out
+    assert "does not have what the agent received" in said and "resumed on" not in said and len(fake_hub.calls) == 1
+    assert cli.cmd_resume(SimpleNamespace(handle="otter", source=True, apply=True)) == 0
+    assert "resumed on n" in capsys.readouterr().out and len(fake_hub.calls) == 3

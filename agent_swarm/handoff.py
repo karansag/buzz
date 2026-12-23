@@ -1228,32 +1228,45 @@ def _agy_turns(path: Path, intake: Intake) -> list[Turn]:
     return turns
 
 
-_SEED_INDEX = re.compile(r"Read (/\S+-index\.md) \(lines 1-(\d+)\)")
-_SEED_MARKER = re.compile(r"\b(HANDOFF-END-[0-9A-F]{8})\b")
-_SEED_COUNT = re.compile(r"It is in (\d+) file")
+_SEED_INDEX = re.compile(r"Read (/.+?-index\.md) \(lines 1-(\d{1,9})\)")
+_SEED_MARKER = re.compile(r"\b(HANDOFF-END-(?:[0-9A-F]{32}|[0-9A-F]{8}))\b")
+_SEED_COUNT = re.compile(r"It is in ([1-9]\d{0,8}) file")
 
 
-def _seeded_turns(text: str, handle: str | None) -> list[Turn] | None:
-    """The turns behind a seed prompt Buzz wrote for `handle`, or None.
+def _seeded_turns(text: str) -> list[Turn] | None:
+    """The turns behind a seed prompt Buzz wrote, or None.
 
     Only the prompt itself counts: a user turn that is exactly what
-    seed_prompt writes, whose index sits in the handoff folder under this
-    agent's name. A tool note or a message that quotes one is left alone.
-    The prompt is short, so no reader has clipped it.
+    seed_prompt writes, whose index sits in the handoff folder. Its marker is
+    the digest of the turns saved there (_seed_marker), so they are the ones
+    of this prompt, whole, whatever the agent is called by now. A tool note or
+    a message that quotes a prompt is left alone. The prompt is short, so no
+    reader has clipped it.
     """
     found, marker, count = _SEED_INDEX.search(text), _SEED_MARKER.search(text), _SEED_COUNT.search(text)
-    if not (handle and found and marker and count):
+    if not (found and marker and count):
         return None
     index = Path(found.group(1))
     waiting = WAIT in text
-    if text != seed_prompt(index, int(found.group(2)), int(count.group(1)), marker.group(1), waiting):
+    if text != seed_prompt(
+            index, int(found.group(2)), int(count.group(1)), marker.group(1), waiting):
         return None
     folder = handoff_dir().resolve()
-    stem = index.name.removesuffix("-index.md")
-    if index.parent.resolve() != folder or not stem.startswith(f"{handle}-"):
+    stem = folder / index.name.removesuffix("-index.md")
+    if index.parent.resolve() != folder:
         return None
+    last = int(count.group(1))
     try:
-        body = (folder / f"{stem}.turns.jsonl").read_text(encoding="utf-8")
+        _refuse_link(folder, _turns_path(stem))
+        body = _turns_path(stem).read_text(encoding="utf-8")
+        if len(marker.group(1)) == len("HANDOFF-END-") + 8:
+            # From a Buzz whose marker was random: only the last part names it.
+            part = part_path(stem, last, last)
+            _refuse_link(folder, part)
+            if not part.read_text(encoding="utf-8").endswith(f"\n{_part_end(last, last, marker.group(1))}\n"):
+                return None
+        elif marker.group(1) != _seed_marker(stem, body):
+            return None
         # JSON escapes "\n" inside strings, so a record is one "\n" line even
         # when its text holds U+2028 or other breaks str.splitlines() splits on.
         rows = [json.loads(line) for line in body.split("\n") if line.strip()]
@@ -1384,7 +1397,7 @@ def _restore_handoff(turns: list[Turn], session: Path) -> list[Turn]:
     return out
 
 
-def _expand_seed(turns: list[Turn], handle: str | None) -> list[Turn]:
+def _expand_seed(turns: list[Turn]) -> list[Turn]:
     """Put back the conversation a seeded session read from handoff files.
 
     In the seeded harness's own transcript the handoff is a prompt naming the
@@ -1394,7 +1407,7 @@ def _expand_seed(turns: list[Turn], handle: str | None) -> list[Turn]:
     """
     out: list[Turn] = []
     for turn in turns:
-        seeded = _seeded_turns(turn.text, handle) if turn.role == "user" else None
+        seeded = _seeded_turns(turn.text) if turn.role == "user" else None
         out.extend(seeded or [turn])
     return out
 
@@ -1428,13 +1441,11 @@ def received_turns(flavor: str, path: Path, session: str) -> list[Turn]:
     return turns
 
 
-def read_turns(flavor: str, path: Path, handle: str | None = None,
-               intake: Intake | None = None) -> list[Turn]:
+def read_turns(flavor: str, path: Path, intake: Intake | None = None) -> list[Turn]:
     """Read the conversation: from the latest compaction, except for Codex
-    (see the module doc). With `handle`, a seed prompt Buzz wrote for that
-    agent is replaced by the turns it handed over. Messages come back whole;
-    `intake` counts the records that cannot be used. Raises ValueError for a
-    transcript over the read limits."""
+    (see the module doc). A seed prompt Buzz wrote is replaced by the turns it
+    handed over. Messages come back whole; `intake` counts the records that
+    cannot be used. Raises ValueError for a transcript over the read limits."""
     intake = intake or Intake()
     if flavor == "claude":
         turns = _claude_turns(_claude_active(path, intake), intake)
@@ -1447,7 +1458,7 @@ def read_turns(flavor: str, path: Path, handle: str | None = None,
     else:
         raise ValueError(f"cannot read {flavor} transcripts")
     intake.unreadable += sum(turn.repaired for turn in turns)
-    return _expand_seed(_restore_handoff(turns, path), handle)
+    return _expand_seed(_restore_handoff(turns, path))
 
 
 _NOTE_PREFIXES = ("[called ", "[tool result]", "[message from ")
@@ -1804,6 +1815,10 @@ _PART_FRAME_BYTES = 300
 _PART_FRAME_LINES = 6
 
 
+def _part_end(index: int, count: int, marker: str) -> str:
+    return f"=== end of part {index} of {count}" + (f". {marker} ===" if index == count else " ===")
+
+
 def seed_parts(turns: list[Turn], handle: str, marker: str) -> list[str]:
     """The handoff as file bodies, each within SEED_PART_BYTES and
     SEED_PART_LINES, so one read takes in a whole part. A turn too big for
@@ -1828,7 +1843,7 @@ def seed_parts(turns: list[Turn], handle: str, marker: str) -> list[str]:
     bodies = []
     for index, group in enumerate(groups, 1):
         first, last = group[0][0], group[-1][0]
-        end = f"=== end of part {index} of {count}" + (f". {marker} ===" if index == count else " ===")
+        end = _part_end(index, count, marker)
         bodies.append(f"# Handoff for {handle}, part {index} of {count}: turns {first}-{last} of {len(turns)}\n\n"
                       + "\n\n".join(block for _, block in group) + f"\n\n{end}\n")
     return bodies
@@ -1838,8 +1853,24 @@ def _line_count(body: str) -> int:
     return body.count("\n") + (not body.endswith("\n"))
 
 
-def part_paths(stem: Path, count: int) -> list[Path]:
-    return [stem.with_name(f"{stem.name}-part-{index}-of-{count}.md") for index in range(1, count + 1)]
+def part_path(stem: Path, index: int, count: int) -> Path:
+    return stem.with_name(f"{stem.name}-part-{index}-of-{count}.md")
+
+
+def _saved_turns(turns: list[Turn]) -> str:
+    """The turns file of a handoff: one JSON line for each turn."""
+    return "".join(json.dumps({"role": t.role, "text": t.text, "summary": t.summary, "voice": _voice(t)},
+                              ensure_ascii=False) + "\n" for t in turns)
+
+
+def _seed_marker(stem: Path, saved: str) -> str:
+    """What the last part and the prompt both name: this handoff's own files,
+    with these turns in the turns file."""
+    return f"HANDOFF-END-{hashlib.sha256(f'{stem.name}\n{saved}'.encode()).hexdigest()[:32].upper()}"
+
+
+def _turns_path(stem: Path) -> Path:
+    return stem.with_name(f"{stem.name}.turns.jsonl")
 
 
 def index_path(stem: Path, page: int = 1) -> Path:
@@ -1884,7 +1915,7 @@ def _lay_out(item: Switch, turns: list[Turn]) -> list[str]:
     """Cut `turns` into parts and fill in the item's part paths, line counts
     and index size; returns the part bodies."""
     bodies = seed_parts(turns, item.handle, item.marker)
-    item.parts = part_paths(item.session_path, len(bodies))
+    item.parts = [part_path(item.session_path, index, len(bodies)) for index in range(1, len(bodies) + 1)]
     item.part_lines = [_line_count(body) for body in bodies]
     item.index_lines = _line_count(seed_index(item)[0])
     return bodies
@@ -1896,12 +1927,10 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
     index."""
     item.session_path = item.session_path or handoff_path(item.handle, _stamp(_now()))
     bodies = _lay_out(item, [preamble_turn, *turns])
-    saved = "".join(json.dumps({"role": t.role, "text": t.text, "summary": t.summary, "voice": _voice(t)}, ensure_ascii=False) + "\n"
-                    for t in turns)
     stem = item.session_path
     pages = seed_index(item)
     files = [*zip(item.parts, bodies), *((index_path(stem, page), body) for page, body in enumerate(pages, 1)),
-             (stem.with_name(stem.name + ".turns.jsonl"), saved)]
+             (_turns_path(stem), _saved_turns(turns))]
     for path, body in files:
         _create(handoff_dir(), path, body, item.written)
     return index_path(stem)
@@ -2182,8 +2211,8 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                 item.skip = f"{reason}; nothing was switched"
             elif to in SEED_TARGETS or item.route == "seed":
                 item.route = "seed"
-                item.marker = f"HANDOFF-END-{secrets.token_hex(4).upper()}"
                 item.session_path = handoff_path(item.handle, _stamp(_now()))
+                item.marker = _seed_marker(item.session_path, _saved_turns(kept))
                 _lay_out(item, [preamble(item), *kept])
                 item.command = seed_command(item, model)
             else:
@@ -2278,7 +2307,7 @@ def _carry(item: Switch) -> list[Turn]:
     intake = Intake((item.from_flavor, item.from_agent_id))
     item.source_digest = _file_digest(item.source_path)
     try:
-        turns = read_turns(item.from_flavor, item.source_path, item.handle, intake)
+        turns = read_turns(item.from_flavor, item.source_path, intake)
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError(f"its {item.from_flavor} transcript has records in a form Buzz does not know") from error
     kept, item.dropped = fit(turns, item.max_chars)

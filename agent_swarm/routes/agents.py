@@ -196,6 +196,7 @@ class ResumeReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
     source: bool = Field(default=False, description="After a failed switch: start the harness and session from before it.")
+    apply: bool = Field(default=False, description="With source: go back even when that leaves messages behind.")
 
 
 class SwitchModelReq(ActorFields):
@@ -349,7 +350,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         """The launch of the failed switch to go back from (its `source`)."""
         user_id = recipient["user_id"]
         failed = db.held.launch(hub.conn, user_id)
-        source = db.held.way_back(failed)
+        source = db.held.ways_back(hub.conn).get(user_id)
         if source is None:
             raise HTTPException(status_code=409, detail={"error": f"{user_id} has no failed switch to go back from"})
         if hub.node_of(recipient) is not hub.fleet.local:
@@ -1093,9 +1094,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         conversation, tasks and history. Its old pane is left alone. The
         owner, the agent's queen or the swarm supervisor may resume it.
 
-        `source` goes back after a switch whose harness never registered:
-        the session from before it starts, as it was. It needs the same
-        proof that nothing of the agent runs, and never happens by itself."""
+        `source` goes back after a switch whose harness never registered, or
+        registered but has not named its session yet (agy can), so that it
+        cannot be resumed or switched: the session from before it starts, as
+        it was. It needs the same proof that nothing of the agent runs, and
+        never happens by itself. That session does not have the messages the
+        agent got since the switch: when there are any, nothing starts
+        without `apply`, and the answer says how many."""
         req = req or ResumeReq()
         actor = hub.admin_actor(request, req, user_id)
         with hub.transition(user_id):
@@ -1129,6 +1134,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 raise HTTPException(status_code=409, detail={"error": f"cannot resume {user_id} in {terminal}: {why}"})
             if reason := hub.still_manages(actor, role, user_id):
                 raise HTTPException(status_code=403, detail={"error": f"{reason}; {user_id} was not resumed"})
+            left_behind = db.held.taken_in_since_switch(hub.conn, user_id) if source else 0
+            if left_behind and not req.apply:
+                return {"ok": True, "status": "planned", "user_id": user_id, "to": source["flavor"],
+                        "left": recipient["flavor"], "left_behind": left_behind}
             hub.hold_deaths([user_id], RESTART_WAIT)
             started = _begin_resume(recipient, "resume", db.held.NEW_PANE, None, failed)
             spawned = _launch(started, lambda: node.spawn(

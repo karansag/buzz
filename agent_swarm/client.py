@@ -1409,12 +1409,34 @@ def cmd_switch(args: argparse.Namespace) -> int:
 
 
 def cmd_resume(args: argparse.Namespace) -> int:
-    r = hub_request("POST", f"/agents/{quote(args.handle, safe='')}/resume",
-                    json={**_acting_fields(), **({"source": True} if args.source else {})}, timeout=60, ok=ANY_STATUS)
+    if args.apply and not args.source:
+        print("error: --apply goes with --source; nothing was resumed", file=sys.stderr)
+        return 2
+    def request(**fields):
+        return hub_request("POST", f"/agents/{quote(args.handle, safe='')}/resume",
+                           json={**_acting_fields(), **fields}, timeout=60, ok=ANY_STATUS)
+
+    r = request(source=True, apply=args.apply) if args.source else request()
+    if args.source and r.status_code == 422:
+        # An older hub: it refused `apply` before it did anything, and it goes
+        # back without a warning.
+        if not args.apply:
+            print(f"{args.handle}: the session from before the switch does not have what the agent received and did "
+                  f"since (`buzz messages --user {args.handle}` shows the messages)")
+            print("nothing changed. Run again with --apply to go back.")
+            return 0
+        r = request(source=True)
     if not r.is_success:
         print(f"{args.handle}: failed: {_error_text(r)}", file=sys.stderr)
         return 1
     body = r.json()
+    if body.get("status") == "planned":
+        count = body["left_behind"]
+        print(f"{args.handle}: the {body['to']} session from before the switch does not have what {body['left']} "
+              f"received and did since: {count} message{'' if count == 1 else 's'} "
+              f"(`buzz messages --user {args.handle}` shows them)")
+        print("nothing changed. Run again with --apply to go back.")
+        return 0
     print(f"{args.handle}: resumed on {body['node']} in {body['pane_label']} ({body['cwd']})")
     if body.get("launch") != "ok":
         print(f"{args.handle}: launch {body.get('launch')}: {body.get('launch_error') or ''}".rstrip(), file=sys.stderr)
@@ -1961,7 +1983,11 @@ def main(argv: list[str] | None = None) -> int:
         "(owner, its queen, or the swarm supervisor)")
     rsm.add_argument("handle")
     rsm.add_argument("--source", action="store_true",
-                     help="after a switch whose harness never registered: start the harness and session from before it")
+                     help="after a switch whose harness never registered: start the harness and session from before it. "
+                          "That session does not have what the agent received and did since the switch")
+    rsm.add_argument("--apply", action="store_true",
+                     help="with --source: go back even when the agent received messages since the switch; "
+                          "without this, only say how many")
     rsm.set_defaults(func=cmd_resume)
 
     stp = sub.add_parser("stop", help="kill an agent's tmux pane")

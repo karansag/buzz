@@ -119,6 +119,15 @@ def register(
     )
 
 
+# A launch whose switch can be undone: its harness has not registered, or it
+# did and the agent has no session id, so it can neither be resumed nor
+# switched. Whatever gives the agent one ends this, and so does a new
+# lineage: the session from before the switch is not that agent's.
+WAY_BACK = ("(source IS NOT NULL AND EXISTS (SELECT 1 FROM recipients AS now WHERE now.user_id=launches.user_id "
+            "AND now.lineage IS launches.source_lineage "
+            "AND (launches.state='launching' OR COALESCE(now.agent_id, '')='')))")
+
+
 def displaced(conn: sqlite3.Connection, agent_id: str) -> str | None:
     """The agent that gave up this session to go back to the one before a
     failed switch, while it is not known whether that starts
@@ -134,7 +143,7 @@ def add_stopped(conn: sqlite3.Connection, user_id: str, *, agent_id: str, flavor
     """A new, stopped agent for a session that has none. Unlike `register`
     it never replaces or removes a row. False, and nothing is written, when
     the handle was ever used, or the session has an agent, was retired, or is
-    either session of a switch that has not registered (or displaced).
+    either session of a switch that can still be undone (or displaced).
 
     Its pane is a placeholder: tmux reads "%..." as a pane id, never as the
     name of a session or window, so it stands for no other pane."""
@@ -145,8 +154,8 @@ def add_stopped(conn: sqlite3.Connection, user_id: str, *, agent_id: str, flavor
         "registered_at, lineage) SELECT ?,?,?,?,?,?,?,?,?,?,? "
         "WHERE NOT EXISTS (SELECT 1 FROM recipients WHERE agent_id=? OR user_id=?) "
         "AND NOT EXISTS (SELECT 1 FROM retired_agents WHERE agent_id=?) "
-        "AND NOT EXISTS (SELECT 1 FROM launches WHERE state='launching' "
-        "AND (expected_session=? OR json_extract(source, '$.agent_id')=?))",
+        "AND NOT EXISTS (SELECT 1 FROM launches WHERE (state='launching' AND expected_session=?) "
+        f"OR ({WAY_BACK} AND json_extract(source, '$.agent_id')=?))",
         (user_id, f"%restored-{user_id}", "no pane yet", agent_id, flavor, model, submit_key, cwd, node,
          time.time(), secrets.token_hex(8), agent_id, user_id, agent_id, agent_id, agent_id)).rowcount == 1
 

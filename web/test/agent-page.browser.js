@@ -113,7 +113,7 @@ test('offline agents show per team and can be retired, there or from their page'
 test('after a failed switch the page offers the harness from before it', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const asked = [], stopped = state.recipients.find(x => x.user_id === 'stopped-agent');
-  stopped.switched_from = 'claude';
+  Object.assign(stopped, { switched_from: 'claude', since_switch: 2, flavor: 'agy' });
   await page.route('**/agents/*/resume', async r => {
     asked.push(r.request().postDataJSON());
     if (asked.length === 1) return r.fulfill({ status: 409, json: { detail: { error: "pi still runs in stopped-agent's pane" } } });
@@ -126,11 +126,17 @@ test('after a failed switch the page offers the harness from before it', async (
     await page.locator('.fhead').getByRole('button', { name: 'resume agent', exact: true }).waitFor();
     const back = page.locator('.fhead').getByRole('button', { name: 'go back to claude', exact: true });
     await back.click();
+    assert.match(await page.locator('.page-dialog-message').textContent(), /does not have what agy received and did since: 2 messages\./);
+    await page.locator('.page-dialog').getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(asked.length, 0);
+    await back.click();
+    await answer(page);
     await page.getByText("Could not resume: pi still runs in stopped-agent's pane", { exact: true }).waitFor();
     await back.click();
+    await answer(page);
     await page.locator('.fhead .stop-agent').waitFor();
     assert.equal(await back.count(), 0);
-    assert.deepEqual(asked, [{ source: true }, { source: true }]);
+    assert.deepEqual(asked, [{ source: true, apply: true }, { source: true, apply: true }]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

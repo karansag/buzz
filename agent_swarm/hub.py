@@ -1647,7 +1647,7 @@ class Hub:
                 pane = "its pane" if launch["tmux_pane"] == db.held.NEW_PANE else f"pane {launch['tmux_pane']}"
                 why = db.held.missing_token(launch) or (
                     f"if it runs in {pane}, type any prompt there, or run `buzz register` from inside it")
-                source = db.held.way_back(launch) if launch["kind"] == "switch" else None
+                source = db.held.ways_back(self.conn).get(user_id) if launch["kind"] == "switch" else None
                 return Release(f"waiting for {user_id} to register after its {launch['kind']}; {why}. " + (
                     f"If it never comes up, `buzz resume {user_id} --source` starts {source['flavor']} again" if source
                     else f"If they still wait then, run `buzz restart {user_id} --apply`"))
@@ -1752,6 +1752,7 @@ class Hub:
         for r in recipients:
             r["pane_alive"] = r["alive"]
             r["switched_from"] = (ways_back.get(r["user_id"]) or {}).get("flavor")
+            r["since_switch"] = db.held.taken_in_since_switch(self.conn, r["user_id"]) if r["switched_from"] else 0
             r["summaries"] = summaries.get(r["user_id"], [])
             r["compact_command"] = harnesses.compact_command_for_flavor(r.get("flavor"))
             r["control_keys"] = [

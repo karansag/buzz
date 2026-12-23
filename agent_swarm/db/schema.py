@@ -322,9 +322,13 @@ CREATE TABLE IF NOT EXISTS launches (
     untokened   INTEGER NOT NULL DEFAULT 0,
     -- The earlier launch, never registered, that this one replaced (JSON row).
     prior       TEXT,
-    -- What the agent was before the switch that never registered (JSON of
-    -- recipients.SESSION_FIELDS): the way back. Later tries keep it.
-    source      TEXT
+    -- What the agent was before the switch (JSON of recipients.SESSION_FIELDS):
+    -- the way back, see recipients.WAY_BACK. Later tries keep it.
+    source      TEXT,
+    -- The lineage `source` is a session of, and when the switch away from it
+    -- began. Later tries keep both.
+    source_lineage TEXT,
+    switched_at REAL
 );
 
 -- Messages the owner pinned in the dashboard.
@@ -358,6 +362,8 @@ ADDED_COLUMNS = (
     ("recipients", "lineage", "TEXT"),
     ("recipients", "harness_process", "TEXT"),
     ("launches", "source", "TEXT"),
+    ("launches", "source_lineage", "TEXT"),
+    ("launches", "switched_at", "REAL"),
 )
 
 

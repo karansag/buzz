@@ -4,7 +4,7 @@ import { RestartAgentButton } from "./restart-agent.js";
 import { SwitchHarnessButton } from "./switch-harness.js";
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
-import { stopAgentPrompt } from "./shared.js";
+import { goBackPrompt, stopAgentPrompt } from "./shared.js";
 import { api, stopRequest } from "./api.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, writeJSON } from "./storage.js";
@@ -135,11 +135,11 @@ function ResumeAgentButton({ r, refresh, source }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const resume = async () => {
-    if (busy) return;
+    if (busy || source && !await confirmDialog(goBackPrompt(r))) return;
     setBusy(true);
     setMessage("");
     const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`,
-      source ? { json: { source: true } } : { method: "POST" });
+      source ? { json: { source: true, apply: true } } : { method: "POST" });
     if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
     else if (ok && body) {
       setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);

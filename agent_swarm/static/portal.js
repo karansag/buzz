@@ -599,6 +599,9 @@ var platformModifier = (e) => IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e
 function stopAgentPrompt(agent) {
 	return `Stop ${agent.user_id} on ${machineName(agent.node)}? This kills its tmux pane and ends its session. Messages and tasks are kept. "resume agent" on its page brings it back.`;
 }
+function goBackPrompt({ user_id, flavor, switched_from, since_switch: count }) {
+	return `Go back to ${switched_from} for ${user_id}? Its session from before the switch does not have what ${flavor} received and did since: ${count} message${count === 1 ? "" : "s"}. They stay in the history here.`;
+}
 var HARNESSES = Object.freeze({
 	claude: {
 		key: "claude",
@@ -14893,10 +14896,13 @@ function ResumeAgentButton({ r, refresh, source }) {
 	const [busy, setBusy] = d(false);
 	const [message, setMessage] = d("");
 	const resume = async () => {
-		if (busy) return;
+		if (busy || source && !await confirmDialog(goBackPrompt(r))) return;
 		setBusy(true);
 		setMessage("");
-		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, source ? { json: { source: true } } : { method: "POST" });
+		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, source ? { json: {
+			source: true,
+			apply: true
+		} } : { method: "POST" });
 		if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
 		else if (ok && body) setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
 		else setMessage(`Could not resume: ${error}`);
