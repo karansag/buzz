@@ -6,6 +6,7 @@ PI_CODING_AGENT_DIR, so no real session is ever read, written or resumed.
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -39,7 +40,13 @@ def fake_homes(tmp_path, monkeypatch):
 def claude_session(home: Path, session_id: str, cwd: str, records: list[dict]) -> Path:
     path = home / ".claude" / "projects" / handoff.claude_project_dir(cwd) / f"{session_id}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    # Each record follows the one before it, unless it says otherwise.
+    linked, parent = [], None
+    for index, record in enumerate(records):
+        record = {"uuid": f"u{index}", **record}
+        linked.append({"parentUuid": parent, **record})
+        parent = record["uuid"]
+    path.write_text("".join(json.dumps(r) + "\n" for r in linked))
     return path
 
 
@@ -62,7 +69,7 @@ def pi_session(pi: Path, session_id: str, cwd: str, messages: list[dict]) -> Pat
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"2026-05-04T10-00-00-000Z_{session_id}.jsonl"
     lines = [{"type": "session", "version": 3, "id": session_id, "timestamp": "2026-05-04T10:00:00.000Z", "cwd": cwd}]
-    lines += [{"type": "message", "id": f"0000000{i}", "parentId": None,
+    lines += [{"type": "message", "id": f"0000000{i}", "parentId": f"0000000{i - 1}" if i else None,
                "timestamp": "2026-05-04T10:00:01.000Z", "message": m} for i, m in enumerate(messages)]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return path
@@ -614,7 +621,7 @@ def test_codex_handoff_reads_the_whole_rollout(tmp_path):
     # only readable record of that part of the conversation.
     item = lambda payload: {"type": "response_item", "payload": payload}
     path = compact_fixture(tmp_path, [
-        item(codex_message("# AGENTS.md instructions for /work/repo\n\nbe brief")),
+        item(codex_message("# AGENTS.md instructions for /work/repo\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>")),
         item(codex_message("<environment_context>\n  <cwd>/work/repo</cwd>\n</environment_context>")),
         item(codex_message("first task")),
         item(codex_message("found the bug in parse()", "assistant")),
@@ -834,7 +841,7 @@ def test_agent_messages_use_turn_clip_not_note_clip(tmp_path):
 def test_a_codex_session_with_no_conversation_is_refused(fake_homes):
     # Only what Codex injects itself: nothing to carry over, so no switch.
     codex_session(fake_homes["codex"], "codex-empty", CWD, [
-        codex_message("# AGENTS.md instructions for /work/repo\n\nbe brief"),
+        codex_message("# AGENTS.md instructions for /work/repo\n\n<INSTRUCTIONS>\nbe brief\n</INSTRUCTIONS>"),
         codex_message("<environment_context>\n</environment_context>")])
     item = handoff.plan(recipient(flavor="codex", agent_id="codex-empty"), "claude")
     assert item.skip == "its codex transcript holds no conversation to carry over"
@@ -895,6 +902,360 @@ def test_pi_handoff_uses_latest_compaction_on_active_branch(tmp_path):
     assert [t.text for t in turns[1:]] == ["kept", "new turn"]
 
 
+def queued(prompt, delivery, mode="prompt", origin=None, **fields):
+    """A message Claude Code queued mid-turn, as Claude 2.1.341 logs it."""
+    # Claude marks every queued record renderedRole "system"; it is still a message to the agent.
+    record = {"type": "attachment", "uuid": f"q-{delivery}", "renderedRole": "system", **fields, "attachment": {
+        "type": "queued_command", "prompt": prompt, "commandMode": mode,
+        "delivery_id": delivery, "origin": origin or {"kind": "human"}}}
+    if delivery is None:
+        del record["attachment"]["delivery_id"]
+    return record
+
+
+def received(flavor, tmp_path, records):
+    return [t.text for t in handoff.received_turns(flavor, compact_fixture(tmp_path, records))]
+
+
+def read(flavor, tmp_path, records):
+    """The texts read, and whether the active branch was unclear."""
+    intake = handoff.Intake()
+    turns = handoff.read_turns(flavor, compact_fixture(tmp_path, records), None, intake)
+    return [t.text for t in turns], intake.unclear
+
+
+def pi_entry(uid, parent, text=None, role="user", **fields):
+    entry = {"type": "message", "id": uid, "parentId": parent, **fields}
+    return entry if text is None else {**entry, "message": {"role": role, "content": [{"type": "text", "text": text}]}}
+
+
+def test_pi_leaves_out_other_branches_and_keeps_their_summary(tmp_path):
+    fork = [{"type": "session", "id": "s", "version": 3}, pi_entry("a", None, "base"), pi_entry("b", "a", "taken back")]
+    active = ["base", "active"]
+    assert read("pi", tmp_path, [*fork, pi_entry("c", "a", "active")]) == (active, False)
+    assert received("pi", tmp_path, [*fork, pi_entry("c", "a", "active")]) == ["base", "taken back", "active"]
+    # The branch can end at an entry that is no message.
+    assert read("pi", tmp_path, [*fork, pi_entry("c", "a", "active"), pi_entry("d", "c", type="label")]) == (active, False)
+    # The other branch's summary is what Pi itself puts there.
+    summary = pi_entry("s1", "a", type="branch_summary", fromId="b", summary="tried X, it failed")
+    texts, unclear = read("pi", tmp_path, [*fork, summary, pi_entry("c", "s1", "active")])
+    assert texts == ["base", handoff._BRANCH_LABEL + "tried X, it failed", "active"] and not unclear
+    # A compaction on the other branch hides nothing of this one.
+    compaction = pi_entry("k", "b", type="compaction", summary="SUM", firstKeptEntryId="b")
+    assert read("pi", tmp_path, [*fork, compaction, pi_entry("c", "a", "active")]) == (active, False)
+    # And after one on this branch, siblings are left out too.
+    assert read("pi", tmp_path, [
+        pi_entry("a", None, "old"), pi_entry("k", "a", type="compaction", summary="SUM", firstKeptEntryId="k"),
+        pi_entry("b", "k", "taken back"), pi_entry("c", "k", "active")]) == (
+        ["[Earlier-context summary from pi]\nSUM", "active"], False)
+
+
+def test_pi_context_edits_replace_or_remove_what_they_name(tmp_path):
+    def edit(uid, parent, target, replacement):
+        return pi_entry(uid, parent, type="context_edit", targetId=target, replacement=replacement)
+
+    result = {"type": "message", "id": "r", "parentId": "b", "message": {
+        "role": "toolResult", "toolCallId": "t1", "content": [{"type": "text", "text": "long output"}]}}
+    chain = [pi_entry("a", None, "secret plan"), pi_entry("b", "a", "noted", "assistant"), result]
+    short = {"content": [{"type": "text", "text": "short"}]}
+    assert read("pi", tmp_path, [*chain, edit("e1", "r", "a", {"content": "plan"}), edit("e2", "e1", "r", {"content": "x"}),
+                                 edit("e3", "e2", "r", short), edit("e4", "e3", "b", None)]) == (
+        ["plan", "[tool result] short"], False)
+    turns = handoff.read_turns("pi", compact_fixture(tmp_path, [*chain, edit("e", "r", "r", short)]))
+    assert turns[-1].result_ids == ("t1",)
+    # An edit on another branch does not count; one Buzz cannot read leaves the text and is reported.
+    assert read("pi", tmp_path, [*chain, edit("e", "r", "a", None), pi_entry("c", "r", "go")])[0][0] == "secret plan"
+    intake = handoff.Intake()
+    turns = handoff.read_turns("pi", compact_fixture(tmp_path, [*chain, edit("e", "r", "a", {"content": 7})]), None, intake)
+    assert turns[0].text == "secret plan" and intake.unreadable == 1
+
+
+@pytest.mark.parametrize("records", [
+    [pi_entry("a", None, "one"), pi_entry("b", "gone", "two")],  # its parent is missing
+    [pi_entry("a", "b", "one"), pi_entry("b", "a", "two")],  # a circle
+    [pi_entry("a", None, "one"), {**pi_entry("b", "a", "two"), "id": None}],
+])
+def test_an_unclear_pi_branch_keeps_everything_and_waits(records, tmp_path, fake_homes):
+    assert read("pi", tmp_path, records) == (["one", "two"], True)
+
+
+def claude_entry(uid, parent, content, role="user", **fields):
+    message = {"role": role, "content": content}
+    if role == "assistant":
+        message["id"] = fields.pop("reply", f"msg-{uid}")
+    return {"type": role, "uuid": uid, "parentUuid": parent, "message": message, **fields}
+
+
+def claude_call(uid, parent, call, reply):
+    return claude_entry(uid, parent, [{"type": "tool_use", "id": call, "name": call, "input": {}}], "assistant", reply=reply)
+
+
+def claude_result(uid, parent, call):
+    return claude_entry(uid, parent, [{"type": "tool_result", "tool_use_id": call, "content": f"out {call}"}])
+
+
+def test_claude_leaves_out_a_rewound_branch(tmp_path):
+    start = [claude_entry("a", None, "base"), claude_entry("b", "a", "ok", "assistant")]
+    gone = [claude_entry("c", "b", "taken back"), claude_call("d", "c", "x", "m1"), claude_result("e", "d", "x"),
+            queued("late order", "q", parentUuid="e"), claude_entry("f", "q-q", "done", "assistant")]
+    after = [claude_entry("g", "b", "active"), claude_entry("h", "g", "fine", "assistant")]
+    records = [*start, *gone, *after]
+    assert read("claude", tmp_path, records) == (["base", "ok", "active", "fine"], False)
+    assert received("claude", tmp_path, records) == ["base", "taken back", "late order", "active"]
+    # Back to the very first prompt.
+    assert read("claude", tmp_path, [*start, claude_entry("z", None, "again")]) == (["again"], False)
+    # Back over a compaction: its summary goes, and what it replaced returns.
+    compacted = [{"type": "system", "subtype": "compact_boundary", "uuid": "k", "parentUuid": None, "logicalParentUuid": "f"},
+                 claude_entry("s", "k", "SUM", isCompactSummary=True), claude_entry("t", "s", "more")]
+    over = [*start, *gone, *compacted, *after]
+    assert read("claude", tmp_path, over) == (["base", "ok", "active", "fine"], False)
+    # What reached the agent is all there, also what the compaction replaced.
+    assert received("claude", tmp_path, over) == ["base", "taken back", "late order", "more", "active"]
+
+
+def test_claude_keeps_parallel_calls_and_their_results(tmp_path):
+    """The shape of real files: each result hangs from its own call, and only one is on the branch."""
+    records = [
+        claude_entry("a", None, "go"),
+        claude_call("c1", "a", "A", "m"), claude_call("c2", "c1", "B", "m"), claude_result("r1", "c1", "A"),
+        queued("use 4417", "q1", parentUuid="r1"), claude_result("r2", "c2", "B"),
+        # The other order: the second call is off the branch, with its result.
+        claude_call("d1", "r2", "C", "n"), claude_call("d2", "d1", "D", "n"), claude_result("s2", "d2", "D"),
+        claude_result("s1", "d1", "C"), claude_entry("z", "s1", "next"),
+    ]
+    texts, unclear = read("claude", tmp_path, records)
+    assert not unclear and texts == [
+        "go", "[called A {}]", "[called B {}]", "[tool result] out A", "use 4417", "[tool result] out B",
+        "[called C {}]", "[called D {}]", "[tool result] out D", "[tool result] out C", "next"]
+
+
+def test_claude_leaves_out_a_subagents_side_conversation(tmp_path):
+    side = claude_entry("x", "a", "private", isSidechain=True)
+    tail = [claude_entry("b", "a", "ok", "assistant")]
+    boundary = {"type": "system", "subtype": "compact_boundary", "uuid": "k", "parentUuid": None, "logicalParentUuid": "b"}
+    summary = claude_entry("s", "k", "SUM", isCompactSummary=True)
+    assert read("claude", tmp_path, [claude_entry("a", None, "base"), side, *tail]) == (["base", "ok"], False)
+    # A file can end with the compaction.
+    assert read("claude", tmp_path, [claude_entry("a", None, "base"), *tail, boundary, summary, {**side, "parentUuid": "s"}]) == (
+        ["[Earlier-context summary from claude]\nSUM"], False)
+
+
+@pytest.mark.parametrize("records", [
+    # The branch does not reach back to the first record.
+    [claude_entry("a", None, "one"), claude_entry("b", "gone", "two")],
+    # A reply beside another, or a queued message, is no prompt the owner went back from.
+    [claude_entry("a", None, "one"), claude_entry("b", "a", "two", "assistant"), claude_entry("c", "a", "three", "assistant")],
+    [claude_entry("a", None, "one"), queued("order", "q", parentUuid="a"), claude_entry("c", "a", "three")],
+])
+def test_an_unclear_claude_branch_keeps_everything(records, tmp_path):
+    texts, unclear = read("claude", tmp_path, records)
+    assert unclear and len(texts) == len(records)
+
+
+def rollback(count):
+    return {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": count}}
+
+
+def codex_items(*items):
+    return [item if item.get("type") in ("event_msg", "compacted") else {"type": "response_item", "payload": item}
+            for item in items]
+
+
+def test_codex_leaves_out_what_was_rolled_back(tmp_path):
+    message, one = codex_message, [codex_message("one"), codex_message("r1", "assistant")]
+    call = [{"type": "function_call", "name": "sh", "arguments": "{}", "call_id": "c"},
+            {"type": "function_call_output", "call_id": "c", "output": "x"}]
+    aborted = message("<turn_aborted>\nstopped\n</turn_aborted>")
+    taken = codex_items(*one, message("two"), *call, aborted, rollback(1), message("three"))
+    assert read("codex", tmp_path, taken) == (["one", "r1", "three"], False)
+    assert received("codex", tmp_path, taken) == ["one", "two", "<turn_aborted>\nstopped\n</turn_aborted>", "three"]
+    # Codex counts another agent's message as a turn, and rollbacks add up.
+    agent = {"type": "agent_message", "author": "/root/x", "content": [{"type": "input_text", "text": "hi"}]}
+    assert read("codex", tmp_path, codex_items(*one, message("two"), agent, rollback(1), rollback(1), message("three"))) == (
+        ["one", "r1", "three"], False)
+    # More than there are: all but what came before the first.
+    assert read("codex", tmp_path, codex_items(message("# AGENTS.md instructions\n<INSTRUCTIONS>x</INSTRUCTIONS>"), *one, rollback(9), message("new"))) == (
+        ["new"], False)
+    assert read("codex", tmp_path, codex_items(*one, rollback(0))) == (["one", "r1"], False)
+    # The same words said again after the rollback, and repeated by a compaction, travel once.
+    history = {"type": "compacted", "payload": {"replacement_history": [message("one"), message("two")]}}
+    assert read("codex", tmp_path, codex_items(*one, message("two"), rollback(1), message("two"), history)) == (
+        ["one", "r1", "two"], False)
+    # A plain summary stays in front of the messages Codex kept.
+    plain = {"type": "compacted", "payload": {"message": "SUM"}}
+    assert read("codex", tmp_path, codex_items(*one, plain, message("two"), rollback(1))) == (
+        ["[Earlier-context summary from codex]\nSUM", "one"], False)
+
+
+def test_an_unclear_codex_rollback_keeps_everything(tmp_path):
+    tagged = codex_message("<note>is this a person?</note>")
+    records = codex_items(codex_message("one"), codex_message("two"), tagged, rollback(1))
+    assert read("codex", tmp_path, records) == (["one", "two", "<note>is this a person?</note>"], True)
+    assert read("codex", tmp_path, codex_items(codex_message("one"), rollback(None))) == (["one"], True)
+
+
+def codex_compacted(*history):
+    return {"type": "compacted", "payload": {"message": "", "replacement_history": list(history)}}
+
+
+def test_codex_counts_instructions_as_codex_does(tmp_path):
+    message, one = codex_message, [codex_message("base"), codex_message("r1", "assistant")]
+    # The summary Codex wrote is no instruction: the order before it is what goes.
+    assert read("codex", tmp_path, codex_items(
+        *one, message("withdraw"), message(handoff._CODEX_SUMMARY + "we did things"), rollback(1), message("new"))) == (
+        ["base", "r1", "new"], False)
+    # Another harness's marker is a message like any other to Codex.
+    assert read("codex", tmp_path, codex_items(
+        *one, message("STOP"), message("[Request interrupted by user]"), rollback(1), message("new"))) == (
+        ["base", "r1", "STOP", "new"], False)
+    # Each block counts: one of Codex's own makes the message no instruction, and the rest is still read.
+    mixed = {"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "<environment_context>x</environment_context>"},
+        {"type": "input_text", "text": "STOP"}]}
+    assert read("codex", tmp_path, codex_items(*one, mixed)) == (["base", "r1", "STOP"], False)
+    assert read("codex", tmp_path, codex_items(message("a"), message("b"), mixed, rollback(1))) == (["a"], False)
+    # Words that only begin like Codex's own are a person's.
+    assert read("codex", tmp_path, codex_items(*one, message("<environment_context> is wrong, STOP")))[0][-1].endswith("STOP")
+
+
+@pytest.mark.parametrize("text", [
+    "# AGENTS.md instructions for /x\n<INSTRUCTIONS>a</INSTRUCTIONS>", "<user_shell_command>ls</user_shell_command>",
+    "<TURN_ABORTED>x</turn_aborted>", '<codex_internal_context source="goal">x</codex_internal_context>',
+    '<hook_prompt hook_run_id="1">x</hook_prompt>', "<external_a>x</external_a>", "<skill>x</skill>",
+    "Warning: apply_patch was requested via exec_command. Use the apply_patch tool instead of exec_command."])
+def test_text_codex_adds_itself_is_no_instruction(text, tmp_path):
+    assert handoff._codex_instruction(codex_message(text)) is False
+
+
+SEALED = {"type": "agent_message", "author": "/root/a", "content": [{"type": "encrypted_content", "encrypted_content": "x"}]}
+MIXED = {"type": "message", "role": "user", "content": [
+    {"type": "input_text", "text": "<environment_context>x</environment_context>"}, {"type": "input_text", "text": "STOP"}]}
+
+
+@pytest.mark.parametrize("logged, history, count", [
+    (["base", "STOP", SEALED], ["base", "STOP", SEALED], 1),
+    (["base", "withdraw"], ["base", "STOP", "withdraw"], 1),
+    (["base", "x"], ["base", "x", "x"], 2),
+    (["base", MIXED, "STOP"], ["base", MIXED, "STOP"], 1),
+    (["base", "withdraw"], ["base", "withdraw", handoff._CODEX_SUMMARY + "we did things"], 1),
+    (["STOP"], [], 1),
+])
+@pytest.mark.parametrize("since", [0, 1])
+def test_a_codex_rollback_that_reaches_a_compaction_keeps_all_and_waits(logged, history, count, since, tmp_path):
+    def items(some):
+        return [codex_message(item) if isinstance(item, str) else item for item in some]
+
+    before = codex_items(*items(logged), codex_compacted(*items(history)))
+    kept = read("codex", tmp_path, before)[0]
+    later = codex_items(*items(["later"] * since))
+    texts, unclear = read("codex", tmp_path, [*before, *later, *codex_items(rollback(count + since), codex_message("new"))])
+    assert unclear and texts == [*kept, *["later"] * since, "new"]
+    # One that takes only what came after the compaction is applied.
+    if since:
+        assert read("codex", tmp_path, [*before, *later, *codex_items(rollback(1), codex_message("new"))]) == (
+            [*kept, "new"], False)
+
+
+def test_a_mix_of_uncertain_codex_instructions_waits(tmp_path):
+    # Codex 0.177.4 counts the unknown tag and not the reply, so both messages go.
+    records = codex_items(codex_message("<order>GO</order>"), codex_message("second"),
+                          codex_message('{"author": "example"}', "assistant"), rollback(2), codex_message("new"))
+    assert read("codex", tmp_path, records) == (["<order>GO</order>", "second", '{"author": "example"}', "new"], True)
+
+
+@pytest.mark.parametrize("more", [False, True])
+def test_a_codex_cut_is_certain_only_when_every_reading_agrees(more):
+    for size in range(7):
+        for starts in itertools.product([True, None], repeat=size):
+            for count in range(size + 3):
+                cuts = set()
+                for reading in itertools.product([True, False], repeat=size):
+                    if any(sure and not counts for sure, counts in zip(starts, reading)):
+                        continue
+                    places = [index for index, counts in enumerate(reading) if counts]
+                    if count > len(places) and more:
+                        cuts.add(None)  # it goes on before these
+                    else:
+                        cuts.add(places[max(len(places) - count, 0)] if places and count else size)
+                expected = cuts.pop() if len(cuts) == 1 else None
+                assert handoff._codex_cut(list(starts), count, more) == expected, (starts, count)
+
+
+def test_a_codex_rollback_after_an_uncertain_one_takes_nothing_more(tmp_path):
+    # Codex has no instruction left, so its second rollback takes nothing.
+    records = codex_items(codex_compacted(), codex_message("go"), rollback(2), codex_message("a word", "assistant"), rollback(1))
+    assert read("codex", tmp_path, records) == (["go", "a word"], True)
+
+
+def test_a_codex_instruction_without_readable_text_counts(tmp_path):
+    message = codex_message
+    log = [message("base"), message("STOP"), SEALED]
+    assert read("codex", tmp_path, codex_items(*log, rollback(1), message("new"))) == (["base", "STOP", "new"], False)
+    assert read("codex", tmp_path, codex_items(*log, rollback(2), message("new"))) == (["base", "new"], False)
+    # One that takes back more than there is leaves nothing behind to count later.
+    assert read("codex", tmp_path, codex_items(
+        message("a"), message("b"), rollback(3), message("hello", "assistant"), message("c"), rollback(1))) == (["hello"], False)
+    # Two rollbacks take one each.
+    assert read("codex", tmp_path, codex_items(*log, rollback(1), rollback(1), message("new"))) == (["base", "new"], False)
+
+
+def test_only_the_whole_prefix_is_codexs_summary(tmp_path):
+    asked = codex_message(handoff._CODEX_SUMMARY.rstrip("\n") + " Is this correct?")
+    assert read("codex", tmp_path, codex_items(codex_message("base"), codex_message("STOP"), asked, rollback(1))) == (
+        ["base", "STOP"], False)
+
+
+def test_a_pi_message_without_a_place_is_kept_and_makes_the_agent_wait(tmp_path):
+    def lost(uid, text, **fields):
+        entry = {**pi_entry(uid, None, text), **fields}
+        return {k: v for k, v in entry.items() if v is not None or k == "message"}  # no parentId, or no id
+
+    assert read("pi", tmp_path, [pi_entry("a", None, "STOP"), lost("b", "next")]) == (["STOP", "next"], True)
+    compaction = pi_entry("k", "a", type="compaction", summary="SUM", firstKeptEntryId="k")
+    summary = "[Earlier-context summary from pi]\nSUM"
+    records = [pi_entry("a", None, "old"), compaction, pi_entry("b", "k", "go"), lost(None, "STOP"), pi_entry("c", "b", "on")]
+    assert read("pi", tmp_path, records) == ([summary, "go", "STOP", "on"], True)
+    # Two entries with one id: Pi has only the later one.
+    assert read("pi", tmp_path, [pi_entry("a", None, "STOP"), pi_entry("a", None, "next")]) == (["STOP", "next"], True)
+    # A branch that is known to be another one still stays behind.
+    assert read("pi", tmp_path, [pi_entry("a", None, "base"), pi_entry("b", "a", "taken back"), lost(None, "STOP"),
+                                 pi_entry("c", "a", "go")]) == (["base", "STOP", "go"], True)
+
+
+def test_pi_text_from_an_extension_travels_labelled(tmp_path):
+    note = pi_entry("b", "a", type="custom_message", customType="x", content="disk is full")
+    assert read("pi", tmp_path, [pi_entry("a", None, "go"), note])[0] == ["go", handoff._AUTOMATIC_LABEL + "disk is full"]
+    edit = pi_entry("c", "b", type="context_edit", targetId="b", replacement={"content": "disk is fine"})
+    assert read("pi", tmp_path, [pi_entry("a", None, "go"), note, edit])[0][1].endswith("disk is fine")
+
+
+@pytest.mark.parametrize("bad", [[], {}, 7, "", ["a"]])
+@pytest.mark.parametrize("key", ["id", "parent"])
+@pytest.mark.parametrize("flavor", ["claude", "pi"])
+def test_a_malformed_link_keeps_the_text_and_makes_the_agent_wait(flavor, key, bad, tmp_path, fake_homes):
+    names = {"claude": {"id": "uuid", "parent": "parentUuid"}, "pi": {"id": "id", "parent": "parentId"}}[flavor]
+    entry = claude_entry if flavor == "claude" else pi_entry
+    records = [entry("a", None, "STOP"), {**entry("b", "a", "next"), names[key]: bad}, entry("c", "a", "last")]
+    texts, unclear = read(flavor, tmp_path, records)
+    assert unclear and texts == ["STOP", "next", "last"]
+    assert received(flavor, tmp_path, records) == texts
+
+
+def test_a_claude_message_without_a_place_is_kept_and_makes_the_agent_wait(tmp_path):
+    start = [claude_entry("a", None, "base"), claude_entry("b", "a", "ok", "assistant")]
+    unnamed = {k: v for k, v in claude_entry("x", "b", "STOP").items() if k != "uuid"}
+    unlinked = {k: v for k, v in claude_entry("x", "b", "STOP").items() if k != "parentUuid"}
+    for lost in (unnamed, unlinked):
+        assert read("claude", tmp_path, [*start, lost, claude_entry("c", "b", "go")]) == (["base", "ok", "STOP", "go"], True)
+
+
+def test_a_switch_waits_when_the_active_branch_is_unclear(fake_homes):
+    claude_session(fake_homes["home"], "unclear", CWD, [claude_entry("a", None, "one"), claude_entry("b", "gone", "two")])
+    item = handoff.plan(recipient(agent_id="unclear"), "pi")
+    assert item.skip is None and "does not say for certain which" in item.review_note
+    assert handoff.WAIT in handoff.preamble(item).text
+
+
 def test_agy_handoff_reads_the_latest_checkpoint_from_the_full_log(tmp_path):
     def checkpoint(index, content, status="DONE"):
         return {"type": "CHECKPOINT", "source": "SYSTEM", "status": status,
@@ -918,17 +1279,6 @@ def test_fit_keeps_the_complete_summary_and_last_turn_under_pressure():
     assert kept == [summary, order, last] and dropped == 30
     assert handoff.fit(turns, 1) == ([summary, order, last], 30)
     assert handoff.fit([summary], 1) == ([summary], 0)
-
-
-def queued(prompt, delivery, mode="prompt", origin=None, **fields):
-    """A message Claude Code queued mid-turn, as Claude 2.1.341 logs it."""
-    # Claude marks every queued record renderedRole "system"; it is still a message to the agent.
-    record = {"type": "attachment", "uuid": f"q-{delivery}", "renderedRole": "system", **fields, "attachment": {
-        "type": "queued_command", "prompt": prompt, "commandMode": mode,
-        "delivery_id": delivery, "origin": origin or {"kind": "human"}}}
-    if delivery is None:
-        del record["attachment"]["delivery_id"]
-    return record
 
 
 def test_claude_messages_queued_mid_turn_travel_in_order_once(tmp_path):
@@ -1558,6 +1908,8 @@ def test_a_wait_holds_before_the_new_session_has_logged_its_prompt(middle, fake_
         entry = json.loads(repeat)
         if middle == "pi":
             entry["parentId"], entry["id"] = json.loads(lines[-1])["id"], "0000beef"
+        elif middle == "claude":
+            entry["parentUuid"], entry["uuid"] = json.loads(lines[-1])["uuid"], "again"
         f.write(json.dumps(entry) + "\n")
     assert switched(to="agy", flavor=middle, agent_id=first.session_id)[0].review_note is None
 

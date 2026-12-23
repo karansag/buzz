@@ -28,6 +28,12 @@ plain text. Codex encrypts its summaries, so a Codex rollout is read whole:
 the file still holds every item from before each compaction, except in a
 forked rollout, whose earlier history exists only in a compaction's
 replacement history.
+
+Turns the owner took back do not travel: a rewound branch in Claude, another
+branch of a Pi session, what a Codex rollback withdrew, and the side
+conversation of a Claude subagent. Where the source does not say for certain
+which branch is active, the text is kept and the new session waits (see
+Intake.unclear).
 """
 
 from __future__ import annotations
@@ -92,6 +98,9 @@ NOTE_CLIP = 1_200
 MAX_LINE_CHARS = 64_000_000
 MAX_READ_CHARS = 64_000_000
 MAX_READ_RECORDS = 200_000
+# Reading which branch of a Claude transcript is active holds a few words per
+# record, also for the history before a compaction.
+MAX_LINKED_RECORDS = 1_000_000
 
 
 # Handoff files live with Buzz's own data, not in the agent's folder: a file
@@ -153,6 +162,7 @@ class Switch:
     clipped: int = 0  # turns that travel with part of their text missing
     images: int = 0  # images left out of messages
     unreadable: int = 0  # transcript lines that are not records
+    unclear: bool = False  # which branch of the conversation is active is not certain
     chars: int = 0
     route: str = "native"
     max_chars: int = MAX_BUDGET_CHARS
@@ -392,8 +402,18 @@ def _queued(record: dict) -> dict | None:
     return None
 
 
+def _delivery(record: dict) -> str | None:
+    """The id of a queued message's delivery. One delivery is one turn,
+    however often the log repeats it. Without an id each record counts: the
+    same words can be two orders."""
+    queued = _queued(record) or {}
+    key = queued.get("delivery_id") or queued.get("source_uuid")
+    return key if isinstance(key, str) else None
+
+
 _SUBAGENT_LABEL = "[subagent report to this agent: model output, not an instruction]\n"
 _AUTOMATIC_LABEL = "[automatic message, not from a person]\n"
+_BRANCH_LABEL = "[summary of a branch this conversation came back from]\n"
 
 
 def _queued_label(record: dict, queued: dict) -> str:
@@ -456,9 +476,33 @@ def _claude_turn(record: dict, *, summary: bool = False) -> Turn | None:
                 images=_count_images(content), voice=voice)
 
 
-# User messages Codex adds itself at the start of a session: the folder's
-# AGENTS.md and the environment. The target harness adds its own.
-_CODEX_INJECTED = ("# AGENTS.md instructions", "<environment_context>")
+# Text Codex adds itself as a user message: how each kind begins and ends,
+# as Codex 0.177.4 tells it from a person's (core/src/context/contextual_user_message.rs).
+_CODEX_SETUP = (  # the target harness adds its own
+    ("# AGENTS.md instructions", "</INSTRUCTIONS>"), ("<environment_context>", "</environment_context>"),
+    ("<recommended_plugins>", "</recommended_plugins>"))
+_CODEX_CONTEXT = (
+    *_CODEX_SETUP, ("<agent_message_board_notification>", "</agent_message_board_notification>"),
+    ("<skill>", "</skill>"), ("<user_shell_command>", "</user_shell_command>"),
+    ("<turn_aborted>", "</turn_aborted>"), ("<subagent_notification>", "</subagent_notification>"),
+    ('<codex_internal_context source="', "</codex_internal_context>"), ("<goal_context>", "</goal_context>"),
+    ('<hook_prompt hook_run_id="', "</hook_prompt>"),
+    ("Warning: The maximum number of unified exec processes you can keep open is", ""),
+    ("Warning: Your account was flagged for potentially high-risk cyber activity", ""),
+    ("Warning: apply_patch was requested via ", "Use the apply_patch tool instead of exec_command."))
+_CODEX_EXTERNAL = re.compile(r"<external_([^>]*)>.*</external_\1>", re.DOTALL)
+# How the summary of a compaction Codex made itself begins, also a user message
+# (codex-rs/prompts/templates/compact/summary_prefix.md).
+_CODEX_SUMMARY = (
+    "Another language model started to solve this problem and produced a summary of its thinking process. You also "
+    "have access to the state of the tools that were used by that language model. Use this to build on the work that "
+    "has already been done and avoid duplicating work. Here is the summary produced by the other language model, use "
+    "the information in this summary to assist with your own analysis:\n")
+
+
+def _codex_adds(text: str, kinds=_CODEX_CONTEXT) -> bool:
+    text = text.strip().lower()
+    return any(text.startswith(start.lower()) and text.endswith(end.lower()) for start, end in kinds)
 
 
 def _codex_turn(record: dict) -> Turn | None:
@@ -470,8 +514,12 @@ def _codex_turn(record: dict) -> Turn | None:
         role = payload.get("role")
         if role not in ("user", "assistant"):
             return None  # developer/system instructions are not the conversation
-        text = _message_text(payload.get("content"))
-        if not text.strip() or (role == "user" and text.lstrip().startswith(_CODEX_INJECTED)):
+        content = payload.get("content")
+        if role == "user":
+            # One message can hold Codex's own text and a person's.
+            content = [block for block in _blocks(content) if not _codex_adds(block.get("text", ""), _CODEX_SETUP)]
+        text = _message_text(content)
+        if not text.strip():
             return None
         return Turn(role, text.strip(), images=_count_images(payload.get("content")),
                     voice=_typed_voice(text) if role == "user" else "self")
@@ -494,6 +542,11 @@ def _codex_turn(record: dict) -> Turn | None:
 
 
 def _pi_turn(record: dict) -> Turn | None:
+    if record.get("type") == "custom_message":
+        # An extension's text. Pi puts it before the model like a message.
+        text = _message_text(record.get("content") or "")
+        return Turn("user", _AUTOMATIC_LABEL + text.strip(), images=_count_images(record.get("content")),
+                    voice="automatic") if text.strip() else None
     if record.get("type") != "message":
         return None
     message = _part(record, "message")
@@ -612,10 +665,12 @@ def _summary(flavor: str, text) -> Turn | None:
 
 class Intake:
     """What reading a transcript came across: how many of its records could
-    not be used, and how much is held in memory, which is bounded."""
+    not be used, whether it left open which branch is active, and how much is
+    held in memory, which is bounded."""
 
     def __init__(self) -> None:
         self.unreadable = 0
+        self.unclear = False  # turns were kept that may have been taken back
         self.chars = 0
         self.records = 0
 
@@ -667,19 +722,144 @@ def _records(path: Path, intake: Intake | None = None):
                 intake.unreadable += 1
 
 
+_NOWHERE = ""  # no record has this id
+
+
+def _parent(record: dict, key: str) -> str | None:
+    """The parent a record names; a missing or malformed one is not a first record's null."""
+    parent = record.get(key, _NOWHERE)
+    return parent if parent is None or isinstance(parent, str) else _NOWHERE
+
+
+@dataclass(slots=True)
+class _Link:
+    """Where a Claude record stands in the conversation's tree."""
+
+    order: int
+    parent: str | None  # None: it is a first record. _NOWHERE: it does not say.
+    kind: str  # "prompt", "queued", "assistant", "result", "boundary", "summary", or "" for no turn
+    message: str | None = None  # the model reply it is a part of
+    calls: tuple[str, ...] = ()
+    results: tuple[str, ...] = ()
+
+
+def _claude_link(record: dict, order: int) -> _Link:
+    if record.get("subtype") == "compact_boundary":
+        # Its own parent is null; this is the record it was made after.
+        return _Link(order, _parent(record, "logicalParentUuid"), "boundary")
+    link = _Link(order, _parent(record, "parentUuid"), "")
+    if record.get("isCompactSummary"):
+        link.kind = "summary"
+        return link
+    try:
+        turn = _claude_turn(record)
+    except (Malformed, AttributeError, TypeError):
+        return link  # counted as unreadable when it is read as a turn
+    if turn is None:
+        return link
+    if record.get("type") == "assistant":
+        link.kind, link.calls = "assistant", turn.call_ids
+        if isinstance(message := record["message"].get("id"), str):
+            link.message = message
+    elif _queued(record):
+        link.kind = "queued"
+    else:
+        link.kind, link.results = ("result" if turn.result_ids else "prompt"), turn.result_ids
+    return link
+
+
+def _claude_abandoned(records) -> tuple[set[str], bool]:
+    """The records on branches the owner went back from, and whether some
+    turns off the active branch may or may not be such.
+
+    The active branch leads from the newest turn back through each record's
+    parent, to the latest compaction. Not every record off it was taken back:
+    Claude logs the calls of one reply, and their results, side by side.
+    A branch was taken back when it began with a prompt and a later prompt
+    continues from the same place.
+    """
+    links: dict[str, _Link] = {}
+    newest, unplaced = None, False
+    for record in records:
+        if record.get("isSidechain"):
+            continue
+        if len(links) >= MAX_LINKED_RECORDS:
+            raise ValueError(f"its transcript holds over {MAX_LINKED_RECORDS:,} records")
+        uid = record.get("uuid")
+        link = _claude_link(record, len(links))
+        if not isinstance(uid, str) or not uid or uid in links:
+            unplaced |= bool(link.kind)  # it is kept
+            continue
+        links[uid] = link
+        if link.kind:
+            newest = uid
+    if not links:
+        return set(), False  # a transcript without a tree has no branches
+    # For each record on the active branch, the next turn after it there.
+    # None stands for what comes before the first record.
+    after: dict[str | None, _Link | None] = {}
+    uid, turn, start = newest, None, -1
+    while uid in links and uid not in after:
+        link = links[uid]
+        after[uid] = turn
+        if link.kind == "boundary":
+            start = link.order  # what came before it is behind the summary
+            break
+        if link.kind:
+            turn = link
+        uid = link.parent
+    if uid is None:
+        after[None] = turn
+    # The branch must end at a first record or a compaction, not at a missing record.
+    whole = uid is None or start >= 0
+    kept = {uid for uid in after if uid is not None}
+    messages = {links[uid].message for uid in kept} - {None}
+    calls = {call for uid in kept for call in links[uid].calls}
+    abandoned: set[str] = set()
+    unclear = unplaced or not whole
+    # Off the active branch: where a record's branch leaves it, and the first turn there.
+    left: dict[str, tuple[str | None, _Link | None]] = {}
+    for uid, link in links.items():
+        if link.order <= start or uid in kept:
+            continue
+        if link.kind and (link.message in messages or calls.intersection(link.results)
+                          or link.kind != "prompt" and link.parent in kept and link.parent not in after):
+            kept.add(uid)
+            calls.update(link.calls)
+            continue
+        at, first = left.get(link.parent, (link.parent, None))
+        if first is None and link.kind not in ("", "boundary", "summary"):
+            first = link
+        left[uid] = at, first
+        then = after.get(at)
+        if (whole and then and then.kind == "prompt" and then.order > link.order
+                and (first is None or first.kind == "prompt")):
+            abandoned.add(uid)
+        elif link.kind:
+            unclear = True
+    return abandoned, unclear
+
+
+def _claude_active(path: Path, intake: Intake):
+    """The records of the active branch (see _claude_abandoned), without
+    those of subagents: what one reports back is a message of its own."""
+    abandoned, intake.unclear = _claude_abandoned(_records(path))
+    for record in _records(path, intake):
+        uid = record.get("uuid")
+        if not record.get("isSidechain") and not (isinstance(uid, str) and uid in abandoned):
+            yield record
+
+
 def _claude_turns(records, intake: Intake) -> list[Turn]:
     turns = []
     by_id = {}
     boundary = None
     delivered = set()
     for record in records:
-        if queued := _queued(record):
-            # One delivery is one turn, however often the log repeats it. A
-            # record without an id is kept: the same words can be two orders.
-            if key := queued.get("delivery_id") or queued.get("source_uuid"):
-                if key in delivered:
-                    continue
-                delivered.add(key)
+        if (key := _delivery(record)) is not None:
+            if key in delivered:
+                continue
+            delivered.add(key)
         if record.get("subtype") == "compact_boundary" and not record.get("isSidechain"):
             boundary = record.get("compactMetadata") or {}
         if boundary is not None and record.get("isCompactSummary") and not record.get("isSidechain"):
@@ -707,7 +887,7 @@ def _claude_turns(records, intake: Intake) -> list[Turn]:
                     boundary = None
                     continue
         turn = intake.turn(_claude_turn, record)
-        if uid := record.get("uuid"):
+        if isinstance(uid := record.get("uuid"), str) and uid:
             by_id[uid] = (record.get("parentUuid"), turn)
             if turn is None:
                 intake.hold()
@@ -716,8 +896,60 @@ def _claude_turns(records, intake: Intake) -> list[Turn]:
     return turns
 
 
+def _codex_instruction(payload) -> bool | None:
+    """Whether Codex counts this item as the start of a turn when it takes
+    turns back, by the rule of Codex 0.177.4 (is_user_turn_boundary in
+    core/src/context_manager/history.rs). None when that cannot be told."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("type") == "agent_message":
+        return True
+    if payload.get("type") != "message" or payload.get("role") not in ("user", "assistant"):
+        return False
+    try:
+        texts = [block["text"] for block in _blocks(payload.get("content")) if "text" in block]
+    except Malformed:
+        return None
+    if payload["role"] == "assistant":
+        # An agent's instruction can be stored as a reply: a JSON envelope.
+        if len(texts) != 1 or not texts[0].lstrip().startswith("{"):
+            return False
+        try:
+            envelope = json.loads(texts[0])
+        except (ValueError, RecursionError):
+            return False
+        return None if {"author", "recipient"} & set(envelope) else False
+    # One block of Codex's own makes the message no instruction.
+    if any(_codex_adds(text) or _CODEX_EXTERNAL.fullmatch(text.strip()) or text.startswith(_CODEX_SUMMARY)
+           for text in texts):
+        return False
+    # Text in a tag it does not know may be what another version adds, and a
+    # message can be marked as saved context.
+    passed = payload.get("internal_chat_message_metadata_passthrough")
+    if any(re.match(r"\s*<(?!pasted_content\b)[a-z][\w-]*[ >]", text) for text in texts) or (
+            isinstance(passed, dict) and passed.get("realtime_session_end_input")):
+        return None
+    return True
+
+
+def _codex_cut(starts: list[bool | None], count: int, more: bool) -> int | None:
+    """The index of the first instruction that goes when the last `count` are
+    taken back, or None when that is not certain. `starts` says of each one
+    whether it surely is one. With `more`, Codex may have others before them."""
+    if not count:
+        return len(starts)
+    sure = [index for index, certain in enumerate(starts) if certain]
+    # With too few sure ones, all go from the first one there is, whichever that is.
+    if count > len(sure) and (more or starts[:1] == [None]):
+        return None
+    cut = max(len(starts) - count, 0)
+    return cut if cut == (sure[max(len(sure) - count, 0)] if sure else len(starts)) else None
+
+
 def _codex_turns(records, intake: Intake) -> list[Turn]:
-    """Every item of the rollout, in order.
+    """Every item of the rollout, in order, less the turns that were taken
+    back since the last compaction. When a rollback may reach further, or
+    what it takes is not certain, all is kept (see Intake.unclear).
 
     A `compacted` record's summary is encrypted. Its replacement history
     mostly repeats items the rollout already holds, and those are skipped.
@@ -728,9 +960,15 @@ def _codex_turns(records, intake: Intake) -> list[Turn]:
     """
     turns: list[Turn] = []
     seen: Counter = Counter()
+    # Where the instructions stand that a rollback can take. Codex counts on in
+    # what a compaction left it, and Buzz does not follow it there (`more`).
+    starts: list[tuple[int, bool | None]] = []
+    more = False
     for record in records:
+        payload = record.get("payload")
         if record.get("type") == "compacted":
-            payload = record.get("payload") or {}
+            starts, more = [], True
+            payload = payload or {}
             history = payload.get("replacement_history")
             if summary := _summary("codex", payload.get("message")):
                 # With no replacement history, Codex kept the user's earlier messages.
@@ -753,50 +991,137 @@ def _codex_turns(records, intake: Intake) -> list[Turn]:
                     turns.append(turn)
                     seen[key] += 1
             continue
+        if record.get("type") == "event_msg" and isinstance(payload, dict) \
+                and payload.get("type") == "thread_rolled_back":
+            count = payload.get("num_turns")
+            valid = isinstance(count, int) and not isinstance(count, bool) and count >= 0
+            cut = _codex_cut([sure for _, sure in starts], count, more) if valid else None
+            if cut is None:
+                # What Codex still has of all this is not known from here on.
+                intake.unclear, starts, more = True, [], True
+                continue
+            stay = starts[cut][0] if cut < len(starts) else len(turns)
+            for turn in turns[stay:]:
+                intake.release(turn)
+                seen[(turn.role, turn.text)] -= 1
+            del turns[stay:]
+            del starts[cut:]
+            continue
+        if record.get("type") == "response_item" and (sure := _codex_instruction(payload)) is not False:
+            starts.append((len(turns), sure))
         if (turn := intake.turn(_codex_turn, record)) is not None:
             turns.append(turn)
             seen[(turn.role, turn.text)] += 1
     return turns
 
 
+@dataclass(slots=True)
+class _PiEntry:
+    order: int
+    parent: str | None  # None: it is a first entry. _NOWHERE: it does not say.
+    record: dict  # of a compaction or an edit; of a message, what an edit of its text needs
+    turn: Turn | None
+
+
+def _pi_edited(target: _PiEntry, replacement, intake: Intake) -> Turn | None:
+    """The target's turn with the text a context edit gave it; None when the
+    edit removed it."""
+    if replacement is None:
+        return None
+    unreadable = intake.unreadable
+    content = replacement.get("content") if isinstance(replacement, dict) else None
+    record = target.record
+    if record.get("type") == "message":
+        record = {**record, "message": {**record["message"], "content": content}}
+    elif content is not None:
+        record = {**record, "content": content}
+    else:
+        intake.unreadable += 1
+    turn = intake.turn(_pi_turn, record)
+    if intake.unreadable > unreadable:
+        return target.turn
+    return turn and replace(turn, ts=target.turn.ts if target.turn else None)
+
+
 def _pi_turns(records, intake: Intake) -> list[Turn]:
+    """What Pi's own reader puts before the model: the branch that ends at
+    the newest entry, from its latest compaction, with the edits made to it.
+    A message that does not say where it belongs is kept in its place."""
     leaf = None
-    legacy = []
-    by_id = {}
-    has_compaction = False
-    for record in records:
+    entries: dict[str, _PiEntry] = {}
+    unplaced: list[tuple[int, Turn]] = []
+    for order, record in enumerate(records):
+        kind = record.get("type")
         turn = intake.turn(_pi_turn, record)
-        if turn is not None:
-            legacy.append(turn)
-        if record.get("type") == "session" or not (uid := record.get("id")):
+        if turn is None and kind == "branch_summary" and isinstance(text := record.get("summary"), str) and text.strip():
+            turn = _stamped(Turn("user", _BRANCH_LABEL + text.strip(), voice="automatic"), record)
+            intake.hold(len(turn.text))
+        if kind == "session":
             continue
-        compact = record.get("type") == "compaction"
-        has_compaction |= compact
-        by_id[uid] = (record.get("parentId"), turn, record if compact else None)
+        uid = record.get("id")
+        if not isinstance(uid, str) or not uid:
+            if turn is not None:
+                unplaced.append((order, turn))
+            continue
+        if kind in ("compaction", "context_edit"):
+            needed = record
+        elif kind == "message" and isinstance(message := record.get("message"), dict):
+            needed = {"type": kind, "message": {key: message.get(key) for key in ("role", "toolCallId")}}
+        else:
+            needed = {"type": kind}
         if turn is None:
             intake.hold()
+        if uid in entries and entries[uid].turn is not None:
+            unplaced.append((entries[uid].order, entries[uid].turn))
+        entries[uid] = _PiEntry(order, _parent(record, "parentId"), needed, turn)
         leaf = uid
-    if not has_compaction:
-        return legacy
+    if not entries:  # the first Pi files had no ids, and no branches
+        return [turn for _, turn in unplaced]
     path = []
     seen = set()
     uid = leaf
-    while uid in by_id and uid not in seen:
+    while uid in entries and uid not in seen:
         path.append(uid)
         seen.add(uid)
-        uid = by_id[uid][0]
+        uid = entries[uid].parent
     path.reverse()
+    # Whether each entry's own branch reaches a first entry.
+    rooted: dict[str | None, bool] = {None: True}
+    for uid in entries:
+        walked = []
+        while uid in entries and uid not in rooted:
+            rooted[uid] = False  # until its first entry is found; a circle has none
+            walked.append(uid)
+            uid = entries[uid].parent
+        for each in walked:
+            rooted[each] = rooted.get(uid, False)
+    unplaced += [(entry.order, entry.turn) for uid, entry in entries.items()
+                 if uid not in seen and entry.turn is not None and not (rooted[uid] and rooted[leaf])]
+    intake.unclear = bool(unplaced) or not rooted[leaf]
+    head: list[Turn] = []
+    since = -1
     for index in range(len(path) - 1, -1, -1):
-        record = by_id[path[index]][2]
-        if record is None:
+        entry = entries[path[index]]
+        if entry.record.get("type") != "compaction" or (summary := _summary("pi", entry.record.get("summary"))) is None:
             continue
-        summary = _summary("pi", record.get("summary"))
-        if summary is None:
-            continue
-        first = record.get("firstKeptEntryId")
+        first = entry.record.get("firstKeptEntryId")
         start = next((i for i in range(index) if path[i] == first), index)
-        return [summary] + [turn for uid in path[start:] if (turn := by_id[uid][1]) is not None]
-    return legacy
+        head, path, since = [summary], path[start:], entry.order
+        break
+    edits = {}
+    for uid in path:
+        if (edit := entries[uid].record).get("type") == "context_edit":
+            if isinstance(target := edit.get("targetId"), str):
+                edits[target] = edit.get("replacement", _NOWHERE)
+            else:
+                intake.unreadable += 1
+    placed = [(entries[uid].order, _pi_edited(entries[uid], edits[uid], intake) if uid in edits else entries[uid].turn)
+              for uid in path]
+    # What came before the compaction is behind its summary.
+    for order, turn in sorted((order, turn) for order, turn in unplaced if order > since) if unplaced else ():
+        place = next((i for i, (other, _) in enumerate(placed) if other > order), len(placed))
+        placed.insert(place, (order, turn))
+    return head + [turn for _, turn in placed if turn is not None]
 
 
 def _agy_turns(path: Path, intake: Intake) -> list[Turn]:
@@ -1000,6 +1325,34 @@ def _expand_seed(turns: list[Turn], handle: str | None) -> list[Turn]:
     return out
 
 
+_CONVERT = {"claude": _claude_turn, "codex": _codex_turn, "pi": _pi_turn, "agy": _agy_turn}
+
+
+def received_turns(flavor: str, path: Path) -> list[Turn]:
+    """Every message the session took in, as its log has it: also what was
+    taken back or compacted since. This is evidence of what reached the
+    agent, not the conversation (read_turns)."""
+    if flavor not in _CONVERT:
+        raise ValueError(f"cannot read {flavor} transcripts")
+    intake = Intake()
+    turns = []
+    delivered = set()
+    for record in _records(path):
+        if record.get("isSidechain") or record.get("isCompactSummary"):
+            continue
+        if (key := _delivery(record)) is not None:
+            if key in delivered:
+                continue
+            delivered.add(key)
+        if (turn := intake.turn(_CONVERT[flavor], record)) is None:
+            continue
+        if turn.role == "user" and turn.voice != "tool":
+            turns.append(turn)
+        else:
+            intake.release(turn)
+    return turns
+
+
 def read_turns(flavor: str, path: Path, handle: str | None = None,
                intake: Intake | None = None) -> list[Turn]:
     """Read the conversation: from the latest compaction, except for Codex
@@ -1009,7 +1362,7 @@ def read_turns(flavor: str, path: Path, handle: str | None = None,
     transcript over the read limits."""
     intake = intake or Intake()
     if flavor == "claude":
-        turns = _claude_turns(_records(path, intake), intake)
+        turns = _claude_turns(_claude_active(path, intake), intake)
     elif flavor == "codex":
         turns = _codex_turns(_records(path, intake), intake)
     elif flavor == "pi":
@@ -1075,7 +1428,7 @@ def _voice(turn: Turn) -> str:
         return "self"
     if turn.text.startswith("[message from "):
         return "agent"
-    if turn.text.startswith((_SUBAGENT_LABEL, _AUTOMATIC_LABEL)):
+    if turn.text.startswith((_SUBAGENT_LABEL, _AUTOMATIC_LABEL, _BRANCH_LABEL)):
         return "automatic"
     return _typed_voice(turn.text)
 
@@ -1614,6 +1967,8 @@ def _review(item: Switch, turns: list[Turn], kept: list[Turn]) -> str | None:
                                  "transcript lines could not be read")),
         (dropped, _count(dropped, "message to the agent was dropped", "messages to the agent were dropped")),
     ) if number]
+    if item.unclear:
+        reasons.append("it may hold turns that were taken back: its transcript does not say for certain which")
     last = last_messages(turns)
     owner = last.get("owner", -1)
     newest = [turns[index] for index in (owner, last.get("agent", -1), last.get("tagged", -1)) if index >= max(owner, 0)]
@@ -1839,7 +2194,7 @@ def _carry(item: Switch) -> list[Turn]:
         raise ValueError(f"its {item.from_flavor} transcript has records in a form Buzz does not know") from error
     kept, item.dropped = fit(turns, item.max_chars)
     item.kept, item.progress = kept, _progress(turns)
-    item.turns, item.unreadable = len(kept), intake.unreadable
+    item.turns, item.unreadable, item.unclear = len(kept), intake.unreadable, intake.unclear
     item.chars = sum(len(turn.text) for turn in kept)
     item.clipped = sum(turn.cut and _voice(turn) != "tool" for turn in kept)
     item.images = sum(turn.images for turn in kept)

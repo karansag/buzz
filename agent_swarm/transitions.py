@@ -83,7 +83,7 @@ def _session_gap(conn, row: dict, flavor: str | None, session: str | None, messa
         turns = None
         if source is not None:
             try:
-                turns = handoff.read_turns(flavor, source, user_id)
+                turns = handoff.received_turns(flavor, source)
             except (OSError, ValueError) as error:  # over the read limits
                 why = str(error)
         if turns is None:

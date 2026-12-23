@@ -461,6 +461,19 @@ def test_automatic_input_waits_for_a_launched_agent_to_register(client):
     assert hub.type_into(row, node, lambda: nodes.Result("ok"), by_owner=True).ok
 
 
+def test_a_message_whose_turn_was_taken_back_did_reach_the_agent(client, monkeypatch, tmp_path):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    hub, body = hub_of(client), send(client, user, "try X")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "projects" / "p").mkdir(parents=True)
+    path = tmp_path / "projects" / "p" / "sess-1.jsonl"
+    path.write_text("".join(json.dumps(
+        {"type": "user", "uuid": uid, "parentUuid": parent, "timestamp": time.time() + 1, "message": {"content": text}}) + "\n"
+        for uid, parent, text in [("a", None, "base"), ("b", "a", typed(client, body)), ("c", "a", "try Y")]))
+    assert [t.text for t in handoff.read_turns("claude", path)] == ["base", "try Y"]
+    assert transitions.history_gap(hub.conn, db.get_recipient(hub.conn, user)) is None
+
+
 @pytest.mark.parametrize("transcript, why", [
     (None, "its transcript was not found"), ("x" * 50, "its transcript has a line over 20 characters")])
 def test_a_restart_waits_for_a_typed_message_it_cannot_find_in_the_transcript(
