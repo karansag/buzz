@@ -167,7 +167,7 @@ def test_find_source_reads_nothing_through_a_link(flavor, level, fake_homes, tmp
         return
     with pytest.raises(ValueError, match="behind a symbolic link"):
         handoff.find_source(flavor, session_id)
-    assert "behind a symbolic link" in handoff.plan(recipient(flavor=flavor, agent_id=session_id), "agy", force=True).skip
+    assert "behind a symbolic link" in handoff.plan(recipient(flavor=flavor, agent_id=session_id), "agy", rewrite=True).skip
 
 
 def test_find_source_follows_a_link_to_the_harness_home(fake_homes, tmp_path, monkeypatch):
@@ -272,6 +272,7 @@ def test_written_session_is_resumable_and_the_source_is_untouched(target, fake_h
     session_id, source = source_for("claude", fake_homes)
     before = source.read_bytes()
     item = handoff.Switch(handle="otter", to=target, model=None, from_flavor="claude",
+                          window=handoff.window(target, None, None),
                           from_agent_id=session_id, source_path=source, cwd=CWD, pane="%1",
                           provider="openai")
     item.command = handoff.restore.resume_command({"flavor": target, "agent_id": item.session_id})
@@ -315,7 +316,7 @@ def recipient(**over):
 def test_plan_explains_every_reason_to_skip_before_writing_anything(fake_homes):
     session_id, path = source_for("claude", fake_homes)
     assert handoff.plan(recipient(), "claude").skip.startswith("it is already running claude")
-    assert handoff.plan(recipient(), "claude", force=True).skip is None
+    assert handoff.plan(recipient(), "claude", rewrite=True).skip is None
     assert "not a harness" in handoff.plan(recipient(), "hermes").skip
     assert "no session id" in handoff.plan(recipient(agent_id=None), "pi").skip
     assert "no claude transcript" in handoff.plan(recipient(agent_id="ghost"), "pi").skip
@@ -347,7 +348,7 @@ def test_plan_counts_what_will_travel_and_shows_the_command(fake_homes):
 def test_the_continue_prompt_and_the_model_are_each_one_argument(target, model, fake_homes):
     # Pi's resume takes no model flag; its model goes in the written session.
     source_for("claude", fake_homes)
-    item = handoff.plan(recipient(), target, model, force=True)
+    item = handoff.plan(recipient(), target, model, rewrite=True)
     argv = shlex.split(item.command)
     assert argv[-1] == handoff.continue_prompt(target)
     assert model is None or model in argv
@@ -406,7 +407,7 @@ def files_under(*roots) -> set[Path]:
 def test_a_switch_that_launched_nothing_leaves_no_files(to, outcome, fake_homes, tmp_path):
     source_for("claude", fake_homes)
     before = files_under(tmp_path)
-    item = handoff.plan(recipient(), to, force=True)
+    item = handoff.plan(recipient(), to, rewrite=True)
     wrote = []
 
     def respawn(cwd, command):
@@ -446,7 +447,7 @@ def test_a_write_that_fails_half_way_leaves_no_files(to, fake_homes, tmp_path, m
 @pytest.mark.parametrize("how", ["replaced", "changed"])
 def test_a_file_that_is_no_longer_as_buzz_wrote_it_stays(to, how, fake_homes):
     source_for("claude", fake_homes)
-    item = handoff.plan(recipient(), to, force=True)
+    item = handoff.plan(recipient(), to, rewrite=True)
     others = []
 
     def respawn(cwd, command):
@@ -488,7 +489,7 @@ def test_a_file_cut_off_half_way_is_removed(fake_homes, tmp_path, monkeypatch):
 @pytest.mark.parametrize("level", ["the session's folder", "all sessions"])
 def test_a_switch_writes_nothing_through_a_link(to, level, fake_homes, tmp_path):
     source_for("pi", fake_homes)
-    item = handoff.plan(recipient(flavor="pi", agent_id="pi-src"), to, force=True)
+    item = handoff.plan(recipient(flavor="pi", agent_id="pi-src"), to, rewrite=True)
     home, outside = harnesses.home(to), tmp_path / "outside"
     linked = item.session_path.parent if level == "the session's folder" else (
         home / item.session_path.relative_to(home).parts[0])
@@ -524,7 +525,7 @@ def test_no_note_is_pruned_or_read_through_a_link(fake_homes, tmp_path):
 @pytest.mark.parametrize("bad", [b"\\ud800", b"\xff"])
 def test_a_character_that_cannot_be_read_makes_the_agent_wait(to, bad, fake_homes, tmp_path):
     path = message_session("codex", fake_homes, "odd", [("user", "report?.txt \U0001f600, then STOP")])
-    plan = lambda: handoff.plan(recipient(flavor="codex", agent_id="odd"), to, force=True)  # noqa: E731
+    plan = lambda: handoff.plan(recipient(flavor="codex", agent_id="odd"), to, rewrite=True)  # noqa: E731
     clear = plan()
     assert clear.review_note is None and len(handoff.received_turns("codex", path, "odd")) == 1
     assert clear.kept[0].text == "report?.txt \U0001f600, then STOP"  # a whole pair is a character
@@ -554,7 +555,7 @@ def test_text_that_cannot_be_written_leaves_no_file(tmp_path):
 
 def test_a_note_that_is_there_is_never_written_over_or_removed(fake_homes, tmp_path):
     source_for("claude", fake_homes)
-    item = handoff.plan(recipient(), "claude", force=True)
+    item = handoff.plan(recipient(), "claude", rewrite=True)
     note = handoff._session_note(item.session_path)
     note.parent.mkdir(parents=True)
     note.write_text("someone else's")
@@ -575,7 +576,7 @@ def test_a_transcript_replaced_right_after_it_was_found_is_not_read(flavor, fake
         return found
 
     monkeypatch.setattr(handoff, "find_source", then_replaced)
-    item = handoff.plan(recipient(flavor=flavor, agent_id=session_id), "agy", force=True)
+    item = handoff.plan(recipient(flavor=flavor, agent_id=session_id), "agy", rewrite=True)
     assert "does not name that session inside" in item.skip and not item.kept
     with pytest.raises(ValueError, match="does not name that session inside"):
         handoff.received_turns(flavor, path, session_id)
@@ -584,7 +585,7 @@ def test_a_transcript_replaced_right_after_it_was_found_is_not_read(flavor, fake
 def test_a_file_that_is_there_is_never_written_over_or_removed(fake_homes, tmp_path):
     source_for("claude", fake_homes)
     for to in ("claude", "agy"):
-        item = handoff.plan(recipient(), to, force=True)
+        item = handoff.plan(recipient(), to, rewrite=True)
         taken = item.parts[-1] if item.parts else item.session_path
         taken.parent.mkdir(parents=True, exist_ok=True)
         taken.write_text("someone else's")
@@ -665,7 +666,7 @@ def test_an_unresolved_codex_provider_refuses_before_anything_is_written(fake_ho
         raise handoff.codex_launch.Unresolved("Codex did not start there")
     monkeypatch.setattr(handoff.codex_launch, "resolve", unknown)
     source_for("claude", fake_homes)
-    item = handoff.plan(recipient(), "codex", force=True)
+    item = handoff.plan(recipient(), "codex", rewrite=True)
     assert item.skip == "Codex did not start there; nothing was switched" and item.command is None
     respawned = []
     assert handoff.apply(item, lambda *args: respawned.append(args))[0] == "failed"
@@ -887,7 +888,7 @@ def test_parallel_calls_keep_their_results_through_every_switch(to, fake_homes, 
     codex_session(fake_homes["codex"], "parallel", CWD, [
         codex_message("go"), call("call_A", "read"), call("call_B", "test"), result("call_B", "2 failed"),
         result("call_A", "the file"), call("call_C", "ls"), result("call_C", "a list"), codex_message("done", "assistant")])
-    item = handoff.plan(recipient(flavor="codex", agent_id="parallel"), to, force=True)
+    item = handoff.plan(recipient(flavor="codex", agent_id="parallel"), to, rewrite=True)
     right = {"[tool result] 2 failed": ['[called test "{}"]'], "[tool result] the file": ['[called read "{}"]'],
              "[tool result] a list": ['[called ls "{}"]']}
     assert pairs(item.kept) == right
@@ -904,7 +905,7 @@ def test_parallel_calls_keep_their_results_through_every_switch(to, fake_homes, 
         onward = recipient(flavor="codex", agent_id="onward")
     else:
         onward = recipient(flavor=to, agent_id=item.session_id)
-    again = handoff.plan(onward, "pi", force=True)
+    again = handoff.plan(onward, "pi", rewrite=True)
     assert again.review_note is None
     assert {text: calls for text, calls in pairs(again.kept).items() if text in right} == right
 
@@ -913,10 +914,10 @@ def test_parallel_calls_keep_their_results_through_every_switch(to, fake_homes, 
 def test_a_handoff_from_before_call_ids_were_kept_is_still_read(to, fake_homes, tmp_path, monkeypatch):
     """Its results are linked in order, as then."""
     codex_session(fake_homes["codex"], "older", CWD, [codex_message("go"), codex_message("KEEP", "assistant")])
-    item = handoff.plan(recipient(flavor="codex", agent_id="older"), to, force=True)
+    item = handoff.plan(recipient(flavor="codex", agent_id="older"), to, rewrite=True)
     saved = handoff._saved_turns
     monkeypatch.setattr(handoff, "_saved_turns", lambda turns: re.sub(r', "calls": \[\], "results": \[\]', "", saved(turns)))
-    item = handoff.plan(recipient(flavor="codex", agent_id="older"), to, force=True)
+    item = handoff.plan(recipient(flavor="codex", agent_id="older"), to, rewrite=True)
     assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
     if to == "agy":
         assert '"calls"' not in handoff._turns_path(item.session_path).read_text()
@@ -929,6 +930,109 @@ def test_a_handoff_from_before_call_ids_were_kept_is_still_read(to, fake_homes, 
         turns = handoff.read_turns("claude", item.session_path)
         assert handoff._WAITING not in turns
     assert "KEEP" in [turn.text for turn in turns]
+
+
+def test_a_plan_says_what_the_new_harness_may_do_and_where_the_conversation_goes(fake_homes, monkeypatch):
+    source_for("codex", fake_homes)
+    claude_session(fake_homes["home"], "notes", CWD, [{"type": "user", "message": {"role": "user", "content": "go"}}])
+    def notes(to, model=None, **over):
+        item = handoff.plan(recipient(**{"agent_id": "notes", **over}), to, model, rewrite=True)
+        assert item.skip is None, item.skip
+        said = item.describe()
+        return said["copy_note"], said["access_note"], said["model_note"]
+
+    copied = "the conversation is copied to {} and goes to its model provider"
+    assert notes("codex") == (copied.format("codex") + ", openai", "codex starts with --yolo: it runs every command "
+                              "without asking, outside its sandbox", None)
+    assert notes("agy") == (copied.format("agy"), "agy starts with --dangerously-skip-permissions: it runs every "
+                            "command without asking", None)
+    assert notes("claude") == (None, None, None)
+    assert notes("codex", flavor="codex", agent_id="codex-src")[0] == "the conversation goes to the model provider openai"
+    to_pi = notes("pi", "openrouter/vendor/unlisted")
+    assert to_pi[:2] == (copied.format("pi") + ", openrouter", "pi never asks before it runs a command")
+    assert "does not find openrouter/vendor/unlisted in your Pi shortlist" in to_pi[2]
+
+
+@pytest.mark.parametrize("to, command, option", [
+    ("agy", "K=SECRET /opt/bin/agy --key SECRET --dangerously-skip-permissions", "--dangerously-skip-permissions"),
+    ("claude", "claude --key=SECRET --permission-mode bypassPermissions", "--permission-mode bypassPermissions"),
+    ("claude", "claude --permission-mode=bypassPermissions", "--permission-mode=bypassPermissions"),
+    # In doubt Buzz says so: a value, another harness's option, a wrapper, a shell.
+    ("agy", "agy --key SECRET", None), ("agy", "agy --label 'text --dangerously-skip-permissions demo'", None),
+    ("agy", "agy --label '--dangerously-skip-permissions'", None), ("agy", "agy --label --dangerously-skip-permissions", None),
+    ("agy", "agy --yolo", None), ("agy", "agy -- --dangerously-skip-permissions", None),
+    ("agy", "wrap agy --dangerously-skip-permissions", None), ("agy", "bash -c 'agy --dangerously-skip-permissions'", None),
+    ("agy", "agy --dangerously-skip-permissions; true", None), ("claude", "claude --permission-mode auto", None)])
+def test_only_a_plain_option_of_a_configured_command_is_named(to, command, option, fake_homes, monkeypatch):
+    claude_session(fake_homes["home"], "own", CWD, [{"type": "user", "message": {"role": "user", "content": "go --yolo"}}])
+    monkeypatch.setenv(f"AGENT_SWARM_{to.upper()}_COMMAND", command)
+    item = handoff.plan(recipient(agent_id="own"), to, rewrite=True)
+    assert item.access_note == (
+        f"{to} starts with {option}: it runs every command without asking" if option else
+        f"{to} starts with the command you configured; Buzz cannot tell whether it asks before it runs commands")
+
+
+def pi_shortlist(homes, *entries):
+    homes["pi"].mkdir(parents=True, exist_ok=True)
+    (homes["pi"] / "settings.json").write_text(json.dumps({"enabledModels": entries}))
+
+
+def test_the_pi_model_of_the_plan_is_the_one_that_is_written(fake_homes, monkeypatch):
+    source_for("claude", fake_homes)
+    pi_shortlist(fake_homes, "first/same")
+    item = handoff.plan(recipient(), "pi", "same")
+    assert item.copy_note.endswith(", first")
+    pi_shortlist(fake_homes, "second/same")
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    change = next(r for r in pi_records(item.session_path) if r["type"] == "model_change")
+    assert (change["provider"], change["modelId"]) == ("first", "same")
+    # Nor does a change in the middle of a plan matter.
+    pi_shortlist(fake_homes, "first/same")
+    carry = handoff._carry
+    monkeypatch.setattr(handoff, "_carry", lambda item: (carry(item), pi_shortlist(fake_homes, "a/same", "b/same"))[0])
+    assert handoff.plan(recipient(), "pi", "same").pi_model == ("first", "same")
+
+
+def test_a_rewrite_shows_and_binds_the_pi_provider(fake_homes):
+    source_for("pi", fake_homes)
+    agent = recipient(flavor="pi", agent_id="pi-src")
+    pi_shortlist(fake_homes, "first/same")
+    before = handoff.plan(agent, "pi", "same", rewrite=True)
+    pi_shortlist(fake_homes, "second/same")
+    after = handoff.plan(agent, "pi", "same", rewrite=True)
+    assert [item.copy_note for item in (before, after)] == [
+        f"the conversation goes to the model provider {name}" for name in ("first", "second")]
+    assert "model provider" in handoff.changed_since(after, before.fingerprint)
+
+
+def test_pi_patterns_are_refused_and_a_thinking_level_in_the_shortlist_is_not_part_of_the_name(fake_homes):
+    source_for("claude", fake_homes)
+    pi_shortlist(fake_homes, "vendor/model-*", "vendor/think:high", "sonnet")
+    for pattern in ("vendor/model-*", "model-*", "vendor/think:high", "vendor/{a,b}", "sonnet"):
+        assert "does not name one Pi model" in handoff.plan(recipient(), "pi", pattern).skip, pattern
+    for name in ("think", "vendor/think"):
+        item = handoff.plan(recipient(), "pi", name)
+        assert item.pi_model == ("vendor", "think") and item.model_note is None
+    # An exact name that a pattern covers counts as outside the shortlist.
+    assert "vendor/model-7" in handoff.plan(recipient(), "pi", "vendor/model-7").model_note
+
+
+@pytest.mark.parametrize("model", ["glm-nope", "twice", "~openai/gpt-latest", "/x", "openrouter/"])
+def test_a_pi_model_without_a_provider_is_refused(model, fake_homes, monkeypatch):
+    monkeypatch.setattr(harnesses, "pi_models", lambda: ["a/twice", "b/twice", "c/once", "d/c/once"])
+    claude_session(fake_homes["home"], "nope", CWD, [{"type": "user", "message": {"role": "user", "content": "go"}}])
+    item = handoff.plan(recipient(agent_id="nope"), "pi", model)
+    assert f"{model} does not name one Pi model" in item.skip and item.fingerprint is None
+    assert handoff.plan(recipient(agent_id="nope"), "pi", "once").skip is None
+    assert handoff._pi_model("once") == handoff._pi_model("c/once") == ("c", "once")
+
+
+def test_force_and_rewrite_allow_different_things(fake_homes):
+    claude_session(fake_homes["home"], "same", CWD, [{"type": "user", "message": {"role": "user", "content": "go"}}])
+    busy = recipient(agent_id="same", activity={"status": "working"})
+    assert "already running claude" in handoff.plan(busy, "claude", force=True).skip
+    assert "activity is working" in handoff.plan(busy, "claude", rewrite=True).skip
+    assert handoff.plan(busy, "claude", force=True, rewrite=True).skip is None
 
 
 def test_calls_are_numbered_only_where_the_order_misleads():
@@ -960,7 +1064,7 @@ def test_output_that_looks_like_a_label_stays(cid, output, order, to, fake_homes
                "B": {"type": "function_call_output", "call_id": "id\ud801", "output": "(#9) other"}}
     codex_session(fake_homes["codex"], "literal", CWD, [
         codex_message("go"), call(cid), call("id\ud801"), *(results[each] for each in order), codex_message("done", "assistant")])
-    item = handoff.plan(recipient(flavor="codex", agent_id="literal"), to, force=True)
+    item = handoff.plan(recipient(flavor="codex", agent_id="literal"), to, rewrite=True)
     assert item.skip is None and handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
     turns = handoff._seeded_turns(_prompt(item)) if to == "agy" else handoff.read_turns(to, item.session_path)
     assert [(t.text, t.result_ids) for t in turns if t.text.startswith("[tool result]")] == [
@@ -1024,7 +1128,7 @@ def test_the_numbers_count_against_the_budget_and_the_window(fake_homes, monkeyp
     tight = handoff.plan(source, "pi", max_chars=plain)
     assert tight.dropped > 0 and tight.chars <= plain and tight.budget_note is None
     assert tight.chars == sum(len(t.text) for t in handoff._with_labels(tight.kept))
-    monkeypatch.setattr(handoff, "window", lambda to, model: 2 * (written - 1) // handoff.CHARS_PER_TOKEN)
+    monkeypatch.setattr(handoff, "window", lambda *_: 2 * (written - 1) // handoff.CHARS_PER_TOKEN)
     assert "over half of pi's" in handoff.plan(source, "pi", max_chars=100_000).skip
 
 
@@ -1794,7 +1898,8 @@ def test_pi_session_names_the_model_the_way_pi_restores_it(model, provider, mode
         "defaultProvider": "openrouter", "defaultModel": "meta/muse-spark-1.3",
         "enabledModels": ["openrouter/z-ai/glm-5.3", "openrouter/meta/muse-spark-1.3"]}))
     turns = [handoff.Turn("user", "Build the parser."), handoff.Turn("assistant", "Done.")]
-    path = handoff.write_session("pi", turns, cwd=CWD, model=model, session_id="00000000-fake-4000-8000-000000000898")
+    path = handoff.write_session("pi", turns, cwd=CWD, model=model, pi_model=handoff._pi_model(model),
+                                 session_id="00000000-fake-4000-8000-000000000898")
     records = pi_records(path)
     change = next(r for r in records if r["type"] == "model_change")
     assert (change["provider"], change["modelId"]) == (provider, model_id)
@@ -1906,23 +2011,16 @@ def catalogs(fake_homes):
     ("pi", "openrouter/vendor/unknown", handoff.PI_WINDOW),
 ])
 def test_window_comes_from_the_targets_own_catalog(catalogs, to, model, window):
-    assert handoff.window(to, model) == window
+    assert handoff.window(to, model, handoff._pi_model(model) if to == "pi" else None) == window
 
 
 def test_window_falls_back_when_no_catalog_exists(fake_homes):
-    assert handoff.window("codex", "gpt-6.3-astra") == handoff.CODEX_WINDOW
-    assert handoff.window("pi", None) == handoff.PI_WINDOW
+    assert handoff.window("codex", "gpt-6.3-astra", None) == handoff.CODEX_WINDOW
+    assert handoff.window("pi", None, None) == handoff.PI_WINDOW
 
 
-def test_budget_is_a_quarter_of_the_window_capped(catalogs):
-    assert handoff.budget("claude", None) == 400_000
-    assert handoff.budget("pi", "openrouter/deepseek/deepseek-v4.1-flash") == 400_000
-    assert handoff.budget("pi", "local-inkling/inkling-2-mini") == 65_536
-    assert handoff.budget("pi", "openrouter/vendor/small-test") == 128_000
-    # Seed targets read bounded parts, so they get the same budget.
-    assert handoff.budget("codex", "gpt-test-large") == 400_000
-    assert handoff.budget("codex", None) == 258_400
-    assert handoff.budget("agy", None) == 400_000
+def test_budget_is_a_quarter_of_the_window_capped():
+    assert [handoff.budget(window) for window in (1_048_576, 400_001, 258_400, 65_536)] == [400_000, 400_000, 258_400, 65_536]
 
 
 def test_plan_uses_the_target_budget_unless_the_caller_sets_one(catalogs):
@@ -1931,7 +2029,7 @@ def test_plan_uses_the_target_budget_unless_the_caller_sets_one(catalogs):
     assert (item.max_chars, item.window) == (65_536, 65_536)
     described = item.describe()
     assert (described["max_chars"], described["window"], described["budget_note"]) == (65_536, 65_536, None)
-    assert handoff.plan(recipient(), "codex").max_chars == handoff.budget("codex", None) == 258_400
+    assert handoff.plan(recipient(), "codex").max_chars == 258_400
     assert handoff.plan(recipient(), "pi", "local-inkling/inkling-2-mini", max_chars=5_000).max_chars == 5_000
 
 
@@ -2095,7 +2193,7 @@ def switched(**over):
     """Plan and apply a switch; returns it with the prompt it launched with."""
     to = over.pop("to")
     max_chars = over.pop("max_chars", None)
-    item = handoff.plan(recipient(**over), to, max_chars=max_chars, force=True)
+    item = handoff.plan(recipient(**over), to, max_chars=max_chars, rewrite=True)
     assert item.skip is None
     calls = []
     assert handoff.apply(item, lambda cwd, command: calls.append(command) or OK)[0] == "ok"
@@ -2464,9 +2562,9 @@ def test_text_a_compaction_replaced_or_repeats_does_not_count_towards_the_read_l
 def test_a_transcript_of_very_many_short_turns_is_refused(source, fake_homes, monkeypatch):
     monkeypatch.setattr(handoff, "MAX_READ_RECORDS", 10)
     message_session(source, fake_homes, "many", [("assistant", "x")] * 10)
-    assert handoff.plan(recipient(flavor=source, agent_id="many"), "pi", force=True).skip is None
+    assert handoff.plan(recipient(flavor=source, agent_id="many"), "pi", rewrite=True).skip is None
     message_session(source, fake_homes, "many", [("assistant", "x")] * 11)
-    assert "over 10 records" in handoff.plan(recipient(flavor=source, agent_id="many"), "pi", force=True).skip
+    assert "over 10 records" in handoff.plan(recipient(flavor=source, agent_id="many"), "pi", rewrite=True).skip
 
 
 def test_records_kept_only_for_their_ids_count_too(fake_homes, monkeypatch):

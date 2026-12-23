@@ -1363,6 +1363,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
         payload["max_chars"] = args.max_chars
     if args.over_window:
         payload["over_window"] = True
+    if args.rewrite:
+        payload["rewrite"] = True
     if args.plan is not None and not args.plan.strip():
         print("error: --plan is empty; nothing was switched", file=sys.stderr)
         return 2
@@ -1391,7 +1393,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
             if plan.get("fingerprint"):
                 options = [*(["--model", args.model] if args.model else []),
                            *(["--max-chars", str(args.max_chars)] if args.max_chars is not None else []),
-                           *(["--force"] if args.force else []), *(["--over-window"] if args.over_window else [])]
+                           *(["--force"] if args.force else []), *(["--rewrite"] if args.rewrite else []),
+                           *(["--over-window"] if args.over_window else [])]
                 print("to apply exactly this plan: " + shlex.join(
                     ["buzz", "switch", h, "--to", args.to, *options, "--apply", "--plan", plan["fingerprint"]]),
                     file=sys.stderr)
@@ -1400,7 +1403,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
         if plan.get("review_note"):
             print(f"{h}: waits for you before going on: {plan['review_note']}")
-        for note in ("budget_note", "effort_note", "unchecked", "startup_note"):
+        for note in ("copy_note", "access_note", "model_note", "effort_note", "budget_note", "unchecked", "startup_note"):
             if plan.get(note):
                 print(f"{h}: {plan[note]}")
         if warning := body.get("warning"):
@@ -1969,7 +1972,9 @@ def main(argv: list[str] | None = None) -> int:
                      help="how much transcript to carry over, in characters (default: about a quarter of "
                           f"the target model's window, at most {handoff.MAX_BUDGET_CHARS:,})")
     swt.add_argument("--force", action="store_true",
-                     help="switch even when it is busy (its turn in progress is lost) or already on that harness")
+                     help="switch even when it is busy (its turn in progress is lost)")
+    swt.add_argument("--rewrite", action="store_true",
+                     help="allow the harness it is already on: its session is written again")
     swt.add_argument("--over-window", action="store_true",
                      help="switch even when the conversation would fill more than half of the target model's window")
     swt.add_argument("--apply", action="store_true", help="do it; without this, only print the plan")

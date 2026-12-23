@@ -144,7 +144,7 @@ def test_an_applied_switch_says_the_agent_waits_and_why(switch_hub, fake_hub, ca
 
 
 def test_a_dry_run_prints_the_command_that_applies_exactly_its_plan(switch_hub, capsys):
-    options = ["--model", "a b", "--max-chars", "5000", "--force", "--over-window"]
+    options = ["--model", "a b", "--max-chars", "5000", "--force", "--rewrite", "--over-window"]
     assert client.main(["switch", "stoat", "--to", "pi", *options]) == 0
     command = capsys.readouterr().err.split("exactly this plan: ")[1]
     assert client.main(shlex.split(command)[1:]) == 0

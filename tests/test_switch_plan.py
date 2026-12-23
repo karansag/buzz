@@ -72,7 +72,7 @@ def test_the_same_agent_registering_again_changes_nothing(seen):
 
 
 @pytest.mark.parametrize("over", [
-    {"to": "agy"}, {"model": "openrouter/z-ai/glm-5.3"}, {"max_chars": 2000}, {"force": True}, {"over_window": True}])
+    {"to": "agy"}, {"model": "openrouter/z-ai/glm-5.3"}, {"max_chars": 2000}, {"force": True}, {"rewrite": True}, {"over_window": True}])
 def test_other_options_need_their_own_plan(seen, monkeypatch, over):
     refused(seen, "the options are not those of the plan", **over)
     in_front(monkeypatch, "0:1.0", over.get("to", "pi"))

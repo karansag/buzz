@@ -331,7 +331,7 @@ def test_switching_to_agy_seeds_a_new_session_with_the_handoff(tmp_path, monkeyp
     into = handoff.plan({**row, "flavor": "claude", "agent_id": "x"}, "agy")
     assert into.skip is not None  # no claude transcript in this test, but agy is a valid target
     assert "agy is not a harness" not in into.skip
-    item = handoff.plan(row, "agy", force=True)
+    item = handoff.plan(row, "agy", rewrite=True)
     assert item.route == "seed"
     assert item.command.startswith("agy --dangerously-skip-permissions -i ")
 

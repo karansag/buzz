@@ -218,6 +218,16 @@ class Switch:
     # Said when the agent has a reasoning effort on record: levels differ
     # per harness, so the new session starts at its harness's default.
     effort_note: str | None = None
+    # Said before the owner confirms: where the conversation goes, what the
+    # new harness may do without asking, and a Pi model Buzz cannot vouch for.
+    copy_note: str | None = None
+    access_note: str | None = None
+    model_note: str | None = None
+    # Pi's (provider, model id), looked up once: everything about this switch
+    # uses it, whatever becomes of the owner's shortlist meanwhile.
+    pi_model: tuple[str, str] | None = None
+    # The flag with which the target runs every command without asking.
+    asks_nothing: str | None = None
     # Seed route: the handoff files, and the line that ends the last one.
     parts: list[Path] = field(default_factory=list)
     part_lines: list[int] = field(default_factory=list)
@@ -236,6 +246,9 @@ class Switch:
     def describe(self) -> dict:
         return {
             "effort_note": self.effort_note,
+            "copy_note": self.copy_note,
+            "access_note": self.access_note,
+            "model_note": self.model_note,
             "handle": self.handle,
             "to": self.to,
             "model": self.model,
@@ -1568,6 +1581,8 @@ def _tool_units(turns: list[Turn]) -> list[frozenset[int]]:
 
     Pairs by call id when turns carry them (Claude, Codex, Pi), and falls
     back to FIFO order for formats without call ids (agy, plain Turn lists).
+    There, a call that never got a result shifts the links after it until the
+    next message that is not from an agent.
     """
     parent = list(range(len(turns)))
 
@@ -1754,9 +1769,10 @@ def _token() -> str:
 
 def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None,
                   session_id: str, now: float | None = None, provider: str | None = None,
-                  written: list[Written] | None = None) -> Path:
+                  pi_model: tuple[str, str] | None = None, written: list[Written] | None = None) -> Path:
     """Write a new resumable session for `flavor`; returns its path. `provider`
-    is the model provider Codex uses where it will be resumed.
+    is the model provider Codex uses where it will be resumed; `pi_model` names
+    the model to Pi (see _pi_model), which `model` does not.
 
     The file is created next to the harness's own sessions, so its resume
     command finds it by id. Nothing here reads or writes the source session.
@@ -1765,7 +1781,7 @@ def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None
     if flavor == "claude":
         path, lines = _claude_session(turns, cwd=cwd, model=model, session_id=session_id, now=now)
     elif flavor == "pi":
-        path, lines = _pi_session(turns, cwd=cwd, model=model, session_id=session_id, now=now)
+        path, lines = _pi_session(turns, cwd=cwd, pair=pi_model, session_id=session_id, now=now)
     elif flavor == "codex":
         if not provider:
             raise ValueError("the Codex model provider is unknown")
@@ -2033,13 +2049,25 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
     return index_path(stem)
 
 
+# A glob, or a thinking level after the model, as Pi's `--models` takes them.
+_PI_LEVEL = re.compile(r":(?:off|minimal|low|medium|high|xhigh|max)$")
+_PI_PATTERN = re.compile(rf"^[~!]|[*?\[\]{{}}]|{_PI_LEVEL.pattern}")
+
+
+def _pi_shortlist() -> list[str]:
+    """The owner's Pi shortlist, without the thinking level an entry may end with."""
+    return list(dict.fromkeys(_PI_LEVEL.sub("", entry) for entry in harnesses.pi_models()))
+
+
 def _pi_model(model: str | None) -> tuple[str, str] | None:
     """(provider, id) as Pi's own session records name a model.
 
     Buzz names a Pi model "provider/id" ("openrouter/deepseek/deepseek-v4.1-flash",
     "local-llama//mnt/models/x.gguf"); an id as Pi shows it ("z-ai/glm-5.3")
-    is looked up in the owner's Pi shortlist first. With no model, Pi's default
-    from its settings. Pi resumes with the model of the last assistant turn,
+    is looked up in the owner's Pi shortlist first. None for a name that says
+    no provider there, fits several models, or is a pattern: Pi's shortlist may
+    hold those, and a session names one model. With no model, Pi's default from
+    its settings. Pi resumes with the model of the last assistant turn,
     so a wrong pair makes it give up on the model and pick another.
     """
     if model is None:
@@ -2049,14 +2077,19 @@ def _pi_model(model: str | None) -> tuple[str, str] | None:
         except (OSError, ValueError, AttributeError):
             return None
         return (provider, model_id) if isinstance(provider, str) and isinstance(model_id, str) else None
-    listed = [m for m in harnesses.pi_models() if m == model or m.partition("/")[2] == model]
-    if len(listed) == 1:
-        model = listed[0]
-    provider, _, model_id = model.partition("/")
-    return (provider, model_id) if provider and model_id else None
+    shortlist = _pi_shortlist()
+    listed = [model] if model in shortlist else [m for m in shortlist if m.partition("/")[2] == model]
+    if len(listed) > 1:
+        return None
+    provider, _, model_id = (listed[0] if listed else model).partition("/")
+    # "~anthropic/claude-opus-latest" is a pattern for `pi --model`, not a provider.
+    if not provider or not model_id or _PI_PATTERN.search(provider) \
+            or (_PI_PATTERN.search(model_id) and _pi_entry((provider, model_id)) is None):
+        return None
+    return provider, model_id
 
 
-def _pi_session(turns, *, cwd, model, session_id, now) -> tuple[Path, list[dict]]:
+def _pi_session(turns, *, cwd, pair, session_id, now) -> tuple[Path, list[dict]]:
     stamp = datetime.fromtimestamp(now, timezone.utc)
     folder = pi_session_dir(cwd)
     name = f"{stamp:%Y-%m-%dT%H-%M-%S}-{int(now * 1000) % 1000:03d}Z_{session_id}.jsonl"
@@ -2067,7 +2100,6 @@ def _pi_session(turns, *, cwd, model, session_id, now) -> tuple[Path, list[dict]
         "timestamp": _iso(now),
         "cwd": cwd,
     }]
-    pair = _pi_model(model)
     parent = None
     if pair:
         # On the chain of entries, as Pi writes it, so Pi reads it.
@@ -2215,53 +2247,58 @@ def _codex_window(model: str | None) -> int | None:
         return None
 
 
-def _pi_window(model: str | None) -> int | None:
-    """Pi's window for `model`: its own models.json (local providers) first,
-    then the catalogs Pi caches (OpenRouter, openai-codex)."""
-    pair = _pi_model(model)
-    if pair is None:
-        return None
+def _pi_entry(pair: tuple[str, str]) -> dict | None:
+    """What Pi's lists say of this model: its own models.json (local
+    providers) first, then the catalogs Pi caches (OpenRouter, openai-codex)."""
     provider, model_id = pair
     home = harnesses.home("pi")
     for path, providers in ((home / "models.json", "providers"), (home / "models-store.json", None)):
         data = _read_json(path)
         try:
             listed = (data[providers] if providers else data)[provider]["models"]
-            entry = next(m for m in listed if m.get("id") == model_id)
-            return int(entry["contextWindow"])
-        except (TypeError, KeyError, ValueError, StopIteration):
+            return next(m for m in listed if m.get("id") == model_id)
+        except (AttributeError, TypeError, KeyError, StopIteration):
             continue
     return None
 
 
-def window(to: str, model: str | None) -> int:
+def _pi_window(pair: tuple[str, str] | None) -> int | None:
+    try:
+        return int(_pi_entry(pair)["contextWindow"]) if pair else None
+    except (TypeError, KeyError, ValueError):
+        return None
+
+
+def window(to: str, model: str | None, pi_model: tuple[str, str] | None) -> int:
     """The target model's context window in tokens; a stated default when
-    the target's catalog does not know the model."""
+    the target's catalog does not know the model. Pi's is `pi_model`."""
     if to == "codex":
         return _codex_window(model) or CODEX_WINDOW
     if to == "pi":
-        return _pi_window(model) or PI_WINDOW
+        return _pi_window(pi_model) or PI_WINDOW
     if to == "agy":
         return AGY_WINDOW
     return CLAUDE_WINDOW
 
 
-def budget(to: str, model: str | None) -> int:
-    """How many characters of conversation a switch to `to` carries by
-    default: about a quarter of the window (one character per token of
+def budget(window: int) -> int:
+    """How many characters of conversation a switch carries by default into a
+    model with this window: about a quarter of the window (one character per token of
     window, at 4 characters per token), at most MAX_BUDGET_CHARS. Seed
     targets read the conversation in bounded parts, so they get the same."""
-    return min(window(to, model), MAX_BUDGET_CHARS)
+    return min(window, MAX_BUDGET_CHARS)
 
 
 def plan(recipient: dict, to: str, model: str | None = None, *,
-         max_chars: int | None = None, force: bool = False, over_window: bool = False) -> Switch:
+         max_chars: int | None = None, force: bool = False, rewrite: bool = False,
+         over_window: bool = False) -> Switch:
     """What a switch would do, without writing anything.
 
     `recipient` is a hub row: user_id, flavor, agent_id, tmux_pane, node,
     tmux_server, cwd, and `activity` as the hub observes it. A switch is
     refused with `skip` set, never by raising, so a dry run can explain every
-    case. `force` switches an agent that is busy or already on `to`.
+    case. `force` switches an agent that is busy, `rewrite` one that is
+    already on `to`: its session is written again.
     `max_chars` overrides the per-target budget(); `over_window` allows a
     handoff that would fill more than half of the target's window.
     """
@@ -2271,20 +2308,24 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                   from_agent_id=recipient.get("agent_id"), cwd=recipient.get("cwd"),
                   pane=recipient.get("tmux_pane"))
     if to in FLAVORS:
-        item.window = window(to, model)
-        item.max_chars = max_chars or budget(to, model)
+        item.pi_model = _pi_model(model) if to == "pi" else None
+        item.window = window(to, model, item.pi_model)
+        item.max_chars = max_chars or budget(item.window)
     if recipient.get("effort"):
         item.effort_note = f"effort {recipient['effort']} is not carried over"
     if to not in FLAVORS:
         item.skip = f"{to} is not a harness this can switch to ({', '.join(FLAVORS)})"
     elif not item.from_flavor:
         item.skip = "its harness is unknown, so there is no transcript to carry over"
-    elif item.from_flavor == to and not force:
-        item.skip = f"it is already running {to} (--force rewrites the session anyway)"
+    elif item.from_flavor == to and not rewrite:
+        item.skip = f"it is already running {to} (--rewrite writes its session again)"
     elif status not in restart.RESTARTABLE_ACTIVITY and not force:
         # A switch respawns the pane, like a restart: a turn in progress is lost.
         activity = status.replace("_", " ") if status else "unknown (no activity report)"
         item.skip = f"activity is {activity}; only observed-idle agents switch by default (--force overrides)"
+    elif to == "pi" and model and item.pi_model is None:
+        item.skip = (f"{model} does not name one Pi model: give it as provider/id, without a pattern "
+                     "or a thinking level")
     elif not item.from_agent_id:
         item.skip = "it has no session id, so its conversation cannot be found"
     elif not item.cwd:
@@ -2319,8 +2360,61 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                 item.command = resume_command(item)
                 item.session_path = target_path(to, item.cwd, item.session_id)
             if item.skip is None:
-                item.fingerprint = _fingerprint(item, recipient, force)
+                _note_changes(item)
+                item.fingerprint = _fingerprint(item, recipient, force, rewrite)
     return item
+
+
+# The options with which each harness runs every command without asking.
+_ASKS_NOTHING = {
+    "claude": ("--dangerously-skip-permissions", "--permission-mode bypassPermissions",
+               "--permission-mode=bypassPermissions"),
+    "codex": ("--yolo", "--dangerously-bypass-approvals-and-sandbox"),
+    "agy": ("--dangerously-skip-permissions",),
+}
+
+
+def _asks_nothing(flavor: str, launch: config.Launch) -> str | None:
+    """The option of `launch` that lets the harness run every command without
+    asking. None in doubt: when the command is not plainly `[NAME=value ...]
+    harness [options]`, when the option is quoted, or when it follows another
+    that may take it as its value."""
+    words = config.command_words(launch.command if launch.configured is None else launch.configured) or []
+    while words and config.ASSIGNMENT.match(words[0]):
+        words.pop(0)
+    if not words or os.path.basename("".join(shlex.split(words[0]))) != harnesses.HARNESSES[flavor].binary:
+        return None
+    before = ""
+    for index, word in enumerate(words[1:], 1):
+        if word == "--":
+            break
+        for option in _ASKS_NOTHING.get(flavor, ()):
+            if words[index:index + 1 + option.count(" ")] == option.split(" ") \
+                    and not (before.startswith("-") and "=" not in before):
+                return option
+        before = word
+    return None
+
+
+def _note_changes(item: Switch) -> None:
+    """Say where the conversation goes and what the new harness may do."""
+    provider = item.pi_model[0] if item.pi_model else item.provider
+    if item.to != item.from_flavor:
+        item.copy_note = (f"the conversation is copied to {item.to} and goes to its model provider"
+                          + (f", {provider}" if provider else ""))
+    elif provider:
+        item.copy_note = f"the conversation goes to the model provider {provider}"
+    if item.to == "pi":
+        item.access_note = "pi never asks before it runs a command"
+        if item.model and "/".join(item.pi_model) not in _pi_shortlist() and _pi_entry(item.pi_model) is None:
+            item.model_note = (f"Buzz does not find {item.model} in your Pi shortlist or in Pi's model lists; "
+                               "if Pi does not know it, it starts with another model")
+    elif item.asks_nothing:
+        item.access_note = (f"{item.to} starts with {item.asks_nothing}: it runs every command without asking"
+                            + (", outside its sandbox" if item.to == "codex" else ""))
+    elif item.configured:
+        item.access_note = (f"{item.to} starts with the command you configured; "
+                            "Buzz cannot tell whether it asks before it runs commands")
 
 
 # What a fingerprint names, in its order, and how a change of it is said.
@@ -2338,7 +2432,7 @@ def _hash(value) -> str:
     return hashlib.sha256(json.dumps(value, default=str).encode()).hexdigest()[:16]
 
 
-def _fingerprint(item: Switch, recipient: dict, force: bool) -> str:
+def _fingerprint(item: Switch, recipient: dict, force: bool, rewrite: bool) -> str:
     """What this plan was made from: one part per _BOUND, so that a mismatch
     can say what changed. Two plans of the same agent have the same one as
     long as nothing the owner saw in the first has changed. The session id
@@ -2349,9 +2443,10 @@ def _fingerprint(item: Switch, recipient: dict, force: bool) -> str:
         "registration": [recipient.get(k) for k in (
             "user_id", "node", "tmux_pane", "tmux_server", "flavor", "lineage")] + [item.cwd],
         "session": [item.from_agent_id, item.source_path],
-        "options": [item.to, item.model, item.max_chars, force, item.over_window],
+        "options": [item.to, item.model, item.max_chars, force, rewrite, item.over_window],
         "launch": [item.route, item.provider, item.codex and item.codex.version, item.window,
-                   (item.shown_launch or "").replace(item.session_id, "")],
+                   (item.shown_launch or "").replace(item.session_id, ""),
+                   item.pi_model, item.copy_note, item.access_note, item.model_note],
         "waits": bool(item.review_note),
     }
     said = {name: _hash(value) for name, value in parts.items()}
@@ -2443,7 +2538,6 @@ def _carry(item: Switch) -> list[Turn]:
                             f"over the {item.max_chars:,} budget")
     if not kept:
         raise ValueError(f"its {item.from_flavor} transcript holds no conversation to carry over")
-    item.window = item.window or window(item.to, item.model)
     if item.chars > item.window * CHARS_PER_TOKEN // 2 and not item.over_window:
         raise ValueError(f"the {item.chars:,} characters it would carry, about "
                          f"{item.chars // CHARS_PER_TOKEN:,} tokens, are over half of {item.to}'s "
@@ -2466,7 +2560,7 @@ def _use(item: Switch, launch: config.Launch | None, prompt: str) -> str | None:
     """Note what may be shown of `launch` with its prompt; returns the command."""
     if launch is None:
         return None
-    item.shown_launch = launch.shown
+    item.shown_launch, item.asks_nothing = launch.shown, _asks_nothing(item.to, launch)
     launch = launch.around(after=f" {prompt}")
     item.shown, item.configured = launch.shown, launch.configured
     return launch.command
@@ -2549,7 +2643,7 @@ def write(item: Switch) -> Path:
     turns = _with_labels(turns)
     item.session_path = write_session(
         item.to, [first, *turns], cwd=item.cwd, model=item.model,
-        session_id=item.session_id, provider=item.provider, written=item.written,
+        session_id=item.session_id, provider=item.provider, pi_model=item.pi_model, written=item.written,
     )
     _write_session_note(item, turns)
     return item.session_path

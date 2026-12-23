@@ -142,8 +142,9 @@ class SwitchReq(ActorFields):
     max_chars: int | None = Field(default=None, ge=2000, le=2_000_000,
                                   description="How much conversation to carry over, in characters. "
                                               "Default: about a quarter of the target model's window.")
-    force: bool = Field(default=False, description="Switch even when the agent is busy, holds a draft or is already "
-                                                   "on that harness. It never replaces a program other than the agent's.")
+    force: bool = Field(default=False, description="Switch even when the agent is busy or holds a draft. "
+                                                   "It never replaces a program other than the agent's.")
+    rewrite: bool = Field(default=False, description="Allow the harness it is already on: its session is written again.")
     over_window: bool = Field(default=False, description="Switch even when the conversation would fill more "
                                                          "than half of the target model's window.")
     dry_run: bool = Field(default=False, description="Report the plan without writing or launching.")
@@ -1319,7 +1320,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
                 cwd = place[2]["cwd"] if place else None
             item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
-                                max_chars=req.max_chars, force=req.force, over_window=req.over_window)
+                                max_chars=req.max_chars, force=req.force, rewrite=req.rewrite,
+                                over_window=req.over_window)
             if item.skip and wrong is None:
                 raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
             if wrong is None and (refused := node.check_respawn(
