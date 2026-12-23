@@ -29,6 +29,7 @@ from .recipients import (  # noqa: F401
     is_retired,
     list_recipients,
     lookup_user_by_agent_id,
+    identity_at_pane,
     lookup_user_by_pane,
     lookup_user_by_restored_label,
     name_taken_by_other,

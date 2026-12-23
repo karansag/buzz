@@ -660,6 +660,8 @@
   @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.97); } }
   .msg .tag { font-size: 12px; color: var(--cream-dim); margin: 2px 4px 0; }
   .msg .tag .ctx { color: var(--honey-dim); }
+  /* Before the states: a failed or unknown message of the owner shows its state's border. */
+  .msg.from-owner .bubble { border-color: var(--honey-dim); background: rgba(242,169,59,.14); }
   .msg.pending .bubble { opacity: .6; }
   .msg.failed .bubble { border-style: dashed; border-color: var(--alert); }
   .msg.failed .tag .ctx { color: var(--alert); }
@@ -714,7 +716,6 @@
   .pinned-list .pin-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
   .compose-reply { display: flex; align-items: center; gap: 8px; justify-content: space-between; font-size: 12px; color: var(--cream-dim); border-left: 2px solid var(--honey-dim); padding: 2px 8px; margin-bottom: 6px; overflow-wrap: anywhere; }
   .compose-reply b { color: var(--honey); }
-  .msg.from-owner .bubble { border-color: var(--honey-dim); background: rgba(242,169,59,.14); }
   .owner-name { color: var(--honey); font-weight: 700; }
 
   /* focus-mode task rows */

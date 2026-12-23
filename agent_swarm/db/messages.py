@@ -92,9 +92,12 @@ def record_message(
     reply_to: int | None = None,
     reminder: bool | None = None,
     lineage: str | None = None,
+    sender_lineage: str | None = None,
+    sender_session: str | None = None,
 ) -> int:
     """Store a message. `status` is one of MESSAGE_STATUSES. `lineage` is
-    the recipient's when a held message is sent (db.held).
+    the recipient's when a held message is sent (db.held); `sender_lineage`
+    and `sender_session` are the sending agent's.
 
     A message bound for a pane is recorded as pending before dispatch and
     settled with set_message_status afterwards, so the row exists even when
@@ -115,8 +118,9 @@ def record_message(
             raise DuplicateMessage(_message(row))
     cur = conn.execute(
         "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
-        "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage, "
+        "sender_lineage, sender_session) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
             recipient,
@@ -133,6 +137,8 @@ def record_message(
             now if status == "held" else None,
             delivery_error if status == "held" else None,
             lineage,
+            sender_lineage,
+            sender_session,
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)
@@ -525,5 +531,7 @@ def _messages(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
 def _message(row: sqlite3.Row) -> dict:
     msg = dict(row)
     msg.pop("typed_text", None)  # the content again, as typed: only the history check reads it
+    for key in ("sender_lineage", "sender_session"):  # only a failure notice reads them (db.held)
+        msg.pop(key, None)
     msg["attachments"] = json.loads(msg["attachments"]) if msg.get("attachments") else []
     return msg

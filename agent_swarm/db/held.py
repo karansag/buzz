@@ -17,11 +17,12 @@ import re
 import secrets
 import sqlite3
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from .. import config
 from .connection import _writes
-from .messages import _message
+from .messages import _message, record_message
 from .recipients import SESSION_FIELDS, get_recipient, is_retired, record_harness_switch, set_session
 
 
@@ -100,16 +101,37 @@ def hold_failed(conn: sqlite3.Connection, message_id: int, reason: str, lineage:
 
 
 @_writes
-def fail_other_lineages(conn: sqlite3.Connection, recipient: str, lineage: str | None, reason: str) -> int:
+def fail_other_lineages(conn: sqlite3.Connection, recipient: str, lineage: str | None, reason: str,
+                        tell: Callable[[list[dict]], list[dict]]) -> list[str]:
     """Fail the held messages sent to an earlier agent under this handle.
     They are never typed into the one registered now; resending one queues
-    it for this one."""
-    cur = conn.execute(
-        "UPDATE messages SET status='failed', delivery_error=?, held_reason=NULL "
-        "WHERE recipient=? AND status='held' AND lineage IS NOT ?",
-        (reason, recipient, lineage),
-    )
-    return cur.rowcount
+    it for this one. `tell`: see _fail."""
+    return _fail(conn, "recipient=? AND lineage IS NOT ?", (recipient, lineage), reason, tell)
+
+
+@_writes
+def fail_held(conn: sqlite3.Connection, recipient: str, reason: str,
+              tell: Callable[[list[dict]], list[dict]]) -> list[str]:
+    """End every held message to an agent that no longer exists. `tell`: see _fail."""
+    return _fail(conn, "recipient=?", (recipient,), reason, tell)
+
+
+def _fail(conn: sqlite3.Connection, where: str, params: tuple, reason: str,
+          tell: Callable[[list[dict]], list[dict]]) -> list[str]:
+    """Fail the held messages `where` selects and store what `tell` says
+    about them. It gets the failed rows, oldest first, and returns
+    record_message's fields for each notice. One transaction, so a hub that
+    stops here neither loses a notice nor repeats it. Returns who has a
+    notice waiting."""
+    rows = conn.execute(
+        f"UPDATE messages SET status='failed', delivery_error=?, held_reason=NULL WHERE status='held' AND {where} "
+        "RETURNING id, sender, recipient, requested_recipient, sender_lineage, sender_session",
+        (reason, *params),
+    ).fetchall()
+    told = tell(sorted(map(dict, rows), key=lambda m: m["id"]))
+    for message in told:
+        record_message(conn, **message)
+    return [message["recipient"] for message in told]
 
 
 @_writes
@@ -130,16 +152,6 @@ def cancel(conn: sqlite3.Connection, message_id: int) -> bool:
         (message_id,),
     )
     return cur.rowcount == 1
-
-
-@_writes
-def fail_held(conn: sqlite3.Connection, recipient: str, reason: str) -> int:
-    """End every held message to an agent that no longer exists."""
-    cur = conn.execute(
-        "UPDATE messages SET status='failed', delivery_error=? WHERE recipient=? AND status='held'",
-        (reason, recipient),
-    )
-    return cur.rowcount
 
 
 def held_recipients(conn: sqlite3.Connection) -> list[str]:

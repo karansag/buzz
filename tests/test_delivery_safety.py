@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from agent_swarm import config, db, handoff, nodes, occupant, tmux, transitions
+from agent_swarm import config, db, handoff, nodes, occupant, tmux, transitions, undelivered
 from agent_swarm.hub import Hub
 from agent_swarm.input_guard import Uncertain
 from agent_swarm.routes import agents as agents_routes
@@ -919,3 +919,340 @@ def test_the_replaced_harness_does_not_undo_a_switch(client, monkeypatch):
     monkeypatch.setattr(tmux, "pane_table", lambda: {**table, "0:1.0": {**table["0:1.0"], "command": "pi"}})
     hub.drain(user)
     assert db.get_message(hub.conn, held["message_id"])["status"] == "delivered"
+
+
+# ---- telling the sender ----
+
+def _agent(client, monkeypatch, pane, name) -> str:
+    """An agent in a pane of its own, added to the faked tmux."""
+    table = {**tmux.pane_table(), pane: {**tmux.pane_table()["0:1.0"], "label": pane, "command": "claude"}}
+    monkeypatch.setattr(tmux, "pane_table", lambda: table)
+    return register(client, pane, name=name, flavor="claude", agent_id=f"sess-{name}")
+
+
+def _held_from(client, sender_pane, recipient, content="hello") -> int:
+    body = client.post("/send", json={"tmux_pane": sender_pane, "recipient": recipient, "content": content}).json()
+    assert body["status"] == "held", body
+    return body["message_id"]
+
+
+def _notices(hub, user=None) -> list[dict]:
+    """The hub's failure notices, oldest first."""
+    rows = hub.conn.execute("SELECT id FROM messages WHERE sender='hub' AND context='not delivered' ORDER BY id")
+    found = [db.get_message(hub.conn, r[0]) for r in rows.fetchall()]
+    return [m for m in found if user in (None, m["recipient"])]
+
+
+def _replace(client, user, session="sess-new", pane="0:0.0"):
+    """Another session takes the handle without a restart by Buzz."""
+    row = db.get_recipient(hub_of(client).conn, user)
+    db.register(hub_of(client).conn, user, pane, session, None, "claude", tmux_server=row["tmux_server"],
+                pane_label=pane, node=row["node"], lineage=session)
+
+
+@pytest.fixture
+def held(client, monkeypatch):
+    """tapir, held for the test, and two agents that write to it."""
+    tapir = _agent(client, monkeypatch, "0:1.0", "tapir")
+    _agent(client, monkeypatch, "0:5.0", "stoat")
+    _agent(client, monkeypatch, "0:6.0", "otter")
+    hub_of(client).restarting.add(tapir)
+    return tapir
+
+
+def test_each_agent_gets_one_notice_for_all_its_messages_that_failed_together(client, held):
+    hub = hub_of(client)
+    first, second = _held_from(client, "0:5.0", held), _held_from(client, "0:5.0", held)
+    other = _held_from(client, "0:6.0", held)
+    from_owner = send(client, held)["message_id"]
+    hub.restarting.discard(held)
+    _replace(client, held)
+    hub.drain(held)
+    failed = db.get_message(hub.conn, first)
+    assert failed["status"] == "failed"
+    assert db.get_message(hub.conn, from_owner)["status"] == "failed"
+    [stoat], [otter] = _notices(hub, "stoat"), _notices(hub, "otter")
+    # The owner reads it in the chat.
+    assert len(_notices(hub)) == 2
+    assert f"2 of your messages to tapir were not delivered: {first}, {second}." in stoat["content"]
+    assert f"Your message {other} to tapir was not delivered." in otter["content"]
+    for notice in (stoat, otter):
+        assert "Reason: another agent has that name now; send it again if it still applies." in notice["content"]
+        # The new agent's pane and harness are for the owner, not in the hub's words.
+        assert "0:0.0" in failed["delivery_error"] and "0:0.0" not in notice["content"]
+    # The drainer is asked to look at both, and types each notice once.
+    assert {"stoat", "otter"} <= hub.drain_wanted
+    before = len(client._calls)
+    for _ in range(2):
+        for user in ("stoat", "otter", held):
+            hub.drain(user)
+    assert len(client._calls) == before + 2
+    assert client._calls[before][1].startswith("[agent-msg from hub · not delivered]")
+    assert len(_notices(hub)) == 2
+
+
+def test_the_sender_is_told_when_the_agent_is_gone_and_by_the_name_it_wrote_to(client, held):
+    hub = hub_of(client)
+    mid = _held_from(client, "0:5.0", held)
+    hub.restarting.discard(held)
+    archive = db.retire_recipient(hub.conn, db.get_recipient(hub.conn, held))["archive_id"]
+    hub.drain(archive)
+    [notice] = _notices(hub)
+    assert notice["recipient"] == "stoat"
+    assert f"Your message {mid} to {archive} (sent to tapir) was not delivered." in notice["content"]
+    assert "no longer registered" in notice["content"]
+
+
+def test_a_failed_notice_makes_no_other_notice(client, held):
+    hub = hub_of(client)
+    _held_from(client, "0:5.0", held)
+    hub.restarting.discard(held)
+    _replace(client, held)
+    hub.drain(held)
+    [notice] = _notices(hub)
+    # The notice waits for stoat, and stoat's handle passes to another agent too.
+    assert notice["status"] == "held"
+    _replace(client, "stoat", pane="0:2.0")
+    for user in ("stoat", held, "hub"):
+        hub.drain(user)
+    assert [(m["id"], m["status"]) for m in _notices(hub)] == [(notice["id"], "failed")]
+
+
+def test_an_agent_replaced_under_its_own_handle_or_gone_gets_no_notice(client, held):
+    hub = hub_of(client)
+    to_itself = _held_from(client, "0:1.0", held)
+    from_gone = _held_from(client, "0:5.0", held)
+    hub.restarting.discard(held)
+    assert db.delete_recipient(hub.conn, db.get_recipient(hub.conn, "stoat"))
+    _replace(client, held)
+    hub.drain(held)
+    assert {db.get_message(hub.conn, m)["status"] for m in (to_itself, from_gone)} == {"failed"}
+    assert _notices(hub) == []
+
+
+@pytest.mark.parametrize("now, told", [
+    ("another agent", False), ("another agent that names no session", False),
+    ("another session in its pane", False), ("registered again without its session", True), ("restored in a new pane", True), ("switched by Buzz", True),
+    ("renamed", True), ("a row from before this was stored", False), ("an agent without a lineage", True)])
+def test_only_the_agent_that_sent_it_is_told(client, held, monkeypatch, now, told):
+    hub = hub_of(client)
+    _held_from(client, "0:5.0", held)
+    before, sender = db.get_recipient(hub.conn, "stoat"), "stoat"
+    if now in ("another agent", "another agent that names no session", "restored in a new pane"):  # its pane is gone; the handle registers from another one
+        table = {pane: row for pane, row in tmux.pane_table().items() if pane != "0:5.0"}
+        monkeypatch.setattr(tmux, "pane_table", lambda: table)
+    if now == "another agent":
+        register(client, "0:2.0", name="stoat", flavor="claude", agent_id="sess-other")
+    elif now == "another agent that names no session":
+        register(client, "0:2.0", name="stoat", flavor="claude")
+        # The id it left out is not the earlier agent's.
+        assert db.get_recipient(hub.conn, "stoat")["agent_id"] is None
+    elif now == "registered again without its session":
+        register(client, "0:5.0", name="stoat", flavor="claude")
+        assert db.get_recipient(hub.conn, "stoat") | {"registered_at": 0} == before | {"registered_at": 0}
+    elif now == "another session in its pane":
+        assert register(client, "0:5.0", flavor="claude", agent_id="sess-other") == "stoat"
+    elif now == "restored in a new pane":
+        register(client, "0:2.0", name="stoat", flavor="claude", agent_id="sess-stoat")
+        assert db.get_recipient(hub.conn, "stoat")["lineage"] != before["lineage"]
+    elif now == "renamed":
+        sender = register(client, "0:5.0", name="ermine", flavor="claude", agent_id="sess-stoat")
+    elif now == "a row from before this was stored":
+        hub.conn.execute("UPDATE messages SET sender_lineage=NULL, sender_session=NULL")
+        hub.conn.execute("UPDATE recipients SET lineage=NULL WHERE user_id='stoat'")
+        hub.conn.commit()
+    elif now == "an agent without a lineage":  # registered before lineages; then a new session by Buzz
+        hub.conn.execute("UPDATE messages SET sender_lineage=NULL")
+        hub.conn.execute("UPDATE recipients SET lineage=NULL, agent_id='sess-2' WHERE user_id='stoat'")
+        hub.conn.commit()
+    else:
+        db.record_harness_switch(hub.conn, before, "codex", "sess-codex", None, "Enter")
+    hub.restarting.discard(held)
+    _replace(client, held)
+    hub.drain(held)
+    assert [m["recipient"] for m in _notices(hub)] == ([sender] if told else [])
+
+
+@pytest.mark.parametrize("names_session", [False, True])
+@pytest.mark.parametrize("route", ["send", "task"])
+def test_the_sender_is_the_agent_that_the_request_was_resolved_to(client, held, monkeypatch, route, names_session):
+    """serval: another session takes stoat's handle after /send resolved its
+    caller and before the message is stored."""
+    hub = hub_of(client)
+    enqueue = hub.enqueue
+
+    def replaced_first(*args, **kwargs):
+        assert register(client, "0:5.0", flavor="claude", agent_id="sess-other") == "stoat"
+        return enqueue(*args, **kwargs)
+
+    monkeypatch.setattr(hub, "enqueue", replaced_first)
+    who = {"tmux_pane": "0:5.0", **({"agent_id": "sess-stoat"} if names_session else {})}
+    if route == "send":
+        client.post("/send", json={**who, "recipient": held, "content": "hi"})
+    else:
+        client.post("/tasks", json={**who, "title": "a task", "assignee": held})
+    [row] = hub.conn.execute("SELECT status, sender, sender_session FROM messages").fetchall()
+    assert tuple(row) == ("held", "stoat", "sess-stoat")
+    hub.restarting.discard(held)
+    _replace(client, held)
+    hub.drain(held)
+    assert _notices(hub) == []
+
+
+@pytest.mark.parametrize("pane", ["0:5.0", "0:2.0"])
+@pytest.mark.parametrize("lookup, who, stored", [
+    # Found by its session, then read: the row must still have that session.
+    ("lookup_user_by_agent_id", {"tmux_pane": "0:5.0", "agent_id": "sess-stoat"}, None),
+    # Found by its pane: one read gives the handle and whose it was.
+    ("identity_at_pane", {"tmux_pane": "0:5.0"}, "sess-stoat")])
+def test_a_handle_that_changes_while_the_caller_is_resolved_never_names_the_new_agent(
+        client, held, monkeypatch, lookup, who, stored, pane):
+    hub = hub_of(client)
+    find = getattr(db, lookup)
+
+    def then_replaced(*args, **kwargs):
+        found = find(*args, **kwargs)
+        if found:
+            monkeypatch.setattr(db, lookup, find)
+            _replace(client, "stoat", "sess-other", pane=pane)
+        return found
+
+    monkeypatch.setattr(db, lookup, then_replaced)
+    client.post("/send", json={**who, "recipient": held, "content": "hi"})
+    [row] = hub.conn.execute("SELECT status, sender, sender_session FROM messages").fetchall()
+    assert tuple(row) == ("held", "stoat", stored)
+    hub.restarting.discard(held)
+    _replace(client, held)
+    hub.drain(held)
+    assert _notices(hub) == []
+
+
+def test_a_resumed_agent_that_first_registers_without_its_session_still_completes(client, monkeypatch):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    hub = hub_of(client)
+    table = {pane: row for pane, row in tmux.pane_table().items() if pane != "0:1.0"}
+    table["0:2.0"] = {**table["0:2.0"], "command": "claude"}
+    monkeypatch.setattr(tmux, "pane_table", lambda: table)
+    started = _launch(client, user, "resume")
+    db.held.mark_respawned(hub.conn, started.token, tmux_pane="0:2.0",
+                           tmux_server=db.get_recipient(hub.conn, user)["tmux_server"])
+    register(client, "0:2.0", name=user, flavor="claude", launch=started.token)
+    assert db.held.launch(hub.conn, user)["state"] == "launching"
+    assert register(client, "0:2.0", flavor="claude", agent_id="sess-1", launch=started.token) == user
+    assert db.held.launch(hub.conn, user)["state"] == "registered"
+    assert db.get_recipient(hub.conn, user)["agent_id"] == "sess-1"
+    m = send(client, user)
+    assert m["status"] == "delivered", m
+
+
+def test_the_senders_session_is_not_in_message_listings(client, held):
+    mid = _held_from(client, "0:5.0", held)
+    row = hub_of(client).conn.execute("SELECT sender_session FROM messages WHERE id=?", (mid,)).fetchone()
+    assert row[0] == "sess-stoat"
+    assert "sess-stoat" not in client.get("/messages", params={"id": mid}).text
+
+
+def test_a_send_that_fails_in_its_own_answer_makes_no_notice(client, held, monkeypatch):
+    hub = hub_of(client)
+    earlier = _held_from(client, "0:6.0", held)
+    hub.restarting.discard(held)
+    drain = hub.drain
+
+    def replaced_first(user, until=None, wait=None):
+        _replace(client, held)
+        drain(user, until, wait)
+
+    monkeypatch.setattr(hub, "drain", replaced_first)
+    body = client.post("/send", json={"tmux_pane": "0:5.0", "recipient": held, "content": "hi"}).json()
+    assert body["status"] == "failed" and "is now another agent" in body["delivery_error"]
+    # Only the agent whose send answered "held" before.
+    [notice] = _notices(hub)
+    assert notice["recipient"] == "otter" and str(earlier) in notice["content"]
+
+
+def test_a_failure_and_its_notice_are_stored_together(client, held):
+    hub = hub_of(client)
+    mid = _held_from(client, "0:5.0", held)
+
+    def stops(failed):
+        raise RuntimeError("the hub stops here")
+
+    with pytest.raises(RuntimeError):
+        db.held.fail_held(hub.conn, held, "gone", stops)
+    assert db.get_message(hub.conn, mid)["status"] == "held"
+
+
+def test_a_notice_for_many_messages_stays_short():
+    rows = [{"id": i, "sender": "stoat", "recipient": "tapir", "requested_recipient": "tapir"} for i in range(1, 41)]
+    text = undelivered.notices(rows, "gone")["stoat"]
+    assert "40 of your messages to tapir were not delivered: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 30 more." in text
+
+
+@pytest.mark.parametrize("lineage, flavor, kept", [
+    (None, "claude", True), (None, None, True), ("new", "claude", False), (None, "codex", False), ("new", "codex", False)])
+def test_a_session_id_is_kept_only_for_the_same_harness_in_the_same_lineage(client, lineage, flavor, kept):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    conn = hub_of(client).conn
+    row = db.get_recipient(conn, user)
+    db.register(conn, user, "0:1.0", None, None, flavor, tmux_server=row["tmux_server"], node=row["node"],
+                lineage=lineage)
+    assert db.get_recipient(conn, user)["agent_id"] == ("sess-1" if kept else None)
+
+
+@pytest.mark.parametrize("end", ["taken over", "unregistered by force", "pruned"])
+def test_the_sender_is_told_when_a_launch_that_held_its_message_never_registers(client, launched, monkeypatch, end):
+    """A pending launch only holds the message. What ends the agent fails it."""
+    hub = hub_of(client)
+    user, record = launched("restart")
+    launched.panes["0:5.0"] = "claude"
+    register(client, "0:5.0", name="stoat", flavor="claude", agent_id="sess-stoat")
+    mid = _held_from(client, "0:5.0", user)
+    hub.drain(user)
+    held = db.get_message(hub.conn, mid)
+    assert held["status"] == "held" and "waiting for" in held["held_reason"] and _notices(hub) == []
+    if end == "taken over":
+        monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: token == record["token"])
+        assert claim(client, record, agent_id="sess-2").json()["user_id"] == user
+        why = "another agent has that name now"
+    else:
+        if end == "pruned":
+            table = {pane: row for pane, row in tmux.pane_table().items() if pane != record["tmux_pane"]}
+            monkeypatch.setattr(tmux, "pane_table", lambda: table)
+            assert user in client.post("/recipients/prune", json={}).json()["removed"]
+        else:
+            assert client.delete(f"/recipients/{user}").status_code == 409
+            assert client.delete(f"/recipients/{user}", params={"force": True}).status_code == 200
+        why = "the agent is no longer registered"
+    assert user in hub.drain_wanted
+    hub.drain(user)
+    assert db.get_message(hub.conn, mid)["status"] == "failed"
+    [notice] = _notices(hub)
+    assert notice["recipient"] == "stoat" and f"Your message {mid} to {user} " in notice["content"]
+    assert f"Reason: {why}" in notice["content"]
+    hub.drain("stoat")
+    assert _notices(hub)[0]["status"] == "delivered"
+
+
+def test_a_sender_that_went_back_after_a_failed_switch_is_told_once_it_registers(client, held):
+    hub = hub_of(client)
+    before = db.get_recipient(hub.conn, "stoat")
+    where = {k: before[k] for k in ("node", "tmux_pane", "tmux_server")}
+    switch = db.held.begin_switch(hub.conn, before, flavor="codex", expected_session="sess-codex", **where)
+    assert db.held.record_switch(hub.conn, switch.token, before, "codex", "sess-codex", None, "Enter")
+    switched = db.get_recipient(hub.conn, "stoat")
+    # Sent as the switched agent; then the session from before the switch comes back.
+    db.record_message(hub.conn, "stoat", held, None, "hi", status="held",
+                      lineage=db.get_recipient(hub.conn, held)["lineage"],
+                      sender_lineage=switched["lineage"], sender_session="sess-codex")
+    back = db.held.begin_return(hub.conn, switched, db.held.launch(hub.conn, "stoat"), "resume",
+                                flavor="claude", expected_session="sess-stoat", **where)
+    db.held.mark_respawned(hub.conn, back.token)
+    hub.restarting.discard(held)
+    _replace(client, held)
+    hub.drain(held)
+    hub.drain("stoat")
+    [notice] = _notices(hub)
+    assert (notice["recipient"], notice["status"]) == ("stoat", "held")
+    register(client, "0:5.0", name="stoat", flavor="claude", agent_id="sess-stoat", launch=back.token)
+    hub.drain("stoat")
+    assert _notices(hub)[0]["status"] == "delivered"

@@ -730,3 +730,33 @@ test('a held message shows why it waits, a held count, and can be cancelled; a w
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+for (const width of [390, 1280]) {
+  test(`a held message that fails later says so and why in the open chat at ${width}px`, async () => {
+    const { page, state, errors } = await setup(width, 900, width < 500);
+    const m = { id: 310, sender: 'owner', recipient: 'stoat', content: 'please rebase', ts: state.now, status: 'held',
+      held_reason: 'held: waiting for stoat to register after its restart', attachments: [] };
+    state.messages.push(m);
+    try {
+      await page.goto(base + '#/agent/stoat');
+      const row = page.locator('[data-message-id="310"]');
+      await row.getByText('waiting for stoat to register').waitFor();
+      Object.assign(m, { status: 'failed', held_reason: null,
+        delivery_error: 'stoat is now another agent (codex in desk 0:1.0), registered without a restart or switch; send it again if it still applies' });
+      await row.getByText('undelivered: stoat is now another agent (codex in desk 0:1.0)').waitFor();
+      assert.equal(await row.getByText('waiting for stoat').count(), 0);
+      assert.equal(await page.locator('.thread .held-count').count(), 0);
+      const alert = await page.evaluate(() => {
+        const probe = document.body.appendChild(Object.assign(document.createElement('i'), { style: 'color: var(--alert)' }));
+        const color = getComputedStyle(probe).color;
+        probe.remove();
+        return color;
+      });
+      assert.equal(await row.locator('.ctx').last().evaluate(e => getComputedStyle(e).color), alert);
+      assert.equal(await row.locator('.bubble').evaluate(e => getComputedStyle(e).borderTopColor), alert);
+      await row.getByRole('button', { name: 'Retry message 310' }).waitFor();
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/failed-${width}.png` });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}

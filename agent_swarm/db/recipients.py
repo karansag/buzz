@@ -50,9 +50,11 @@ def register(
 ) -> None:
     """Record an agent in its pane. `lineage` starts a new lineage for the
     handle (held messages sent to the old one are not typed into it); None
-    keeps the current one, or starts one for a new handle. `ended_launch` is
-    the token of a launch that is proven to be over without registering: it
-    would hold this agent's messages for a harness that never comes."""
+    keeps the current one, or starts one for a new handle. A new lineage
+    that names no session gets none: the stored one is the earlier agent's.
+    `ended_launch` is the token of a launch that is proven to be over without
+    registering: it would hold this agent's messages for a harness that never
+    comes."""
     if agent_id and displaced(conn, agent_id) not in (None, user_id):
         agent_id = None  # another agent may get it back; this one names it again when it next registers
     if ended_launch:
@@ -76,8 +78,9 @@ def register(
         "tmux_server=excluded.tmux_server, "
         "pane_label=excluded.pane_label, "
         "node=COALESCE(excluded.node, recipients.node), "
-        # Another harness: the old session id is not its session.
-        "agent_id=CASE WHEN excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor "
+        # A new lineage, or another harness: the old session id is not its session.
+        "agent_id=CASE WHEN ? IS NOT NULL "
+        "OR (excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor) "
         "THEN excluded.agent_id ELSE COALESCE(excluded.agent_id, recipients.agent_id) END, "
         "model=CASE WHEN excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor "
         "THEN excluded.model ELSE COALESCE(excluded.model, recipients.model) END, "
@@ -110,6 +113,7 @@ def register(
             node,
             lineage or secrets.token_hex(8),
             harness_process,
+            lineage,
             lineage,
         ),
     )
@@ -227,11 +231,18 @@ def lookup_user_by_pane(
     conn: sqlite3.Connection, node: str, tmux_pane: str, tmux_server: str | None = None
 ) -> str | None:
     """The agent bound to this pane id under this tmux server on this node."""
+    row = identity_at_pane(conn, node, tmux_pane, tmux_server)
+    return row["user_id"] if row else None
+
+
+def identity_at_pane(conn: sqlite3.Connection, node: str, tmux_pane: str, tmux_server: str | None) -> dict | None:
+    """The handle, lineage and session registered in this pane, from one
+    read: with two, another agent could take the handle in between."""
     row = conn.execute(
-        "SELECT user_id FROM recipients WHERE node=? AND tmux_pane=? AND tmux_server IS ?",
+        "SELECT user_id, lineage, agent_id FROM recipients WHERE node=? AND tmux_pane=? AND tmux_server IS ?",
         (node, tmux_pane, tmux_server),
     ).fetchone()
-    return row["user_id"] if row else None
+    return dict(row) if row else None
 
 
 def lookup_user_by_restored_label(

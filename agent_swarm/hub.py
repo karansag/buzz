@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, model_switch, nodes, occupant, rex, tmux
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, model_switch, nodes, occupant, rex, tmux, undelivered
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -114,6 +114,25 @@ class SnapshotScopeMiddleware:
 OWNER = "owner"
 
 
+class Caller(str):
+    """An agent's handle, with the lineage and session of the registration
+    that a request was resolved to. A message stores these: the handle can
+    pass to another agent while the request is still being handled, so they
+    are never looked up again by handle."""
+
+    lineage: str | None = None
+    session: str | None = None
+
+    @classmethod
+    def of(cls, user_id: str, row: dict | None, session: str | None = None) -> "Caller":
+        """`row` is one read of the registration. A caller found by its
+        `session` before that read is this row only if it still has it."""
+        caller = cls(user_id)
+        if row and session in (None, row["agent_id"]):
+            caller.lineage, caller.session = row["lineage"], row["agent_id"]
+        return caller
+
+
 class Replayed(Exception):
     """A concurrent attempt already recorded this client id: report that one."""
 
@@ -121,7 +140,7 @@ class Replayed(Exception):
         super().__init__(f"message {existing['id']} already has this client id")
         self.existing = existing
 # The server itself, when it signs a message (the supervisor's digest nudges,
-# a queen's news of a lost pane).
+# a queen's news of a lost pane, a sender's news of a failed message).
 HUB = "hub"
 
 # How often a running agent's last-seen time is written down.
@@ -735,8 +754,8 @@ class Hub:
         self,
         node: nodes.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
         pane_in_tree: bool | None = None, harness: str | None = None,
-    ) -> tuple[str | None, str, str | None, tuple]:
-        """Who is calling: (user_id, how, why_not, (pane, label)).
+    ) -> tuple[Caller | None, str, str | None, tuple]:
+        """Who is calling: (caller, how, why_not, (pane, label)).
 
         A harness session id is the caller's identity wherever its commands
         run; Claude Code and Codex can run a session's tools in a background
@@ -765,8 +784,10 @@ class Hub:
             if by_id:
                 # Session ids are public (`buzz recipients` lists them), so
                 # an id held on another machine is a refusal, never this caller.
-                if (db.get_recipient(self.conn, by_id) or {}).get("node") != node.name:
+                row = db.get_recipient(self.conn, by_id)
+                if (row or {}).get("node") != node.name:
                     return None, "session", f"this session belongs to {by_id} on another node", (tmux_pane, None)
+                by_id = Caller.of(by_id, row, session=agent_id)
                 if not (pane_in_tree and tmux_pane):
                     return by_id, "session", None, (tmux_pane, None)
                 # The caller runs inside its pane. If the session's agent is
@@ -776,7 +797,7 @@ class Hub:
                 pane, label, server = self.pane_ref(tmux_pane, node)
                 if not self.live_elsewhere(by_id, node.name, pane, server):
                     return by_id, "session", None, (pane, label)
-                pane_user = db.lookup_user_by_pane(self.conn, node.name, pane, server)
+                pane_user = self.caller_at(node, pane, server)
                 return pane_user, "pane", None if pane_user else (
                     f"this session is {by_id}'s, which is live in another pane; run "
                     "`buzz register` here to register this pane as its own agent"
@@ -801,7 +822,7 @@ class Hub:
         # Resolved once: on a remote node every resolve is a round trip.
         pane, label, server = self.pane_ref(tmux_pane, node)
         where = (pane, label)
-        pane_user = db.lookup_user_by_pane(self.conn, node.name, pane, server)
+        pane_user = self.caller_at(node, pane, server)
         if not agent_id:
             return pane_user, "pane", None if pane_user else "this pane is not registered", where
         if pane_user is None:
@@ -812,6 +833,8 @@ class Hub:
                 f"{tmux_pane} (held by {pane_user}); register from the agent's own pane, or pass --pane"
             ), where
         registration = db.get_recipient(self.conn, pane_user) or {}
+        # Once the id is on the registration, the caller is this session in its lineage.
+        adopted = Caller.of(pane_user, {**registration, "agent_id": agent_id} if registration else None)
         held = (registration.get("agent_id") or "").strip()
         same_harness = bool(harness) and harness.lower() == (registration.get("flavor") or "").lower()
         if held and held != agent_id and pane_in_tree and same_harness:
@@ -819,7 +842,7 @@ class Hub:
                                  tmux_server=server, replacing=held):
                 log.warning("moved %s from session %s to %s (same pane %s, harness %s)",
                          pane_user, held[:8], agent_id[:8], pane, harness)
-                return pane_user, "session", None, where
+                return adopted, "session", None, where
         if held and held != agent_id:
             return None, "session", (
                 f"pane {tmux_pane} is registered to {pane_user} under a different session id. If this "
@@ -837,13 +860,19 @@ class Hub:
                     f"could not record this session on {pane_user} (its registration changed); "
                     "retry, or run `buzz register`"
                 ), where
-        return pane_user, "pane", None, where
+            adopted = Caller.of(pane_user, current, session=agent_id)
+        return adopted, "pane", None, where
+
+    def caller_at(self, node: nodes.Node, pane: str, server: str | None) -> Caller | None:
+        """The agent registered in this pane."""
+        row = db.identity_at_pane(self.conn, node.name, pane, server)
+        return Caller.of(row["user_id"], row) if row else None
 
     def caller(
         self,
         node: nodes.Node, tmux_pane: str | None, agent_id: str | None, pane_verified: bool | None,
         pane_in_tree: bool | None = None, harness: str | None = None,
-    ) -> str:
+    ) -> Caller:
         user_id, _, why_not, _ = self.resolve_caller(
             node, tmux_pane, agent_id, pane_verified, pane_in_tree, harness
         )
@@ -1456,12 +1485,15 @@ class Hub:
         """
         files = files or []
         reply_to = reply_original["id"] if reply_original else None
+        # The owner and the hub are no registered agent, and have neither.
+        lineage, session = (sender.lineage, sender.session) if isinstance(sender, Caller) else (None, None)
         try:
             mid = db.record_message(
                 self.conn, sender, recipient["user_id"], context, content, status="held",
                 delivery_error=HELD_QUEUED, attachments=files, client_id=client_id, reply_to=reply_to,
                 reminder=owner_reply_reminder,
                 lineage=(db.get_recipient(self.conn, recipient["user_id"]) or recipient).get("lineage"),
+                sender_lineage=lineage, sender_session=session,
             )
         except db.DuplicateMessage as dup:
             self.require_same(dup.existing, recipient["user_id"], content, context, files, reply_to)
@@ -1507,14 +1539,17 @@ class Hub:
             while (head := db.held.head(self.conn, user_id)) is not None:
                 current = db.get_recipient(self.conn, user_id)
                 if current is None:
-                    db.held.fail_held(self.conn, user_id, "not delivered: the agent is no longer registered")
+                    reason = "the agent is no longer registered"
+                    self.wake_drain(*db.held.fail_held(
+                        self.conn, user_id, reason, self.failure_notices(reason, until)))
                     return
                 if head.get("lineage") != current.get("lineage"):
                     where = f"{current.get('node') or 'this machine'} {current.get('pane_label') or current['tmux_pane']}"
-                    db.held.fail_other_lineages(
-                        self.conn, user_id, current.get("lineage"),
-                        f"not delivered: {user_id} is now another agent ({current.get('flavor') or 'harness'} in "
-                        f"{where}), registered without a restart or switch; send it again if it still applies")
+                    reason = (f"{user_id} is now another agent ({current.get('flavor') or 'harness'} in {where}), "
+                              "registered without a restart or switch; send it again if it still applies")
+                    self.wake_drain(*db.held.fail_other_lineages(
+                        self.conn, user_id, current.get("lineage"), reason, self.failure_notices(
+                            "another agent has that name now; send it again if it still applies", until)))
                     continue
                 ready = self.release(current)
                 if ready.blocker:
@@ -1539,6 +1574,51 @@ class Hub:
                     return
         finally:
             lock.release()
+
+    def failure_notices(self, reason: str, until: int | None) -> Callable[[list[dict]], list[dict]]:
+        """What to store when held messages to one agent fail together: one
+        notice from the hub to each agent that sent any of them.
+
+        `reason` is a fixed sentence: nothing an agent set about itself (its
+        pane's name, its harness) goes out in the hub's name.
+
+        The owner gets none: the chat shows the failure on the message. The
+        sender of `until` has the failure in the answer to its send. (If the
+        drainer fails that message just before the send's own drain, the
+        sender gets both. Rare, and better than a failure nobody reports.)
+        The hub is no registered agent, so a notice that fails makes no
+        other one.
+
+        Only the agent that sent it is told, not another one that has its
+        handle now. The same lineage or the same session shows it: an agent
+        that came back in another pane without a launch by Buzz has a new
+        lineage, and one that Buzz switched a new session. A
+        message without both (stored before they were, or sent while the
+        handle changed) proves nothing: no notice beats one that tells the
+        wrong agent to send again.
+
+        Each notice waits in its agent's queue like any message; the drainer
+        types it, never this drain, which holds the recipient's pane lock.
+        """
+        def tell(failed: list[dict]) -> list[dict]:
+            agents = {sender: db.get_recipient(self.conn, sender) for sender in {m["sender"] for m in failed}}
+
+            def sent_by_the_agent_there(m: dict) -> bool:
+                agent = agents[m["sender"]]
+                if agent is None:
+                    return False
+                lineage, session = m["sender_lineage"], m["sender_session"]
+                if not lineage and not session:
+                    return False
+                # An agent registered before lineages were stored has none
+                # until its handle passes on, so None matches None here.
+                return lineage == agent["lineage"] or (bool(session) and session == agent["agent_id"])
+
+            waiting = [m for m in failed if m["id"] != until and sent_by_the_agent_there(m)]
+            return [{"sender": HUB, "recipient": sender, "context": undelivered.CONTEXT, "content": text,
+                     "status": "held", "delivery_error": HELD_QUEUED, "lineage": agents[sender]["lineage"]}
+                    for sender, text in undelivered.notices(waiting, reason).items()]
+        return tell
 
     def release(self, current: dict) -> "Release":
         """Whether held messages may go to this agent now, and through which node.

@@ -92,6 +92,10 @@ CREATE TABLE IF NOT EXISTS messages (
     -- 1 while a restart or switch waits for this message in the transcript.
     history_wait INTEGER NOT NULL DEFAULT 0,
     lineage     TEXT,
+    -- The sending agent's lineage and session at the send, so a later
+    -- failure is not reported to another agent under its handle.
+    sender_lineage TEXT,
+    sender_session TEXT,
     -- Bumped from counters.message_rev by the triggers below on every insert
     -- and update, so /api/state can send only the messages that changed.
     rev         INTEGER NOT NULL DEFAULT 0
@@ -349,6 +353,8 @@ ADDED_COLUMNS = (
     ("messages", "history_key", "TEXT"),
     ("messages", "history_wait", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "lineage", "TEXT"),
+    ("messages", "sender_lineage", "TEXT"),
+    ("messages", "sender_session", "TEXT"),
     ("recipients", "lineage", "TEXT"),
     ("recipients", "harness_process", "TEXT"),
     ("launches", "source", "TEXT"),
