@@ -149,6 +149,50 @@ def test_find_source_locates_the_harness_session(flavor, fake_homes):
     assert handoff.find_source(flavor, "not-a-session") is None
     assert handoff.find_source(flavor, None) is None
     assert handoff.find_source("hermes", session_id) is None
+    # Not a part of an id, a pattern or a path.
+    for other in (session_id[:4], session_id[-3:], "*", f"../x/{session_id}", f"./{session_id}", session_id + "\n"):
+        assert handoff.find_source(flavor, other) is None, other
+
+
+@pytest.mark.parametrize("flavor", ["claude", "codex", "pi", "agy"])
+@pytest.mark.parametrize("level", ["file", "folder", "all sessions"])
+def test_find_source_reads_nothing_through_a_link(flavor, level, fake_homes, tmp_path):
+    session_id, path = source_for(flavor, fake_homes)
+    home = harnesses.home(flavor)
+    linked = {"file": path, "folder": path.parent, "all sessions": home / path.relative_to(home).parts[0]}[level]
+    linked.rename(tmp_path / "elsewhere")
+    linked.symlink_to(tmp_path / "elsewhere")
+    if level == "folder" and flavor in ("codex", "pi"):
+        assert handoff.find_source(flavor, session_id) is None  # the search does not enter one
+        return
+    with pytest.raises(ValueError, match="behind a symbolic link"):
+        handoff.find_source(flavor, session_id)
+    assert "behind a symbolic link" in handoff.plan(recipient(flavor=flavor, agent_id=session_id), "agy", force=True).skip
+
+
+def test_find_source_follows_a_link_to_the_harness_home(fake_homes, tmp_path, monkeypatch):
+    session_id, path = source_for("pi", fake_homes)
+    (tmp_path / "linked-pi").symlink_to(fake_homes["pi"])
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "linked-pi"))
+    assert handoff.find_source("pi", session_id).samefile(path)
+
+
+@pytest.mark.parametrize("flavor", ["claude", "codex", "pi"])
+def test_find_source_wants_one_file_that_names_the_session_inside(flavor, fake_homes):
+    session_id, path = source_for(flavor, fake_homes)
+    if flavor == "claude":
+        path.write_text(json.dumps({"type": "user", "sessionId": session_id, "message": {"content": "hi"}}) + "\n")
+    copy = path.parent.parent / "other" / path.name
+    copy.parent.mkdir()
+    copy.write_text(path.read_text().replace(f'"{session_id}"', '"another"'))
+    assert handoff.find_source(flavor, session_id) == path  # the copy is of another session
+    copy.write_text(path.read_text())
+    with pytest.raises(ValueError, match=f"2 {flavor} transcripts"):
+        handoff.find_source(flavor, session_id)
+    path.unlink()
+    copy.write_text(copy.read_text().replace(f'"{session_id}"', '"another"'))
+    with pytest.raises(ValueError, match="does not name that session inside"):
+        handoff.find_source(flavor, session_id)
 
 
 @pytest.mark.parametrize("flavor", handoff.FLAVORS)
@@ -351,6 +395,201 @@ def test_apply_reports_a_respawn_failure(fake_homes, monkeypatch, tmp_path):
     item = handoff.plan(recipient(cwd=str(tmp_path)), "codex")
     state, error = handoff.apply(item, lambda cwd, command: nodes.Result("failed", "no such pane"))
     assert state == "failed" and "no such pane" in error
+
+
+def files_under(*roots) -> set[Path]:
+    return {path for root in roots for path in Path(root).rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize("to", ["claude", "codex", "pi", "agy"])
+@pytest.mark.parametrize("outcome", ["failed", "unknown", "raised"])
+def test_a_switch_that_launched_nothing_leaves_no_files(to, outcome, fake_homes, tmp_path):
+    source_for("claude", fake_homes)
+    before = files_under(tmp_path)
+    item = handoff.plan(recipient(), to, force=True)
+    wrote = []
+
+    def respawn(cwd, command):
+        wrote.extend(files_under(tmp_path) - before)
+        if outcome == "raised":
+            raise RuntimeError("the hub could not record it")
+        return nodes.Result(outcome, "no answer")
+
+    if outcome == "raised":
+        with pytest.raises(RuntimeError):
+            handoff.apply(item, respawn)
+    else:
+        assert handoff.apply(item, respawn)[0] == outcome
+    assert len(wrote) >= 2  # the session and its note, or the parts, their index and the turns
+    # Only "failed" says that no harness is reading them.
+    assert files_under(tmp_path) - before == (set() if outcome == "failed" else set(wrote))
+
+
+@pytest.mark.parametrize("to", ["pi", "agy"])
+def test_a_write_that_fails_half_way_leaves_no_files(to, fake_homes, tmp_path, monkeypatch):
+    source_for("claude", fake_homes)
+    before = files_under(tmp_path)
+    item = handoff.plan(recipient(), to)
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    # The last file: the session's note, or the seed's turns.
+    create, last = handoff._create, ".json" if to == "pi" else ".turns.jsonl"
+    monkeypatch.setattr(handoff, "_create", lambda root, path, *rest: (
+        full if path.name.endswith(last) else create)(root, path, *rest))
+    status, why = handoff.apply(item, lambda cwd, command: pytest.fail("should not respawn"))
+    assert status == "failed" and "No space left" in why and files_under(tmp_path) == before
+
+
+@pytest.mark.parametrize("to", ["claude", "codex", "pi", "agy"])
+@pytest.mark.parametrize("how", ["replaced", "changed"])
+def test_a_file_that_is_no_longer_as_buzz_wrote_it_stays(to, how, fake_homes):
+    source_for("claude", fake_homes)
+    item = handoff.plan(recipient(), to, force=True)
+    others = []
+
+    def respawn(cwd, command):
+        others.extend(made.path for made in item.written)
+        for path in others:
+            other = path.with_name("new")
+            other.write_text("someone else's")
+            other.rename(path) if how == "replaced" else path.write_text("someone else's")
+        return nodes.Result("failed", "no answer")
+
+    assert handoff.apply(item, respawn)[0] == "failed"
+    assert len(others) >= 2 and all(path.read_text() == "someone else's" for path in others)
+
+
+def test_a_file_cut_off_half_way_is_removed(fake_homes, tmp_path, monkeypatch):
+    source_for("claude", fake_homes)
+    before = files_under(tmp_path)
+    item = handoff.plan(recipient(), "pi")
+    fdopen = os.fdopen
+
+    def cut_off(fd, *args, **kwargs):
+        handle = fdopen(fd, *args, **kwargs)
+
+        class Full:
+            def __enter__(self): return self
+            def __exit__(self, *_): handle.close()
+
+            def write(self, data):
+                handle.write(data[:10])
+                raise OSError(28, "No space left on device")
+        return Full()
+
+    monkeypatch.setattr(handoff.os, "fdopen", cut_off)
+    status, why = handoff.apply(item, lambda cwd, command: pytest.fail("should not respawn"))
+    assert status == "failed" and "No space left" in why and files_under(tmp_path) == before
+
+
+@pytest.mark.parametrize("to", ["claude", "codex", "pi"])
+@pytest.mark.parametrize("level", ["the session's folder", "all sessions"])
+def test_a_switch_writes_nothing_through_a_link(to, level, fake_homes, tmp_path):
+    source_for("pi", fake_homes)
+    item = handoff.plan(recipient(flavor="pi", agent_id="pi-src"), to, force=True)
+    home, outside = harnesses.home(to), tmp_path / "outside"
+    linked = item.session_path.parent if level == "the session's folder" else (
+        home / item.session_path.relative_to(home).parts[0])
+    if linked.exists():
+        linked.rename(outside)
+    else:
+        outside.mkdir()
+    linked.parent.mkdir(parents=True, exist_ok=True)
+    linked.symlink_to(outside)
+    before = files_under(tmp_path)
+    status, why = handoff.apply(item, lambda cwd, command: pytest.fail("should not respawn"), force=True)
+    assert status == "failed" and "behind a symbolic link" in why
+    assert files_under(tmp_path) == before
+
+
+def test_no_note_is_pruned_or_read_through_a_link(fake_homes, tmp_path):
+    source_for("claude", fake_homes)
+    first = handoff.plan(recipient(), "pi")
+    assert handoff.apply(first, lambda cwd, command: OK)[0] == "ok"
+    note = handoff._session_note(first.session_path)
+    outside = tmp_path / "outside"
+    note.parent.rename(outside)
+    note.parent.symlink_to(outside)
+    assert "still waits for the owner" in handoff.plan(recipient(flavor="pi", agent_id=first.session_id), "claude").review_note
+    first.session_path.unlink()  # its note could go now
+    item = handoff.plan(recipient(), "pi")
+    status, why = handoff.apply(item, lambda cwd, command: pytest.fail("should not respawn"))
+    assert status == "failed" and "behind a symbolic link" in why
+    assert (outside / note.name).is_file() and not item.session_path.exists()
+
+
+@pytest.mark.parametrize("to", ["claude", "codex", "pi", "agy"])
+@pytest.mark.parametrize("bad", [b"\\ud800", b"\xff"])
+def test_a_character_that_cannot_be_read_makes_the_agent_wait(to, bad, fake_homes, tmp_path):
+    path = message_session("codex", fake_homes, "odd", [("user", "report?.txt \U0001f600, then STOP")])
+    plan = lambda: handoff.plan(recipient(flavor="codex", agent_id="odd"), to, force=True)  # noqa: E731
+    clear = plan()
+    assert clear.review_note is None and len(handoff.received_turns("codex", path, "odd")) == 1
+    assert clear.kept[0].text == "report?.txt \U0001f600, then STOP"  # a whole pair is a character
+    for typed in (b"?", "\ufffd".encode()):
+        path.write_bytes(path.read_bytes().replace(b"report?", b"report" + typed))
+        before = plan()
+        path.write_bytes(path.read_bytes().replace(b"report" + typed, b"report" + bad))
+        item = plan()
+        assert "could not be read" in item.review_note
+        for force in (False, True):
+            assert handoff.changed_since(item, before.fingerprint, force=force)
+        # It is no proof that any message arrived.
+        assert handoff.received_turns("codex", path, "odd") == []
+        path.write_bytes(path.read_bytes().replace(b"report" + bad, b"report?"))
+    path.write_bytes(path.read_bytes().replace(b"report?", b"report" + bad))
+    item, files = plan(), files_under(tmp_path)
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    assert "report\ufffd.txt" in json.loads(json.dumps("".join(f.read_text() for f in files_under(tmp_path) - files)))
+
+
+def test_text_that_cannot_be_written_leaves_no_file(tmp_path):
+    written = []
+    with pytest.raises(ValueError):
+        handoff._create(tmp_path, tmp_path / "new" / "file", "\ud800", written)
+    assert written == [] and not (tmp_path / "new").exists()
+
+
+def test_a_note_that_is_there_is_never_written_over_or_removed(fake_homes, tmp_path):
+    source_for("claude", fake_homes)
+    item = handoff.plan(recipient(), "claude", force=True)
+    note = handoff._session_note(item.session_path)
+    note.parent.mkdir(parents=True)
+    note.write_text("someone else's")
+    assert handoff.apply(item, lambda cwd, command: pytest.fail("should not respawn"))[0] == "failed"
+    assert note.read_text() == "someone else's" and not item.session_path.exists()
+
+
+@pytest.mark.parametrize("flavor", ["claude", "codex", "pi"])
+def test_a_transcript_replaced_right_after_it_was_found_is_not_read(flavor, fake_homes, monkeypatch):
+    session_id, path = source_for(flavor, fake_homes)
+    if flavor == "claude":
+        path.write_text(json.dumps({"type": "user", "sessionId": session_id, "message": {"content": "hi"}}) + "\n")
+    find = handoff.find_source
+
+    def then_replaced(*args):
+        found = find(*args)
+        path.write_text(path.read_text().replace(f'"{session_id}"', '"another"'))
+        return found
+
+    monkeypatch.setattr(handoff, "find_source", then_replaced)
+    item = handoff.plan(recipient(flavor=flavor, agent_id=session_id), "agy", force=True)
+    assert "does not name that session inside" in item.skip and not item.kept
+    with pytest.raises(ValueError, match="does not name that session inside"):
+        handoff.received_turns(flavor, path, session_id)
+
+
+def test_a_file_that_is_there_is_never_written_over_or_removed(fake_homes, tmp_path):
+    source_for("claude", fake_homes)
+    for to in ("claude", "agy"):
+        item = handoff.plan(recipient(), to, force=True)
+        taken = item.parts[-1] if item.parts else item.session_path
+        taken.parent.mkdir(parents=True, exist_ok=True)
+        taken.write_text("someone else's")
+        assert handoff.apply(item, lambda cwd, command: pytest.fail("should not respawn"))[0] == "failed"
+        assert taken.read_text() == "someone else's"
 
 
 def test_apply_refuses_a_skipped_plan(fake_homes, monkeypatch):
@@ -913,8 +1152,14 @@ def queued(prompt, delivery, mode="prompt", origin=None, **fields):
     return record
 
 
+def session_fixture(flavor, tmp_path, records):
+    """A file that says it is of session "s"."""
+    head = {"codex": [{"type": "session_meta", "payload": {"id": "s"}}], "pi": [{"type": "session", "id": "s"}]}
+    return compact_fixture(tmp_path, [*head.get(flavor, []), *records])
+
+
 def received(flavor, tmp_path, records):
-    return [t.text for t in handoff.received_turns(flavor, compact_fixture(tmp_path, records))]
+    return [t.text for t in handoff.received_turns(flavor, session_fixture(flavor, tmp_path, records), "s")]
 
 
 def read(flavor, tmp_path, records):
@@ -1777,6 +2022,7 @@ def test_a_source_that_changes_after_the_plan_is_not_switched_without_its_change
     calls = []
     state, why = handoff.apply(item, lambda cwd, command: calls.append(command) or OK)
     assert state == "failed" and calls == []
+    assert not item.session_path.exists() and item.written == []
     assert ("No such file" if later == "gone" else "changed while the switch was prepared") in why
 
 

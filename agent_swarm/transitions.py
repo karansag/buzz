@@ -79,13 +79,13 @@ def _session_gap(conn, row: dict, flavor: str | None, session: str | None, messa
                  turns: list[handoff.Turn] | None) -> str | None:
     user_id = row["user_id"]
     if turns is None or session != row.get("agent_id") or flavor != row.get("flavor"):
-        source, why = handoff.find_source(flavor or "", session), "its transcript was not found"
+        why = "its transcript was not found"
         turns = None
-        if source is not None:
-            try:
-                turns = handoff.received_turns(flavor, source)
-            except (OSError, ValueError) as error:  # over the read limits
-                why = str(error)
+        try:
+            if (source := handoff.find_source(flavor or "", session)) is not None:
+                turns = handoff.received_turns(flavor, source, session)
+        except (OSError, ValueError) as error:  # not a file to trust, or over the read limits
+            why = str(error)
         if turns is None:
             for message in messages:
                 db.held.mark_waited_for(conn, message["id"])

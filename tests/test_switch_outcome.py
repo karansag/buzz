@@ -3,7 +3,7 @@ really became of it."""
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import db, occupant, tmux
+from agent_swarm import db, handoff, occupant, tmux
 from agent_swarm.routes import agents as agents_routes
 from helpers import in_front, register, switch
 
@@ -113,6 +113,21 @@ def test_a_database_error_after_the_launch_keeps_the_hold_and_says_so(agent, mon
     assert agent.send()["status"] == "held"
     assert agent.register().status_code == 200
     assert agent.row["flavor"] == "pi" and agent.launch["state"] == "registered"
+
+
+def test_a_switch_refused_after_its_session_was_written_removes_it(agent, monkeypatch, tmp_path):
+    write = handoff.write
+
+    def busy_meanwhile(item):
+        path = write(item)
+        assert path.is_file()
+        agent.hub.registry[agent.user] = {"status": "working"}
+        return path
+
+    monkeypatch.setattr(handoff, "write", busy_meanwhile)
+    r = agent.switch()
+    assert r.status_code == 502 and r.json()["detail"]["status"] == "failed" and "became working" in r.text
+    assert not list((tmp_path / "pi").rglob("*.jsonl")) and not list((tmp_path / "handoffs").rglob("*.json"))
 
 
 def test_a_respawn_without_an_answer_is_not_called_a_failure(agent):

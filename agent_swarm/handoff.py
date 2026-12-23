@@ -40,18 +40,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from collections import Counter, deque
 import secrets
 import shlex
-import tempfile
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from . import codex_launch, config, harnesses, occupant, restart, restore
+
+log = logging.getLogger(__name__)
 
 # Harnesses this module can move an agent to (and read transcripts from).
 FLAVORS = harnesses.HANDOFF_TARGETS
@@ -117,7 +120,8 @@ def handoff_path(handle: str, stamp: str) -> Path:
 
 
 def _stamp(now: float) -> str:
-    return datetime.fromtimestamp(now, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    """When, and a random part: an agent can be switched twice in a second."""
+    return f"{datetime.fromtimestamp(now, timezone.utc):%Y%m%dT%H%M%SZ}-{_token()}"
 
 
 def _now() -> float:
@@ -126,6 +130,9 @@ def _now() -> float:
 
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 
 @dataclass(frozen=True)
@@ -140,6 +147,25 @@ class Turn:
     # Whose words these are, when the source's own record says so (see _voice).
     voice: str = field(default="", compare=False)
     ts: float | None = field(default=None, compare=False)  # when the harness logged it, if known
+    # Some characters of the text could not be read; U+FFFD stands for each.
+    repaired: bool = field(default=False, compare=False)
+
+    def __post_init__(self) -> None:
+        # Half a surrogate pair, which JSON can hold and a file cannot, or a
+        # byte that is not UTF-8 (see _lines).
+        if not self.text.isascii() and _SURROGATE.search(self.text):
+            object.__setattr__(self, "text", _SURROGATE.sub("\ufffd", self.text))
+            object.__setattr__(self, "repaired", True)
+
+
+class Written(NamedTuple):
+    """A file as Buzz left it. When the name leads to anything else by now, it is not Buzz's."""
+
+    path: Path
+    device: int
+    inode: int
+    size: int
+    mtime_ns: int
 
 
 @dataclass
@@ -202,6 +228,8 @@ class Switch:
     fingerprint: str | None = None
     # The conversation as `fingerprint` names it: a digest after each turn.
     progress: list[str] = field(default_factory=list, repr=False)
+    # The files write() made, to take away again when nothing was launched.
+    written: list[Written] = field(default_factory=list)
 
     def describe(self) -> dict:
         return {
@@ -257,47 +285,90 @@ def pi_session_dir(cwd: str, agent_dir: Path | None = None) -> Path:
     return root / "sessions" / safe
 
 
+# A session id as the harnesses write them, and nothing a path or a pattern reads.
+_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+
+
+def _through_link(root: Path, path: Path) -> bool:
+    """Whether a link below `root` leads to `path`. `root` itself, a folder
+    the owner configured, may be one."""
+    return path.resolve() != root.resolve() / path.relative_to(root)
+
+
+def _refuse_link(root: Path, path: Path) -> None:
+    if _through_link(root, path):
+        raise ValueError(f"{path} is behind a symbolic link")
+
+
 def find_source(flavor: str, agent_id: str | None) -> Path | None:
-    """The transcript a running agent's harness wrote, by its session id."""
-    if not agent_id:
-        return None
-    if flavor == "claude":
-        root = harnesses.home("claude") / "projects"
-        if not root.is_dir():
-            return None
-        for project in root.iterdir():
-            candidate = project / f"{agent_id}.jsonl"
-            if candidate.is_file():
-                return candidate
-        return None
-    if flavor == "codex":
-        root = harnesses.home("codex") / "sessions"
-        if not root.is_dir():
-            return None
-        for candidate in root.rglob(f"*{agent_id}*.jsonl"):
-            return candidate
-        return None
-    if flavor == "pi":
-        root = harnesses.home("pi") / "sessions"
-        if not root.is_dir():
-            return None
-        for candidate in root.rglob(f"*{agent_id}.jsonl"):
-            return candidate
+    """The transcript a running agent's harness wrote, by its session id.
+
+    Raises ValueError when there is one that must not be read: a link, a file
+    that does not name the session inside, or one of several with this id.
+    """
+    if flavor not in FLAVORS or not agent_id or not _SESSION_ID.fullmatch(agent_id):
         return None
     if flavor == "agy":
         # agy keeps the conversation in conversations/<id>.db and writes
         # step-by-step logs under brain/<id>/. Prefer the full log so turns
         # and tool calls are not pre-truncated or double-escaped; fall back
         # to the compact log when only it exists.
-        if "/" in agent_id or agent_id.startswith("."):
-            return None
-        logs = harnesses.home("agy") / "brain" / agent_id / ".system_generated" / "logs"
-        for name in ("transcript_full.jsonl", "transcript.jsonl"):
-            candidate = logs / name
-            if candidate.is_file():
-                return candidate
-        return None
-    return None
+        root = harnesses.home("agy") / "brain"
+        logs = root / agent_id / ".system_generated" / "logs"
+        found = [path for name in ("transcript_full.jsonl", "transcript.jsonl") if (path := logs / name).is_file()][:1]
+    else:
+        root = harnesses.home(flavor) / ("projects" if flavor == "claude" else "sessions")
+        pattern = {"claude": f"*/{agent_id}.jsonl", "codex": f"**/rollout-????-??-??T??-??-??-{agent_id}.jsonl",
+                   "pi": f"**/*_{agent_id}.jsonl"}[flavor]
+        found = [path for path in root.glob(pattern) if path.is_file()]
+    if any(_through_link(harnesses.home(flavor), path) for path in found):
+        raise ValueError(f"the {flavor} transcript for session {agent_id} is behind a symbolic link")
+    named = [path for path in found if _names_session(flavor, path, agent_id)]
+    if len(named) > 1:
+        raise ValueError(f"there are {len(named)} {flavor} transcripts for session {agent_id}")
+    if found and not named:
+        raise ValueError(f"the {flavor} transcript for session {agent_id} does not name that session inside")
+    return named[0] if named else None
+
+
+def _names_session(flavor: str, path: Path, agent_id: str) -> bool:
+    try:
+        for _ in _of_session(_records(path), flavor, agent_id, only_name=True):
+            pass
+    except _OtherSession:
+        return False
+    return True
+
+
+class _OtherSession(ValueError):
+    """The file is not of the session it was read for."""
+
+
+def _of_session(records, flavor: str, agent_id: str, *, only_name: bool = False):
+    """`records`, or _OtherSession when they do not say they are of this
+    session. Codex and Pi start a file with that; Claude has it on most
+    records. agy has no such record: its folder is the only name. With
+    `only_name`, no more is read than it takes to tell."""
+    named = flavor == "agy"
+    for record in records:
+        if not named:
+            if flavor == "claude":
+                said = record.get("sessionId", agent_id)
+                named = "sessionId" in record
+            else:
+                meta = record.get("payload") if flavor == "codex" else record
+                said = meta.get("id") if isinstance(meta, dict) and record.get("type") == (
+                    "session_meta" if flavor == "codex" else "session") else None
+                named = True
+            if said != agent_id:
+                break
+        if named and only_name:
+            return
+        yield record
+    else:
+        if named or flavor == "claude":
+            return
+    raise _OtherSession(f"the {flavor} transcript for session {agent_id} does not name that session inside")
 
 
 # ---------- reading: one harness's transcript into plain turns ----------
@@ -666,9 +737,12 @@ def _summary(flavor: str, text) -> Turn | None:
 class Intake:
     """What reading a transcript came across: how many of its records could
     not be used, whether it left open which branch is active, and how much is
-    held in memory, which is bounded."""
+    held in memory, which is bounded. With `session`, (flavor, id), records
+    that are not of that session are refused as they are read: the file may
+    have been replaced since it was found."""
 
-    def __init__(self) -> None:
+    def __init__(self, session: tuple[str, str] | None = None) -> None:
+        self.session = session
         self.unreadable = 0
         self.unclear = False  # turns were kept that may have been taken back
         self.chars = 0
@@ -706,7 +780,13 @@ class Intake:
 
 def _records(path: Path, intake: Intake | None = None):
     """The file's records. A line that is not one counts as unreadable."""
-    with path.open("r", encoding="utf-8", errors="replace") as handle:
+    records = _lines(path, intake)
+    return _of_session(records, *intake.session) if intake and intake.session else records
+
+
+def _lines(path: Path, intake: Intake | None):
+    # A byte that is not UTF-8 becomes half a surrogate pair, so its turn counts as repaired.
+    with path.open("r", encoding="utf-8", errors="surrogateescape") as handle:
         while line := handle.readline(MAX_LINE_CHARS + 1):
             if len(line) > MAX_LINE_CHARS:
                 raise ValueError(f"its transcript has a line over {MAX_LINE_CHARS:,} characters")
@@ -1206,19 +1286,11 @@ def _digest(turn: Turn) -> str:
 def _write_session_note(item: Switch, turns: list[Turn]) -> None:
     """One line about the session, then one about its turns."""
     note = _session_note(item.session_path)
-    note.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _refuse_link(handoff_dir(), note.parent)
     _prune_session_notes(note.parent)
     about = {"session": str(item.session_path.resolve()), "waiting": bool(item.review_note), "turns": len(turns)}
     rows = [{"digest": _digest(turn), "voice": _voice(turn), "summary": turn.summary} for turn in turns]
-    # Moved into place whole, so a reader never finds half a note.
-    fd, partial = tempfile.mkstemp(dir=note.parent, prefix=".note-")  # 0600
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(f"{json.dumps(about)}\n{json.dumps(rows)}\n")
-        os.replace(partial, note)
-    except BaseException:
-        os.unlink(partial)
-        raise
+    _create(handoff_dir(), note, f"{json.dumps(about)}\n{json.dumps(rows)}\n", item.written)
 
 
 def _prune_session_notes(folder: Path) -> None:
@@ -1244,9 +1316,11 @@ def _prune_session_notes(folder: Path) -> None:
 
 def _read_session_note(session: Path) -> tuple[bool, dict[str, deque]] | None:
     """(whether the session was told to wait, the turns written by digest), or
-    None when it has no note. Raises ValueError for a damaged one."""
+    None when it has no note. Raises ValueError for a damaged or linked one."""
+    note = _session_note(session)
+    _refuse_link(handoff_dir(), note)
     try:
-        about, rows, *_ = _session_note(session).read_text(encoding="utf-8").split("\n")
+        about, rows, *_ = note.read_text(encoding="utf-8").split("\n")
         about, rows, written = json.loads(about), json.loads(rows), {}
         waiting = about["waiting"]
         # A switch always writes at least one turn.
@@ -1328,16 +1402,16 @@ def _expand_seed(turns: list[Turn], handle: str | None) -> list[Turn]:
 _CONVERT = {"claude": _claude_turn, "codex": _codex_turn, "pi": _pi_turn, "agy": _agy_turn}
 
 
-def received_turns(flavor: str, path: Path) -> list[Turn]:
+def received_turns(flavor: str, path: Path, session: str) -> list[Turn]:
     """Every message the session took in, as its log has it: also what was
     taken back or compacted since. This is evidence of what reached the
     agent, not the conversation (read_turns)."""
     if flavor not in _CONVERT:
         raise ValueError(f"cannot read {flavor} transcripts")
-    intake = Intake()
+    intake = Intake((flavor, session))
     turns = []
     delivered = set()
-    for record in _records(path):
+    for record in _records(path, intake):
         if record.get("isSidechain") or record.get("isCompactSummary"):
             continue
         if (key := _delivery(record)) is not None:
@@ -1346,7 +1420,8 @@ def received_turns(flavor: str, path: Path) -> list[Turn]:
             delivered.add(key)
         if (turn := intake.turn(_CONVERT[flavor], record)) is None:
             continue
-        if turn.role == "user" and turn.voice != "tool":
+        # A repaired turn proves nothing: its words are not what the log has.
+        if turn.role == "user" and turn.voice != "tool" and not turn.repaired:
             turns.append(turn)
         else:
             intake.release(turn)
@@ -1371,6 +1446,7 @@ def read_turns(flavor: str, path: Path, handle: str | None = None,
         turns = _agy_turns(path, intake)
     else:
         raise ValueError(f"cannot read {flavor} transcripts")
+    intake.unreadable += sum(turn.repaired for turn in turns)
     return _expand_seed(_restore_handoff(turns, path), handle)
 
 
@@ -1570,7 +1646,8 @@ def _token() -> str:
 
 
 def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None,
-                  session_id: str, now: float | None = None, provider: str | None = None) -> Path:
+                  session_id: str, now: float | None = None, provider: str | None = None,
+                  written: list[Written] | None = None) -> Path:
     """Write a new resumable session for `flavor`; returns its path. `provider`
     is the model provider Codex uses where it will be resumed.
 
@@ -1579,27 +1656,38 @@ def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None
     """
     now = now if now is not None else _now()
     if flavor == "claude":
-        return _write_claude(turns, cwd=cwd, model=model, session_id=session_id, now=now)
-    if flavor == "pi":
-        return _write_pi(turns, cwd=cwd, model=model, session_id=session_id, now=now)
-    if flavor == "codex":
+        path, lines = _claude_session(turns, cwd=cwd, model=model, session_id=session_id, now=now)
+    elif flavor == "pi":
+        path, lines = _pi_session(turns, cwd=cwd, model=model, session_id=session_id, now=now)
+    elif flavor == "codex":
         if not provider:
             raise ValueError("the Codex model provider is unknown")
-        return _write_codex(turns, cwd=cwd, session_id=session_id, now=now, provider=provider)
-    raise ValueError(f"cannot write {flavor} sessions")
-
-
-def _write_lines(path: Path, lines: list[dict]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    body = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
-    # 0o600: a transcript is as private as the harness's own.
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(body)
+        path, lines = _codex_session(turns, cwd=cwd, session_id=session_id, now=now, provider=provider)
+    else:
+        raise ValueError(f"cannot write {flavor} sessions")
+    _create(harnesses.home(flavor), path, "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines),
+            [] if written is None else written)
     return path
 
 
-def _write_claude(turns, *, cwd, model, session_id, now) -> Path:
+def _create(root: Path, path: Path, body: str, written: list[Written]) -> None:
+    """Write a new file below `root`, whole or not at all: never over one that
+    is there, nor through a link. It is added to `written`."""
+    _refuse_link(root, path.parent)
+    data = memoryview(body.encode("utf-8"))  # fails on half of a surrogate pair
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # 0o600: a transcript is as private as the harness's own.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb", buffering=0) as handle:
+        try:
+            while data:
+                data = data[handle.write(data):]
+        finally:
+            made = os.fstat(fd)
+            written.append(Written(path, made.st_dev, made.st_ino, made.st_size, made.st_mtime_ns))
+
+
+def _claude_session(turns, *, cwd, model, session_id, now) -> tuple[Path, list[dict]]:
     path = harnesses.home("claude") / "projects" / claude_project_dir(cwd) / f"{session_id}.jsonl"
     lines: list[dict] = []
     parent = None
@@ -1634,7 +1722,7 @@ def _write_claude(turns, *, cwd, model, session_id, now) -> Path:
             "version": "2.1.0",
         })
         parent = uid
-    return _write_lines(path, lines)
+    return path, lines
 
 
 def _uuid7(now: float) -> str:
@@ -1651,7 +1739,7 @@ def _codex_rollout_path(session_id: str, now: float) -> Path:
             / f"rollout-{local:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl")
 
 
-def _write_codex(turns, *, cwd, session_id, now, provider) -> Path:
+def _codex_session(turns, *, cwd, session_id, now, provider) -> tuple[Path, list[dict]]:
     """A rollout as Codex writes one, with only what `codex resume` needs:
     the session's metadata, each turn as a model message, and each turn
     again as an event, which is what the resumed screen shows. Codex indexes
@@ -1671,7 +1759,7 @@ def _write_codex(turns, *, cwd, session_id, now, provider) -> Path:
             "content": [{"type": "input_text" if user else "output_text", "text": turn.text}]}})
         lines.append({"timestamp": stamp, "type": "event_msg", "payload": {
             "type": "user_message" if user else "agent_message", "message": turn.text}})
-    return _write_lines(_codex_rollout_path(session_id, now), lines)
+    return _codex_rollout_path(session_id, now), lines
 
 
 # ---------- seed route: handoff files a fresh session reads ----------
@@ -1807,7 +1895,6 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
     preamble, so a summary stays first for the next switch); returns the
     index."""
     item.session_path = item.session_path or handoff_path(item.handle, _stamp(_now()))
-    item.session_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     bodies = _lay_out(item, [preamble_turn, *turns])
     saved = "".join(json.dumps({"role": t.role, "text": t.text, "summary": t.summary, "voice": _voice(t)}, ensure_ascii=False) + "\n"
                     for t in turns)
@@ -1816,9 +1903,7 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
     files = [*zip(item.parts, bodies), *((index_path(stem, page), body) for page, body in enumerate(pages, 1)),
              (stem.with_name(stem.name + ".turns.jsonl"), saved)]
     for path, body in files:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(body)
+        _create(handoff_dir(), path, body, item.written)
     return index_path(stem)
 
 
@@ -1845,7 +1930,7 @@ def _pi_model(model: str | None) -> tuple[str, str] | None:
     return (provider, model_id) if provider and model_id else None
 
 
-def _write_pi(turns, *, cwd, model, session_id, now) -> Path:
+def _pi_session(turns, *, cwd, model, session_id, now) -> tuple[Path, list[dict]]:
     stamp = datetime.fromtimestamp(now, timezone.utc)
     folder = pi_session_dir(cwd)
     name = f"{stamp:%Y-%m-%dT%H-%M-%S}-{int(now * 1000) % 1000:03d}Z_{session_id}.jsonl"
@@ -1903,7 +1988,7 @@ def _write_pi(turns, *, cwd, model, session_id, now) -> Path:
             "message": message,
         })
         parent = entry
-    return _write_lines(folder / name, lines)
+    return folder / name, lines
 
 
 # ---------- planning and applying ----------
@@ -2078,7 +2163,11 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
     elif not item.cwd:
         item.skip = "the hub does not know which folder it runs in"
     else:
-        source = find_source(item.from_flavor, item.from_agent_id)
+        try:
+            source = find_source(item.from_flavor, item.from_agent_id)
+        except (OSError, ValueError) as error:
+            item.skip = str(error)
+            return item
         if source is None:
             item.skip = f"no {item.from_flavor} transcript for session {item.from_agent_id}"
         else:
@@ -2186,7 +2275,7 @@ def _carry(item: Switch) -> list[Turn]:
     """Read the source and trim it to the budget. Returns the turns that
     travel, and records on `item` what they are and what was lost. Raises
     ValueError when they cannot travel."""
-    intake = Intake()
+    intake = Intake((item.from_flavor, item.from_agent_id))
     item.source_digest = _file_digest(item.source_path)
     try:
         turns = read_turns(item.from_flavor, item.source_path, item.handle, intake)
@@ -2317,10 +2406,27 @@ def write(item: Switch) -> Path:
         return _write_seed(item, with_preamble[0], turns)
     item.session_path = write_session(
         item.to, with_preamble, cwd=item.cwd, model=item.model,
-        session_id=item.session_id, provider=item.provider,
+        session_id=item.session_id, provider=item.provider, written=item.written,
     )
     _write_session_note(item, turns)
     return item.session_path
+
+
+def _discard(item: Switch) -> None:
+    """Remove the files write() made for a switch that launched nothing. A
+    file that was changed or replaced since stays."""
+    while item.written:
+        path, *made = item.written.pop()
+        try:
+            now = os.lstat(path)
+            if made == [now.st_dev, now.st_ino, now.st_size, now.st_mtime_ns]:
+                path.unlink()
+            else:
+                log.warning("%s changed after a switch that did not happen wrote it; it stays", path)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            log.warning("could not remove %s after a switch that did not happen: %s", path, error)
 
 
 def apply(item: Switch, respawn, *, force: bool = False) -> tuple[str, str | None]:
@@ -2334,7 +2440,8 @@ def apply(item: Switch, respawn, *, force: bool = False) -> tuple[str, str | Non
     refuse, as a failed Result, when the agent changed since the plan.
 
     Returns the respawn's status ("ok", "failed": nothing was replaced, or
-    "unknown") and why. The caller records the new session id and flavor and
+    "unknown") and why. The files written are removed on "failed", and only
+    then: otherwise a harness may be reading them. The caller records the new session id and flavor and
     waits for the harness; this only touches the pane and the files.
     """
     if item.skip:
@@ -2349,12 +2456,15 @@ def apply(item: Switch, respawn, *, force: bool = False) -> tuple[str, str | Non
         if item.codex and item.codex.command != item.configured:
             raise ValueError("the Codex command changed since the plan")
         if not force and _file_digest(item.source_path) != item.source_digest:
+            _discard(item)
             return "failed", (f"{item.handle}'s conversation changed while the switch was prepared; "
                               "nothing was switched, try again")
     except (OSError, ValueError) as error:
+        _discard(item)
         return "failed", f"could not write the {item.to} session: {error}"
     result = respawn(item.cwd, item.command)
     if result.status == "failed":
+        _discard(item)
         return "failed", f"the pane was not respawned: {result.error}"
     if not result.ok:
         return "unknown", (f"it is not known whether the pane was respawned: {result.error}. {item.handle}'s messages "
