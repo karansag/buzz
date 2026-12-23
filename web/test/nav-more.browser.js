@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
-import { fit, openMocked } from './fixtures/page.js';
+import { fit, newTabAddress, openMocked } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -218,20 +218,9 @@ test('More entries are real links: a modified click opens a new tab and leaves t
     await button(page).click();
     const link = list(page).locator('a[href="#/tab/prs"]');
     assert.equal(await link.evaluate(e => e.tagName), 'A');
-    const [opened] = await Promise.all([
-      page.context().waitForEvent('page'),
-      link.click({ modifiers: ['Control'] }),
-    ]);
-    await opened.waitForLoadState();
-    assert.ok(opened.url().endsWith('#/tab/prs'), opened.url());
-    await opened.close();
+    assert.match(await newTabAddress(page, () => link.click({ modifiers: ['Control'] })), /#\/tab\/prs$/);
     assert.equal(await page.evaluate(() => location.hash), '#/');
-    const [middle] = await Promise.all([
-      page.context().waitForEvent('page'),
-      link.click({ button: 'middle' }),
-    ]);
-    assert.ok(middle.url().endsWith('#/tab/prs'), middle.url());
-    await middle.close();
+    assert.match(await newTabAddress(page, () => link.click({ button: 'middle' })), /#\/tab\/prs$/);
     assert.equal(await page.evaluate(() => location.hash), '#/');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

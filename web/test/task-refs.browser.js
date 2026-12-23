@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch, openPage } from './fixtures/browser.js';
 import { fixture, mock, now } from './fixtures/mobile-state.js';
+import { newTabAddress } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -54,11 +55,8 @@ for (const width of [390, 1280]) {
       // Ctrl+click and a middle click open the task route in a new tab.
       if (width > 600) {
         for (const how of [{ modifiers: ['Control'] }, { button: 'middle' }]) {
-          const [tab] = await Promise.all([page.context().waitForEvent('page'),
-            body.getByRole('link', { name: '#73' }).click(how)]);
-          await tab.waitForLoadState('domcontentloaded');
-          assert.match(tab.url(), /#\/tasks\?q=%2373$/);
-          await tab.close();
+          const address = await newTabAddress(page, () => body.getByRole('link', { name: '#73' }).click(how));
+          assert.match(address, /#\/tasks\?q=%2373$/);
           assert.equal(await page.getByRole('dialog').count(), 0, `${JSON.stringify(how)} opens no popup`);
         }
       }

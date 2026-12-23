@@ -76,3 +76,14 @@ export const settled = target => target.evaluate(async el => {
       .filter(slide => slide.effect.getTiming().iterations !== Infinity)
       .map(slide => slide.finished.catch(() => {})));
 });
+
+// The address of the new tab that `open` opens; the tab is closed again.
+// Playwright sometimes reports a new tab before it has gone anywhere. Its
+// address is then empty, and its empty page already counts as loaded.
+export async function newTabAddress(page, open) {
+  const [tab] = await Promise.all([page.context().waitForEvent('page'), open()]);
+  await tab.waitForURL(url => url.protocol.startsWith('http'), { waitUntil: 'commit', timeout: 5000 });
+  const address = tab.url();
+  await tab.close();
+  return address;
+}
