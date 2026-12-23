@@ -373,13 +373,15 @@ def _contains(argv: list[str], tokens: list[str]) -> bool:
 # Claude Code 2.1, Codex, agy and Pi). Each names the paste's size:
 # "lines" its newlines (Claude) or its lines (agy, Pi), "chars" its characters.
 _PASTED = {
-    "claude": re.compile(r"\[Pasted text #\d+(?: \+(?P<newlines>\d+) lines)?\]"),
+    "claude": re.compile(r"\[Pasted text #\d+(?: \+(?P<newlines>\d+) lines?)?\]"),
     "codex": re.compile(r"\[Pasted Content (?P<chars>\d+) chars\]"),
     "agy": re.compile(r"\[Pasted text #\d+ (?:\+(?P<lines>\d+) lines|(?P<chars>\d+) chars)\]"),
     "pi": re.compile(r"\[paste #\d+ (?:\+(?P<lines>\d+) lines|(?P<chars>\d+) chars)\]"),
 }
 
 
+# Claude shows a text itself up to these limits (in a pane of 11 rows it
+# collapses a text of 2 newlines too).
 CLAUDE_INLINE_CHARS = 800
 CLAUDE_INLINE_NEWLINES = 2
 
@@ -399,11 +401,11 @@ def holds_pasted(flavor: str | None, box: Composer, text: str) -> bool:
     if (pattern := _PASTED.get((flavor or "").lower())) and (m := pattern.fullmatch(shown)):
         size = m.groupdict()
         if "newlines" in size:
-            # Claude collapses past 800 characters or 2 newlines; it leaves
-            # the count off only for a long text of at most 2 newlines.
+            # Claude names every newline ("+1 line", "+2 lines"), so no
+            # count means a long text on one line.
             if size["newlines"] is None:
-                return len(text) > CLAUDE_INLINE_CHARS and text.count("\n") <= CLAUDE_INLINE_NEWLINES
-            return int(size["newlines"]) == text.count("\n") > CLAUDE_INLINE_NEWLINES
+                return len(text) > CLAUDE_INLINE_CHARS and "\n" not in text
+            return int(size["newlines"]) == text.count("\n")
         if size.get("lines") is not None:
             return int(size["lines"]) == len(text.split("\n"))
         return int(size["chars"]) == len(text)

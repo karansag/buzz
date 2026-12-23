@@ -400,8 +400,13 @@ def test_a_menu_after_enter_is_unknown_without_another_key():
 
 
 @pytest.mark.parametrize("flavor, shown, text", [
+    # Claude Code 2.1.354, 2.1.355 and 2.1.357: the count is that of the newlines.
+    ("claude", "[Pasted text #4]", "x" * 801),
+    ("claude", "[Pasted text #5 +1 line]", "x" * 900 + "\nb"),
+    ("claude", "[Pasted text #5 +2 lines]", "x" * 900 + "\nb\nc"),
+    ("claude", "[Pasted text #5 +3 lines]", "x" * 900 + "\nb\nc\nd"),
     ("claude", "[Pasted text #3 +3 lines]", "a\nb\nc\nd"),
-    ("claude", "[Pasted text #4]", "x" * 900),
+    ("claude", "[Pasted text #3 +2 lines]", "a\nb\nc"),  # in a pane of 11 rows
     ("codex", "[Pasted Content 5 chars]", "a\nb\nc"),
     ("agy", "[Pasted text #1 +3 lines]", "a\nb\nc"),
     ("pi", "[paste #2 12 chars]", "x" * 12),
@@ -413,10 +418,24 @@ def test_a_collapsed_paste_counts_when_its_size_matches(flavor, shown, text):
 @pytest.mark.parametrize("shown, text", [
     ("[Pasted text #3 +5 lines]", "a\nb\nc\nd"),  # another size
     ("[Pasted text #9]", "hello"),  # Claude shows a short text itself
-    ("[Pasted text #9]", "x" * 900 + "\n\n\n"),  # with 3 newlines it would name them
+    ("[Pasted text #9 +1 line]", "x" * 900 + "\nb\nc"),
+    ("[Pasted text #9 +3 lines]", "x" * 900 + "\nb\nc"),
+    ("[Pasted text #9 +2 lines]", "x" * 900 + "\nb"),
+    ("[Pasted text #9 +1 line]", "x" * 900),
+    ("[Pasted text #9]", "x" * 900 + "\nb"),  # it would name the newlines
+    ("[Pasted text #9]", "x" * 900 + "\nb\nc"),
+    ("[Pasted text #9]", "x" * 900 + "\n\n\n"),
 ])
 def test_a_claude_placeholder_that_does_not_fit_our_text_is_not_ours(shown, text):
     assert not ig.holds_pasted("claude", ig.Composer(shown, (0, 0)), text)
+
+
+@pytest.mark.parametrize("shown, text", [("[Pasted text #1 +1 line]", "x" * 900 + "\nb"),
+                                         ("[Pasted text #1 +2 lines]", "x" * 900 + "\nb\nc")])
+def test_a_long_message_with_a_line_break_is_submitted(shown, text):
+    pane = FakePane([view(*claude()), view(*claude(shown)), view(*claude())])
+    assert submit(pane, text) == (True, None)
+    assert pane.pressed == ["C-m"]
 
 
 def test_an_unrelated_placeholder_after_the_paste_gets_no_enter():
