@@ -9,7 +9,7 @@ import subprocess
 
 import pytest
 
-from agent_swarm import client as buzz, db, handoff, nodes, rex, tmux
+from agent_swarm import client as buzz, db, handoff, harnesses, nodes, rex, tmux
 
 HOST = "8f89052d-0000-0000-0000-000000000001"
 B1 = "block:01a27a90-0000-7000-8000-000000000001"
@@ -439,6 +439,30 @@ def test_restart_and_switch_refuse_rex_agents(client, fake_rex, monkeypatch):
     assert written == []
     result = nodes.LocalNode("here").respawn("op", B1, f"rex:{HOST}", "/work", "claude --resume x")
     assert result.status == "failed" and "Rex blocks" in result.error
+
+
+@pytest.mark.parametrize("change", [
+    {"model": "gemini-4-argon-high"}, {"effort": "high"}, {"model": "argon", "effort": "medium"},
+])
+def test_agy_in_a_block_is_never_quit_for_a_model_or_effort_change(client, fake_rex, monkeypatch, change):
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: (
+        "gemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-4-argon-high\tGemini 4 Argon (High)\n"
+        "gemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-high\tGemini 4 Neon (High)\n"))
+    monkeypatch.setattr(rex, "tag_pane", lambda pane, handle: (True, None))
+    monkeypatch.setattr(rex, "rename_window", lambda pane, name: (True, None))
+    # Idle, and able to be resumed: only the block stands in the way.
+    fake_rex.blocks[B1]["fg"] = "agy"
+    rule = "─" * 60
+    fake_rex.screen = [rule, ">", rule, "? for shortcuts" + " " * 20 + "Gemini 4 Neon · medium"]
+    assert client.post("/register", json={
+        "tmux_pane": B1, "requested_user": "otter", "flavor": "agy", "model": "gemini-4-neon-medium",
+        "agent_id": "00000000-0000-4000-8000-000000000001",
+    }).status_code == 200
+    r = client.post("/agents/otter/switch-model", json=change)
+    assert r.status_code == 409, r.text
+    assert "cannot restart an agent in a Rex block" in r.json()["detail"]["error"]
+    assert fake_rex.writes == []
+    assert fake_rex.keys == []
 
 
 def test_remote_rex_screen_uses_the_blocks_own_epoch():

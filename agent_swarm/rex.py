@@ -40,6 +40,10 @@ PASTE_START, PASTE_END = "\x1b[200~", "\x1b[201~"
 # Rex has no respawn-in-place, so restart and harness switch refuse Rex agents.
 NO_RESTART = ("restart and harness switch are not supported for agents in Rex blocks; "
               "stop the agent and resume it (it starts in a new block)")
+# agy changes its model or effort only by a restart. In a block nothing would
+# start it again: deliver() never types a command into the shell /quit leaves.
+NO_AGY_CHANGE = ("agy restarts to change its model or effort, and Buzz cannot restart an agent in a "
+                 "Rex block; run /model in its block instead (agy saves that pick as its default)")
 
 
 _BLOCK_ID = re.compile(r"block:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

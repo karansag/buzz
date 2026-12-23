@@ -757,6 +757,27 @@ test('the model label switches a Codex agent and shows why a switch failed', asy
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('the model label is off, with the reason, only for agy in a Rex block', async () => {
+  const { page, state, errors } = await setup(1500, 900, false);
+  const block = 'block:01a27a90-0000-7000-8000-000000000001';
+  Object.assign(state.recipients[0], { flavor: 'agy', model: 'gemini-4-neon-high', tmux_pane: block });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const off = page.locator('button.model-label:disabled').first();
+    await off.waitFor();
+    assert.match(await off.innerText(), /gemini-4-neon-high/);
+    await page.getByText('Not for agy in a Rex block: the change needs a restart.').first().waitFor();
+    // A tmux session named "block" is not Rex, and Codex changes in place.
+    for (const change of [{ tmux_pane: 'block:0.0' }, { tmux_pane: block, flavor: 'codex' }]) {
+      Object.assign(state.recipients[0], { flavor: 'agy' }, change);
+      await page.locator('button.model-label:enabled').first().waitFor();
+      assert.equal(await page.getByText('Not for agy in a Rex block').count(), 0);
+      Object.assign(state.recipients[0], { flavor: 'agy', tmux_pane: block });
+      await off.waitFor();
+    }
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
 test('an agent stopped by an error shows a red ! on its bee, with the error on hover', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const line = '■ You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 1:32 PM.';

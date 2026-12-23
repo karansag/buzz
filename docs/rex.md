@@ -100,6 +100,9 @@ server on macOS have unit tests only, or none.
 - **Restart and harness switch are refused** for Rex agents. Rex has no
   respawn-in-place. Stop the agent and resume it instead. Resume starts it
   in a new block, and it registers at the new address.
+- **An Antigravity (agy) model or effort change is refused** in a Rex block.
+  agy needs a restart for it, so Buzz refuses before it types `/quit`. The
+  other harnesses change theirs in place.
 - **Folder:** Codex hides its `/proc` entry, so its folder is read from the
   shell that started it.
 - **Not supported for Rex:** `buzz snapshot` / `buzz restore` (tmux layouts)

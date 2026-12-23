@@ -1024,6 +1024,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             )
             try:
                 changed = model_switch.change(pane, model, effort)
+            except model_switch.SwitchRefused as e:
+                raise HTTPException(status_code=409, detail={"error": str(e)}) from e
             except model_switch.SwitchFailed as e:
                 tail = "\n".join((e.screen or "").rstrip().splitlines()[-12:])
                 detail = {"error": str(e), "screen": tail or None}

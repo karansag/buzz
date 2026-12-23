@@ -350,6 +350,7 @@
   .restart-agent[aria-disabled=true] { opacity: .5; cursor: wait; }
   .fhead .model-label { font: inherit; color: inherit; background: none; border: 0; padding: 0 2px; cursor: pointer; border-radius: 3px; }
   .fhead .model-label:hover, .fhead .model-label:focus-visible { background: var(--panel); }
+  .fhead .model-label:disabled { cursor: default; background: none; }
   .fhead .model-label .pen { color: var(--honey-dim); font-size: 10px; }
   .fhead .model-label .unset { font-style: italic; }
   .fhead .model-edit { display: inline-flex; align-items: center; gap: 4px; }

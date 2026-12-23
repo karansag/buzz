@@ -11,6 +11,9 @@ import { api } from "./api.js";
 // The hub also keeps the label in step when /model is typed in the pane.
 // Other harnesses keep a display-only label.
 const SWITCHABLE = ["claude", "codex", "pi", "agy"];
+// A full Rex block id, as the hub's rex.is_block reads it: a tmux target such
+// as "block:0.0" is not one.
+const REX_BLOCK = /^block:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const OTHER_MODEL = "\u0000other";
 
 export function ModelLabel({ r, refresh }) {
@@ -31,6 +34,10 @@ export function ModelLabel({ r, refresh }) {
     });
   };
   const switchable = SWITCHABLE.includes(flavor);
+  // The hub refuses this one: agy would quit and nothing could start it again.
+  const blocked = flavor === "agy" && REX_BLOCK.test(r.tmux_pane || "")
+    ? "Not for agy in a Rex block: the change needs a restart." : "";
+  const why = `model-why-${r.user_id}`;
   const save = async () => {
     if (busy) return;
     if (value.trim() === (r.model || "")) { setEditing(false); return; }
@@ -50,13 +57,14 @@ export function ModelLabel({ r, refresh }) {
     setEditing(false);
     refresh();
   };
-  if (!editing) {
+  if (!editing || blocked) {
     return html`<button type="button" class="model-label" onClick=${start}
-      title=${switchable
+      disabled=${!!blocked} aria-describedby=${blocked ? why : null}
+      title=${blocked || (switchable
         ? "Switch this agent's model for its current session (drives /model in its pane)."
-        : "Edit the model label. Display only: switch the real model in the agent's pane first."}>
-      ${r.model ? html`<b>${r.model}</b>` : html`<span class="unset">set model</span>`} <span class="pen">✎</span>
-    </button>`;
+        : "Edit the model label. Display only: switch the real model in the agent's pane first.")}>
+      ${r.model ? html`<b>${r.model}</b>` : html`<span class="unset">set model</span>`} ${!blocked && html`<span class="pen">✎</span>`}
+    </button>${blocked && html` <span class="agent-action-why" id=${why}>${blocked}</span>`}`;
   }
   // A real <select> of the known models: a datalist arrow did nothing on
   // desktop once the box held a value, and mobile hid it. "other…" opens a

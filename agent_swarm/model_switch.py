@@ -37,7 +37,8 @@ Each harness shows its model in its own way, and changes it in its own way:
   `/quit`, then `agy --conversation ID --model M` in the same pane. That
   resumes the same conversation; a launch --model is not saved. The footer
   shows the model ("Gemini 4 Argon · medium"), the id is agy's own
-  ("gemini-4-argon-medium").
+  ("gemini-4-argon-medium"). An agent in a Rex block is refused before
+  anything is typed: Buzz cannot start it again there.
 
 Reasoning effort is changed the same way, for the session only:
 
@@ -71,7 +72,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Callable
 
-from . import harnesses, nodes, restore
+from . import harnesses, nodes, restore, rex
 
 
 # How long to wait for each screen change, and how often to look.
@@ -593,6 +594,10 @@ class SwitchFailed(Exception):
         self.model: str | None = None
 
 
+class SwitchRefused(SwitchFailed):
+    """The agent's terminal cannot take the change; its pane was not touched."""
+
+
 @dataclass
 class Pane:
     """One agent's pane, reached through its node."""
@@ -892,6 +897,8 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
                  effort: str | None = None) -> str:
     """Restart an idle agy agent in its pane on another model, or on its own
     model at another effort; returns the model id."""
+    if rex.is_block(pane.pane):
+        raise SwitchRefused(rex.NO_AGY_CHANGE)
     screen = pane.screen()
     footer = agy_footer(screen)
     if footer is None:

@@ -14076,6 +14076,7 @@ var SWITCHABLE = [
 	"pi",
 	"agy"
 ];
+var REX_BLOCK = /^block:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 var OTHER_MODEL = "\0other";
 function ModelLabel({ r, refresh }) {
 	const [editing, setEditing] = d(false);
@@ -14097,6 +14098,8 @@ function ModelLabel({ r, refresh }) {
 		});
 	};
 	const switchable = SWITCHABLE.includes(flavor);
+	const blocked = flavor === "agy" && REX_BLOCK.test(r.tmux_pane || "") ? "Not for agy in a Rex block: the change needs a restart." : "";
+	const why = `model-why-${r.user_id}`;
 	const save = async () => {
 		if (busy) return;
 		if (value.trim() === (r.model || "")) {
@@ -14117,10 +14120,11 @@ function ModelLabel({ r, refresh }) {
 		setEditing(false);
 		refresh();
 	};
-	if (!editing) return m$1`<button type="button" class="model-label" onClick=${start}
-      title=${switchable ? "Switch this agent's model for its current session (drives /model in its pane)." : "Edit the model label. Display only: switch the real model in the agent's pane first."}>
-      ${r.model ? m$1`<b>${r.model}</b>` : m$1`<span class="unset">set model</span>`} <span class="pen">✎</span>
-    </button>`;
+	if (!editing || blocked) return m$1`<button type="button" class="model-label" onClick=${start}
+      disabled=${!!blocked} aria-describedby=${blocked ? why : null}
+      title=${blocked || (switchable ? "Switch this agent's model for its current session (drives /model in its pane)." : "Edit the model label. Display only: switch the real model in the agent's pane first.")}>
+      ${r.model ? m$1`<b>${r.model}</b>` : m$1`<span class="unset">set model</span>`} ${!blocked && m$1`<span class="pen">✎</span>`}
+    </button>${blocked && m$1` <span class="agent-action-why" id=${why}>${blocked}</span>`}`;
 	const options = [.../* @__PURE__ */ new Set([...r.model ? [r.model] : [], ...known])];
 	const typing = other || options.length === 0;
 	const keys = (e) => {
