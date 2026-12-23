@@ -16,10 +16,12 @@ one tmux-resurrect put back at the same position.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
+import termios
 import time
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -327,36 +329,68 @@ def _place_first_window(session: str, index: int) -> None:
         )
 
 
-def _wait_for_harness(pane: str, timeout: float) -> bool:
-    """Whether `pane` stops running a bare shell within `timeout` seconds."""
-    deadline = time.monotonic() + timeout
-    while True:
-        command = tmux._tmux_out("display-message", "-p", "-t", pane, "#{pane_current_command}")
-        if command is None:
-            return False
-        if command.strip() not in tmux.SHELL_COMMANDS:
-            return True
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.5)
+def _shell_starting(tty: str) -> bool:
+    """Whether the shell on `tty` still runs its startup files, so a command
+    typed into it is waiting to be run.
+
+    An interactive bash, zsh or fish takes its terminal out of line mode when
+    it first reads a command. A plain sh never does, and always looks so.
+    """
+    try:
+        fd = os.open(tty, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        return bool(termios.tcgetattr(fd)[3] & termios.ICANON)
+    except termios.error:
+        return False
+    finally:
+        os.close(fd)
 
 
 # How long a launched harness may take to start.
 WAIT = 30.0
+# How long it may take when the shell it was typed into is itself slow to
+# start, and how long after that the shell has to run it.
+SHELL_WAIT = 120.0
+SHELL_GRACE = 5.0
 # How long a resumed harness is watched for a startup prompt or an early exit.
 SETTLE = 10.0
+# Seconds between two looks at a pane.
+LOOK = 0.5
 
 
-def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE, *,
-            expected_flavor: str | None = None) -> tuple[str, str | None]:
-    """How a harness launched into `pane` came up: ("ok", None), ("blocked", why)
-    while it waits at a workspace trust prompt, or ("failed", why).
+def _watch(pane: str, wait: float, settle: float, *, shell_wait: float = 0, launched_at: float | None = None,
+           expected_flavor: str | None = None) -> Generator[None, None, tuple[str, str | None]]:
+    """Watch a harness launched into `pane` come up, one look per step, so
+    that several can be watched at once. Returns what `startup` does.
 
-    Watched until `settle` seconds after the launch: a trust prompt shows a
-    moment after the process starts, and declining it ends the harness.
+    It has `wait` seconds to start. While the shell itself is still starting
+    it has up to `shell_wait`, and then a moment to run the command typed into
+    it. A program that is not `expected_flavor` is not the harness: a shell's
+    startup files may run one in the foreground. The harness is then watched
+    until `settle` seconds after `launched_at`, or after it was first seen
+    running: a trust prompt shows a moment after the process starts, and
+    declining it ends the harness.
     """
-    if not _wait_for_harness(pane, wait):
-        return "failed", f"its harness did not start within {wait:.0f}s"
+    began = time.monotonic()
+    deadline = began + wait
+    while True:
+        out = tmux._tmux_out("display-message", "-p", "-t", pane, "#{pane_current_command}\t#{pane_tty}")
+        if out is None:
+            return "failed", "its pane is gone"
+        command, _, tty = out.strip().partition("\t")
+        if tmux.harness_matches(expected_flavor, command):
+            break
+        now = time.monotonic()
+        if now - began < shell_wait and _shell_starting(tty):
+            deadline = max(deadline, now + SHELL_GRACE)
+        elif now >= deadline:
+            if command not in tmux.SHELL_COMMANDS:
+                return "failed", f"expected {expected_flavor}, but the pane runs {command}"
+            return "failed", f"its harness did not start within {now - began:.0f}s"
+        yield
+    settled = (time.monotonic() if launched_at is None else launched_at) + settle
     while True:
         screen = tmux._tmux_out("capture-pane", "-p", "-J", "-t", pane)
         command = tmux._tmux_out("display-message", "-p", "-t", pane, "#{pane_current_command}")
@@ -365,14 +399,33 @@ def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE, 
         if command.strip() in tmux.SHELL_COMMANDS:
             return "failed", "its harness started and exited; see the pane"
         prompt = activity.trust_prompt(screen) or activity.downgrade_prompt(screen)
-        if prompt or time.monotonic() - launched_at >= settle:
-            if expected_flavor and not tmux.harness_matches(expected_flavor, command.strip()):
+        if prompt or time.monotonic() >= settled:
+            if not tmux.harness_matches(expected_flavor, command.strip()):
                 return "failed", f"expected {expected_flavor}, but the pane runs {command.strip()}"
             if prompt:
                 return "blocked", (f"waiting at {prompt}. Answer it in that pane or the dashboard's "
                                    "terminal view; the hub holds messages back until then")
             return "ok", None
-        time.sleep(0.5)
+        yield
+
+
+def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE, *,
+            expected_flavor: str | None = None) -> tuple[str, str | None]:
+    """How a harness launched into `pane` came up: ("ok", None), ("blocked", why)
+    while it waits at a workspace trust prompt, or ("failed", why)."""
+    watch = _watch(pane, wait, settle, launched_at=launched_at, expected_flavor=expected_flavor)
+    while True:
+        try:
+            next(watch)
+        except StopIteration as done:
+            return done.value
+        time.sleep(LOOK)
+
+
+def time_limit(agents: int, stagger: float) -> float:
+    """The longest `apply` should take to restore `agents`. They are watched
+    side by side, so the waits count once; each may take a moment to register."""
+    return 60 + SHELL_WAIT + SHELL_GRACE + SETTLE + agents * (stagger + 5)
 
 
 @dataclass
@@ -388,22 +441,47 @@ class Outcome:
 
 
 def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, log=print,
-          settle: float = SETTLE) -> Outcome:
+          settle: float = SETTLE, shell_wait: float = SHELL_WAIT) -> Outcome:
     """Run the plan. Launches are `stagger` seconds apart.
 
-    After the launches, each resumed agent is registered to its new pane with
-    `register(pane_id, agent)` (returns an error or None), once its harness is
-    running. Hooks alone are not enough: Codex runs its hook at the session's
-    first turn, and an unregistered agent never gets one, since the hub
-    refuses messages to a pane from the earlier tmux server. An agent held at
-    a workspace trust prompt is still registered, so the dashboard shows it
-    waiting; the hub does not deliver into that prompt.
+    Each resumed agent is watched from its launch, all of them side by side,
+    and registered to its new pane with `register(pane_id, agent)` (returns an
+    error or None) once its harness has settled. Hooks alone are not enough:
+    Codex runs its hook at the session's first turn, and an unregistered agent
+    never gets one, since the hub refuses messages to a pane from the earlier
+    tmux server. An agent held at a workspace trust prompt is still registered,
+    so the dashboard shows it waiting; the hub does not deliver into that prompt.
     """
-    failed = 0
-    blocked_agents = 0
-    launched: list[tuple[str, Step, float]] = []
+    outcome = Outcome()
+    launched = 0
+    watching: dict[str, tuple[dict, Generator]] = {}  # pane: its agent and watch
     blocked = set()
     created = None
+
+    def look():
+        for pane, (agent, watch) in list(watching.items()):
+            try:
+                next(watch)
+            except StopIteration as done:
+                del watching[pane]
+                report(pane, agent, *done.value)
+
+    def report(pane, agent, state, why):
+        handle = agent["handle"]
+        # Registering a pane that still runs a shell would have the hub paste
+        # messages into that shell as commands.
+        if state == "failed":
+            outcome.failed += 1
+            log(f"FAILED {handle} at {pane}: {why}")
+        elif error := register(pane, agent):
+            outcome.failed += 1
+            log(f"FAILED register {handle} at {pane}: {error}")
+        elif state == "blocked":
+            outcome.blocked += 1
+            log(f"BLOCKED {handle} at {pane}: {why}")
+        else:
+            log(f"registered {handle} at {pane}")
+
     for step in steps:
         if step.window in blocked:
             log(f"skip {step.describe}: an earlier step in this window failed")
@@ -412,7 +490,10 @@ def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, 
             log(step.describe)
             continue
         if step.launch is not None and launched and stagger > 0:
-            time.sleep(stagger)
+            until = time.monotonic() + stagger
+            while (left := until - time.monotonic()) > 0:
+                look()
+                time.sleep(min(LOOK, left))
         try:
             target = step.target or created
             if step.launch is not None:
@@ -437,41 +518,28 @@ def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, 
             if step.launch is not None:
                 subprocess.run(["tmux", "send-keys", "-t", target, "C-m"],
                                capture_output=True, text=True, check=True, timeout=10)
-                launched.append((target, step, time.monotonic()))
+                launched += 1
+                if register is not None:
+                    watching[target] = step.agent, _watch(
+                        target, wait, settle, shell_wait=shell_wait, expected_flavor=step.agent.get("flavor"))
         except subprocess.CalledProcessError as e:
-            failed += 1
+            outcome.failed += 1
             if step.window:
                 blocked.add(step.window)
             log(f"FAILED {step.describe}: {tmux._error_text(e)}")
             continue
         except (subprocess.SubprocessError, OSError, ValueError) as e:
-            failed += 1
+            outcome.failed += 1
             if step.window:
                 blocked.add(step.window)
             log(f"FAILED {step.describe}: {tmux._error_text(e)}")
             continue
         log(step.describe)
-    if register is None:
-        return Outcome(failed)
-    for pane, step, launched_at in launched:
-        handle = step.agent["handle"]
-        # Registering a pane that still runs a shell would have the hub paste
-        # messages into that shell as commands.
-        state, why = startup(pane, launched_at, wait, settle)
-        if state == "failed":
-            failed += 1
-            log(f"FAILED {handle} at {pane}: {why}")
-            continue
-        error = register(pane, step.agent)
-        if error:
-            failed += 1
-            log(f"FAILED register {handle} at {pane}: {error}")
-        elif state == "blocked":
-            blocked_agents += 1
-            log(f"BLOCKED {handle} at {pane}: {why}")
-        else:
-            log(f"registered {handle} at {pane}")
-    return Outcome(failed, blocked_agents)
+    while watching:
+        look()
+        if watching:
+            time.sleep(LOOK)
+    return outcome
 
 
 # ---------- one named agent: `buzz restore HANDLE` ----------

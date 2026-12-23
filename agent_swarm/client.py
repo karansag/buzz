@@ -779,7 +779,7 @@ def _run_restore(steps: list, args: argparse.Namespace, recipients: list[dict]) 
         print("dry run: nothing changed. Run again with --apply to do this.")
         return 0
     handles = [step.agent["handle"] for step in steps if step.launch and step.agent]
-    _announce_restore(handles, 60 + len(handles) * (args.stagger + restore.WAIT + restore.SETTLE))
+    _announce_restore(handles, restore.time_limit(len(handles), args.stagger))
     try:
         outcome = restore.apply(steps, args.stagger, register=_restore_register(recipients),
                                 log=lambda line: print(f"  {line}", flush=True))

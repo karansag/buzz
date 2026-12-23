@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -420,9 +421,10 @@ def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, monkeypat
     steps, why = restore.plan_one(hub_row(tmux_server="old"), restore.read_layout(), "here", "srv", set(), tmp_path / "snaps")
     assert why is None
     # Made-up command in place of the real resume: never resume a real session in a test.
-    steps[1].launch = steps[1].launch.split(" && ")[0] + " && exec sleep 30"
+    # It only carries Claude's name.
+    steps[1].launch = steps[1].launch.split(" && ")[0] + " && exec bash -c 'exec -a claude sleep 30'"
     registered = []
-    clock_that_waits_for(monkeypatch, lambda: "sleep" in t(
+    clock_that_waits_for(monkeypatch, lambda: "claude" in t(
         "list-panes", "-s", "-t", "=system", "-F", "#{pane_current_command}").split())
     outcome = restore.apply(steps, 0, register=lambda pane, agent: registered.append(pane), wait=10,
                             log=lambda line: None, settle=1)
@@ -430,7 +432,7 @@ def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, monkeypat
     panes = t("list-panes", "-s", "-t", "=system", "-F", "#{pane_id} #{pane_current_path} #{pane_current_command}").splitlines()
     assert len(panes) == 2
     new = panes[1].split()
-    assert registered == [new[0]] and new[1:] == [str(folder), "sleep"]
+    assert registered == [new[0]] and new[1:] == [str(folder), "claude"]
 
 
 def test_plan_one_uses_the_hub_recorded_folder_without_a_snapshot(tmp_path):
@@ -438,3 +440,162 @@ def test_plan_one_uses_the_hub_recorded_folder_without_a_snapshot(tmp_path):
     assert why is None
     assert steps[0].argv[:2] == ["new-session", "-d"] and "/work/smew" in steps[0].argv
     assert steps[1].launch.startswith("cd /work/smew && ")
+
+
+class SlowShell:
+    """A pane whose bash sits in its startup file until released."""
+
+    def __init__(self, t, folder, name, helper=None):
+        self.t, self.name, self.gate, self.end = t, name, folder / f"{name}.gate", folder / f"{name}.end"
+        os.mkfifo(self.gate)
+        os.mkfifo(self.end)
+        rc = folder / f"{name}.rc"
+        # `read` is a builtin: the pane keeps showing bash. With `set -m` it
+        # then shows the helper, as for any command typed at a prompt.
+        rc.write_text(f"read line < {self.gate}\n" + (f"set -m\n{helper}\n" if helper else ""))
+        self.pane, self.tty = t("new-session", "-d", "-P", "-F", "#{pane_id} #{pane_tty}", "-s", name,
+                                f"exec bash --rcfile {rc} -i").split()
+        wait_until(lambda: self.runs("bash"), "the pane's shell")
+
+    def runs(self, command):
+        return pane_command(self.t, self.pane) == command
+
+    def step(self, launch=None):
+        """Resume a made-up agent here: one that runs until `exit`, by default."""
+        return restore.Step(f"resume {self.name}", target=self.pane, launch=launch or f"cat {self.end}",
+                            agent={"handle": self.name})
+
+    # Each returns what to do and when it is done, for `at` below.
+    def start(self):
+        return lambda: self.gate.write_text("go\n"), lambda: self.runs("cat")
+
+    def start_with_nothing_to_run(self):
+        return lambda: self.gate.write_text("go\n"), lambda: not restore._shell_starting(self.tty)
+
+    def exit(self):
+        return lambda: self.end.write_text(""), lambda: self.runs("bash")
+
+
+@pytest.fixture
+def slow(isolated_tmux, monkeypatch, tmp_path):
+    """Slow shells, and a clock for restore that moves only when it sleeps.
+
+    `at(seconds, what)` does `what` once that much of its time has passed and
+    holds the clock until it is done, so nothing depends on this machine's speed.
+    """
+    now, events = [0.0], []
+
+    def sleep(seconds):
+        now[0] += seconds
+        while events and now[0] >= events[0][0]:
+            _, (act, done) = events.pop(0)
+            act()
+            wait_until(done, "the pane")
+
+    monkeypatch.setattr(restore, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+
+    def restored(*steps, stagger=0):
+        registered, lines = {}, []
+        outcome = restore.apply(list(steps), stagger, log=lines.append,
+                                register=lambda _, agent: registered.update({agent["handle"]: now[0]}))
+        assert not events
+        return outcome.failed, registered, "\n".join(line for line in lines if "FAILED" in line)
+
+    return SimpleNamespace(now=now, restored=restored, shell=lambda name, **kw: SlowShell(isolated_tmux, tmp_path, name, **kw),
+                           at=lambda seconds, what: events.append((seconds, what)))
+
+
+def test_an_agent_whose_shell_starts_late_is_registered(slow):
+    a = slow.shell("a")
+    slow.at(70, a.start())
+    failed, registered, why = slow.restored(a.step())
+    assert failed == 0, why
+    # Watched from its late start for as long as any other.
+    assert registered == {"a": 70 + restore.SETTLE}
+
+
+def test_an_agent_that_starts_late_and_exits_is_not_registered(slow):
+    a = slow.shell("a")
+    slow.at(70, a.start())
+    slow.at(73, a.exit())
+    failed, registered, why = slow.restored(a.step())
+    assert (failed, registered) == (1, {}) and "started and exited" in why
+
+
+def test_each_late_agent_of_a_batch_is_watched_from_its_own_start(slow):
+    a, b, c = (slow.shell(name) for name in "abc")
+    slow.at(55, a.start())
+    slow.at(67, b.start())
+    slow.at(68, c.start())
+    slow.at(69, b.exit())
+    failed, registered, why = slow.restored(a.step(), b.step(), c.step())
+    assert (failed, registered) == (1, {"a": 65, "c": 78})
+    assert "FAILED b" in why and "started and exited" in why
+
+
+def test_an_agent_that_starts_between_two_launches_is_watched_from_then(slow):
+    a, b = slow.shell("a"), slow.shell("b")
+    slow.at(40, a.start())
+    slow.at(46, b.start())
+    slow.at(48, a.exit())
+    failed, registered, why = slow.restored(a.step(), b.step(), stagger=45)
+    assert (failed, registered) == (1, {"b": 56}) and "FAILED a" in why
+
+
+def test_an_agent_is_registered_while_later_ones_are_still_launched(slow):
+    a, b = slow.shell("a"), slow.shell("b")
+    slow.at(1, a.start())
+    slow.at(46, b.start())
+    assert slow.restored(a.step(), b.step(), stagger=45)[:2] == (0, {"a": 11, "b": 56})
+
+
+def test_a_late_shell_that_starts_no_harness_is_reported(slow):
+    a = slow.shell("a")
+    slow.at(70, a.start_with_nothing_to_run())
+    failed, registered, why = slow.restored(a.step("true"))
+    assert (failed, registered) == (1, {}) and "did not start within" in why
+    assert slow.now[0] <= 70 + restore.SHELL_GRACE + 1
+
+
+def test_shells_that_never_finish_starting_share_one_wait(slow):
+    shells = [slow.shell(name) for name in "abc"]
+    failed, registered, why = slow.restored(*(s.step() for s in shells), stagger=5)
+    assert (failed, registered) == (3, {}) and why.count("did not start within") == 3
+    last_launch = 10
+    assert restore.SHELL_WAIT <= slow.now[0] <= last_launch + restore.SHELL_WAIT + restore.SHELL_GRACE + 1
+    # The hub was told to expect at least this long.
+    assert slow.now[0] + restore.SETTLE < restore.time_limit(3, 5)
+
+
+def test_a_ready_shell_that_starts_no_harness_is_reported_without_the_longer_wait(slow):
+    a = slow.shell("a")
+    slow.at(1, a.start_with_nothing_to_run())
+    failed, registered, _ = slow.restored(a.step("true"))
+    assert (failed, registered) == (1, {})
+    assert slow.now[0] <= restore.WAIT + 1
+
+
+def claude_step(shell):
+    """Resume an agent known to be Claude; the program only carries its name."""
+    step = shell.step(f"(exec -a claude cat {shell.end})")
+    step.agent["flavor"] = "claude"
+    return step
+
+
+def test_a_program_run_by_the_shells_startup_is_not_taken_for_the_agent(slow, tmp_path):
+    os.mkfifo(tmp_path / "helper")
+    a = slow.shell("a", helper=f"tail -n 1 {tmp_path}/helper")
+    slow.at(20, (lambda: a.gate.write_text("go\n"), lambda: a.runs("tail")))
+    slow.at(60, (lambda: (tmp_path / "helper").write_text(""), lambda: a.runs("claude")))
+    failed, registered, why = slow.restored(claude_step(a))
+    assert failed == 0, why
+    assert registered == {"a": 60 + restore.SETTLE}
+
+
+def test_a_startup_program_that_never_ends_is_reported(slow, tmp_path):
+    os.mkfifo(tmp_path / "helper")
+    a = slow.shell("a", helper=f"tail -n 1 {tmp_path}/helper")
+    slow.at(20, (lambda: a.gate.write_text("go\n"), lambda: a.runs("tail")))
+    failed, registered, why = slow.restored(claude_step(a))
+    assert (failed, registered) == (1, {}) and "expected claude, but the pane runs tail" in why
+    assert slow.now[0] <= restore.SHELL_WAIT + restore.SHELL_GRACE + 1
