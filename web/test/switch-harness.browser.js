@@ -34,6 +34,7 @@ for (const width of [390, 1280]) {
         copy_note: `the conversation is copied to ${request.to} and goes to its model provider`,
         access_note: request.to === "codex" ? "codex starts with --yolo: it runs every command without asking" : null,
         effort_note: "effort high is not carried over",
+        image_note: "3 images in tool results are left out",
         model_note: request.model ? "this model is not in your shortlist" : null,
         budget_note: request.model ? "its summary and last turn alone are 3,200 characters, over the 2,000 budget" : null,
         review_note: request.model ? "1 image was left out" : null,
@@ -71,6 +72,7 @@ for (const width of [390, 1280]) {
       await dialog.getByText("Note: the conversation is copied to codex and goes to its model provider.", { exact: true }).waitFor();
       await dialog.getByText("codex starts with --yolo: it runs every command without asking.", { exact: true }).waitFor();
       await dialog.getByText("Note: effort high is not carried over.", { exact: true }).waitFor();
+      await dialog.getByText("Note: 3 images in tool results are left out.", { exact: true }).waitFor();
       await dialog.getByText("This agent is working. Switching will interrupt its active turn.").waitFor();
       assert.equal(await model.inputValue(), "");
       await model.selectOption("codex-test-model");

@@ -14409,6 +14409,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     ${plan?.model_note && m$1`<p class="switch-harness-warning">${plan.model_note}.</p>`}
     ${plan?.effort_note && m$1`<p>Note: ${plan.effort_note}.</p>`}
     ${plan?.startup_note && m$1`<p>Note: ${plan.startup_note}.</p>`}
+    ${plan?.image_note && m$1`<p>Note: ${plan.image_note}.</p>`}
     ${plan?.budget_note && m$1`<p class="switch-harness-warning">${plan.budget_note}.</p>`}
     ${plan?.review_note && m$1`<p class="switch-harness-warning">
       ${user} will wait for you after the switch: ${plan.review_note}.

@@ -2502,6 +2502,128 @@ def test_a_second_switch_still_knows_tool_notes_from_messages(middle, fake_homes
     assert item.review_note is None and prompt == handoff.continue_prompt("pi")
 
 
+def result_source(flavor, homes, *results):
+    """A session named "results": a call for each (output, failed), then the results, last first."""
+    calls = [f"id{index}" for index in range(len(results))]
+    answers = list(zip(calls, results))[::-1]
+    if flavor == "claude":
+        claude_session(homes["home"], "results", CWD, [
+            {"type": "user", "message": {"content": "go"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": cid, "name": "test", "input": {}} for cid in calls]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": cid, "content": output, "is_error": failed}
+                                                     for cid, (output, failed) in answers]}}])
+    elif flavor == "codex":
+        codex_session(homes["codex"], "results", CWD, [
+            codex_message("go"), *({"type": "function_call", "call_id": cid, "name": "test", "arguments": "{}"} for cid in calls),
+            *({"type": "function_call_output", "call_id": cid, "output": output} for cid, (output, _) in answers)])
+    elif flavor == "pi":
+        pi_session(homes["pi"], "results", CWD, [
+            {"role": "user", "content": "go"},
+            {"role": "assistant", "content": [{"type": "toolCall", "id": cid, "name": "test", "arguments": {}} for cid in calls]},
+            *({"role": "toolResult", "toolCallId": cid, "content": output, "isError": failed} for cid, (output, failed) in answers)])
+    else:
+        agy_session(homes["agy"], "results", [
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\ngo\n</USER_REQUEST>"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "", "tool_calls": [{"name": "test", "args": {}} for _ in calls]},
+            *({"source": "MODEL", "type": "GENERIC", "status": "ERROR" if failed else "DONE", "content": output[0]["text"]}
+              for _, (output, failed) in answers)])
+
+
+def second_source(first, prompt, homes):
+    """The session id to switch on from: agy's own session holds only the prompt."""
+    if first.to != "agy":
+        return first.session_id
+    message_session("agy", homes, "results-agy", [("user", prompt)])
+    return "results-agy"
+
+
+def text_block(text):
+    return {"type": "text", "text": text}
+
+
+@pytest.mark.parametrize("middle", HARNESSES)
+@pytest.mark.parametrize("source", HARNESSES)
+def test_a_failed_tool_is_marked_through_two_switches(source, middle, fake_homes):
+    result_source(source, fake_homes, ([text_block("no such luck")], True), ([text_block("fine")], False))
+    failed = "[tool result]" if source == "codex" else "[tool result, failed]"  # Codex does not say, so Buzz does not
+    first, prompt = switched(to=middle, flavor=source, agent_id="results")
+    numbers = ("", "") if source == "agy" else (" (#2)", " (#1)")  # agy names no calls
+    shown = carried(first) if middle == "agy" else first.session_path.read_text()
+    assert f"[tool result]{numbers[0]} fine" in shown and f"{failed}{numbers[1]} no such luck" in shown
+    second, _ = switched(to="pi", flavor=middle, agent_id=second_source(first, prompt, fake_homes))
+    texts = "\n".join(turn.text for turn in second.kept)
+    assert f"{failed} no such luck" in texts and "[tool result] fine" in texts
+    ids = [cid for turn in second.kept for cid in turn.result_ids]
+    assert ids == ([] if source == "agy" else ["id1", "id0"])
+    assert all(handoff._voice(turn) == "tool" for turn in second.kept if "[tool result" in turn.text)
+
+
+def test_a_failed_pi_tool_without_output_is_still_told(fake_homes):
+    result_source("pi", fake_homes, ([], True), ([], False))
+    item, _ = switched(to="claude", flavor="pi", agent_id="results")
+    assert [turn.text for turn in item.kept if turn.result_ids] == ["[tool result, failed]"]
+
+
+@pytest.mark.parametrize("middle", HARNESSES)
+@pytest.mark.parametrize("source, image", [("claude", "image"), ("codex", "input_image"), ("pi", "image")])
+def test_an_image_in_a_tool_result_is_told_without_a_wait(source, image, middle, fake_homes):
+    picture = {"type": image}
+    result_source(source, fake_homes, ([text_block("seen"), picture, picture], False), ([picture], False),
+                  ([text_block(f"quoted {handoff.IMAGE_NOTE} in a line\nof output")], False))
+    first, prompt = switched(to=middle, flavor=source, agent_id="results")
+    note = "3 images in tool results are left out"
+    assert first.describe()["image_note"] == note and first.review_note is None and handoff.WAIT not in prompt
+    told = f"{note}: look again if you can, and say so if you need one that is gone."
+    assert told in handoff.preamble(first).text and told in (
+        carried(first) if middle == "agy" else first.session_path.read_text())
+    second, prompt = switched(to="pi", flavor=middle, agent_id=second_source(first, prompt, fake_homes))
+    assert second.image_note == note and second.review_note is None and handoff.WAIT not in prompt
+
+
+@pytest.mark.parametrize("content", [None, [{"type": "text", "text": 7}]])
+def test_a_failed_pi_result_in_an_unknown_form_is_counted(content, fake_homes):
+    result_source("pi", fake_homes, (content, True))
+    item, prompt = switched(to="claude", flavor="pi", agent_id="results")
+    assert item.unreadable == 1 and handoff.WAIT in prompt
+
+
+@pytest.mark.parametrize("middle", HARNESSES)
+def test_text_typed_beside_a_tool_image_does_not_wait(middle, fake_homes):
+    def session(*typed):
+        claude_session(fake_homes["home"], "results", CWD, [
+            {"type": "user", "message": {"content": "go"}},
+            {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "A", "name": "test", "input": {}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "A", "content": [text_block("seen"), {"type": "image"}]}, *typed]}}])
+
+    session(text_block("now fix it"))
+    first, prompt = switched(to=middle, agent_id="results")
+    second, _ = switched(to="pi", flavor=middle, agent_id=second_source(first, prompt, fake_homes))
+    for item in (first, second):
+        assert item.review_note is None and item.image_note == "1 image in a tool result is left out"
+    session(text_block("now fix it"), {"type": "image"})
+    first, prompt = switched(to=middle, agent_id="results")
+    assert first.review_note == "1 image was left out" and first.image_note == "1 image in a tool result is left out"
+    # Whatever the first switch lost of the message is still said after a second one.
+    second, _ = switched(to="pi", flavor=middle, agent_id=second_source(first, prompt, fake_homes))
+    assert "an earlier switch left out part of the last message to the agent" in second.review_note
+
+
+def test_the_image_line_is_bound_to_the_plan_and_an_image_in_a_message_still_waits(fake_homes):
+    picture = {"type": "image"}
+    result_source("claude", fake_homes, ([text_block("seen")], False))
+    agent = recipient(agent_id="results")
+    before = handoff.plan(agent, "pi")
+    assert before.image_note is None and "tool results are" not in handoff.preamble(before).text
+    result_source("claude", fake_homes, ([text_block("seen"), picture], False))
+    after = handoff.plan(agent, "pi")
+    assert after.image_note == "1 image in a tool result is left out"
+    assert handoff.changed_since(after, before.fingerprint) == "otter's conversation changed since the plan"
+    claude_session(fake_homes["home"], "results", CWD, [{"type": "user", "message": {"content": [text_block("look"), picture]}}])
+    item = handoff.plan(agent, "pi")
+    assert item.review_note == "1 image was left out" and item.image_note is None
+
+
 @pytest.mark.parametrize("row", [
     {"type": "user", "message": "STOP"}, {"type": "user", "message": {"content": 7}}, {"type": "user"},
     {"type": "user", "message": {"content": ["STOP"]}}, {"type": "user", "message": {"content": [{"type": "text", "text": 7}]}},

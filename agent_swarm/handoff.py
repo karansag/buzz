@@ -189,6 +189,9 @@ class Switch:
     dropped: int = 0
     clipped: int = 0  # turns that travel with part of their text missing
     images: int = 0  # images left out of messages
+    # Said when tool results had images. Unlike one in a message, which only
+    # its sender has, the agent can often look at such an image again.
+    image_note: str | None = None
     unreadable: int = 0  # transcript lines that are not records
     unclear: bool = False  # which branch of the conversation is active is not certain
     chars: int = 0
@@ -246,6 +249,7 @@ class Switch:
     def describe(self) -> dict:
         return {
             "effort_note": self.effort_note,
+            "image_note": self.image_note,
             "copy_note": self.copy_note,
             "access_note": self.access_note,
             "model_note": self.model_note,
@@ -460,14 +464,23 @@ def _count_images(content) -> int:
     return sum(map(_is_image, content)) if isinstance(content, list) else 0
 
 
-def _result_note(output) -> str:
+# How the note of a tool result begins.
+_RESULTS = ("[tool result]", "[tool result, failed]")
+
+
+def _result_note(output, failed: bool = False) -> str:
+    """`failed`: the harness marked the call as failed, which the output may not say."""
     images = _count_images(output)
     if isinstance(output, list):
         output = " ".join(
             part.get("text", "") for part in output
             if isinstance(part, dict) and isinstance(part.get("text"), str)
         )
-    return _clip(f"[tool result] {output}", NOTE_CLIP) + f" {IMAGE_NOTE}" * images
+    return _clip(f"{_RESULTS[failed]} {output}", NOTE_CLIP) + f" {IMAGE_NOTE}" * images
+
+
+# An image as _result_note leaves it out, at the end of a result. In a message it has a line of its own.
+_TOOL_IMAGE = re.compile(rf" {re.escape(IMAGE_NOTE)}(?= {re.escape(IMAGE_NOTE)}|\n\[tool result|\Z)")
 
 
 def _message_text(content) -> str:
@@ -540,7 +553,7 @@ def _claude_turn(record: dict, *, summary: bool = False) -> Turn | None:
             if isinstance(cid := block.get("id"), str) and cid:
                 call_ids.append(cid)
         elif block.get("type") == "tool_result":
-            notes.append(_result_note(block.get("content")))
+            notes.append(_result_note(block.get("content"), block.get("is_error") is True))
             if isinstance(rid := block.get("tool_use_id"), str) and rid:
                 result_ids.append(rid)
         elif _is_image(block):
@@ -642,8 +655,9 @@ def _pi_turn(record: dict) -> Turn | None:
         content = message.get("content")
         cid = message.get("toolCallId")
         result_ids = (cid,) if isinstance(cid, str) and cid else ()
-        return (Turn("user", _result_note(content), result_ids=result_ids, voice="tool")
-                if _message_text(content).strip() else None)
+        failed = message.get("isError") is True
+        return (Turn("user", _result_note(content, failed), result_ids=result_ids, voice="tool")
+                if _message_text(content).strip() or failed else None)
     if role not in ("user", "assistant"):
         return None
     content = message.get("content")
@@ -731,7 +745,7 @@ def _agy_turn(record: dict) -> Turn | None:
         return Turn("assistant", text.strip(), cut=cut, voice=voice) if text.strip() else None
     if kind == "GENERIC" and record.get("source") == "MODEL" and isinstance(content, str):
         body = _AGY_TIMESTAMP_HEADER.sub("", content).strip()
-        return Turn("user", _result_note(body), voice="tool") if body else None
+        return Turn("user", _result_note(body, record.get("status") == "ERROR"), voice="tool") if body else None
     if kind == "SYSTEM_MESSAGE" and isinstance(content, str):
         note = _agy_system_message(content)
         # One delivery can hold task results and messages: a message decides.
@@ -1500,7 +1514,7 @@ def read_turns(flavor: str, path: Path, intake: Intake | None = None) -> list[Tu
     return _expand_seed(_restore_handoff(turns, path))
 
 
-_NOTE_PREFIXES = ("[called ", "[tool result]", "[message from ")
+_NOTE_PREFIXES = ("[called ", *_RESULTS, "[message from ")
 
 
 # A Buzz message, perhaps inside the paste wrapper Claude Code shows.
@@ -1548,7 +1562,7 @@ def _voice(turn: Turn) -> str:
     records; for a turn without that, its words decide."""
     if turn.voice:
         return turn.voice
-    if turn.text.startswith(("[called ", "[tool result]")):
+    if turn.text.startswith(("[called ", *_RESULTS)):
         return "tool"
     if turn.role != "user":
         return "self"
@@ -1611,7 +1625,7 @@ def _tool_units(turns: list[Turn]) -> list[frozenset[int]]:
             for rid in turn.result_ids:
                 if (call_idx := call_by_id.get(rid)) is not None:
                     union(call_idx, index)
-        elif turn.role == "user" and turn.text.startswith("[tool result]"):
+        elif turn.role == "user" and turn.text.startswith(_RESULTS):
             if pending_calls:
                 union(pending_calls.popleft(), index)
         elif turn.role == "user" and not turn.text.startswith(_NOTE_PREFIXES):
@@ -1624,7 +1638,7 @@ def _tool_units(turns: list[Turn]) -> list[frozenset[int]]:
     return [frozen[find(index)] for index in range(len(turns))]
 
 
-_CALLED, _RESULT = "[called ", "[tool result]"
+_CALLED = "[called "
 
 
 def _notes(turn: Turn) -> list[tuple[str, int]] | None:
@@ -1632,8 +1646,9 @@ def _notes(turn: Turn) -> list[tuple[str, int]] | None:
     note of that call takes a label. None when the notes cannot be told apart:
     output can look like one."""
     found = []
-    for head, ids in ((_CALLED, turn.call_ids), (_RESULT, turn.result_ids)):
-        places = [match.end() for match in re.finditer(rf"^{re.escape(head)}", turn.text, re.MULTILINE)] if ids else []
+    for heads, ids in (((_CALLED,), turn.call_ids), (_RESULTS, turn.result_ids)):
+        head = "|".join(map(re.escape, heads))
+        places = [match.end() for match in re.finditer(rf"^(?:{head})", turn.text, re.MULTILINE)] if ids else []
         if len(places) != len(ids):
             return None
         found += zip(ids, places)
@@ -2171,13 +2186,15 @@ def preamble(switch: Switch) -> Turn:
     from_note = f" from {switch.from_flavor}" if switch.from_flavor else ""
     dropped = (f" {switch.dropped} earlier turns, tool calls and results first, were left out "
                "to fit this session's context.") if switch.dropped else ""
+    images = (f" {switch.image_note}: look again if you can, and say so if you need one that is gone."
+              if switch.image_note else "")
     then = (f"What may be missing: {switch.review_note}. {WAIT}" if switch.review_note
             else "Carry on from the last message as if you had been in this conversation all along.")
     return Turn("user", (
         f"{_NOTICE} This conversation continues as the agent {switch.handle}, moved{from_note} to "
         f"{switch.to} with `buzz switch`. The turns below are its earlier conversation, in order; "
         f"tool calls and their results are summarised as bracketed notes; a number such as (#3) marks "
-        f"a call and its result.{dropped} {then}"
+        f"a call and its result.{dropped}{images} {then}"
     ))
 
 
@@ -2223,7 +2240,7 @@ def _review(item: Switch, turns: list[Turn], kept: list[Turn]) -> str | None:
     last = last_messages(turns)
     owner = last.get("owner", -1)
     newest = [turns[index] for index in (owner, last.get("agent", -1), last.get("tagged", -1)) if index >= max(owner, 0)]
-    if any(_CLIP_MARK.search(turn.text) or (IMAGE_NOTE in turn.text and not turn.images) for turn in newest):
+    if any(_CLIP_MARK.search(turn.text) or (IMAGE_NOTE in _TOOL_IMAGE.sub("", turn.text) and not turn.images) for turn in newest):
         reasons.append("an earlier switch left out part of the last message to the agent")
     notice = max((index for index, turn in enumerate(turns) if _is_notice(turn)), default=None)
     if notice is not None and owner < notice:
@@ -2531,6 +2548,8 @@ def _carry(item: Switch) -> list[Turn]:
     item.turns, item.unreadable, item.unclear = len(kept), intake.unreadable, intake.unclear
     item.clipped = sum(turn.cut and _voice(turn) != "tool" for turn in kept)
     item.images = sum(turn.images for turn in kept)
+    seen = sum(len(_TOOL_IMAGE.findall(turn.text)) for turn in kept if turn.role == "user")
+    item.image_note = f"{_count(seen, 'image in a tool result is', 'images in tool results are')} left out" if seen else None
     item.review_note = _review(item, turns, kept)
     item.budget_note = None
     # Over budget only when what fit() keeps at any budget is.
