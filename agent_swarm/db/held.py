@@ -200,10 +200,7 @@ _TOKEN = re.compile(r"[0-9a-f]{32}")
 
 
 def launch_command(command: str, launch: Launch) -> str:
-    """`command`, run with the launch's token in its environment. The
-    subshell keeps the token to the launched command: the shell left in
-    the pane after it exits does not have it."""
-    return f"(export {config.LAUNCH_ENV}={launch.token} && {command})"
+    return config.with_launch_token(command, launch.token)
 
 
 def missing_token(launch_row: dict | None) -> str | None:
@@ -304,6 +301,24 @@ def drop_launch(conn: sqlite3.Connection, token: str) -> None:
     columns = ", ".join(back)
     conn.execute(f"INSERT OR REPLACE INTO launches({columns}) VALUES({', '.join('?' * len(back))})",
                  tuple(back.values()))
+
+
+@_writes
+def drop_restore(conn: sqlite3.Connection, token: str, node: str) -> str | None:
+    """Drop the launch of a `buzz restore` on `node` that never ran or is
+    over, and return its agent. Any other launch, or one whose harness has
+    registered, is left alone."""
+    row = conn.execute("SELECT user_id FROM launches WHERE token=? AND node=? AND kind='restore' "
+                       "AND state='launching'", (token, node)).fetchone()
+    if row is None:
+        return None
+    drop_launch(conn, token)
+    return row["user_id"]
+
+
+def pending(conn: sqlite3.Connection) -> list[dict]:
+    """Every launch that has not registered."""
+    return [_launch_row(row) for row in conn.execute("SELECT * FROM launches WHERE state='launching'")]
 
 
 # The pane of a resume whose new window is still being made.

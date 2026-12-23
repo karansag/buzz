@@ -132,6 +132,13 @@ def shown_command(command: str) -> str:
 HIDDEN_COMMAND = "(configured command)"
 
 
+def with_launch_token(command: str, token: str) -> str:
+    """`command`, run with a launch's token in its environment. The
+    subshell keeps the token to the launched command: the shell left in
+    the pane after it exits does not have it."""
+    return f"(export {LAUNCH_ENV}={token} && {command})"
+
+
 @dataclass(frozen=True)
 class Launch:
     """A launch command and what may be shown of it. Both come from one read

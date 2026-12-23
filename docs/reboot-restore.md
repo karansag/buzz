@@ -28,6 +28,12 @@ tmux attach
 
 Use `--from <file>` for a specific snapshot or `--from-hub` when no local snapshot exists. Restore skips snapshots of the empty post-reboot server, leaves existing non-shell panes alone, never launches a session that is already running, and registers each resumed agent back under its saved handle, team, and history.
 
+Before it types a resume command, restore asks the hub. The hub refuses while the agent runs, is being started or stopped, or while its last launch may still run; restore then reports `FAILED` with the reason and types nothing. From then on the agent's messages wait until this harness has registered. If restore itself is interrupted, they stay held: once the session runs, `buzz restart <handle> --apply` releases them.
+
+A session that no agent has any more becomes a stopped agent under a new handle first, and is then restored like the others.
+
+Restore registers a harness only when it can prove that the process comes from this launch. Otherwise it reports `UNCONFIRMED` and exits non-zero, and the messages wait until the harness registers itself: Claude does so when it starts. Codex and agy do so only at their first turn, which nothing starts while the messages wait: type any prompt in that pane, or run `buzz register` from inside the harness. On macOS this is always so, because a process's environment cannot be read there.
+
 To resume a single stopped agent (by handle or unambiguous prefix):
 
 ```bash

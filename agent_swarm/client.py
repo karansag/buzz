@@ -751,10 +751,10 @@ def cmd_restart(args: argparse.Namespace) -> int:
 
 
 def _restore_register(recipients: list[dict]):
-    """register(pane, agent) for restore.apply: binds a resumed agent to its new pane."""
+    """register(pane, agent, token, process) for restore.apply: binds a resumed agent to its new pane."""
     rows = {row["user_id"]: row for row in recipients}
 
-    def register(pane: str, agent: dict) -> str | None:
+    def register(pane: str, agent: dict, token: str | None, process: str | None = None) -> str | None:
         payload = {"tmux_pane": pane, "node": local_node(), "agent_id": agent["agent_id"],
                    "flavor": agent["flavor"]}
         if agent.get("model"):
@@ -762,13 +762,36 @@ def _restore_register(recipients: list[dict]):
         # The hub resets an omitted submit key to the harness default.
         if (rows.get(agent["handle"]) or {}).get("submit_key"):
             payload["submit_key"] = rows[agent["handle"]]["submit_key"]
+        if token:
+            payload["launch"] = token
+        if process:
+            payload["harness_process"] = process
         try:
-            hub_request("POST", "/register", json=payload)
+            _post_registration(payload, timeout=30)
         except HubError as e:
             return str(e)
         return None
 
     return register
+
+
+def _restore_begin(pane: str, step: restore.Step) -> str:
+    """begin(pane, step) for restore.apply: the hub records the launch and
+    gives its token, so the agent's messages wait for this harness."""
+    try:
+        r = hub_request("POST", "/recipients/restoring/launch", timeout=30, json={
+            "agent_id": step.agent["agent_id"], "flavor": step.agent["flavor"], "model": step.agent.get("model"),
+            "cwd": step.cwd, "tmux_pane": pane, "node": local_node()})
+    except HubError as e:
+        raise ValueError(f"nothing was typed: {e}") from e
+    return r.json()["launch"]
+
+
+def _restore_ended(token: str) -> None:
+    try:
+        hub_request("POST", "/recipients/restoring/ended", json={"launch": token, "node": local_node()})
+    except HubError as e:
+        print(f"  the hub was not told that this launch is over; the agent's messages stay held: {e}", file=sys.stderr)
 
 
 def _announce_restore(handles: list[str], seconds: float) -> None:
@@ -793,11 +816,12 @@ def _run_restore(steps: list, args: argparse.Namespace, recipients: list[dict]) 
     _announce_restore(handles, restore.time_limit(len(handles), args.stagger))
     try:
         outcome = restore.apply(steps, args.stagger, register=_restore_register(recipients),
+                                begin=_restore_begin, ended=_restore_ended,
                                 log=lambda line: print(f"  {line}", flush=True))
     finally:
         _announce_restore(handles, 0)
     print(outcome.summary())
-    return 1 if outcome.failed or outcome.blocked else 0
+    return 1 if outcome.failed or outcome.blocked or outcome.unconfirmed else 0
 
 
 def _restore_from_hub(args: argparse.Namespace, directory: Path, recipients: list[dict], retired: set[str]) -> int:

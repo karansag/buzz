@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
-from . import activity, harnesses, input_guard, tmux
+from . import activity, config, harnesses, input_guard, tmux
 
 # Interpreters several harnesses, and any other script, run under: the
 # command line has to name the harness.
@@ -135,6 +135,25 @@ def launch_ended(pane: str, token: str) -> bool:
     except (subprocess.SubprocessError, OSError):
         return False
     return all(pid == info[0] or not _has_in_environment(pid, token) for pid in pids)
+
+
+def of_launch(pane: str, flavor: str | None, token: str) -> tuple[Occupant | None, str | None]:
+    """The harness in front in `pane` if it surely comes from this launch,
+    else why that is not known. Only the launch's token in its environment
+    says so. Where no environment can be read (macOS) nothing does: ps joins
+    the arguments, so a prompt that quotes an option looks like the option."""
+    occupant, why = read(pane, flavor)
+    if occupant is None:
+        return None, why
+    try:
+        environment = Path(f"/proc/{occupant.pid}/environ").read_bytes()
+    except OSError:
+        environment = b""
+    if not environment:
+        return None, f"the environment of the {flavor} in its pane cannot be read here"
+    if f"{config.LAUNCH_ENV}={token}".encode() not in environment.split(b"\0"):
+        return None, f"the {flavor} in its pane is not the one that was launched"
+    return occupant, None
 
 
 def _has_in_environment(pid: str, token: str) -> bool:

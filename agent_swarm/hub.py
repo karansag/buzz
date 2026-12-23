@@ -1355,8 +1355,8 @@ class Hub:
         server = snap.epoch(pane)
         if launch["tmux_server"] and (pane not in snap.existing or (server and server != launch["tmux_server"])):
             return None
-        # A resume is typed into its window's shell, so there the pane says nothing.
-        if node is self.fleet.local and kind != "resume" and launch["respawned"] == 1 \
+        # These are typed into a shell, so there the pane says nothing.
+        if node is self.fleet.local and kind not in ("resume", "restore") and launch["respawned"] == 1 \
                 and occupant.launch_ended(pane, launch["token"]):
             return None
         return f"{may_run} in pane {pane} on {where}. Close that pane, or wait until it registers, then try again"
@@ -1563,9 +1563,12 @@ class Hub:
                     and current.get("flavor") == "agy"):
                 expect_argv, resume_token = launch["expected_argv"], launch["token"]
             else:
-                why = db.held.missing_token(launch)
-                return Release(f"waiting for {user_id} to register after its {launch['kind']}"
-                               + (f"; {why}" if why else ""))
+                # Some harnesses register only at their first turn, and these messages would start it.
+                pane = "its pane" if launch["tmux_pane"] == db.held.NEW_PANE else f"pane {launch['tmux_pane']}"
+                why = db.held.missing_token(launch) or (
+                    f"if it runs in {pane}, type any prompt there, or run `buzz register` from inside it")
+                return Release(f"waiting for {user_id} to register after its {launch['kind']}; {why}. "
+                               f"If they still wait then, run `buzz restart {user_id} --apply`")
         node = self.node_of(current)
         if reason := self.offline(current, node, self.try_snapshot(node, fresh=True)):
             return Release(reason)

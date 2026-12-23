@@ -91,6 +91,24 @@ class RestoringReq(BaseModel):
     seconds: float = Field(ge=0, le=3600, description="How long the restore may still take; 0 when it is done.")
 
 
+class RestoreLaunchReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str = Field(min_length=1, description="The session that is resumed.")
+    flavor: str = Field(min_length=1)
+    model: str | None = None
+    cwd: str | None = Field(default=None, description="The folder it is resumed in.")
+    tmux_pane: str = Field(description="The pane whose shell gets the command.")
+    node: str | None = None
+
+
+class RestoreEndedReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    launch: str = Field(min_length=1, description="The token that /recipients/restoring/launch gave.")
+    node: str | None = None
+
+
 class PruneReq(BaseModel):
     include_shells: bool = Field(
         default=False,
@@ -283,6 +301,32 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return HTTPException(status_code=502, detail={
             "error": "the agent's window is in the wrong terminal", "status": status, "detail": f"{why}. {outcome}",
         })
+
+    def _not_running_or_409(recipient: dict, node: nodes.Node) -> None:
+        """Within hub.transition: nothing of this agent runs, or may still
+        start, so its session can be resumed."""
+        user_id, pane = recipient["user_id"], recipient["tmux_pane"]
+        snap = hub.snapshot_since(node, recipient)
+        # A Rex agent while Rex is unknown may still be running: never start a copy.
+        if snap is None or not snap.known(pane):
+            raise HTTPException(status_code=409, detail={
+                "error": f"node {recipient['node']} cannot be observed right now"})
+        if hub.stale(recipient, snap.epoch(pane)) is None and pane in snap.live:
+            raise HTTPException(status_code=409, detail={"error": f"{user_id} is already running"})
+        if reason := hub.launch_may_run(user_id, node, snap):
+            raise HTTPException(status_code=409, detail={"error": reason})
+        if db.get_recipient(hub.conn, user_id)["registered_at"] != recipient["registered_at"]:
+            raise HTTPException(status_code=409, detail={"error": f"{user_id} has just registered; try again"})
+
+    def _begin_resume(recipient: dict, kind: str, pane: str, server: str | None) -> db.held.Launch:
+        """The launch first: from here on the agent's messages wait for the
+        resumed harness to register from `pane`, even one that registers
+        before the outcome is recorded."""
+        spec = harnesses.get(recipient["flavor"])
+        return db.held.begin_launch(
+            hub.conn, recipient["user_id"], kind, node=recipient["node"], tmux_pane=pane, tmux_server=server,
+            flavor=recipient["flavor"], expected_session=recipient["agent_id"],
+            expected_argv=[spec.resume_flag, recipient["agent_id"]] if spec and spec.resume_flag else None)
 
     def _is_registered_as(row: dict, **claim) -> bool:
         return all(claim[k] == row[k] for k in ("node", "tmux_pane", "tmux_server", "flavor")) \
@@ -652,6 +696,81 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         hub.hold_deaths(req.user_ids, req.seconds)
         return {"ok": True}
 
+    @app.post("/recipients/restoring/launch")
+    def restoring_launch(req: RestoreLaunchReq, request: Request):
+        """`buzz restore` is about to type a resume command into a pane of
+        its own machine. Records that launch, under the same rules as a
+        resume, and gives its token. Refused while another launch may still
+        run in that pane or for that session. A session that no agent has
+        becomes a stopped agent first."""
+        node = hub.claimed_node(request, req.node)
+        pane, _, server = hub.pane_ref(req.tmux_pane, node)
+        if server is None:
+            raise HTTPException(status_code=404, detail={
+                "error": f"pane {req.tmux_pane} does not resolve on node {node.name}"})
+        user_id = _agent_of_session(req, node)
+        with hub.transition(user_id):
+            recipient = _own_row_or_403(request, user_id)
+            if recipient is None or recipient["agent_id"] != req.agent_id:
+                raise HTTPException(status_code=409, detail={
+                    "error": f"{user_id}'s registration changed meanwhile; try again"})
+            if recipient["node"] != node.name:
+                raise HTTPException(status_code=409, detail={
+                    "error": f"{user_id} runs on {recipient['node']}; run restore there"})
+            _not_running_or_409(recipient, node)
+            return {"ok": True, "launch": _reserve(recipient, node, pane, server)}
+
+    # One restore at a time decides that a pane is free, and takes it.
+    reserving = threading.Lock()
+
+    def _agent_of_session(req: RestoreLaunchReq, node: nodes.Node) -> str:
+        """The agent with this session, or a new stopped one. That one stays
+        when the restore is refused, and the next try uses it."""
+        while True:
+            if user_id := db.lookup_user_by_agent_id(hub.conn, req.agent_id):
+                return user_id
+            if db.is_retired(hub.conn, agent_id=req.agent_id):
+                raise HTTPException(status_code=409, detail={"error": "this agent session has been retired"})
+            for launch in db.held.pending(hub.conn):
+                if launch["expected_session"] == req.agent_id:  # a switch whose agent does not name it yet
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"the last {launch['kind']} of {launch['user_id']} may still run this session"})
+            user_id = names.pick_unused(hub.conn)
+            # All of this is checked again in the write; when it changed, look again.
+            if db.add_stopped(hub.conn, user_id, agent_id=req.agent_id, flavor=req.flavor, model=req.model,
+                              submit_key=harnesses.submit_key_for_flavor(req.flavor), cwd=req.cwd, node=node.name):
+                return user_id
+
+    def _reserve(recipient: dict, node: nodes.Node, pane: str, server: str) -> str:
+        """Within hub.transition: record the launch once no other agent's
+        launch may still run in this pane. A look at a machine can take
+        seconds, so it is done outside the lock, and then all is compared
+        again."""
+        over: set[str] = set()
+        while True:
+            with reserving:
+                holder = db.lookup_user_by_pane(hub.conn, node.name, pane, server)
+                launch = next((p for p in db.held.pending(hub.conn) if p["token"] not in over
+                               and p["user_id"] != recipient["user_id"] and (
+                    p["user_id"] == holder or (p["node"], p["tmux_pane"]) == (node.name, pane))), None)
+                if launch is None:
+                    return _begin_resume(recipient, "restore", pane, server).token
+            row = db.get_recipient(hub.conn, launch["user_id"])
+            where = hub.fleet.get(launch["node"])
+            if row and (reason := hub.launch_may_run(row["user_id"], where, hub.snapshot_since(where, row))):
+                raise HTTPException(status_code=409, detail={"error": reason})
+            over.add(launch["token"])
+
+    @app.post("/recipients/restoring/ended")
+    def restoring_ended(req: RestoreEndedReq, request: Request):
+        """`buzz restore` saw that a launch is over: its command was never
+        run, or its harness ended before it registered."""
+        node = hub.claimed_node(request, req.node)
+        user_id = db.held.drop_restore(hub.conn, req.launch, node.name)
+        if user_id is not None:
+            hub.wake_drain(user_id)
+        return {"ok": True, "ended": user_id is not None}
+
     @app.delete("/recipients/{user_id}")
     def unregister(user_id: str, request: Request, force: bool = False):
         """Remove a registration. Refused while its last launch may still
@@ -938,18 +1057,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             node = hub.node_of(recipient)
             if node is None:
                 raise HTTPException(status_code=409, detail={"error": f"node {recipient['node']} is not connected"})
-            snap = hub.snapshot_since(node, recipient)
-            # A Rex agent while Rex is unknown may still be running: never start a copy.
-            if snap is None or not snap.known(recipient["tmux_pane"]):
-                raise HTTPException(
-                    status_code=409, detail={"error": f"node {recipient['node']} cannot be observed right now"}
-                )
-            if hub.stale(recipient, snap.epoch(recipient["tmux_pane"])) is None and recipient["tmux_pane"] in snap.live:
-                raise HTTPException(status_code=409, detail={"error": f"{user_id} is already running"})
-            if reason := hub.launch_may_run(user_id, node, snap):
-                raise HTTPException(status_code=409, detail={"error": reason})
-            if db.get_recipient(hub.conn, user_id)["registered_at"] != recipient["registered_at"]:
-                raise HTTPException(status_code=409, detail={"error": f"{user_id} has just registered; try again"})
+            _not_running_or_409(recipient, node)
             cwd = recipient.get("cwd")
             if not cwd and node is hub.fleet.local:
                 place = restore.saved_place(restore.SNAPSHOT_DIR, recipient["agent_id"])
@@ -969,14 +1077,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if reason := hub.still_manages(actor, role, user_id):
                 raise HTTPException(status_code=403, detail={"error": f"{reason}; {user_id} was not resumed"})
             hub.hold_deaths([user_id], RESTART_WAIT)
-            # The launch first: from here on its messages wait for the resumed
-            # harness to register from its new window, even one that registers
-            # before the spawn reports back.
-            spec = harnesses.get(recipient["flavor"])
-            started = db.held.begin_launch(
-                hub.conn, user_id, "resume", node=node.name, tmux_pane=db.held.NEW_PANE, tmux_server=None,
-                flavor=recipient["flavor"], expected_session=recipient["agent_id"],
-                expected_argv=[spec.resume_flag, recipient["agent_id"]] if spec and spec.resume_flag else None)
+            started = _begin_resume(recipient, "resume", db.held.NEW_PANE, None)
             spawned = _launch(started, lambda: node.spawn(
                 nodes.new_op_id(), db.held.launch_command(command, started), cwd, resume=True, terminal=terminal))
             if spawned.pane is None:

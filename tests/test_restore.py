@@ -102,7 +102,8 @@ def test_plan_recreates_a_missing_session_with_panes_layout_and_agents():
     assert steps[2].argv == ["split-window", "-d", "-t", "=a:3.0", "-c", "/r2"]
     assert steps[4].argv[-1] == "LAYOUT"
     assert steps[5].target == "=a:3.0"
-    assert steps[5].launch == "cd /r1 && claude --resume s1 --permission-mode auto"
+    assert (steps[5].cwd, steps[5].launch) == ("/r1", "claude --resume s1 --permission-mode auto")
+    assert steps[5].shown == f"cd /r1 && {steps[5].launch}"
 
 
 def test_plan_adds_a_missing_window_to_an_existing_session():
@@ -280,7 +281,7 @@ def clock_that_waits_for(monkeypatch, ready):
         wait_until(ready, "the launched commands")
         now[0] += seconds
 
-    monkeypatch.setattr(restore, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    monkeypatch.setattr(restore, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=time.time))
 
 
 def pane_command(t, pane):
@@ -293,7 +294,7 @@ def test_apply_registers_each_resumed_agent_once_its_harness_runs(isolated_tmux,
     t("split-window", "-d", "-t", "=work:0")
     registered = []
 
-    def register(pane, agent):
+    def register(pane, agent, token, process):
         registered.append((pane, agent["handle"]))
         return None
 
@@ -340,7 +341,7 @@ def test_apply_reports_an_agent_held_at_a_trust_prompt_and_still_registers_it(is
     wait_until(lambda: pane_command(t, "=work:0.0") == "sh", "the pane's shell")
     clock_that_waits_for(monkeypatch, lambda: pane_command(t, "=work:0.0") == "sleep"
                          and "Esc to cancel" in t("capture-pane", "-p", "-t", "=work:0.0"))
-    outcome = restore.apply(steps, 0, register=lambda pane, agent: registered.append(agent["handle"]),
+    outcome = restore.apply(steps, 0, register=lambda pane, agent, *_: registered.append(agent["handle"]),
                             wait=10, log=lines.append, settle=3)
     assert (outcome.failed, outcome.blocked) == (0, 1)
     assert outcome.summary() == "done, 1 waiting at a trust prompt"
@@ -384,7 +385,7 @@ def test_plan_one_resumes_into_its_own_pane_once_it_is_back_at_a_shell(tmp_path)
     assert why is None and len(steps) == 1
     # The folder the session ran in (from the snapshot), not where the shell is now.
     assert steps[0].target == "%5"
-    assert steps[0].launch.startswith("cd /work/dir && claude --resume sid-1")
+    assert steps[0].shown.startswith("cd /work/dir && claude --resume sid-1")
     assert steps[0].agent["handle"] == "smew-claude-opus-karanslinux"
 
 
@@ -407,7 +408,7 @@ def test_plan_one_puts_an_agent_whose_pane_is_gone_in_a_new_window_where_it_ran(
     assert why is None
     assert steps[0].argv[:5] == ["new-window", "-d", "-P", "-F", "#{pane_id}"]
     assert steps[0].argv[-2:] == ["-c", "/work/dir"]
-    assert steps[1].target is None and steps[1].launch.startswith("cd /work/dir && claude --resume sid-1")
+    assert steps[1].target is None and steps[1].shown.startswith("cd /work/dir && claude --resume sid-1")
     steps, _ = restore.plan_one(hub_row(tmux_server="old"), [], "here", "srv", set(), tmp_path)
     assert steps[0].argv[:7] == ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "system"]
 
@@ -426,7 +427,7 @@ def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, monkeypat
     registered = []
     clock_that_waits_for(monkeypatch, lambda: "claude" in t(
         "list-panes", "-s", "-t", "=system", "-F", "#{pane_current_command}").split())
-    outcome = restore.apply(steps, 0, register=lambda pane, agent: registered.append(pane), wait=10,
+    outcome = restore.apply(steps, 0, register=lambda pane, agent, *_: registered.append(pane), wait=10,
                             log=lambda line: None, settle=1)
     assert (outcome.failed, outcome.blocked) == (0, 0)
     panes = t("list-panes", "-s", "-t", "=system", "-F", "#{pane_id} #{pane_current_path} #{pane_current_command}").splitlines()
@@ -439,7 +440,7 @@ def test_plan_one_uses_the_hub_recorded_folder_without_a_snapshot(tmp_path):
     steps, why = restore.plan_one(hub_row(cwd="/work/smew"), [], "here", "srv", set(), tmp_path / "none")
     assert why is None
     assert steps[0].argv[:2] == ["new-session", "-d"] and "/work/smew" in steps[0].argv
-    assert steps[1].launch.startswith("cd /work/smew && ")
+    assert steps[1].shown.startswith("cd /work/smew && ")
 
 
 class SlowShell:
@@ -492,12 +493,12 @@ def slow(isolated_tmux, monkeypatch, tmp_path):
             act()
             wait_until(done, "the pane")
 
-    monkeypatch.setattr(restore, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+    monkeypatch.setattr(restore, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep, time=time.time))
 
     def restored(*steps, stagger=0):
         registered, lines = {}, []
         outcome = restore.apply(list(steps), stagger, log=lines.append,
-                                register=lambda _, agent: registered.update({agent["handle"]: now[0]}))
+                                register=lambda _, agent, *_more: registered.update({agent["handle"]: now[0]}))
         assert not events
         return outcome.failed, registered, "\n".join(line for line in lines if "FAILED" in line)
 

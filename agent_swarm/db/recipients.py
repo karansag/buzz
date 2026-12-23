@@ -113,6 +113,28 @@ def register(
     )
 
 
+@_writes
+def add_stopped(conn: sqlite3.Connection, user_id: str, *, agent_id: str, flavor: str, model: str | None,
+                submit_key: str, cwd: str | None, node: str) -> bool:
+    """A new, stopped agent for a session that has none. Unlike `register`
+    it never replaces or removes a row. False, and nothing is written, when
+    the handle was ever used, or the session has an agent, was retired, or is
+    the target of a switch whose agent does not name it yet.
+
+    Its pane is a placeholder: tmux reads "%..." as a pane id, never as the
+    name of a session or window, so it stands for no other pane."""
+    if user_id in names.used(conn):
+        return False
+    return conn.execute(
+        "INSERT INTO recipients(user_id, tmux_pane, pane_label, agent_id, flavor, model, submit_key, cwd, node, "
+        "registered_at, lineage) SELECT ?,?,?,?,?,?,?,?,?,?,? "
+        "WHERE NOT EXISTS (SELECT 1 FROM recipients WHERE agent_id=? OR user_id=?) "
+        "AND NOT EXISTS (SELECT 1 FROM retired_agents WHERE agent_id=?) "
+        "AND NOT EXISTS (SELECT 1 FROM launches WHERE state='launching' AND expected_session=?)",
+        (user_id, f"%restored-{user_id}", "no pane yet", agent_id, flavor, model, submit_key, cwd, node,
+         time.time(), secrets.token_hex(8), agent_id, user_id, agent_id, agent_id)).rowcount == 1
+
+
 def name_taken_by_other(
     conn: sqlite3.Connection,
     user_id: str,

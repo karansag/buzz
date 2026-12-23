@@ -22,6 +22,7 @@ from .connection import (  # noqa: F401
 from .recipients import (  # noqa: F401
     _drop_recipient,
     adopt_agent_id,
+    add_stopped,
     delete_recipient,
     get_recipient,
     is_retired,

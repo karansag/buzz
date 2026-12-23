@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, config, harnesses, tmux
+from . import activity, config, harnesses, occupant, tmux
 
 SNAPSHOT_DIR = Path("~/.agent-swarm/snapshots").expanduser()
 KEEP = 100
@@ -186,6 +186,8 @@ class Step:
     target: str | None = None
     # It can hold the owner's keys (config.shown_command): print `shown`.
     launch: str | None = field(default=None, repr=False)
+    # The folder it is typed for: the pane's shell changes to it first.
+    cwd: str | None = None
     shown: str | None = None
     # After new-session: the window index its first window must end up at.
     place: tuple[str, int] | None = None
@@ -306,7 +308,7 @@ def plan(snapshot: dict, live: list[dict], running: set[str] = frozenset(), *,
                 steps.append(Step(
                     f"resume {who}",
                     target=_target(name, idx, pane["index"]),
-                    launch=f"cd {shlex.quote(pane['cwd'])} && {launch.command}",
+                    launch=launch.command, cwd=pane["cwd"],
                     shown=f"cd {shlex.quote(pane['cwd'])} && {launch.shown}",
                     agent=agent,
                 ))
@@ -364,7 +366,8 @@ def _watch(pane: str, wait: float, settle: float, *, shell_wait: float,
            expected_flavor: str | None) -> Generator[None, None, tuple[str, str | None]]:
     """Watch a harness launched into `pane` come up, one look per step, so
     that several can be watched at once. Returns ("ok", None), ("blocked", why)
-    while it waits at a workspace trust prompt, or ("failed", why).
+    while it waits at a workspace trust prompt, ("ended", why) once it ran and
+    left the pane's shell, or ("failed", why).
 
     It has `wait` seconds to start. While the shell itself is still starting
     it has up to `shell_wait`, and then a moment to run the command typed into
@@ -397,7 +400,7 @@ def _watch(pane: str, wait: float, settle: float, *, shell_wait: float,
         if screen is None or command is None:
             return "failed", "its pane is gone"
         if command.strip() in tmux.SHELL_COMMANDS:
-            return "failed", "its harness started and exited; see the pane"
+            return "ended", "its harness started and exited; see the pane"
         prompt = activity.trust_prompt(screen) or activity.downgrade_prompt(screen)
         if prompt or time.monotonic() >= settled:
             if not tmux.harness_matches(expected_flavor, command.strip()):
@@ -411,29 +414,68 @@ def _watch(pane: str, wait: float, settle: float, *, shell_wait: float,
 
 def time_limit(agents: int, stagger: float) -> float:
     """The longest `apply` should take to restore `agents`. They are watched
-    side by side, so the waits count once; each may take a moment to register."""
-    return 60 + SHELL_WAIT + SHELL_GRACE + SETTLE + agents * (stagger + 5)
+    side by side, so the waits count once. For each the hub looks at the
+    machine before the launch, and may take a moment to register it."""
+    return 60 + SHELL_WAIT + SHELL_GRACE + SETTLE + agents * (stagger + 30)
 
 
 @dataclass
 class Outcome:
     failed: int = 0
     blocked: int = 0  # resumed, but waiting at a trust prompt
+    unconfirmed: int = 0  # something runs, but not surely what was launched
 
     def summary(self) -> str:
         parts = [f"{self.failed} failed"] if self.failed else []
         if self.blocked:
             parts.append(f"{self.blocked} waiting at a trust prompt")
+        if self.unconfirmed:
+            parts.append(f"{self.unconfirmed} not confirmed")
         return "done" + (", " + ", ".join(parts) if parts else "")
 
 
+def _bare_shell(target: str) -> str:
+    """The id of the pane at `target`, which has to be at a shell.
+    Positional targets can move during a staggered restore."""
+    current = subprocess.run(
+        ["tmux", "display-message", "-p", "-t", target, "#{pane_id}\t#{pane_current_command}"],
+        capture_output=True, text=True, check=True, timeout=10,
+    ).stdout.strip().split("\t")
+    if len(current) != 2 or current[1] not in tmux.SHELL_COMMANDS:
+        raise ValueError("target is no longer a bare shell")
+    return current[0]
+
+
+def _type_launch(pane: str, step: Step, token: str | None, ended) -> None:
+    """Type the launch into the pane's shell and run it. Until Enter is
+    pressed nothing runs, so a failure before that ends the launch."""
+    command = config.with_launch_token(step.launch, token) if token else step.launch
+    if step.cwd:
+        command = f"cd {shlex.quote(step.cwd)} && {command}"
+    try:
+        _bare_shell(pane)  # the hub may have taken seconds to answer
+        subprocess.run(["tmux", "send-keys", "-t", pane, "-l", command],
+                       capture_output=True, text=True, check=True, timeout=10)
+    except BaseException:
+        if token:
+            ended(token)
+        raise
+    subprocess.run(["tmux", "send-keys", "-t", pane, "C-m"], capture_output=True, text=True, check=True, timeout=10)
+
+
 def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, log=print,
-          settle: float = SETTLE, shell_wait: float = SHELL_WAIT) -> Outcome:
+          settle: float = SETTLE, shell_wait: float = SHELL_WAIT, begin=None, ended=None) -> Outcome:
     """Run the plan. Launches are `stagger` seconds apart.
 
     Each resumed agent is watched from its launch, all of them side by side,
-    and registered to its new pane with `register(pane_id, agent)` (returns an
-    error or None) once its harness has settled. Hooks alone are not enough:
+    and registered to its new pane with `register(pane_id, agent, token,
+    process)` (returns an error or None) once its harness has settled.
+    `begin(pane_id, step)` comes before anything is typed: it returns the
+    launch's token, or raises ValueError, and then nothing is typed. With a
+    token, only a harness that surely comes from this launch is registered:
+    the hub gives it the agent's messages. `ended(token)` tells the hub that a
+    launch is surely over.
+    Hooks alone are not enough:
     Codex runs its hook at the session's first turn, and an unregistered agent
     never gets one, since the hub refuses messages to a pane from the earlier
     tmux server. An agent held at a workspace trust prompt is still registered,
@@ -441,26 +483,38 @@ def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, 
     """
     outcome = Outcome()
     launched = 0
-    watching: dict[str, tuple[dict, Generator]] = {}  # pane: its agent and watch
+    watching: dict[str, tuple[dict, str | None, Generator]] = {}  # pane: its agent, launch token and watch
     blocked = set()
     created = None
 
     def look():
-        for pane, (agent, watch) in list(watching.items()):
+        for pane, (agent, token, watch) in list(watching.items()):
             try:
                 next(watch)
             except StopIteration as done:
                 del watching[pane]
-                report(pane, agent, *done.value)
+                report(pane, agent, token, *done.value)
 
-    def report(pane, agent, state, why):
+    def report(pane, agent, token, state, why):
         handle = agent["handle"]
+        process = None
+        if token and state in ("ok", "blocked"):
+            process, unproved = occupant.of_launch(pane, agent.get("flavor"), token)
+            if process is None:
+                outcome.unconfirmed += 1
+                log(f"UNCONFIRMED {handle} at {pane}: {unproved}, so restore did not register it. The agent's "
+                    f"messages stay held until it registers itself. If this is {handle}'s session, type any prompt "
+                    "in that pane, or run `buzz register` from inside it"
+                    + (f". It is {why}" if why else ""))
+                return
         # Registering a pane that still runs a shell would have the hub paste
         # messages into that shell as commands.
-        if state == "failed":
+        if state in ("failed", "ended"):
             outcome.failed += 1
+            if state == "ended" and token and occupant.launch_ended(pane, token):
+                ended(token)
             log(f"FAILED {handle} at {pane}: {why}")
-        elif error := register(pane, agent):
+        elif error := register(pane, agent, token, process and process.key):
             outcome.failed += 1
             log(f"FAILED register {handle} at {pane}: {error}")
         elif state == "blocked":
@@ -486,29 +540,19 @@ def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, 
             if step.launch is not None:
                 if target is None:
                     raise ValueError("no pane to launch into")
-                # Resolve to an immutable pane id immediately before typing;
-                # positional targets can move during a staggered restore.
-                current = subprocess.run(
-                    ["tmux", "display-message", "-p", "-t", target,
-                     "#{pane_id}\t#{pane_current_command}"],
-                    capture_output=True, text=True, check=True, timeout=10,
-                ).stdout.strip().split("\t")
-                if len(current) != 2 or current[1] not in tmux.SHELL_COMMANDS:
-                    raise ValueError("target is no longer a bare shell")
-                target = current[0]
-            argv = step.argv or ["send-keys", "-t", target, "-l", step.launch]
-            out = subprocess.run(["tmux", *argv], capture_output=True, text=True, check=True, timeout=10)
-            if step.argv and "-P" in step.argv:
-                created = out.stdout.strip()
-            if step.place is not None:
-                _place_first_window(*step.place)
-            if step.launch is not None:
-                subprocess.run(["tmux", "send-keys", "-t", target, "C-m"],
-                               capture_output=True, text=True, check=True, timeout=10)
+                target = _bare_shell(target)
+                token = begin(target, step) if begin else None
+                _type_launch(target, step, token, ended)
                 launched += 1
                 if register is not None:
-                    watching[target] = step.agent, _watch(
+                    watching[target] = step.agent, token, _watch(
                         target, wait, settle, shell_wait=shell_wait, expected_flavor=step.agent.get("flavor"))
+            else:
+                out = subprocess.run(["tmux", *step.argv], capture_output=True, text=True, check=True, timeout=10)
+                if "-P" in step.argv:
+                    created = out.stdout.strip()
+                if step.place is not None:
+                    _place_first_window(*step.place)
         except subprocess.CalledProcessError as e:
             outcome.failed += 1
             if step.window:
@@ -597,9 +641,9 @@ def plan_one(
             return [], f"its pane {own['pane_id']} is running {own['command']}; restore leaves it alone"
         cwd = row.get("cwd") or (place[2]["cwd"] if place else own["cwd"])
         label = f"{own['session']}:{own['window']}.{own['pane']}"
-        launch = launch.around(f"cd {shlex.quote(cwd)} && ")
         return [Step(f"resume {handle} ({row['flavor']}) in its pane {label}", target=own["pane_id"],
-                     launch=launch.command, shown=launch.shown, agent=agent)], None
+                     launch=launch.command, cwd=cwd, shown=f"cd {shlex.quote(cwd)} && {launch.shown}",
+                     agent=agent)], None
     # The hub records the folder the agent last ran in; an older row falls
     # back to the newest snapshot that had it.
     if place is None and not row.get("cwd"):
@@ -619,6 +663,5 @@ def plan_one(
                       ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session,
                        "-n", name, "-c", cwd, "-x", "220", "-y", "50"])
     create.window = f"{handle}-window"
-    launch = launch.around(f"cd {shlex.quote(cwd)} && ")
-    return [create, Step(f"resume {handle} ({row['flavor']}) in {cwd}", launch=launch.command, shown=launch.shown,
-                         agent=agent, window=create.window)], None
+    return [create, Step(f"resume {handle} ({row['flavor']}) in {cwd}", launch=launch.command, cwd=cwd,
+                         shown=f"cd {shlex.quote(cwd)} && {launch.shown}", agent=agent, window=create.window)], None
