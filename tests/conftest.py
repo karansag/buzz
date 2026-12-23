@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import client as buzz, handoff, harnesses, occupant, server, tmux
+from agent_swarm import client as buzz, handoff, harnesses, names, occupant, server, tmux
 from agent_swarm.routes import agents as agents_routes
 
 
@@ -44,6 +45,31 @@ def _isolated_settings(monkeypatch, tmp_path):
     monkeypatch.delenv("AGENT_SWARM_WHISPER_URL", raising=False)
     # Nor use the real local LLM: nothing listens on the discard port.
     monkeypatch.setenv("AGENT_SWARM_SUMMARY_URL", "http://127.0.0.1:9")
+
+
+# The pool names that no test file mentions. Read when the tests start, so a new test counts too.
+_TESTS = "\n".join(path.read_text(encoding="utf-8") for path in Path(__file__).parent.glob("*.py"))
+_FREE_NAMES = [name for name in names.POOL if not re.search(rf"\b{name}\b", _TESTS)]
+
+
+@pytest.fixture(autouse=True)
+def _random_names_are_free(monkeypatch):
+    """An agent that registers without a name gets a random one. In a test it
+    is never one that the test gives to another agent, and not the same one
+    twice while others are left, though a removed agent's name is free again."""
+    pick, given = names.pick, set()
+
+    def pick_new(taken, rng=None):
+        if rng is not None:  # the test chose the order
+            return pick(taken, rng)
+        name = pick(taken | given)
+        if name not in names.POOL:  # all were given: the real choice
+            name = pick(taken)
+        given.add(name)
+        return name
+
+    monkeypatch.setattr(names, "POOL", _FREE_NAMES)
+    monkeypatch.setattr(names, "pick", pick_new)
 
 
 @pytest.fixture(autouse=True)

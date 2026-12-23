@@ -22,6 +22,13 @@ def _take(conn, user_id):
     conn.execute("INSERT INTO recipients (user_id) VALUES (?)", (user_id,))
 
 
+def test_a_random_name_is_never_one_that_a_test_uses():
+    """See _random_names_are_free in conftest.py."""
+    assert "otter" not in names.POOL and "stoat" not in names.POOL
+    picked = [names.pick(set()) for _ in range(20)]  # nothing is taken, as after a removal
+    assert len(set(picked)) == 20 and set(picked) <= set(names.POOL)
+
+
 def test_pick_unused_returns_a_bare_pool_name():
     assert names.pick_unused(_conn()) in names.POOL
 
