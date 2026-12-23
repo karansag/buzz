@@ -434,3 +434,25 @@ def test_a_key_into_a_dialog_needs_the_dialog_on_screen(monkeypatch):
     assert ig.check_key(FakePane([picker]).backend(), "%1", flavor="claude", purpose="dialog") is None
     why = ig.check_key(FakePane([view(*claude())]).backend(), "%1", flavor="claude", purpose="dialog")
     assert "no dialog" in why
+
+
+@pytest.mark.parametrize("flavor,rows,cursor", [
+    ("claude", ["✽ Stewing… (1m 49s · ↓ 25.7k tokens)", "", RULE, "❯ ", RULE, "  /work"], (2, 3)),
+    ("claude", ["● done", "", RULE, "❯ ", RULE, "  auto mode on · esc to interrupt"], (2, 3)),
+    ("codex", ["• Working (12s • esc to interrupt)", "", "› ", "", "  gpt-6 · 100% left"], (2, 2)),
+    ("agy", ["● done", RULE, ">", RULE, "esc to cancel        Gemini 4 Neon · high"], (2, 2)),
+    ("agy", ["⣾ Working...", RULE, ">", RULE, "? for shortcuts        Gemini 4 Neon · high"], (2, 2)),
+    ("pi", ["hello", "── ⠇ Working " + "─" * 40, "", RULE, "/work", "↑1k ↓2k"], (0, 2)),
+])
+def test_a_turn_in_progress_shows_as_busy(flavor, rows, cursor):
+    assert "it is working (" in ig.busy(view(rows, cursor, fg=flavor), flavor)
+
+
+@pytest.mark.parametrize("flavor,rows,cursor", [
+    # What a finished turn leaves, and an answer that quotes the markers.
+    ("claude", ["✻ Baked for 1m 49s", "● It says esc to interrupt", "  ✽ Stewing… (1s)", RULE, "❯ ", RULE, "  /work"], (2, 4)),
+    ("codex", ["• The footer says esc to interrupt.", "", "› ", "", "  gpt-6 · 100% left"], (2, 2)),
+    ("agy", ["● press esc to cancel", RULE, ">", RULE, "? for shortcuts        Gemini 4 Neon · high"], (2, 2)),
+])
+def test_an_idle_screen_is_not_busy(flavor, rows, cursor):
+    assert ig.busy(view(rows, cursor, fg=flavor), flavor) is None

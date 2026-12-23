@@ -148,7 +148,7 @@ def test_hook_registers_with_the_hooks_session_and_model(monkeypatch, capsys, re
     _tree(monkeypatch, (7, "/x/codex/bin/codex"), (PANE_SHELL, "zsh"))
     out = _run(monkeypatch, capsys, {"session_id": "new-thread", "model": "gpt-6-sol"})
     assert register_hub.posts == [{"tmux_pane": "%5", "node": "laptop", "flavor": "codex",
-                      "agent_id": "new-thread", "model": "gpt-6-sol"}]
+                      "agent_id": "new-thread", "harness_pid": 7, "model": "gpt-6-sol"}]
     context = json.loads(out.out)["hookSpecificOutput"]["additionalContext"]
     # The roster stays out of every session's context.
     assert "  - a" not in context and "(2 registered)" in context and "OFFLINE" not in context
@@ -298,3 +298,14 @@ def test_install_keeps_the_stable_symlink_path(tmp_path):
     config = json.loads((tmp_path / ".codex/hooks.json").read_text())
     command = config["hooks"]["SessionStart"][0]["hooks"][0]["command"]
     assert shlex.split(command)[0] == str(launchers / "buzz")
+
+
+def test_a_registration_names_the_process_in_front_only_to_a_hub_on_this_machine(monkeypatch):
+    # The node launcher, not the binary under it, leads the pane's foreground job.
+    _tree(monkeypatch, (7, "/n/lib/node_modules/@openai/codex/vendor/bin/codex --yolo --no-daemon"),
+          (6, "node /n/bin/codex --yolo --no-daemon"), (PANE_SHELL, "bash"))
+    for hub, sent in (("http://127.0.0.1:8765", {"harness_pid": 6}), ("https://hub.example", {})):
+        monkeypatch.setattr(client, "base_url", lambda: hub)
+        payload = {}
+        client._add_process(payload, "%5")
+        assert payload == sent

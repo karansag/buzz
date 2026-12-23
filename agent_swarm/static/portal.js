@@ -14388,6 +14388,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     ${plan?.review_note && m$1`<p class="switch-harness-warning">
       ${user} will wait for you after the switch: ${plan.review_note}.
     </p>`}
+    ${plan?.unchecked && m$1`<p class="switch-harness-warning">${plan.unchecked}.</p>`}
     ${plan && r.activity?.status === "working" && m$1`<p class="switch-harness-warning">
       This agent is working. Switching will interrupt its active turn.
     </p>`}

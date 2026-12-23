@@ -84,6 +84,22 @@ _NBSP = "\xa0"
 _PI_BUSY = re.compile(r"^[─━]{2,}\s.*\bWorking\b.*[─━]{2,}\s*$")
 
 
+# A turn in progress, on the row above the input box that shows its progress:
+# "✽ Stewing… (1m 49s · ↓ 25.7k tokens)", "• Working (12s • esc to interrupt)",
+# "⣾ Working...". They start their row, so quoted and indented ones do not count.
+_BUSY_ROW = {
+    "claude": re.compile(r"^[·✢✳✶✻✽∗*] [^…]+…(?: \(|\s*$)"),
+    "codex": re.compile(r"^[•◦] .*\(.*\besc to interrupt\b"),
+    "agy": re.compile(r"^\s*[\u2800-\u28ff] Working\b"),
+    "pi": _PI_BUSY,
+}
+# The same in the footer, below the box.
+_BUSY_FOOTER = {
+    "claude": re.compile(r"\besc to interrupt\b"),
+    "agy": re.compile(r"^\s*esc to cancel\b"),
+}
+
+
 def _is_rule(row: str) -> bool:
     return bool(_RULE.match(row.strip()))
 
@@ -224,6 +240,18 @@ def _blocking(flavor: str | None, rows: list[str]) -> str | None:
     for line in rows:
         if _MENU_ROW.match(line):
             return f"a menu is open ({line.strip()[:60]})"
+    return None
+
+
+def busy(view: View, flavor: str | None) -> str | None:
+    """Why the harness is in the middle of a turn, by its own markers on
+    screen, or None. A screen can hold still during a turn."""
+    flavor = (flavor or "").lower()
+    box = composer(flavor, view)
+    below = view.rows[box.rows[1] + 1:] if box else view.rows
+    for pattern, rows in ((_BUSY_ROW.get(flavor), view.rows), (_BUSY_FOOTER.get(flavor), below)):
+        if pattern and (shown := next((r for r in rows if pattern.search(r)), None)):
+            return f"it is working ({shown.strip()[:60]})"
     return None
 
 

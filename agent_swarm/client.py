@@ -264,6 +264,13 @@ def _add_launch(payload: dict) -> None:
         payload["launch"] = launch
 
 
+def _add_process(payload: dict, pane: str) -> None:
+    """The harness process this registration comes from. Only the hub's own
+    machine can look at it, and an older hub elsewhere refuses the field."""
+    if urlparse(base_url()).hostname in ("127.0.0.1", "::1", "localhost") and (pid := _pane_harness(pane)[1]):
+        payload["harness_pid"] = pid
+
+
 def cmd_register(args: argparse.Namespace) -> int:
     who = caller(args.pane, args.agent_id)
     if not who["pane"]:
@@ -282,6 +289,7 @@ def cmd_register(args: argparse.Namespace) -> int:
     if who["agent_id"]:
         payload["agent_id"] = who["agent_id"]
     _add_launch(payload)
+    _add_process(payload, who["pane"])
     # Without --flavor, the harness this runs under decides how messages are
     # typed into the pane; one skill then serves every harness.
     flavor = args.flavor or nearest_harness() or who["harness"]
@@ -360,8 +368,16 @@ AGY_SUBCOMMANDS = {
 
 
 def own_pane_harness(pane: str) -> tuple[str | None, str]:
-    """(harness, "") when the nearest harness runs straight in `pane`'s shell,
-    else (None, why not).
+    """(harness, "") when the nearest harness runs straight in `pane`'s
+    shell, else (None, why not); see _pane_harness."""
+    harness, _, why = _pane_harness(pane)
+    return harness, why
+
+
+def _pane_harness(pane: str) -> tuple[str | None, int | None, str]:
+    """(harness, its pid, "") when the nearest harness runs straight in
+    `pane`'s shell, else (None, None, why not). The pid is its outermost process, the one in
+    the pane's foreground.
 
     Above the harness's own processes (itself and its node launcher) only
     shells may stand before the pane's process. Another program there, an
@@ -373,25 +389,26 @@ def own_pane_harness(pane: str) -> tuple[str | None, str]:
         if harness:
             break
     else:
-        return None, "no claude, codex, pi or agy process above this command"
+        return None, None, "no claude, codex, pi or agy process above this command"
     pane_pid = rex.terminal_for(pane).pane_process(pane)
     if pane_pid is None:
-        return None, f"{'Rex' if rex.is_block(pane) else 'tmux'} does not know pane {pane}"
+        return None, None, f"{'Rex' if rex.is_block(pane) else 'tmux'} does not know pane {pane}"
     own = True
     for pid, command in chain[i:]:
         if own and harnesses.of_command(command) == harness:
             if _one_shot(harness, command):
-                return None, f"not an interactive {harness} in a pane (one-shot run or daemon): {command[:80]}"
+                return None, None, f"not an interactive {harness} in a pane (one-shot run or daemon): {command[:80]}"
+            harness_pid = pid
             if pid == pane_pid:
-                return harness, ""
+                return harness, harness_pid, ""
             continue
         own = False
         if pid == pane_pid:
-            return harness, ""
+            return harness, harness_pid, ""
         program = command.split(" ", 1)[0].rsplit("/", 1)[-1].lstrip("-")
         if program not in PANE_SHELLS:
-            return None, f"{harness} runs inside {program}, not straight in pane {pane}"
-    return None, f"{harness} is not running in pane {pane}"
+            return None, None, f"{harness} runs inside {program}, not straight in pane {pane}"
+    return None, None, f"{harness} is not running in pane {pane}"
 
 
 def _hook_input() -> dict:
@@ -461,6 +478,7 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     if session:
         payload["agent_id"] = session
     _add_launch(payload)
+    _add_process(payload, pane)
     model = hook.get("model") if isinstance(hook.get("model"), str) else None
     if not model and isinstance(hook.get("modelName"), str):
         # Antigravity CLI names the model modelName.
@@ -1317,7 +1335,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
         if plan.get("review_note"):
             print(f"{h}: waits for you before going on: {plan['review_note']}")
-        for note in ("budget_note", "effort_note"):
+        for note in ("budget_note", "effort_note", "unchecked"):
             if plan.get(note):
                 print(f"{h}: {plan[note]}")
         if warning := body.get("warning"):

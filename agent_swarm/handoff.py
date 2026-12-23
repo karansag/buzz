@@ -47,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import harnesses, restart, restore
+from . import harnesses, occupant, restart, restore
 
 # Harnesses this module can move an agent to (and read transcripts from).
 FLAVORS = harnesses.HANDOFF_TARGETS
@@ -201,6 +201,7 @@ class Switch:
             "window": self.window,
             "budget_note": self.budget_note,
             "review_note": self.review_note,
+            "unchecked": occupant.UNCHECKED,
             "route": self.route,
             "parts": [str(part) for part in self.parts],
             "skip": self.skip,

@@ -388,7 +388,9 @@ class LocalNode:
             return Spawned(status, None, err)
         return Spawned(status, created.pane, err, label=created.label, tmux_server=created.tmux_server)
 
-    def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result:
+    def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str,
+                check: Callable[[], str | None] | None = None) -> Result:
+        """`check` runs last before the pane's process is killed, and says why it must not be."""
         if rex.is_block(pane):
             return Result("failed", rex.NO_RESTART)
         if not tmux_server:
@@ -400,6 +402,8 @@ class LocalNode:
             # Check the observed directory again before replacing the process.
             if snapshot.cwd(pane) not in (None, cwd):
                 return Result("failed", "the pane changed directory; plan the restart again")
+            if check is not None and (why := check()):
+                return Result("failed", why)
             ok, err = tmux.respawn_pane(pane, cwd, launch=f"cd {shlex.quote(cwd)} && {command}")
         except Unavailable as e:
             return Result("failed", str(e))

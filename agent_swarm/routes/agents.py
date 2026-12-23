@@ -12,7 +12,7 @@ import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, rex, transitions, tmux
+from .. import db, handoff, harnesses, model_switch, names, nodes, occupant, restart, restore, rex, transitions, tmux
 from ..hub import ActorFields, Hub, log, protocol_brief
 
 RESTART_WAIT = 30.0
@@ -31,6 +31,11 @@ class RegisterReq(BaseModel):
         default=None,
         description="The token of the restart, switch or resume that started this process "
         "(its AGENT_SWARM_LAUNCH environment variable).",
+    )
+    harness_pid: int | None = Field(
+        default=None,
+        description="The harness process this registration comes from, when the hub is on the same "
+        "machine. A switch kills only that process.",
     )
     requested_user: str | None = Field(
         default=None,
@@ -119,7 +124,8 @@ class SwitchReq(ActorFields):
     max_chars: int | None = Field(default=None, ge=2000, le=2_000_000,
                                   description="How much conversation to carry over, in characters. "
                                               "Default: about a quarter of the target model's window.")
-    force: bool = Field(default=False, description="Switch even when the agent is busy or already on that harness.")
+    force: bool = Field(default=False, description="Switch even when the agent is busy, holds a draft or is already "
+                                                   "on that harness. It never replaces a program other than the agent's.")
     over_window: bool = Field(default=False, description="Switch even when the conversation would fill more "
                                                          "than half of the target model's window.")
     dry_run: bool = Field(default=False, description="Report the plan without writing or launching.")
@@ -414,6 +420,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 node=node.name,
                 lineage=None if launched or _same_lineage(current, node.name, pane, server, flavor, session)
                 else secrets.token_hex(8),
+                harness_process=occupant.registration(pane, flavor, req.harness_pid)
+                if req.harness_pid and node is hub.fleet.local and not rex.is_block(pane) else None,
             )
             # Whatever it was before, this row is a live registration now.
             db.clear_reservation(hub.conn, user_id)
@@ -976,6 +984,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             pane_lock.release()
         launched: list[int] = []
         try:
+            # The process this switch may kill, noted before the transcript is read.
+            planned, wrong = occupant.read(row["tmux_pane"], row["flavor"])
+            if planned is not None:
+                wrong = occupant.unregistered(planned, row)
             # Messages the agent sends after this one mean it is still at work.
             mark = db.newest_message_id(hub.conn)
             cwd = row.get("cwd")
@@ -986,6 +998,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                                 max_chars=req.max_chars, force=req.force, over_window=req.over_window)
             if item.skip:
                 raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
+            if wrong is None and not req.force and (wrong := occupant.not_idle(
+                    row["tmux_pane"], row["flavor"], (hub.registry.get(user_id) or {}).get("hash"))):
+                wrong += " (--force overrides)"
+            if wrong:
+                raise HTTPException(status_code=409, detail={"error": wrong, "plan": item.describe()})
             if not req.dry_run and (gap := transitions.history_gap(hub.conn, row)):
                 raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
         except BaseException:
@@ -1010,8 +1027,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 expected_session=None if item.route == "seed" else item.session_id,
             )
             launched.append(started.generation)
-            result = node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
-                                  db.held.launch_command(command, started))
+            idle_hash = (hub.registry.get(user_id) or {}).get("hash")
+            result = node.respawn(
+                nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
+                db.held.launch_command(command, started),
+                check=lambda: occupant.refusal(row["tmux_pane"], row["flavor"], planned, idle_hash, req.force),
+            )
             if result.status == "failed":
                 db.held.drop_launch(hub.conn, user_id, launched.pop())
             else:

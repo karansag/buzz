@@ -43,6 +43,7 @@ def register(
     pane_label: str | None = None,
     node: str | None = None,
     lineage: str | None = None,
+    harness_process: str | None = None,
 ) -> None:
     """Record an agent in its pane. `lineage` starts a new lineage for the
     handle (held messages sent to the old one are not typed into it); None
@@ -59,8 +60,8 @@ def register(
     conn.execute(
         "INSERT INTO recipients("
         "user_id, tmux_pane, agent_id, model, flavor, instructions, message_prefix, submit_key, registered_at, "
-        "tmux_server, pane_label, node, lineage"
-        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "tmux_server, pane_label, node, lineage, harness_process"
+        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(user_id) DO UPDATE SET "
         "tmux_pane=excluded.tmux_pane, "
         "tmux_server=excluded.tmux_server, "
@@ -81,6 +82,7 @@ def register(
         "message_prefix=COALESCE(excluded.message_prefix, recipients.message_prefix), "
         "submit_key=COALESCE(excluded.submit_key, recipients.submit_key), "
         "registered_at=excluded.registered_at, "
+        "harness_process=excluded.harness_process, "
         "lineage=CASE WHEN ? IS NOT NULL THEN excluded.lineage ELSE recipients.lineage END",
         (
             user_id,
@@ -96,6 +98,7 @@ def register(
             pane_label,
             node,
             lineage or secrets.token_hex(8),
+            harness_process,
             lineage,
         ),
     )
@@ -254,7 +257,7 @@ def adopt_agent_id(
 
 def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
     row = conn.execute(
-        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at, lineage "
+        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at, lineage, harness_process "
         "FROM recipients WHERE user_id=?",
         (user_id,),
     ).fetchone()
@@ -263,7 +266,7 @@ def get_recipient(conn: sqlite3.Connection, user_id: str) -> dict | None:
 
 def list_recipients(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at, lineage "
+        "SELECT user_id, tmux_pane, tmux_server, pane_label, node, reserved, agent_id, model, effort, effort_pinned, flavor, instructions, message_prefix, submit_key, team_id, owner_note, cwd, registered_at, lineage, harness_process "
         "FROM recipients ORDER BY user_id"
     ).fetchall()
     return [dict(r) for r in rows]
@@ -345,7 +348,8 @@ def record_harness_switch(conn: sqlite3.Connection, source: dict, flavor: str, a
                           model: str | None, submit_key: str) -> None:
     """Replace session-specific fields together unless startup already registered."""
     updated = conn.execute(
-        "UPDATE recipients SET flavor=?, agent_id=?, model=?, effort=NULL, effort_pinned=0, submit_key=?, registered_at=? "
+        "UPDATE recipients SET flavor=?, agent_id=?, model=?, effort=NULL, effort_pinned=0, submit_key=?, registered_at=?, "
+        "harness_process=NULL "
         "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
         (flavor, agent_id, model, submit_key, time.time(), source["user_id"],
          source["flavor"], source["agent_id"]),

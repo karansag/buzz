@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import client as buzz, handoff, harnesses, server, tmux
+from agent_swarm import client as buzz, handoff, harnesses, occupant, server, tmux
 
 
 @pytest.fixture(autouse=True)
@@ -186,6 +186,11 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tmux, "capture_pane", lambda pane, colors=False: (f"screen of {pane}\n$ ", None)
     )
+
+    # A switch looks at the pane's real process and screen (occupant): here
+    # it is always the agent's harness, idle. test_occupant.py has the rest.
+    monkeypatch.setattr(occupant, "read", lambda pane, flavor: (occupant.Occupant("100", "1", 0.0), None))
+    monkeypatch.setattr(occupant, "not_idle", lambda pane, flavor, idle_hash: None)
 
     spawns = []
     spawn_cwds = []
