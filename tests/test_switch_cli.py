@@ -20,7 +20,9 @@ def switch_hub(monkeypatch, fake_hub):
     ]
     posts: list[tuple[str, dict]] = []
     failing: set[str] = set()
-    monkeypatch.setattr(client, "caller", lambda *a, **k: {"pane": "%1"})
+    monkeypatch.setattr(client, "caller", lambda *a, **k: {
+        "pane": "%1", "pane_verified": True, "pane_in_tree": False, "agent_id": None, "harness": None})
+    monkeypatch.setattr(client, "local_node", lambda: "laptop")
     monkeypatch.setattr(client, "whoami_lookup", lambda who: {"user_id": "otter"})
 
     def answer(method, path, kwargs):
@@ -49,6 +51,9 @@ def test_several_handles_switch_one_after_another(switch_hub, capsys):
     assert run("stoat", "marten", to="codex", apply=True) == 0
     assert [h for h, _ in switch_hub.posts] == ["stoat", "marten"]
     assert all(p["to"] == "codex" and p["dry_run"] is False for _, p in switch_hub.posts)
+    # Who is acting, so the hub can check the caller may switch each agent.
+    assert all((p["tmux_pane"], p["pane_verified"], p["node"]) == ("%1", True, "laptop")
+               for _, p in switch_hub.posts)
     out = capsys.readouterr()
     assert "stoat: now codex (session session-stoat)" in out.out
     assert "marten: now codex (session session-marten)" in out.out

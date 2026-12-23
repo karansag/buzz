@@ -693,13 +693,16 @@ def test_owner_switches_an_agent_and_the_label_follows(client, switched):
     assert worker_row["model"] == "seen-gpt-6-luna"
 
 
-def test_a_queen_switches_her_team_but_nobody_else_can(client, switched):
+def test_a_queen_switches_its_team_but_nobody_else_can(client, switched):
     queen, worker = _team_of_two(client)
-    as_queen = {"model": "gpt-6-luna", "tmux_pane": "0:0.0", "pane_verified": True}
+    as_queen = {"model": "gpt-6-luna", "tmux_pane": "0:0.0", "pane_verified": True, "pane_in_tree": True}
+    # Only from inside the queen's own pane, not a host that names it.
+    r = client.post(f"/agents/{worker}/switch-model", json={**as_queen, "pane_in_tree": None})
+    assert r.status_code == 403 and "own pane" in r.json()["detail"]["error"]
     assert client.post(f"/agents/{worker}/switch-model", json=as_queen).status_code == 200
-    as_worker = {"model": "opus", "tmux_pane": "0:1.0", "pane_verified": True}
+    as_worker = {"model": "opus", "tmux_pane": "0:1.0", "pane_verified": True, "pane_in_tree": True}
     assert client.post(f"/agents/{queen}/switch-model", json=as_worker).status_code == 403
-    # A queen switching herself would type into her own turn.
+    # A queen switching itself would type into its own turn.
     assert client.post(f"/agents/{queen}/switch-model", json={**as_queen, "model": "opus"}).status_code == 403
     assert switched == [("0:1.0", "codex", "gpt-6-luna")]
 

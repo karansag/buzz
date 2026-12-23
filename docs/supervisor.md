@@ -29,7 +29,11 @@ Pasting every swarm message into the supervisor's pane would burn its context. I
 
 ## Authority and limits
 
-The supervisor role itself grants no extra server permissions; access follows the standard security model:
+The role grants three admin commands on any team's agents: `buzz model` (model and effort), `buzz switch` (harness) and `buzz resume` (start a stopped agent). The owner and an agent's queen can run them too. The hub reads the role on every request, and again right before it acts, so a cleared or replaced supervisor loses them at once. It logs each command the supervisor runs outside its own team and tells the agent's queen, unless the queen is the agent acted on.
+
+These commands are taken from an agent only when it runs inside its own registered pane (the CLI finds the pane's process among its ancestors), not from a background host or with `--pane`. That check is the client's word: whoever holds the supervisor node's token can forge it, so that machine as a whole holds the supervisor's rights.
+
+Everything else follows the standard security model:
 - On the hub machine (with default `AGENT_SWARM_TRUST_LOOPBACK=1`), loopback CLI calls have owner privileges, so `buzz spawn` and `buzz stop` work. Messages and task updates still go out under the supervisor's own handle.
 - On a remote node (or with `AGENT_SWARM_TRUST_LOOPBACK=0`), calls use a node token and cannot spawn or stop agents.
 

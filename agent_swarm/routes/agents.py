@@ -12,7 +12,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import db, handoff, harnesses, model_switch, names, nodes, restart, restore, rex, tmux
-from ..hub import ActorFields, Hub, log, OWNER, protocol_brief
+from ..hub import ActorFields, Hub, log, protocol_brief
 
 RESTART_WAIT = 30.0
 
@@ -105,7 +105,7 @@ class RestartReq(BaseModel):
     dry_run: bool = True
 
 
-class SwitchReq(BaseModel):
+class SwitchReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
     to: Literal[*harnesses.HANDOFF_TARGETS] = Field(description="The harness to move the agent to.")
@@ -154,6 +154,12 @@ class TerminalReq(BaseModel):
 
     text: str | None = Field(default=None, max_length=4000)
     key: str | None = None
+
+
+class ResumeReq(ActorFields):
+    """Who is resuming the agent. The dashboard sends no body."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class SwitchModelReq(ActorFields):
@@ -704,11 +710,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             _restart_over(user_id)
 
     @app.post("/agents/{user_id}/resume")
-    def agents_resume(user_id: str, _: None = Depends(hub.require_owner)):
+    def agents_resume(user_id: str, request: Request, req: ResumeReq | None = None):
         """Start a stopped agent's own session again in a new window, in the
         folder it last ran in, on its own machine. It keeps its handle,
-        conversation, tasks and history. Its old pane is left alone."""
+        conversation, tasks and history. Its old pane is left alone. The
+        owner, the agent's queen or the swarm supervisor may resume it."""
+        actor = hub.admin_actor(request, req or ResumeReq(), user_id)
         recipient = hub.agent_or_404(user_id)
+        role = hub.manager_or_403(actor, recipient, "resume")
         if not recipient.get("agent_id") or not recipient.get("flavor"):
             raise HTTPException(status_code=409, detail={"error": f"{user_id} has no saved session to resume"})
         node = hub.node_of(recipient)
@@ -738,6 +747,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         why = node.terminals().get(terminal) if terminal != "tmux" else None
         if why is not None:
             raise HTTPException(status_code=409, detail={"error": f"cannot resume {user_id} in {terminal}: {why}"})
+        if reason := hub.still_manages(actor, role, user_id):
+            raise HTTPException(status_code=403, detail={"error": f"{reason}; {user_id} was not resumed"})
         hub.hold_deaths([user_id], RESTART_WAIT)
         spawned = node.spawn(nodes.new_op_id(), command, cwd, resume=True, terminal=terminal)
         if spawned.pane is None:
@@ -751,6 +762,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         node.tag_pane(nodes.new_op_id(), pane, server, user_id)
         node.rename_window(nodes.new_op_id(), pane, server, user_id)
         hub.refresh_watch(node.name)
+        hub.audit_supervisor(role, actor, recipient, f"resumed {user_id}")
         return {
             "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label, "node": node.name,
             "launch": "ok" if spawned.ok else spawned.status, "launch_error": spawned.error,
@@ -814,16 +826,19 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return _retire(user_id, stop_live=True)
 
     @app.post("/agents/{user_id}/switch")
-    def agents_switch(user_id: str, req: SwitchReq, _: None = Depends(hub.require_owner)):
+    def agents_switch(user_id: str, req: SwitchReq, request: Request):
         """Move an agent to another harness in its own pane, keeping its conversation.
 
         Reads the source harness's transcript, writes a new resumable session in
         the target's format, respawns the pane and launches the target harness
         on that session. The source transcript is only read. Experimental: the
         hub does this for agents on its own machine, where the pane and the
-        transcripts are.
+        transcripts are. The owner, the agent's queen or the swarm supervisor
+        may switch it, and an agent may switch itself.
         """
+        actor = hub.admin_actor(request, req, user_id)
         row = hub.agent_or_404(user_id)
+        role = "self" if actor == user_id else hub.manager_or_403(actor, row, "switch")
         if rex.is_block(row["tmux_pane"]):
             # Checked before any handoff session is written.
             raise HTTPException(status_code=409, detail={"error": rex.NO_RESTART})
@@ -865,6 +880,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # agent again right before its pane is replaced.
             if reason := _switch_changed(user_id, row, mark, req.force):
                 return nodes.Result("failed", f"{reason}; nothing was switched, try again")
+            if reason := hub.still_manages(actor, role, user_id):
+                return nodes.Result("failed", f"{reason}; nothing was switched")
             return node.respawn(nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd, command)
 
         try:
@@ -882,6 +899,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if state == "failed":
             raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
         hub.refresh_watch(node.name)
+        hub.audit_supervisor(role, actor, row, f"switched {user_id} to {req.to}"
+                             + (f" ({req.model})" if req.model else ""))
         result = {"ok": True, "applied": True, "plan": item.describe()}
         if state == "blocked":
             result["warning"] = detail
@@ -952,11 +971,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
         Drives the harness's own /model command in the agent's pane (see
         model_switch) and reads the result back off the screen. An agy agent
-        is restarted into the same conversation instead, and only when idle. The owner may
-        switch any agent; an agent may switch the members of a team it is
-        queen of.
+        is restarted into the same conversation instead, and only when idle. The owner
+        and the swarm supervisor may switch any agent; an agent may switch the
+        members of a team it is queen of.
         """
-        actor = hub.actor(request, req)
+        actor = hub.admin_actor(request, req, user_id)
         recipient = hub.agent_or_404(user_id)
         if actor == user_id:
             # The switch types into the pane, which would land in the caller's own turn.
@@ -965,14 +984,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 detail={"error": "an agent cannot switch its own model or effort through the hub",
                         "detail": "use your own harness's commands instead"},
             )
-        if actor != OWNER:
-            team = db.get_team(hub.conn, recipient["team_id"]) if recipient.get("team_id") else None
-            if team is None or team.get("queen") != actor:
-                raise HTTPException(
-                    status_code=403,
-                    detail={"error": f"{actor} is not the queen of {user_id}'s team",
-                            "detail": "only the owner or the agent's queen can switch its model"},
-                )
+        role = hub.manager_or_403(actor, recipient, "switch the model of")
         flavor = recipient.get("flavor")
         if flavor not in harnesses.MODEL_SWITCHABLE:
             raise HTTPException(
@@ -1009,6 +1021,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if user_id in switching:
                 raise HTTPException(status_code=409, detail={"error": f"{user_id} is already switching models"})
             switching.add(user_id)
+        failed = None
         try:
             # Messages wait for the picker to close; see Hub.pane_lock.
             pane_lock = hub.pane_lock(user_id)
@@ -1017,6 +1030,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     status_code=409,
                     detail={"error": f"a message is still being delivered to {user_id}; try again"},
                 )
+            if reason := hub.still_manages(actor, role, user_id):
+                pane_lock.release()
+                raise HTTPException(status_code=403, detail={"error": f"{reason}; nothing was switched"})
             pane = model_switch.Pane(
                 node, recipient["tmux_pane"], recipient.get("tmux_server"),
                 recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY, flavor,
@@ -1034,12 +1050,18 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     db.set_recipient_model(hub.conn, user_id, e.model)
                     detail["error"] = f"the model is now {e.model}, but the effort was not changed: {e}"
                     detail["model"] = e.model
-                raise HTTPException(status_code=502, detail=detail) from e
+                failed = (HTTPException(status_code=502, detail=detail), e)
             finally:
                 pane_lock.release()
         finally:
             with switching_lock:
                 switching.discard(user_id)
+        if failed is not None:
+            error, cause = failed
+            if cause.model is not None:
+                hub.audit_supervisor(role, actor, recipient,
+                                     f"switched {user_id} to model {cause.model}; effort {effort} failed")
+            raise error from cause
         if changed.model is not None:
             db.set_recipient_model(hub.conn, user_id, changed.model)
         if effort is not None:
@@ -1050,6 +1072,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             db.record_observed_effort(hub.conn, db.get_recipient(hub.conn, user_id), changed.effort)
         updated = db.get_recipient(hub.conn, user_id)
         log.info("%s changed %s to model %s, effort %s", actor, user_id, updated["model"], updated["effort"])
+        applied = (("model", (changed.model or model) if model else None), ("effort", changed.effort or effort))
+        hub.audit_supervisor(role, actor, updated, f"switched {user_id} to "
+                             + ", ".join(f"{k} {v}" for k, v in applied if v))
         return {"ok": True, "user_id": user_id, "model": updated["model"], "effort": updated["effort"],
                 "previous_effort": recipient.get("effort"), "recipient": updated}
 

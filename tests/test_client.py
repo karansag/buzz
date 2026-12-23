@@ -835,3 +835,26 @@ def test_a_command_that_reads_its_own_failures_still_gets_them(monkeypatch, caps
     assert [p for _, p, _ in fake_hub.calls] == ["/recipients", "/nodes/snapshot"]
     err = capsys.readouterr().err
     assert err == "the hub has no snapshot for this machine yet\n"
+
+
+def test_switch_and_resume_send_who_is_acting(monkeypatch, capsys):
+    # The hub decides from the actor whether the caller may manage the
+    # target (owner, its queen, or the swarm supervisor).
+    sent = []
+
+    def fake_request(method, path, **kwargs):
+        if method == "GET":
+            return httpx.Response(200, json={"recipients": [{"user_id": "vole"}, {"user_id": "heron"}]})
+        sent.append((path, kwargs["json"]))
+        body = ({"ok": True, "node": "linux", "pane_label": "agents:1.0", "cwd": "/w", "launch": "ok"}
+                if path.endswith("/resume") else {"ok": True, "plan": {"to": "pi"}})
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(client, "hub_request", fake_request)
+    monkeypatch.setattr(client, "whoami_lookup", lambda who: {"user_id": "heron"})
+    monkeypatch.setattr(client, "_acting_fields", lambda: {"tmux_pane": "%5", "pane_verified": True})
+    assert client.main(["switch", "vole", "--to", "pi", "--apply"]) == 0
+    assert client.main(["resume", "vole"]) == 0
+    assert [(p, b["tmux_pane"], b["pane_verified"]) for p, b in sent] == [
+        ("/agents/vole/switch", "%5", True), ("/agents/vole/resume", "%5", True)]
+    assert "vole: resumed on linux in agents:1.0 (/w)" in capsys.readouterr().out

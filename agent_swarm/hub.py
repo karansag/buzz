@@ -875,6 +875,98 @@ class Hub:
             )
         return actor
 
+    def admin_actor(self, request: Request, req: ActorFields, target: str) -> str:
+        """hub.actor, held to more for an admin command on another agent.
+
+        A session id is public and a pane can be named by anyone, so an agent
+        acting on another agent must run inside its own registered pane on
+        the node its token is for: the CLI found that pane's process among
+        its ancestors (pane_in_tree, never an explicit --pane). That is the
+        client's word, so whoever holds a node's token can still forge it;
+        it stops a background host or another pane from passing for the
+        supervisor or a queen by naming its session. An agent acting on
+        itself (`target`) is not held to it.
+        """
+        actor = self.actor(request, req)
+        if actor in (OWNER, target):
+            return actor
+        row = db.get_recipient(self.conn, actor) or {}
+        node = self.claimed_node(request, req.node)
+        if req.pane_in_tree is True and req.tmux_pane:
+            pane, _, server = self.pane_ref(req.tmux_pane, node)
+            if (row.get("node"), row.get("tmux_pane"), row.get("tmux_server")) == (node.name, pane, server):
+                return actor
+        raise HTTPException(
+            status_code=403,
+            detail={"error": f"{actor} must run this from its own pane",
+                    "detail": "an admin command on another agent is taken only from inside the "
+                              "acting agent's registered pane, not a background host or --pane"},
+        )
+
+    def may_manage(self, actor: str, target: dict) -> str | None:
+        """Why `actor` may run an admin command on agent `target`, or None.
+
+        "owner"; "queen" when the actor is queen of the target's team; or
+        "supervisor" when the actor holds the supervisor role. The role is
+        read on every call, so a cleared supervisor loses it at once.
+        """
+        if actor == OWNER:
+            return "owner"
+        team = db.get_team(self.conn, target["team_id"]) if target.get("team_id") else None
+        if team is not None and team.get("queen") == actor:
+            return "queen"
+        supervisor = db.get_supervisor(self.conn)
+        if supervisor is not None and supervisor["user_id"] == actor:
+            return "supervisor"
+        return None
+
+    def manager_or_403(self, actor: str, target: dict, action: str) -> str:
+        """may_manage, or a 403 that says who may."""
+        role = self.may_manage(actor, target)
+        if role is None:
+            raise HTTPException(
+                status_code=403,
+                detail={"error": f"{actor} may not {action} {target['user_id']}",
+                        "detail": "only the owner, the agent's queen or the swarm supervisor can"},
+            )
+        return role
+
+    def still_manages(self, actor: str, role: str, user_id: str) -> str | None:
+        """Why `actor` no longer holds `role` over `user_id`, or None.
+
+        Checked again right before the action: the supervisor may be cleared
+        or replaced, or the target moved to another team, while the hub
+        looked at the pane or waited for it.
+        """
+        if role in ("owner", "self"):
+            return None
+        target = db.get_recipient(self.conn, user_id)
+        if target is None or self.may_manage(actor, target) != role:
+            return f"{actor} is no longer {'the swarm supervisor' if role == 'supervisor' else 'its queen'}"
+        return None
+
+    def audit_supervisor(self, role: str, actor: str, target: dict, what: str) -> None:
+        """Log an admin command the supervisor ran outside its own team, and
+        tell the target's queen, unless the queen is the target itself.
+
+        `what` names the action and the target: "switched vole to model opus".
+        """
+        if role != "supervisor":
+            return
+        user_id = target["user_id"]
+        log.info("supervisor %s %s", actor, what)
+        # The team as it is now: the target may have moved while the hub
+        # looked at its pane, and the queen to tell is the current one.
+        target = db.get_recipient(self.conn, user_id) or target
+        team = db.get_team(self.conn, target["team_id"]) if target.get("team_id") else None
+        queen = team.get("queen") if team else None
+        if not queen or queen in (actor, user_id):
+            return
+        try:
+            self.deliver_as(HUB, queen, f"Supervisor {actor} {what}.", "supervisor-admin")
+        except HTTPException:
+            log.warning("could not tell %s that supervisor %s %s", queen, actor, what)
+
     def node_or_422(self, name: str | None) -> nodes.Node:
         """The node a request says its pane is on; the server's own when unsaid."""
         node = self.fleet.get(name)

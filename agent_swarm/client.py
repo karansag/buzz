@@ -1282,7 +1282,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
         ordered.append(me)
         print(f"{me}: switching last, so this command is not cut off by its own pane", file=sys.stderr)
 
-    payload = {"to": args.to, "model": args.model, "force": args.force, "dry_run": not args.apply}
+    payload = {"to": args.to, "model": args.model, "force": args.force, "dry_run": not args.apply,
+               **_acting_fields()}
     # Sent only when set: a hub from before these fields rejects them.
     if args.max_chars is not None:
         payload["max_chars"] = args.max_chars
@@ -1310,6 +1311,19 @@ def cmd_switch(args: argparse.Namespace) -> int:
         if warning := body.get("warning"):
             print(f"{h}: {warning}", file=sys.stderr)
     return 1 if failed else 0
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    r = hub_request("POST", f"/agents/{quote(args.handle, safe='')}/resume",
+                    json=_acting_fields(), timeout=60, ok=ANY_STATUS)
+    if not r.is_success:
+        print(f"{args.handle}: failed: {_error_text(r)}", file=sys.stderr)
+        return 1
+    body = r.json()
+    print(f"{args.handle}: resumed on {body['node']} in {body['pane_label']} ({body['cwd']})")
+    if body.get("launch") != "ok":
+        print(f"{args.handle}: launch {body.get('launch')}: {body.get('launch_error') or ''}".rstrip(), file=sys.stderr)
+    return 0
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
@@ -1666,7 +1680,7 @@ def main(argv: list[str] | None = None) -> int:
     mdl = sub.add_parser(
         "model",
         help="change agents' models or reasoning effort for their current session, or show them "
-        "(owner, or the agents' queen)",
+        "(owner, the agents' queen, or the swarm supervisor)",
     )
     mdl.add_argument("handles", nargs="*", help="agents to switch")
     mdl.add_argument("--team", action="store_true", help="every other member of my team")
@@ -1823,7 +1837,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.set_defaults(func=cmd_spawn)
 
     swt = sub.add_parser(
-        "switch", help="move agents to another harness (claude, codex, pi, agy), keeping their conversations"
+        "switch", help="move agents to another harness (claude, codex, pi, agy), keeping their conversations "
+        "(yourself; others: owner, their queen, or the swarm supervisor)"
     )
     swt.add_argument("handles", nargs="*", metavar="handle",
                      help="one or more agents to move")
@@ -1840,6 +1855,12 @@ def main(argv: list[str] | None = None) -> int:
                      help="switch even when the conversation would fill more than half of the target model's window")
     swt.add_argument("--apply", action="store_true", help="do it; without this, only print the plan")
     swt.set_defaults(func=cmd_switch)
+
+    rsm = sub.add_parser(
+        "resume", help="start a stopped agent's session again in a new window on its own machine "
+        "(owner, its queen, or the swarm supervisor)")
+    rsm.add_argument("handle")
+    rsm.set_defaults(func=cmd_resume)
 
     stp = sub.add_parser("stop", help="kill an agent's tmux pane")
     stp.add_argument("handle")
