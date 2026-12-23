@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from .. import config
 from .connection import _writes
 from .messages import _message
+from .recipients import record_harness_switch
 
 
 @_writes
@@ -262,6 +263,20 @@ def _launch_row(row: sqlite3.Row | None) -> dict | None:
     out = dict(row)
     out["expected_argv"] = json.loads(out["expected_argv"]) if out["expected_argv"] else None
     return out
+
+
+@_writes
+def record_switch(conn: sqlite3.Connection, token: str, source: dict, flavor: str, agent_id: str | None,
+                  model: str | None, submit_key: str) -> bool:
+    """A switch's pane was respawned: its launch and the agent's row say so
+    together, or neither does. False when the row was not the agent's any
+    more; the launch still holds its messages then. Also False, and nothing
+    is written, when the token is not of this agent's present launch."""
+    launched = launch_with(conn, token)
+    if launched is None or launched["user_id"] != source["user_id"]:
+        return False
+    mark_respawned(conn, token)
+    return record_harness_switch(conn, source, flavor, agent_id, model, submit_key)
 
 
 def launch_with(conn: sqlite3.Connection, token: str) -> dict | None:

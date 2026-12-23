@@ -219,9 +219,11 @@ def _same_lineage(current: dict | None, node: str, pane: str, server: str | None
 def register_routes(app: FastAPI, hub: Hub) -> None:
     retirement_lock = threading.Lock()
 
-    def _launch(started: db.held.Launch, run: Callable[[], nodes.Result | nodes.Spawned]):
-        """(Re)spawn for a recorded launch, and record what is known of it.
-        The record goes only when the node says that nothing was started."""
+    def _launch(started: db.held.Launch, run: Callable[[], nodes.Result | nodes.Spawned],
+                record: Callable[[], None] | None = None):
+        """(Re)spawn for a recorded launch, and record what is known of it
+        (with `record`, when the node says that it runs). The record goes
+        only when the node says that nothing was started."""
         try:
             result = run()
         except BaseException:
@@ -229,6 +231,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise
         if result.status == "failed":
             db.held.drop_launch(hub.conn, started.token)
+        elif record is not None and result.ok:
+            record()
         else:
             made = {"tmux_pane": result.pane, "tmux_server": result.tmux_server} if getattr(result, "pane", None) else {}
             db.held.mark_respawned(hub.conn, started.token, confirmed=result.ok, **made)
@@ -854,40 +858,55 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return skipped(busy.reason)
         return None, (row, node, pane, started.token)
 
+    def _became(token: str) -> tuple[str, str | None] | None:
+        """"registered" or "superseded", or None while the launch waits."""
+        launch = db.held.launch_with(hub.conn, token)
+        if launch is None:
+            return "superseded", "another restart, switch or resume replaced this one"
+        return ("registered", None) if launch["state"] == "registered" else None
+
+    async def _await_launch(token: str, node: nodes.Node, row: dict) -> tuple[str, str | None]:
+        """What became of a respawned launch, within RESTART_WAIT: (status, why).
+
+        "registered"; "superseded" by a later launch; "failed" when its
+        harness has ended; "blocked" at a prompt; else "waiting". Sleeps on
+        the event loop, so many of these at once do not hold a worker
+        thread each. The launch is read last, so the answer is about this
+        launch and not about a later one.
+        """
+        def look() -> tuple[str, str | None] | None:
+            return _became(token)
+
+        def look_at_pane() -> tuple[str, str | None] | None:
+            if node is hub.fleet.local and occupant.launch_ended(row["tmux_pane"], token):
+                return look() or ("failed", "its harness started and ended; see the pane")
+            prompt = hub.blocking_prompt_error(node, row)
+            if prompt and "cannot observe" not in prompt:
+                return look() or ("blocked", prompt)
+            return look()
+
+        began, looked = time.monotonic(), 0
+        while (waited := time.monotonic() - began) < RESTART_WAIT:
+            # The pane once a second. A remote one may still show the old screen.
+            pane_too = node is hub.fleet.local and int(waited) > looked
+            looked = int(waited)
+            if found := await anyio.to_thread.run_sync(look_at_pane if pane_too else look):
+                return found
+            await asyncio.sleep(0.25)
+        return await anyio.to_thread.run_sync(look_at_pane) or ("waiting", None)
+
     @app.post("/agents/{user_id}/restart")
     async def agents_restart(user_id: str, req: RestartReq, request: Request):
-        # The wait for the agent to register again can last RESTART_WAIT. It
-        # sleeps on the event loop, so a restart of many agents does not hold
-        # one worker thread each for that long; only the short steps use one.
         response, waiting = await anyio.to_thread.run_sync(_begin_restart, user_id, req, request)
         if waiting is None:
             return response
         row, node, pane, token = waiting
-
-        async def look() -> tuple[dict | None, dict | None]:
-            """(the launch, None) while it waits, or (_, the final answer)."""
-            launch = await anyio.to_thread.run_sync(db.held.launch_with, hub.conn, token)
-            if launch is None:
-                return None, {"ok": False, "status": "superseded", "user_id": user_id,
-                              "reason": "another restart, switch or resume replaced this one"}
-            if launch["state"] == "registered":
-                return launch, {"ok": True, "status": "restarted", "user_id": user_id,
-                                "node": node.name, "pane": pane}
-            return launch, None
-
-        deadline = time.monotonic() + RESTART_WAIT
-        while time.monotonic() < deadline:
-            if (final := (await look())[1]) is not None:
-                return final
-            await asyncio.sleep(0.25)
-        prompt = await anyio.to_thread.run_sync(hub.blocking_prompt_error, node, row)
-        # Last, so that the answer is about this launch and not a later one.
-        launch, final = await look()
-        if final is not None:
-            return final
-        if prompt and "cannot observe" not in prompt:
-            return {"ok": False, "status": "blocked", "user_id": user_id, "reason": prompt}
-        if row.get("flavor") == "agy":
+        status, why = await _await_launch(token, node, row)
+        if status == "registered":
+            return {"ok": True, "status": "restarted", "user_id": user_id, "node": node.name, "pane": pane}
+        if status == "failed":
+            why = f"{why}. Its messages are held"
+        elif status == "waiting" and row.get("flavor") == "agy":
             # agy registers only on its first turn. Its messages stay
             # held; the node types the first only once it sees the
             # resumed session in front with an empty input box.
@@ -895,12 +914,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     "node": node.name, "pane": pane,
                     "reason": "respawned; agy registers on its first turn. Its messages wait until the "
                               "resumed session is in front"}
-        if why := db.held.missing_token(launch):
-            return {"ok": False, "status": "unknown", "user_id": user_id,
-                    "reason": f"pane respawned, but {why}; its messages are held until it does"}
-        return {"ok": False, "status": "unknown", "user_id": user_id,
-                "reason": prompt or f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s; "
-                                    "its messages are held until it does"}
+        elif status == "waiting":
+            launch = await anyio.to_thread.run_sync(db.held.launch_with, hub.conn, token)
+            missing = db.held.missing_token(launch)
+            status = "unknown"
+            why = (f"pane respawned, but {missing}; its messages are held until it does" if missing else
+                   f"pane respawned but the session did not re-register within {RESTART_WAIT:g}s; "
+                   "its messages are held until it does")
+        return {"ok": False, "status": status, "user_id": user_id, "reason": why}
 
     @app.post("/agents/{user_id}/resume")
     def agents_resume(user_id: str, request: Request, req: ResumeReq | None = None):
@@ -1049,7 +1070,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return _retire(user_id, stop_live=True)
 
     @app.post("/agents/{user_id}/switch")
-    def agents_switch(user_id: str, req: SwitchReq, request: Request):
+    async def agents_switch(user_id: str, req: SwitchReq, request: Request):
         """Move an agent to another harness in its own pane, keeping its conversation.
 
         Reads the source harness's transcript, writes a new resumable session in
@@ -1058,6 +1079,47 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         hub does this for agents on its own machine, where the pane and the
         transcripts are. The owner, the agent's queen or the swarm supervisor
         may switch it, and an agent may switch itself.
+
+        `status` says how far it came: "switched" (it registered),
+        "registering" or "blocked" at a prompt (200, with a warning), or
+        "failed", "unknown" or "superseded" (502).
+        """
+        response, waiting = await anyio.to_thread.run_sync(_begin_switch, user_id, req, request)
+        if waiting is None:
+            return response
+        row, node, item, token = waiting
+        status, why = await _await_launch(token, node, row)
+        if status == "waiting":
+            status, why = await anyio.to_thread.run_sync(_still_starting, token, node, row, req.to)
+        done = {"ok": True, "applied": True, "status": "switched", "plan": item.describe()}
+        if status == "registered":
+            return done
+        if status != "superseded":
+            why = f"{why}. {user_id}'s messages are held until {req.to} registers"
+        if status in ("blocked", "registering"):
+            return {**done, "status": status, "warning": why}
+        raise HTTPException(status_code=502, detail={
+            "error": f"{user_id} was switched to {req.to}, but {why}" if status != "superseded" else why,
+            "status": status, "plan": item.describe()})
+
+    def _still_starting(token: str, node: nodes.Node, row: dict, flavor: str) -> tuple[str, str | None]:
+        """A launched harness that has not registered in time: does it run?
+        The launch is read after the pane, as in _await_launch."""
+        snap = hub.try_snapshot(node, fresh=True)
+        front = (snap.table.get(row["tmux_pane"]) or {}).get("command") if snap else None
+        if became := _became(token):
+            return became
+        if front and tmux.harness_matches(flavor, front):
+            return "registering", f"{flavor} runs but has not registered yet; it may wait for a login or a first turn"
+        return "unknown", (f"it did not register within {RESTART_WAIT:g}s and "
+                           + (f"{front} is in front in its pane" if front else "its pane cannot be seen")
+                           + "; it may still start")
+
+    def _begin_switch(user_id: str, req: SwitchReq, request: Request):
+        """Plan a switch, respawn the pane and record the target.
+
+        Returns (response, None) for a dry run, or (None, (row, node, plan,
+        token)) once the pane is respawned.
         """
         actor = hub.admin_actor(request, req, user_id)
         row = hub.agent_or_404(user_id)
@@ -1103,7 +1165,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if not req.dry_run and (gap := transitions.history_gap(hub.conn, row)):
                 raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
             if req.dry_run:
-                return {"ok": True, "applied": False, "plan": item.describe()}
+                return {"ok": True, "applied": False, "plan": item.describe()}, None
+
+            launched: list[db.held.Launch] = []
+            recorded: list[bool] = []
 
             def respawn(cwd: str, command: str) -> nodes.Result:
                 # Reading and writing a long transcript takes seconds; check the
@@ -1119,28 +1184,40 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     tmux_server=row.get("tmux_server"), flavor=req.to,
                     expected_session=None if item.route == "seed" else item.session_id,
                 )
+                launched.append(started)
+
+                def record() -> None:
+                    # Before the fence lifts, so nothing aimed at the old harness
+                    # (a key press) reads the old flavor for the new pane.
+                    try:
+                        recorded.append(db.held.record_switch(
+                            hub.conn, started.token, row, req.to, None if item.route == "seed" else item.session_id,
+                            req.model, harnesses.submit_key_for_flavor(req.to)))
+                    except Exception as error:
+                        log.exception("the switch of %s to %s was not recorded", user_id, req.to)
+                        raise HTTPException(status_code=500, detail={
+                            "error": f"{req.to} was launched for {user_id}, but the hub could not record it: {error}. "
+                                     f"Its messages are held until {req.to} registers",
+                            "status": "unknown", "plan": item.describe()}) from error
+
                 return _launch(started, lambda: node.respawn(
                     nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
-                    db.held.launch_command(command, started), _expected(row, req.force, planned.key)))
+                    db.held.launch_command(command, started), _expected(row, req.force, planned.key)), record)
 
-            state, detail = handoff.apply(item, respawn)
-            if state != "failed":
-                # Before the fence lifts, so nothing aimed at the old harness
-                # (a key press) reads the old flavor for the new pane.
-                db.record_harness_switch(
-                    hub.conn, row, req.to, None if item.route == "seed" else item.session_id,
-                    req.model, harnesses.submit_key_for_flavor(req.to),
-                )
+            status, why = handoff.apply(item, respawn)
+            if status == "ok":
                 hub.registry.pop(user_id, None)
-        if state == "failed":
-            raise HTTPException(status_code=502, detail={"error": detail, "plan": item.describe()})
+        if status != "ok":
+            raise HTTPException(status_code=502, detail={"error": why, "status": status, "plan": item.describe()})
         hub.refresh_watch(node.name)
         hub.audit_supervisor(role, actor, row, f"switched {user_id} to {req.to}"
                              + (f" ({req.model})" if req.model else ""))
-        result = {"ok": True, "applied": True, "plan": item.describe()}
-        if state == "blocked":
-            result["warning"] = detail
-        return result
+        if recorded != [True]:
+            raise HTTPException(status_code=502, detail={
+                "error": f"{req.to} was launched, but {user_id}'s registration changed meanwhile and does not name it. "
+                         f"Its messages are held until {req.to} registers",
+                "status": "unknown", "plan": item.describe()})
+        return None, (row, node, item, launched[0].token)
 
     def _switch_changed(user_id: str, row: dict, mark: int, force: bool) -> str | None:
         """Why the agent is no longer the one the switch planned for, or None."""

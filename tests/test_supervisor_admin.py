@@ -8,7 +8,7 @@ import pytest
 
 from agent_swarm import db, handoff, tmux
 from agent_swarm import model_switch as ms
-from tests.helpers import register
+from tests.helpers import in_front, register
 
 PANES = {
     "0:0.0": {"label": "0:0.0", "command": "claude", "title": ""},  # heron, the supervisor
@@ -97,7 +97,7 @@ def claude_vole(swarm, monkeypatch, tmp_path):
 
 def test_the_supervisor_switches_a_harness_and_the_queen_is_told(swarm, monkeypatch, tmp_path):
     conn = claude_vole(swarm, monkeypatch, tmp_path)
-    monkeypatch.setattr(handoff, "apply", lambda item, respawn: ("ok", None))
+    in_front(monkeypatch, "0:1.0", "pi")
     r = swarm.post("/agents/vole/switch", json={"to": "pi", **HERON})
     assert r.status_code == 200, r.text
     assert db.get_recipient(conn, "vole")["flavor"] == "pi"
@@ -320,9 +320,13 @@ def test_after_a_transfer_during_resume_the_new_queen_is_told(swarm, monkeypatch
 def test_after_a_transfer_during_a_harness_switch_the_new_queen_is_told(swarm, monkeypatch, tmp_path):
     claude_vole(swarm, monkeypatch, tmp_path)
 
+    in_front(monkeypatch, "0:1.0", "pi")
+    real = handoff.apply
+
     def apply(item, respawn):
+        done = real(item, respawn)
         transfer(swarm, "vole")
-        return "ok", None
+        return done
 
     monkeypatch.setattr(handoff, "apply", apply)
     assert swarm.post("/agents/vole/switch", json={"to": "pi", **HERON}).status_code == 200

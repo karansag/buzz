@@ -360,18 +360,18 @@ SETTLE = 10.0
 LOOK = 0.5
 
 
-def _watch(pane: str, wait: float, settle: float, *, shell_wait: float = 0, launched_at: float | None = None,
-           expected_flavor: str | None = None) -> Generator[None, None, tuple[str, str | None]]:
+def _watch(pane: str, wait: float, settle: float, *, shell_wait: float,
+           expected_flavor: str | None) -> Generator[None, None, tuple[str, str | None]]:
     """Watch a harness launched into `pane` come up, one look per step, so
-    that several can be watched at once. Returns what `startup` does.
+    that several can be watched at once. Returns ("ok", None), ("blocked", why)
+    while it waits at a workspace trust prompt, or ("failed", why).
 
     It has `wait` seconds to start. While the shell itself is still starting
     it has up to `shell_wait`, and then a moment to run the command typed into
     it. A program that is not `expected_flavor` is not the harness: a shell's
     startup files may run one in the foreground. The harness is then watched
-    until `settle` seconds after `launched_at`, or after it was first seen
-    running: a trust prompt shows a moment after the process starts, and
-    declining it ends the harness.
+    until `settle` seconds after it was first seen running: a trust prompt
+    shows a moment after the process starts, and declining it ends the harness.
     """
     began = time.monotonic()
     deadline = began + wait
@@ -390,7 +390,7 @@ def _watch(pane: str, wait: float, settle: float, *, shell_wait: float = 0, laun
                 return "failed", f"expected {expected_flavor}, but the pane runs {command}"
             return "failed", f"its harness did not start within {now - began:.0f}s"
         yield
-    settled = (time.monotonic() if launched_at is None else launched_at) + settle
+    settled = time.monotonic() + settle
     while True:
         screen = tmux._tmux_out("capture-pane", "-p", "-J", "-t", pane)
         command = tmux._tmux_out("display-message", "-p", "-t", pane, "#{pane_current_command}")
@@ -407,19 +407,6 @@ def _watch(pane: str, wait: float, settle: float, *, shell_wait: float = 0, laun
                                    "terminal view; the hub holds messages back until then")
             return "ok", None
         yield
-
-
-def startup(pane: str, launched_at: float, wait: float, settle: float = SETTLE, *,
-            expected_flavor: str | None = None) -> tuple[str, str | None]:
-    """How a harness launched into `pane` came up: ("ok", None), ("blocked", why)
-    while it waits at a workspace trust prompt, or ("failed", why)."""
-    watch = _watch(pane, wait, settle, launched_at=launched_at, expected_flavor=expected_flavor)
-    while True:
-        try:
-            next(watch)
-        except StopIteration as done:
-            return done.value
-        time.sleep(LOOK)
 
 
 def time_limit(agents: int, stagger: float) -> float:

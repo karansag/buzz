@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_swarm import handoff, harnesses, nodes, tmux
+from agent_swarm import handoff, harnesses, nodes
 
 OK = nodes.Result("ok")
 
@@ -331,7 +331,6 @@ def test_claude_project_dir_replaces_every_character_claude_does():
 def test_apply_respawns_the_pane_and_launches_the_resume_command(fake_homes, monkeypatch):
     session_id, path = source_for("claude", fake_homes)
     calls = []
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(), "pi")
     assert handoff.apply(item, lambda cwd, command: calls.append((cwd, command)) or OK) == ("ok", None)
     assert calls == [(CWD, item.command)]
@@ -356,7 +355,6 @@ def test_codex_target_resumes_a_written_rollout(fake_homes, monkeypatch):
     # the turns, and the screen showed them from the event records.
     source_for("claude", fake_homes)
     calls = []
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(), "codex", "gpt-x")
     assert item.skip is None and item.route == "native" and not item.parts
     argv = shlex.split(item.command)
@@ -382,7 +380,6 @@ def test_an_older_codex_is_seeded_instead(version, fake_homes, monkeypatch):
                         lambda pane, cwd: handoff.codex_launch.Launch(version, "openai"))
     source_for("claude", fake_homes)
     calls = []
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(), "codex")
     assert item.skip is None and item.route == "seed"
     assert item.session_path.parent == fake_homes["home"] / ".agent-swarm" / "handoffs"
@@ -401,7 +398,6 @@ def test_an_older_codex_is_seeded_instead(version, fake_homes, monkeypatch):
 
 
 def test_codex_target_names_the_provider_the_launch_uses(fake_homes, monkeypatch):
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     asked = []
     monkeypatch.setattr(handoff.codex_launch, "resolve", lambda pane, cwd: asked.append((pane, cwd))
                         or handoff.codex_launch.Launch((0, 177, 4), "my-gateway"))
@@ -468,7 +464,6 @@ def test_seed_parts_fit_one_read_each_and_keep_every_character():
 def _seeded_switch(fake_homes, monkeypatch, records, session="seeded-src"):
     """Switch otter from Claude into agy, by the seed route."""
     claude_session(fake_homes["home"], session, CWD, records)
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(agent_id=session), "agy")
     assert item.route == "seed" and handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
     return item
@@ -1199,7 +1194,6 @@ def test_a_long_summary_survives_a_native_round_trip_whole_and_first(middle, fak
         {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": summary}},
         {"type": "user", "message": {"content": "carry on"}},
     ])
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     there = handoff.plan(recipient(agent_id="trip-src"), middle)
     assert there.route == "native" and handoff.apply(there, lambda cwd, command: OK)[0] == "ok"
     original = handoff.read_turns("claude", there.source_path)[0]
@@ -1224,7 +1218,6 @@ def test_a_summary_note_restores_only_the_exact_text(fake_homes, monkeypatch):
         {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "S" * 9_000 + " HOLD"}},
         {"type": "user", "message": {"content": "carry on"}},
     ])
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     there = handoff.plan(recipient(agent_id="note-src"), "pi")
     handoff.apply(there, lambda cwd, command: OK)
     lines = there.session_path.read_text().splitlines()
@@ -1243,7 +1236,6 @@ def test_a_long_index_is_paged_like_the_parts(fake_homes, monkeypatch):
         {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "a" + "\n" * 400_000 + "z"}},
         {"type": "user", "message": {"content": "carry on"}},
     ])
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     item = handoff.plan(recipient(agent_id="blank-src"), "agy", max_chars=500_000)
     assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
     assert len(item.parts) > 500
@@ -1288,11 +1280,6 @@ def carried(item) -> str:
     return "\n".join(turn.text for turn in handoff.read_turns(item.to, item.session_path))
 
 
-@pytest.fixture
-def started(monkeypatch):
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
-
-
 def switched(**over):
     """Plan and apply a switch; returns it with the prompt it launched with."""
     to = over.pop("to")
@@ -1310,7 +1297,7 @@ HARNESSES = ["claude", "codex", "pi", "agy"]
 @pytest.mark.parametrize("max_chars", [None, 2_000])
 @pytest.mark.parametrize("to", HARNESSES)
 @pytest.mark.parametrize("source", HARNESSES)
-def test_a_long_last_order_travels_whole_between_every_pair(source, to, max_chars, fake_homes, started):
+def test_a_long_last_order_travels_whole_between_every_pair(source, to, max_chars, fake_homes):
     order = "[agent-msg from owner] " + "x" * 8_200 + " STOP"
     # The agent answered and worked on, so the order is not the last turn.
     message_session(source, fake_homes, "long-order", [
@@ -1354,7 +1341,7 @@ def test_fit_shortens_long_turns_only_when_over_budget_and_marks_them():
     assert dropped == 1 and [t.cut for t in kept] == [True, False, False] and kept[1] == turns[2]
 
 
-def test_shortened_and_dropped_messages_make_the_new_session_wait(fake_homes, started):
+def test_shortened_and_dropped_messages_make_the_new_session_wait(fake_homes):
     messages = [("user", "first " + "a" * 9_000 + " END"), ("assistant", "ok"), ("user", "second"), ("assistant", "ok")]
     message_session("claude", fake_homes, "tight", messages)
     item, prompt = switched(to="pi", agent_id="tight", max_chars=8_500)
@@ -1368,7 +1355,7 @@ def test_shortened_and_dropped_messages_make_the_new_session_wait(fake_homes, st
     assert handoff.WAIT in prompt and "arry on" not in prompt and "arry on" not in carried(item)
 
 
-def test_old_tool_notes_and_prose_left_out_are_routine(fake_homes, started):
+def test_old_tool_notes_and_prose_left_out_are_routine(fake_homes):
     message_session("claude", fake_homes, "routine", [
         ("user", "Build it."), *[("assistant", f"step {i} " + "s" * 500) for i in range(20)]])
     item, prompt = switched(to="pi", agent_id="routine", max_chars=2_000)
@@ -1376,7 +1363,7 @@ def test_old_tool_notes_and_prose_left_out_are_routine(fake_homes, started):
 
 
 @pytest.mark.parametrize("source", ["claude", "queued", "codex", "pi"])
-def test_images_in_messages_are_counted_and_make_the_new_session_wait(source, fake_homes, started):
+def test_images_in_messages_are_counted_and_make_the_new_session_wait(source, fake_homes):
     image = {"type": "input_image", "image_url": "data:x"} if source == "codex" else {"type": "image", "data": "x"}
     # The image is the whole message: it must not vanish.
     flavor = "claude" if source == "queued" else source
@@ -1394,7 +1381,7 @@ def test_images_in_messages_are_counted_and_make_the_new_session_wait(source, fa
     assert handoff.IMAGE_NOTE in carried(item)
 
 
-def test_an_image_in_a_tool_result_is_noted_but_is_no_reason_to_wait(fake_homes, started):
+def test_an_image_in_a_tool_result_is_noted_but_is_no_reason_to_wait(fake_homes):
     claude_session(fake_homes["home"], "shot", CWD, [
         {"type": "user", "message": {"content": "Look at the page."}},
         {"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "image"}]}]}}])
@@ -1404,7 +1391,7 @@ def test_an_image_in_a_tool_result_is_noted_but_is_no_reason_to_wait(fake_homes,
 
 
 @pytest.mark.parametrize("source", HARNESSES)
-def test_unreadable_lines_are_counted_and_make_the_new_session_wait(source, fake_homes, started):
+def test_unreadable_lines_are_counted_and_make_the_new_session_wait(source, fake_homes):
     path = message_session(source, fake_homes, "torn", [("user", "Build it."), ("assistant", "Done.")])
     with path.open("a") as f:
         f.write('\n[1]\n{"type": "user", "message": {"content": "STOP')
@@ -1415,14 +1402,14 @@ def test_unreadable_lines_are_counted_and_make_the_new_session_wait(source, fake
 
 @pytest.mark.parametrize("content", ["<USER_REQUEST>\nship <truncated 900 bytes> it\n</USER_REQUEST>",
                                      "<USER_REQUEST>\nship it, but <truncated 900 bytes>"])
-def test_a_message_agy_shortened_in_its_own_log_makes_the_new_session_wait(content, fake_homes, started):
+def test_a_message_agy_shortened_in_its_own_log_makes_the_new_session_wait(content, fake_homes):
     agy_session(fake_homes["agy"], "compact", [
         {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": content, "truncated_fields": ["content"]}])
     item, prompt = switched(to="pi", flavor="agy", agent_id="compact")
     assert item.clipped == 1 and handoff.WAIT in prompt and "<truncated 900 bytes>" in carried(item)
 
 
-def test_a_source_that_changes_after_the_plan_changes_the_prompt(fake_homes, started):
+def test_a_source_that_changes_after_the_plan_changes_the_prompt(fake_homes):
     path = message_session("claude", fake_homes, "late", [("user", "Build it.")])
     for to in ("pi", "agy"):
         path.write_text(path.read_text().splitlines()[0] + "\n")
@@ -1435,7 +1422,7 @@ def test_a_source_that_changes_after_the_plan_changes_the_prompt(fake_homes, sta
 
 
 @pytest.mark.parametrize("middle", ["codex", "agy"])
-def test_a_waiting_session_still_waits_after_a_second_switch(middle, fake_homes, started):
+def test_a_waiting_session_still_waits_after_a_second_switch(middle, fake_homes):
     path = message_session("claude", fake_homes, "wait-src", [("user", "Build it.")])
     with path.open("a") as f:
         f.write("{torn\n")
@@ -1460,14 +1447,14 @@ def test_a_waiting_session_still_waits_after_a_second_switch(middle, fake_homes,
     assert item.review_note is None and prompt == handoff.continue_prompt("pi")
 
 
-def test_an_order_an_earlier_buzz_cut_short_makes_the_new_session_wait(fake_homes, started):
+def test_an_order_an_earlier_buzz_cut_short_makes_the_new_session_wait(fake_homes):
     message_session("claude", fake_homes, "old-cut", [("user", handoff._clip("x" * 9_000 + " STOP", 8_000))])
     item, prompt = switched(to="pi", agent_id="old-cut")
     assert item.review_note == "an earlier switch left out part of the last message to the agent"
     assert handoff.WAIT in prompt
 
 
-def test_a_seed_that_cannot_be_read_back_makes_the_new_session_wait(fake_homes, started):
+def test_a_seed_that_cannot_be_read_back_makes_the_new_session_wait(fake_homes):
     message_session("claude", fake_homes, "seed-src", [("user", "Build it.")])
     first, prompt = switched(to="agy", agent_id="seed-src")
     message_session("agy", fake_homes, "seeded", [("user", prompt), ("assistant", "Read it.")])
@@ -1478,7 +1465,7 @@ def test_a_seed_that_cannot_be_read_back_makes_the_new_session_wait(fake_homes, 
     assert item.review_note == "the files of an earlier switch could not be read back" and handoff.WAIT in prompt
 
 
-def test_an_order_typed_next_to_a_tool_result_is_kept(fake_homes, started):
+def test_an_order_typed_next_to_a_tool_result_is_kept(fake_homes):
     order = "stop here " + "x" * 9_000 + " STOP"
     claude_session(fake_homes["home"], "mixed", CWD, [
         {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]}},
@@ -1490,7 +1477,7 @@ def test_an_order_typed_next_to_a_tool_result_is_kept(fake_homes, started):
 
 
 @pytest.mark.parametrize("source", ["codex", "agy", "agy-after-a-note"])
-def test_an_order_from_a_harness_native_agent_is_kept_whole(source, fake_homes, started):
+def test_an_order_from_a_harness_native_agent_is_kept_whole(source, fake_homes):
     order = "x" * 8_200 + " STOP"
     if source == "codex":
         codex_session(fake_homes["codex"], "native", CWD, [
@@ -1519,13 +1506,13 @@ def test_an_order_from_a_harness_native_agent_is_kept_whole(source, fake_homes, 
     ("[tool result] " + "x" * 8_200 + " STOP", "[Request interrupted by user]"),
     ("[called me] " + "x" * 8_200 + " STOP", "<turn_aborted>x</turn_aborted>"),
     ("[Request interrupted by user] I did, because " + "x" * 8_200 + " STOP", "[Request interrupted by user for tool use]")])
-def test_typed_text_that_looks_like_a_harness_note_is_kept_whole(order, after, source, fake_homes, started):
+def test_typed_text_that_looks_like_a_harness_note_is_kept_whole(order, after, source, fake_homes):
     message_session(source, fake_homes, "typed", [("user", "Build"), ("user", order), ("user", after), ("assistant", "ok")])
     item, _ = switched(to="pi", flavor=source, agent_id="typed", max_chars=2_000)
     assert order in carried(item)
 
 
-def test_dropped_tagged_text_makes_the_new_session_wait(fake_homes, started):
+def test_dropped_tagged_text_makes_the_new_session_wait(fake_homes):
     # A tag Buzz does not know can hold an order; the last such turn is kept.
     message_session("claude", fake_homes, "tags", [
         ("user", "<rules>" + "x" * 3_000 + "</rules>"), ("user", "<other>y</other>"), ("user", "go"), ("assistant", "ok")])
@@ -1534,7 +1521,7 @@ def test_dropped_tagged_text_makes_the_new_session_wait(fake_homes, started):
 
 
 @pytest.mark.parametrize("middle", ["claude", "codex", "pi"])
-def test_a_wait_holds_before_the_new_session_has_logged_its_prompt(middle, fake_homes, started):
+def test_a_wait_holds_before_the_new_session_has_logged_its_prompt(middle, fake_homes):
     path = message_session("claude", fake_homes, "unlogged", [("user", "Build it")])
     with path.open("a") as f:
         f.write("{torn\n")
@@ -1553,7 +1540,7 @@ def test_a_wait_holds_before_the_new_session_has_logged_its_prompt(middle, fake_
 
 
 @pytest.mark.parametrize("middle", ["claude", "codex", "pi", "agy"])
-def test_a_second_switch_still_knows_tool_notes_from_messages(middle, fake_homes, started):
+def test_a_second_switch_still_knows_tool_notes_from_messages(middle, fake_homes):
     typed = "[tool result] is what I want " + "x" * 3_000 + " STOP"
     claude_session(fake_homes["home"], "mix", CWD, [
         {"type": "user", "message": {"content": typed}},
@@ -1570,7 +1557,7 @@ def test_a_second_switch_still_knows_tool_notes_from_messages(middle, fake_homes
 
 
 @pytest.mark.parametrize("to", ["pi", "agy"])
-def test_the_write_makes_the_plans_checks_again(to, catalogs, started, monkeypatch):
+def test_the_write_makes_the_plans_checks_again(to, catalogs, monkeypatch):
     monkeypatch.setattr(handoff, "AGY_WINDOW", 32_768)
     model = "qwen-steer/qwen-test" if to == "pi" else None
     path = message_session("claude", catalogs, "grows", [("user", "x" * 100)])
@@ -1598,13 +1585,13 @@ def test_the_write_makes_the_plans_checks_again(to, catalogs, started, monkeypat
     {"type": "user", "message": {"content": ["STOP"]}}, {"type": "user", "message": {"content": [{"type": "text", "text": 7}]}},
     {"type": "user", "message": {"content": [{"type": "text", "value": "STOP"}]}},
     {"type": "user", "message": {"content": [{"type": "text"}]}}])
-def test_a_record_in_an_unknown_form_is_counted(row, fake_homes, started):
+def test_a_record_in_an_unknown_form_is_counted(row, fake_homes):
     claude_session(fake_homes["home"], "odd", CWD, [{"type": "user", "message": {"content": "Build"}}, row])
     item, prompt = switched(to="pi", agent_id="odd")
     assert item.unreadable == 1 and handoff.WAIT in prompt
 
 
-def test_malformed_records_of_the_other_harnesses_are_counted(fake_homes, started):
+def test_malformed_records_of_the_other_harnesses_are_counted(fake_homes):
     codex_session(fake_homes["codex"], "odd-codex", CWD, [codex_message("Build"), "STOP", {"type": "message", "role": "user", "content": 7}])
     pi_session(fake_homes["pi"], "odd-pi", CWD, [{"role": "user", "content": "Build"}, "STOP", {"role": "user", "content": 7}])
     agy_session(fake_homes["agy"], "odd-agy", [
@@ -1679,7 +1666,7 @@ def test_records_kept_only_for_their_ids_count_too(fake_homes, monkeypatch):
 
 @pytest.mark.parametrize("damage", ["cut", "gone", "other", "partial", "empty", "short", "foreign"])
 @pytest.mark.parametrize("middle", ["claude", "codex", "pi"])
-def test_a_wait_outlives_its_note(middle, damage, fake_homes, started):
+def test_a_wait_outlives_its_note(middle, damage, fake_homes):
     path = message_session("claude", fake_homes, "noted", [("user", "Build it")])
     with path.open("a") as f:
         f.write("{torn\n")
@@ -1700,7 +1687,7 @@ def test_a_wait_outlives_its_note(middle, damage, fake_homes, started):
     assert item.review_note == "an earlier switch still waits for the owner" and handoff.WAIT in prompt
 
 
-def test_a_session_from_a_buzz_without_notes_goes_by_the_words(fake_homes, started):
+def test_a_session_from_a_buzz_without_notes_goes_by_the_words(fake_homes):
     source_for("claude", fake_homes)
     first, prompt = switched(to="codex")
     handoff._session_note(first.session_path).unlink()
@@ -1713,7 +1700,7 @@ def test_a_session_from_a_buzz_without_notes_goes_by_the_words(fake_homes, start
     assert switched(to="pi", flavor="codex", agent_id=first.session_id)[0].review_note is None
 
 
-def test_notes_of_deleted_sessions_are_pruned(fake_homes, started):
+def test_notes_of_deleted_sessions_are_pruned(fake_homes):
     source_for("claude", fake_homes)
     kept, gone, unmounted = (switched(to=to)[0].session_path for to in ("pi", "pi", "codex"))
     gone.unlink()
@@ -1738,7 +1725,7 @@ def test_notes_of_deleted_sessions_are_pruned(fake_homes, started):
 
 @pytest.mark.parametrize("now", [
     ((0, 177, 4), "other", None), ((0, 170, 0), "mine", None), ((0, 177, 4), "mine", "codex --yolo"), None])
-def test_a_codex_that_changed_since_the_plan_stops_the_switch(now, fake_homes, started, monkeypatch):
+def test_a_codex_that_changed_since_the_plan_stops_the_switch(now, fake_homes, monkeypatch):
     source_for("claude", fake_homes)
     Launch = handoff.codex_launch.Launch
     monkeypatch.setattr(handoff.codex_launch, "resolve", lambda pane, cwd: Launch((0, 177, 4), "mine"))
@@ -1756,7 +1743,7 @@ def test_a_codex_that_changed_since_the_plan_stops_the_switch(now, fake_homes, s
 
 
 @pytest.mark.parametrize("restored", [False, True])
-def test_a_codex_command_other_than_the_one_looked_up_is_not_launched(restored, fake_homes, started, monkeypatch):
+def test_a_codex_command_other_than_the_one_looked_up_is_not_launched(restored, fake_homes, monkeypatch):
     """The setting is edited after the provider was looked up, and maybe put back after the launch was built."""
     source_for("claude", fake_homes)
     item = handoff.plan(recipient(), "codex")
@@ -1778,7 +1765,7 @@ SECRET_COMMANDS = [
 
 @pytest.mark.parametrize("command,shown", SECRET_COMMANDS)
 @pytest.mark.parametrize("version", [(0, 177, 4), (0, 177, 2)])  # resumed, and seeded from files
-def test_the_plan_shows_a_configured_command_without_its_values(version, command, shown, fake_homes, started, monkeypatch):
+def test_the_plan_shows_a_configured_command_without_its_values(version, command, shown, fake_homes, monkeypatch):
     source_for("claude", fake_homes)
     monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", command)
     monkeypatch.setattr(handoff.codex_launch, "resolve", lambda pane, cwd: handoff.codex_launch.Launch(version, "openai", command))

@@ -74,7 +74,9 @@ def register(
         "tmux_server=excluded.tmux_server, "
         "pane_label=excluded.pane_label, "
         "node=COALESCE(excluded.node, recipients.node), "
-        "agent_id=COALESCE(excluded.agent_id, recipients.agent_id), "
+        # Another harness: the old session id is not its session.
+        "agent_id=CASE WHEN excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor "
+        "THEN excluded.agent_id ELSE COALESCE(excluded.agent_id, recipients.agent_id) END, "
         "model=CASE WHEN excluded.flavor IS NOT NULL AND excluded.flavor IS NOT recipients.flavor "
         "THEN excluded.model ELSE COALESCE(excluded.model, recipients.model) END, "
         # Another harness, or another session of it: the old level is not its level.
@@ -353,20 +355,24 @@ def set_cwd(conn: sqlite3.Connection, user_id: str, cwd: str) -> None:
 
 @_writes
 def record_harness_switch(conn: sqlite3.Connection, source: dict, flavor: str, agent_id: str | None,
-                          model: str | None, submit_key: str) -> None:
-    """Replace session-specific fields together unless startup already registered."""
-    updated = conn.execute(
-        "UPDATE recipients SET flavor=?, agent_id=?, model=?, effort=NULL, effort_pinned=0, submit_key=?, registered_at=?, "
-        "harness_process=NULL "
-        "WHERE user_id=? AND flavor IS ? AND agent_id IS ?",
-        (flavor, agent_id, model, submit_key, time.time(), source["user_id"],
-         source["flavor"], source["agent_id"]),
-    )
-    if not updated.rowcount and model:
+                          model: str | None, submit_key: str) -> bool:
+    """Replace session-specific fields together. A target that already
+    registered keeps what it said; what it left out is filled in. False
+    (and nothing written) when the row is neither the source nor the target."""
+    row = conn.execute("SELECT * FROM recipients WHERE user_id=?", (source["user_id"],)).fetchone()
+    if row is None or any(row[k] != source[k] for k in ("node", "tmux_pane", "tmux_server")):
+        return False
+    if (row["flavor"], row["agent_id"]) == (source["flavor"], source["agent_id"]):
         conn.execute(
-            "UPDATE recipients SET model=? WHERE user_id=? AND flavor=? AND model IS NULL",
-            (model, source["user_id"], flavor),
-        )
+            "UPDATE recipients SET flavor=?, agent_id=?, model=?, effort=NULL, effort_pinned=0, submit_key=?, "
+            "registered_at=?, harness_process=NULL WHERE user_id=?",
+            (flavor, agent_id, model, submit_key, time.time(), source["user_id"]))
+        return True
+    if row["flavor"] == flavor and (agent_id is None or row["agent_id"] in (None, agent_id)):
+        conn.execute("UPDATE recipients SET agent_id=COALESCE(agent_id, ?), model=COALESCE(model, ?) WHERE user_id=?",
+                     (agent_id, model, source["user_id"]))
+        return True
+    return False
 
 
 @_writes

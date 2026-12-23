@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agent_swarm import client as buzz, handoff, harnesses, occupant, server, tmux
+from agent_swarm.routes import agents as agents_routes
 
 
 @pytest.fixture(autouse=True)
@@ -193,6 +194,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(occupant, "read", lambda pane, flavor: (occupant.Occupant("100", "1", 0.0), None))
     monkeypatch.setattr(occupant, "not_idle", lambda pane, flavor, idle_hash: None)
     monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: False)
+    # No harness is started here, so there is nothing to wait for.
+    monkeypatch.setattr(agents_routes, "RESTART_WAIT", 0.0)
 
     spawns = []
     spawn_cwds = []

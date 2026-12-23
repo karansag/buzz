@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import activity, db, handoff, hub, nodes, server, tmux
 from agent_swarm.routes import agents as agents_routes
-from tests.helpers import register
+from tests.helpers import in_front, register
 
 
 WEB_ROOT = Path(__file__).parents[1] / "web"
@@ -1325,11 +1325,15 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
-    monkeypatch.setattr(handoff, "apply", lambda item, respawn: ("ok", None))
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
+    in_front(monkeypatch, "0:0.0", to)
     old = db.get_recipient(conn, user)
     client.app.state.hub.registry[user] = {"status": "idle", "context": {"percent": 90}}
     r = client.post(f"/agents/{user}/switch", json={"to": to, "model": model})
     assert r.status_code == 200, r.text
+    assert r.json()["status"] == "registering" and "has not registered yet" in r.json()["warning"]
     row = db.get_recipient(conn, user)
     assert row["model"] == model
     assert user not in client.app.state.hub.registry
@@ -1344,36 +1348,6 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
                                                   "flavor": to, "model": "reported-at-startup"})
         assert response.json()["user_id"] == user
         assert db.get_recipient(conn, user)["model"] == "reported-at-startup"
-
-
-@pytest.mark.parametrize("command,reason", [("bash", "did not start"), ("agy", "expected codex"), ("codex", None)])
-def test_switch_registration_with_startup_prompt(client, monkeypatch, tmp_path, command, reason):
-    user = register(client, "0:0.0", agent_id="switch-src", flavor="claude", model="old-claude")
-    conn = db.connect(tmp_path / "db.sqlite")
-    db.set_cwd(conn, user, str(tmp_path))
-    source = tmp_path / "claude" / "projects" / "work" / "switch-src.jsonl"
-    source.parent.mkdir(parents=True)
-    source.write_text('{"type":"user","message":{"role":"user","content":"remember 4417"}}\n')
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
-    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: (True, None))
-    monkeypatch.setattr(handoff.restore, "SETTLE", 0)
-    screen = "Trust this folder?\n1. Trust and continue\n2. Open restricted"
-    monkeypatch.setattr(tmux, "_tmux_out", lambda *args: command if args[0] == "display-message" else screen)
-    before = db.get_recipient(conn, user)
-    client.app.state.hub.registry[user] = {"status": "idle"}
-    response = client.post(f"/agents/{user}/switch", json={"to": "codex"})
-    if reason:
-        assert response.status_code == 502
-        assert reason in response.json()["detail"]["error"]
-        assert db.get_recipient(conn, user) == before
-    else:
-        assert response.status_code == 200
-        assert response.json()["applied"] is True
-        assert "Codex's workspace trust prompt" in response.json()["warning"]
-        assert "Answer it in that pane" in response.json()["warning"]
-        row = db.get_recipient(conn, user)
-        assert row["flavor"] == "codex" and row["agent_id"] == response.json()["plan"]["session_id"]
 
 
 def _switchable(client, monkeypatch, tmp_path):
@@ -1392,8 +1366,9 @@ def _switchable(client, monkeypatch, tmp_path):
 def _switch_while(client, monkeypatch, user, change, **body):
     """Switch `user`, running `change` after the plan and before the respawn."""
     respawned = []
-    monkeypatch.setattr(tmux, "respawn_pane", lambda pane, cwd, *, launch: respawned.append(launch) or (True, None))
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    in_front(monkeypatch, "0:0.0", body.get("to", "pi"))
+    replace = tmux.respawn_pane
+    monkeypatch.setattr(tmux, "respawn_pane", lambda *a, launch: respawned.append(launch) or replace(*a))
     real = handoff.apply
     monkeypatch.setattr(handoff, "apply", lambda item, respawn: (change(), real(item, respawn))[1])
     return client.post(f"/agents/{user}/switch", json={"to": "pi", **body}), respawned
@@ -1453,9 +1428,12 @@ def test_switch_refuses_while_another_switch_of_the_agent_runs(client, monkeypat
     user, conn = _switchable(client, monkeypatch, tmp_path)
     second = []
 
+    in_front(monkeypatch, "0:0.0", "codex")
+    real = handoff.apply
+
     def apply(item, respawn):
         second.append(client.post(f"/agents/{user}/switch", json={"to": "codex"}))
-        return "ok", None
+        return real(item, respawn)
 
     monkeypatch.setattr(handoff, "apply", apply)
     assert client.post(f"/agents/{user}/switch", json={"to": "codex"}).status_code == 200
@@ -2784,6 +2762,8 @@ def test_a_tokenless_registration_of_a_switch_keeps_its_queue(client, monkeypatc
     hub = client.app.state.hub
     lineage = db.get_recipient(conn, user)["lineage"]
     sent = {}
+    in_front(monkeypatch, "0:0.0", "pi")
+    replace = tmux.respawn_pane
 
     def tokenless():
         launch = db.held.launch(conn, user)
@@ -2795,10 +2775,9 @@ def test_a_tokenless_registration_of_a_switch_keeps_its_queue(client, monkeypatc
         sent["body"] = client.post("/owner/send", json={"recipient": user, "content": "while switching"}).json()
         if when == "during the respawn":
             sent["launch"] = tokenless()
-        return True, None
+        return replace(pane, cwd)
 
     monkeypatch.setattr(tmux, "respawn_pane", respawn)
-    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
     r = client.post(f"/agents/{user}/switch", json={"to": "pi"})
     assert r.status_code == 200, r.text
     if when == "after the switch":

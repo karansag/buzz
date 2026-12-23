@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import db, nodes, occupant, tmux
 from agent_swarm.routes import agents as agents_routes
-from helpers import register
+from helpers import in_front, register
 
 SHELL = {"label": "0:2.0", "command": "bash", "title": ""}
 
@@ -479,6 +479,39 @@ def test_a_launch_in_an_unknown_window_leaves_the_agent_to_its_own_session(clien
         elsewhere = client.post("/register", json={"tmux_pane": "0:0.0", "flavor": "claude", "agent_id": session})
         assert elsewhere.json()["user_id"] == stopped
         assert send(client, stopped, "hello")[1] == "held"  # nothing proves that the launch is over
+
+
+@pytest.mark.parametrize("asks", [True, False])
+def test_a_launch_in_an_unknown_window_is_not_given_to_a_claim_that_names_no_session(client, hub, stopped, asks):
+    begin(hub, stopped, "resume", pane=db.held.NEW_PANE)
+    body = {"tmux_pane": "0:0.0", "requested_user": stopped} if asks else {"tmux_pane": "0:2.0", "flavor": "claude"}
+    r = client.post("/register", json={"flavor": "claude", **body})
+    row = db.get_recipient(hub.conn, stopped)
+    assert (row["tmux_pane"], row["agent_id"]) == ("0:2.0", "sess-1"), r.text
+    assert r.status_code == (409 if asks else 200)  # from its own pane it is the agent as registered
+
+
+@pytest.mark.parametrize("kind", ["restart", "resume"])
+@pytest.mark.parametrize("other", [{"agent_id": "sess-2"}, {"flavor": "pi", "agent_id": "pi-1"}, {"flavor": "pi"}])
+def test_another_harness_in_the_launched_pane_does_not_take_a_pending_agent(
+        client, hub, stopped, windows, monkeypatch, kind, other):
+    """serval, for a switch: a late hook of the old harness made the held messages fail."""
+    if kind == "resume":
+        assert resume(client, stopped) == (200, None)
+    else:
+        db.held.mark_respawned(hub.conn, begin(hub, stopped).token)
+    launch = db.held.launch(hub.conn, stopped)
+    held, status = send(client, stopped, "keep me")
+    r = client.post("/register", json={"tmux_pane": launch["tmux_pane"], "flavor": "claude", **other})
+    assert status == "held" and r.status_code == 409 and "may still run" in r.json()["detail"]["error"]
+    r = client.post("/register", json={"tmux_pane": launch["tmux_pane"], "flavor": "claude", "agent_id": "sess-1",
+                                       "launch": launch["token"]})
+    assert r.json()["user_id"] == stopped
+    if kind == "restart":
+        in_front(monkeypatch, "0:2.0", "claude")
+        tmux.respawn_pane("0:2.0")
+    hub.drain(stopped)
+    assert db.get_message(hub.conn, held)["status"] == "delivered", db.get_message(hub.conn, held)["held_reason"]
 
 
 def test_unregister_needs_no_force_when_nothing_is_pending(client, hub, stopped):

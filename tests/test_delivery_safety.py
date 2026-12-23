@@ -889,10 +889,10 @@ def test_a_resume_records_whether_its_command_was_confirmed(client, launched, mo
 def test_a_launch_that_is_over_does_not_keep_the_pane(client, launched, monkeypatch, sure):
     """The restarted harness ended, and the owner starts another in its pane.
     A respawn that tmux did not confirm may still come, whatever the pane shows."""
-    monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: token == record["token"])
     if not sure:
         launched.answer[0] = tmux.Uncertain("timed out")
     user, record = launched("restart")
+    monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: token == record["token"])
     assert record["respawned"] == (1 if sure else 2)
     r = claim(client, record, agent_id="sess-2")
     assert r.status_code == (200 if sure else 409)

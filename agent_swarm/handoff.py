@@ -40,7 +40,6 @@ from collections import Counter, deque
 import secrets
 import shlex
 import tempfile
-import time
 import uuid
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -1886,16 +1885,16 @@ def write(item: Switch) -> Path:
 
 
 def apply(item: Switch, respawn) -> tuple[str, str | None]:
-    """Write the session, respawn the pane and launch the target harness.
+    """Write the session and respawn the pane with the target harness in it.
 
     `respawn(cwd, command)` replaces the pane's process through the agent's
     node and returns its Result, so the node's checks (same tmux server, pane
     still live, same folder) apply here as they do to a restart. It may also
     refuse, as a failed Result, when the agent changed since the plan.
 
-    Returns the startup state and its optional warning or failure reason.
-    The caller registers the new session id and flavor; this only touches the
-    pane and the files.
+    Returns the respawn's status ("ok", "failed": nothing was replaced, or
+    "unknown") and why. The caller records the new session id and flavor and
+    waits for the harness; this only touches the pane and the files.
     """
     if item.skip:
         return "failed", item.skip
@@ -1910,8 +1909,10 @@ def apply(item: Switch, respawn) -> tuple[str, str | None]:
             raise ValueError("the Codex command changed since the plan")
     except (OSError, ValueError) as error:
         return "failed", f"could not write the {item.to} session: {error}"
-    launched_at = time.monotonic()
     result = respawn(item.cwd, item.command)
-    if not result.ok:
+    if result.status == "failed":
         return "failed", f"the pane was not respawned: {result.error}"
-    return restore.startup(item.pane, launched_at, wait=restore.SETTLE, settle=restore.SETTLE, expected_flavor=item.to)
+    if not result.ok:
+        return "unknown", (f"it is not known whether the pane was respawned: {result.error}. {item.handle}'s messages "
+                           f"are held until {item.to} registers")
+    return "ok", None

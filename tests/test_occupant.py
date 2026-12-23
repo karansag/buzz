@@ -103,13 +103,22 @@ def pane(monkeypatch, tmp_path):
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
     monkeypatch.setattr(agents_routes, "RESTART_WAIT", 0.0)
-    monkeypatch.setattr(handoff.restore, "startup", lambda *a, **k: ("ok", None))
     alias = tmp_path / "claude"
     alias.symlink_to(sys.executable)
     try:
         made = Pane(run, alias, tmp_path)
         made.killed = []
-        monkeypatch.setattr(tmux, "respawn_pane", lambda *a, **k: made.killed.append(made.pid()) or (True, None))
+
+        def respawn(*args, **kwargs):
+            """Recorded only. A switched-to harness registers at once, as the real one does."""
+            made.killed.append(made.pid())
+            launch = db.held.launch(made.hub.conn, made.user)
+            if launch["kind"] == "switch":
+                register(made.client, made.id, flavor=launch["flavor"], agent_id=launch["expected_session"],
+                         launch=launch["token"])
+            return True, None
+
+        monkeypatch.setattr(tmux, "respawn_pane", respawn)
         yield made
     finally:
         run(["tmux", "kill-server"], capture_output=True)
