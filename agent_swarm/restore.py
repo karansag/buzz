@@ -20,7 +20,7 @@ import shlex
 import subprocess
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -139,6 +139,12 @@ def pick(directory: Path, current_server: str | None) -> Path | None:
 
 
 def resume_command(agent: dict) -> str | None:
+    """The command of resume_launch. It can hold the owner's keys: never show it."""
+    launch = resume_launch(agent)
+    return launch and launch.command
+
+
+def resume_launch(agent: dict) -> config.Launch | None:
     """The command that resumes this agent's session, or None for an unknown harness.
 
     Flags match a dashboard spawn (harnesses.HARNESSES), so a restored agent
@@ -150,8 +156,8 @@ def resume_command(agent: dict) -> str | None:
     spec = harnesses.get(flavor)
     if spec is None:
         return None
-    command = config.harness_command(flavor)
-    parts = [command or spec.binary, spec.resume_flag, sid]
+    configured = config.harness_command(flavor)
+    parts = [spec.resume_flag, sid]
     if spec.startup_args:
         parts.append(spec.startup_args)
     if model and spec.resume_takes_model:
@@ -160,14 +166,14 @@ def resume_command(agent: dict) -> str | None:
     # default is left to follow that default.
     if spec.resume_takes_effort and agent.get("effort_pinned") and agent.get("effort") in spec.efforts:
         parts.append(harnesses.effort_args(flavor, agent["effort"]))
-    if command is not None:
+    if configured is not None:
         # The owner's own command carries its own flags.
-        return " ".join(parts)
+        return config.Launch.of(configured, spec.binary, parts)
     args = spec.launch_args if spec.resume_args is None else spec.resume_args
     if args:
         parts.append(args)
     parts += [f for f in spec.if_supported if harnesses.harness_accepts(spec.binary, f)]
-    return " ".join(parts)
+    return config.Launch.of(configured, spec.binary, parts)
 
 
 @dataclass
@@ -176,7 +182,9 @@ class Step:
     describe: str
     argv: list[str] | None = None
     target: str | None = None
-    launch: str | None = None
+    # It can hold the owner's keys (config.shown_command): print `shown`.
+    launch: str | None = field(default=None, repr=False)
+    shown: str | None = None
     # After new-session: the window index its first window must end up at.
     place: tuple[str, int] | None = None
     # A failed creation/split must prevent launches into an incomplete window.
@@ -278,8 +286,8 @@ def plan(snapshot: dict, live: list[dict], running: set[str] = frozenset(), *,
                 if agent["agent_id"] in retired:
                     steps.append(Step(f"skip {who}: its session was retired"))
                     continue
-                command = resume_command(agent)
-                if command is None:
+                launch = resume_launch(agent)
+                if launch is None:
                     steps.append(Step(f"skip {who}: no resume command for this harness"))
                     continue
                 if agent["agent_id"] in scheduled:
@@ -296,7 +304,8 @@ def plan(snapshot: dict, live: list[dict], running: set[str] = frozenset(), *,
                 steps.append(Step(
                     f"resume {who}",
                     target=_target(name, idx, pane["index"]),
-                    launch=f"cd {shlex.quote(pane['cwd'])} && {command}",
+                    launch=f"cd {shlex.quote(pane['cwd'])} && {launch.command}",
+                    shown=f"cd {shlex.quote(pane['cwd'])} && {launch.shown}",
                     agent=agent,
                 ))
                 scheduled.add(agent["agent_id"])
@@ -433,13 +442,13 @@ def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, 
             failed += 1
             if step.window:
                 blocked.add(step.window)
-            log(f"FAILED {step.describe}: {e.stderr.strip() or e}")
+            log(f"FAILED {step.describe}: {tmux._error_text(e)}")
             continue
         except (subprocess.SubprocessError, OSError, ValueError) as e:
             failed += 1
             if step.window:
                 blocked.add(step.window)
-            log(f"FAILED {step.describe}: {e}")
+            log(f"FAILED {step.describe}: {tmux._error_text(e)}")
             continue
         log(step.describe)
     if register is None:
@@ -520,8 +529,8 @@ def plan_one(
         return [], f"{handle} has no saved session to resume"
     agent = {"handle": handle, "flavor": row["flavor"], "agent_id": row["agent_id"], "model": row.get("model"),
              "effort": row.get("effort"), "effort_pinned": row.get("effort_pinned")}
-    command = resume_command(agent)
-    if command is None:
+    launch = resume_launch(agent)
+    if launch is None:
         return [], f"no resume command for {row['flavor']}"
     if agent["agent_id"] in running:
         return [], f"{handle} is already running (pane {row.get('pane_label') or row.get('tmux_pane')})"
@@ -533,8 +542,9 @@ def plan_one(
             return [], f"its pane {own['pane_id']} is running {own['command']}; restore leaves it alone"
         cwd = row.get("cwd") or (place[2]["cwd"] if place else own["cwd"])
         label = f"{own['session']}:{own['window']}.{own['pane']}"
+        launch = launch.around(f"cd {shlex.quote(cwd)} && ")
         return [Step(f"resume {handle} ({row['flavor']}) in its pane {label}", target=own["pane_id"],
-                     launch=f"cd {shlex.quote(cwd)} && {command}", agent=agent)], None
+                     launch=launch.command, shown=launch.shown, agent=agent)], None
     # The hub records the folder the agent last ran in; an older row falls
     # back to the newest snapshot that had it.
     if place is None and not row.get("cwd"):
@@ -554,6 +564,6 @@ def plan_one(
                       ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", session,
                        "-n", name, "-c", cwd, "-x", "220", "-y", "50"])
     create.window = f"{handle}-window"
-    launch = Step(f"resume {handle} ({row['flavor']}) in {cwd}", launch=f"cd {shlex.quote(cwd)} && {command}",
-                  agent=agent, window=create.window)
-    return [create, launch], None
+    launch = launch.around(f"cd {shlex.quote(cwd)} && ")
+    return [create, Step(f"resume {handle} ({row['flavor']}) in {cwd}", launch=launch.command, shown=launch.shown,
+                         agent=agent, window=create.window)], None

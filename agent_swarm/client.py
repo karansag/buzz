@@ -775,7 +775,7 @@ def _announce_restore(handles: list[str], seconds: float) -> None:
 def _run_restore(steps: list, args: argparse.Namespace, recipients: list[dict]) -> int:
     if not args.apply:
         for step in steps:
-            print(f"  {step.describe}" + (f"\n      $ {step.launch}" if step.launch else ""))
+            print(f"  {step.describe}" + (f"\n      $ {step.shown}" if step.launch else ""))
         print("dry run: nothing changed. Run again with --apply to do this.")
         return 0
     handles = [step.agent["handle"] for step in steps if step.launch and step.agent]

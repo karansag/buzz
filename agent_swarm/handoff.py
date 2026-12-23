@@ -161,8 +161,10 @@ class Switch:
     # Codex: the model provider a launch in this pane uses (see codex_launch).
     provider: str | None = None
     codex: codex_launch.Launch | None = None
-    # `command` as others may see it. The command itself can hold keys.
+    # `command` as others may see it, and its configured part. Set with it.
+    # The command itself can hold keys.
     shown: str | None = None
+    configured: str | None = field(default=None, repr=False)
     # Said when the switch starts the owner's login shell to look for Codex.
     startup_note: str | None = None
     # The target model's window in tokens, when known.
@@ -1778,10 +1780,8 @@ def _carry(item: Switch) -> list[Turn]:
 
 def resume_command(item: Switch) -> str | None:
     """Resume the written session, with the prompt that fits the handoff."""
-    configured = config.harness_command(item.to)
-    resume = restore.resume_command({"flavor": item.to, "agent_id": item.session_id, "model": item.model})
-    return _show(item, resume and f"{resume} {shlex.quote(continue_prompt(item.to, bool(item.review_note)))}",
-                 configured)
+    return _use(item, restore.resume_launch({"flavor": item.to, "agent_id": item.session_id, "model": item.model}),
+                shlex.quote(continue_prompt(item.to, bool(item.review_note))))
 
 
 STARTUP_NOTE = (
@@ -1789,16 +1789,13 @@ STARTUP_NOTE = (
     "itself; anything your shell profile does, such as writing files or starting jobs, happens each time")
 
 
-def _show(item: Switch, command: str | None, configured: str | None) -> str | None:
-    """Keep what may be shown of `command`, which was built while the
-    harness's configured command was `configured`; returns `command`."""
-    if command is None or configured != config.harness_command(item.to):
-        item.shown = None
-    elif configured is None:
-        item.shown = command
-    else:
-        item.shown = config.shown_command(configured) + command.removeprefix(configured)
-    return command
+def _use(item: Switch, launch: config.Launch | None, prompt: str) -> str | None:
+    """Note what may be shown of `launch` with its prompt; returns the command."""
+    if launch is None:
+        return None
+    launch = launch.around(after=f" {prompt}")
+    item.shown, item.configured = launch.shown, launch.configured
+    return launch.command
 
 
 def _resolve_codex(item: Switch) -> str | None:
@@ -1822,15 +1819,14 @@ def _resolve_codex(item: Switch) -> str | None:
 def seed_command(item: Switch, model: str | None) -> str | None:
     """Launch the target harness with one prompt: read every handoff part, to
     the end marker, and go on."""
-    configured = config.harness_command(item.to)
-    launch = harnesses.spawn_launch_command(item.to, model, allow_unlisted=True)
-    if not launch or not item.parts:
+    launch = harnesses.spawn_launch(item.to, model, allow_unlisted=True)
+    if launch is None or not item.parts:
         return None
     prompt = seed_prompt(index_path(item.session_path), item.index_lines, len(item.parts), item.marker,
                          bool(item.review_note))
     # agy takes no bare prompt; -i runs one and stays interactive.
     flag = "-i " if item.to == "agy" else ""
-    return _show(item, f"{launch} {flag}{shlex.quote(prompt)}", configured)
+    return _use(item, launch, f"{flag}{shlex.quote(prompt)}")
 
 
 def seed_prompt(index: Path, index_lines: int, count: int, marker: str, waiting: bool = False) -> str:
@@ -1909,7 +1905,8 @@ def apply(item: Switch, respawn) -> tuple[str, str | None]:
         return "failed", "no pane to switch"
     try:
         write(item)
-        if item.codex and item.codex.command != config.harness_command("codex"):
+        # The command to launch must be the one whose provider was looked up.
+        if item.codex and item.codex.command != item.configured:
             raise ValueError("the Codex command changed since the plan")
     except (OSError, ValueError) as error:
         return "failed", f"could not write the {item.to} session: {error}"

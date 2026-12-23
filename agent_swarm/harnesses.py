@@ -663,6 +663,13 @@ def effort_args(flavor: str, effort: str | None) -> str | None:
 
 def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unlisted: bool = False,
                          effort: str | None = None) -> str | None:
+    """The command of spawn_launch. It can hold the owner's keys: never show it."""
+    launch = spawn_launch(flavor, model, allow_unlisted=allow_unlisted, effort=effort)
+    return launch and launch.command
+
+
+def spawn_launch(flavor: str, model: str | None = None, *, allow_unlisted: bool = False,
+                 effort: str | None = None) -> config.Launch | None:
     """Build the shell command that launches a harness in a fresh pane.
 
     Returns None for an unspawnable flavor. Dashboard spawns use only catalog
@@ -673,28 +680,17 @@ def spawn_launch_command(flavor: str, model: str | None = None, *, allow_unliste
     spec = HARNESSES.get(flavor)
     if spec is None:
         return None
-    use_model = model and (allow_unlisted or model in spec.models)
-    effort_flag = effort_args(flavor, effort)
-    command = config.harness_command(flavor)
-    if command is not None:
-        # An override still gets the startup args: it already has to pass the
-        # model and effort flags on, and without them Codex opens its update
-        # menu, where a delivered message's Enter picks "Update now".
-        if spec.startup_args:
-            command += f" {spec.startup_args}"
-        if use_model:
-            command += f" {spec.model_flag} {shlex.quote(model)}"
-        if effort_flag:
-            command += f" {effort_flag}"
-        return command
-    parts = [spec.binary]
-    if spec.startup_args:
-        parts.append(spec.startup_args)
-    if use_model:
+    configured = config.harness_command(flavor)
+    # An override still gets the startup args: it already has to pass the
+    # model and effort flags on, and without them Codex opens its update
+    # menu, where a delivered message's Enter picks "Update now".
+    parts = [spec.startup_args] if spec.startup_args else []
+    if model and (allow_unlisted or model in spec.models):
         parts.append(f"{spec.model_flag} {shlex.quote(model)}")
-    if effort_flag:
+    if effort_flag := effort_args(flavor, effort):
         parts.append(effort_flag)
-    if spec.launch_args:
-        parts.append(spec.launch_args)
-    parts.extend(f for f in spec.if_supported if harness_accepts(spec.binary, f))
-    return " ".join(parts)
+    if configured is None:
+        if spec.launch_args:
+            parts.append(spec.launch_args)
+        parts.extend(f for f in spec.if_supported if harness_accepts(spec.binary, f))
+    return config.Launch.of(configured, spec.binary, parts)

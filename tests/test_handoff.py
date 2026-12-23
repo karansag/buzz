@@ -1755,12 +1755,16 @@ def test_a_codex_that_changed_since_the_plan_stops_the_switch(now, fake_homes, s
     assert respawned == [] and not item.session_path.exists()
 
 
-def test_a_codex_command_edited_during_the_write_stops_the_switch(fake_homes, started, monkeypatch):
+@pytest.mark.parametrize("restored", [False, True])
+def test_a_codex_command_other_than_the_one_looked_up_is_not_launched(restored, fake_homes, started, monkeypatch):
+    """The setting is edited after the provider was looked up, and maybe put back after the launch was built."""
     source_for("claude", fake_homes)
     item = handoff.plan(recipient(), "codex")
-    real = handoff.write_session
+    look, write = handoff.codex_launch.resolve, handoff.write_session
+    monkeypatch.setattr(handoff.codex_launch, "resolve", lambda *a: (
+        look(*a), monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --oss"))[0])
     monkeypatch.setattr(handoff, "write_session", lambda *a, **k: (
-        monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --oss"), real(*a, **k))[1])
+        restored and monkeypatch.delenv("AGENT_SWARM_CODEX_COMMAND"), write(*a, **k))[1])
     respawned = []
     state, reason = handoff.apply(item, lambda *args: respawned.append(args) or OK)
     assert state == "failed" and "command changed" in reason and respawned == []
@@ -1786,15 +1790,6 @@ def test_the_plan_shows_a_configured_command_without_its_values(version, command
         if not calls:
             state, _reason = handoff.apply(item, lambda cwd, launch: calls.append(launch) or OK)
     assert state != "failed" and calls[0].startswith(f"{command} ")
-
-
-def test_a_command_built_while_the_setting_changes_is_not_shown(fake_homes, monkeypatch):
-    source_for("claude", fake_homes)
-    real = handoff.restore.resume_command
-    monkeypatch.setattr(handoff.restore, "resume_command", lambda agent: (
-        monkeypatch.setenv("AGENT_SWARM_PI_COMMAND", "KEY=SECRET pi"), real(agent))[1])
-    item = handoff.plan(recipient(), "pi")
-    assert "SECRET" in item.command and item.describe()["command"] is None
 
 
 def test_only_a_switch_into_codex_says_it_starts_the_login_shell(fake_homes):

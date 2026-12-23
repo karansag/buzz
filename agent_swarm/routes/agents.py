@@ -664,7 +664,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # harness launched in it did not report back.
             "launch": "ok" if spawned.ok else spawned.status,
             "launch_error": spawned.error,
-            "flavor": req.flavor, "model": model, "effort": effort, "command": command, "cwd": cwd,
+            "flavor": req.flavor, "model": model, "effort": effort, "cwd": cwd,
             # Pi lists a model's levels only inside a session, and at launch
             # it takes the nearest level the model has without saying so.
             **({"effort_note": f"Pi takes the nearest level its model offers; `buzz model {user_id}` "
@@ -883,7 +883,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {
             "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label, "node": node.name,
             "launch": "ok" if spawned.ok else spawned.status, "launch_error": spawned.error,
-            "command": command, "cwd": cwd,
+            "cwd": cwd,
         }
 
     @app.post("/agents/{user_id}/stop")

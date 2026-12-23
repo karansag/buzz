@@ -420,6 +420,23 @@ def test_restart_wait_does_not_hold_a_worker_thread(client, tmp_path, monkeypatc
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("call,body", [
+    ("spawn", {"flavor": "pi"}), ("otter/restart", {"force": True, "dry_run": True}), ("otter/resume", {})])
+def test_launch_replies_do_not_show_a_configured_commands_values(client, monkeypatch, tmp_path, call, body):
+    monkeypatch.setenv("AGENT_SWARM_PI_COMMAND", "KEY=SECRET pi --api-key SECRET")
+    conn = db.connect(tmp_path / "db.sqlite")
+    stopped = call.endswith("resume")
+    db.register(conn, "otter", "0:2.0" if stopped else "0:0.0", "sid-1", flavor="pi", tmux_server="srv-1",
+                node=client.app.state.hub.fleet.local.name)
+    db.set_cwd(conn, "otter", str(tmp_path))
+    r = client.post(f"/agents/{call}", json=body)
+    assert r.status_code == 200 and "SECRET" not in r.text, r.text
+    if call.endswith("restart"):
+        assert r.json()["launch"].endswith(" && KEY=… pi --api-key … --session sid-1")
+    else:
+        assert "KEY=SECRET pi --api-key SECRET" in client._spawns[-1][1]
+
+
 def test_state_defaults_activity_to_unknown_without_monitor_data(client):
     user = register(client, "0:0.0")
     state = client.get("/api/state").json()
@@ -1112,7 +1129,6 @@ def test_spawn_creates_window_and_registers_agent(client):
     body = r.json()
     assert body["ok"] is True
     assert body["tmux_pane"] == "agents:1.0"
-    assert body["command"] == "claude --permission-mode auto"
     assert client._spawns[-1] == (tmux.AGENTS_SESSION, "claude --permission-mode auto")
 
     recipients = client.get("/recipients").json()["recipients"]
@@ -1153,7 +1169,7 @@ def test_spawn_uses_configured_command_and_records_selected_model(client, monkey
     r = client.post("/agents/spawn", json={"flavor": "claude", "model": "opus"})
     assert r.status_code == 200
     command = 'env ACCOUNT=work "/custom path/claude" --model opus'
-    assert r.json()["command"] == command
+    assert "ACCOUNT" not in r.text  # a configured command can hold keys
     assert r.json()["model"] == "opus"
     assert client._spawns[-1] == (tmux.AGENTS_SESSION, command)
 
@@ -2610,7 +2626,7 @@ def test_resume_starts_a_stopped_agents_session_in_its_folder(client, monkeypatc
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["cwd"] == str(folder) and body["tmux_pane"] == "agents:1.0"
-    assert "--resume sess-b" in body["command"]
+    assert "--resume sess-b" in client._spawns[-1][1] and "command" not in body
     # Outside the start folders: a resumed session returns to its own folder.
     assert client._spawn_cwds == [str(folder)]
     row = db.get_recipient(conn, user)

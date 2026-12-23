@@ -17,7 +17,7 @@ import shlex
 import socket
 import tempfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 # A process that a Buzz restart, switch or resume started carries its
@@ -126,7 +126,30 @@ def shown_command(command: str) -> str:
             shown.append(word if word == name else name + found.group(2) + "…" if found.group(1) else name + "…")
         else:
             shown.append("…")
-    return " ".join(shown) or "(configured command)"
+    return " ".join(shown) or HIDDEN_COMMAND
+
+
+HIDDEN_COMMAND = "(configured command)"
+
+
+@dataclass(frozen=True)
+class Launch:
+    """A launch command and what may be shown of it. Both come from one read
+    of the settings, so an edit meanwhile cannot put a value in `shown`."""
+
+    command: str = field(repr=False)
+    shown: str
+    configured: str | None = field(repr=False)  # the configured part (None: Buzz's own command)
+
+    @classmethod
+    def of(cls, configured: str | None, binary: str, parts: list[str]) -> Launch:
+        """`configured`, or `binary` without one, and then the parts Buzz adds."""
+        first = binary if configured is None else configured
+        shown = binary if configured is None else shown_command(configured)
+        return cls(" ".join([first, *parts]), " ".join([shown, *parts]), configured)
+
+    def around(self, before: str = "", after: str = "") -> Launch:
+        return Launch(before + self.command + after, before + self.shown + after, self.configured)
 
 
 def spawn_dirs() -> list[str]:

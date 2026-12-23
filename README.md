@@ -117,7 +117,7 @@ A Codex session names its model provider, and Codex resumes with that one. So a 
 
 To find Codex, Buzz starts your login shell once for a dry run (the dashboard's preview is one) and twice for a switch, and the launch then starts it again. The second check catches a change since the first. So anything your shell profile does, such as writing files, starting jobs or asking questions, happens each time, also when nothing is switched. The plan's `startup_note` says so.
 
-The plan shows a command you configured without its values (`KEY=… codex -c …`), because they can hold keys.
+Buzz shows a command you configured without its values (`KEY=… codex -c …`), because they can hold keys. This is so in switch and restart plans and in a `buzz restore` dry run.
 
 ## Messaging
 

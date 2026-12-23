@@ -17,7 +17,7 @@ identity and resumability checks still apply.
 from __future__ import annotations
 
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from . import restore, rex, tmux
 
@@ -30,13 +30,16 @@ class Restart:
     handle: str
     pane: str
     cwd: str = ""
-    command: str | None = None
+    # It can hold the owner's keys (config.shown_command): show `launch`.
+    command: str | None = field(default=None, repr=False)
+    shown: str | None = None
     skip: str | None = None  # why it will not be restarted
     forceable_activity: str | None = None
 
     @property
     def launch(self) -> str:
-        return f"cd {shlex.quote(self.cwd)} && {self.command}"
+        """What the restart runs, as others may see it."""
+        return f"cd {shlex.quote(self.cwd)} && {self.shown}"
 
 
 def plan(r: dict, pane: dict | None, node: str, server: str, force: bool = False) -> Restart:
@@ -57,7 +60,7 @@ def plan(r: dict, pane: dict | None, node: str, server: str, force: bool = False
         item.skip = f"no harness is running in its pane; `buzz restore {item.handle}` resumes it there"
     elif not r.get("agent_id"):
         item.skip = "no session id, so it could not be resumed"
-    elif (command := restore.resume_command(r)) is None:
+    elif (launch := restore.resume_launch(r)) is None:
         item.skip = f"no resume command for {r.get('flavor')}"
     elif status not in RESTARTABLE_ACTIVITY and not force:
         item.forceable_activity = status or "unknown"
@@ -66,5 +69,5 @@ def plan(r: dict, pane: dict | None, node: str, server: str, force: bool = False
     elif not (cwd := pane.get("cwd") or r.get("cwd")):
         item.skip = "the hub does not know which folder the harness runs in"
     else:
-        item.cwd, item.command = cwd, command
+        item.cwd, item.command, item.shown = cwd, launch.command, launch.shown
     return item
