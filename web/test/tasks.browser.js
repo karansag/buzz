@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit, freezeClock, advanceUntil } from './fixtures/page.js';
+import { openMocked, answer, fit, freezeClock, advanceUntil, settled } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -493,6 +493,7 @@ test('on a phone, every task list opens the task detail and links to the agent',
     await page.goto(base + '#/');
     const card = page.locator('.board .tcard', { hasText: task.title }).first();
     await card.waitFor();
+    await settled(card);
     // At rest the title is underlined, and its label sits at the top of the
     // 44px tap target instead of being centred in it.
     const look = await card.locator('.task-open').evaluate(button => {

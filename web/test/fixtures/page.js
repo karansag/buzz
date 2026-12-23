@@ -67,3 +67,12 @@ export async function advanceUntil(page, check, { step = 100, limit = 10000 } = 
     await page.clock.runFor(step);
   }
 }
+
+// Wait until the target, and what it sits in, has slid into place. While a
+// card or a conversation slides in, a 44px box can measure 43.9998.
+export const settled = target => target.evaluate(async el => {
+  for (let box = el; box; box = box.parentElement)
+    await Promise.all(box.getAnimations()
+      .filter(slide => slide.effect.getTiming().iterations !== Infinity)
+      .map(slide => slide.finished.catch(() => {})));
+});

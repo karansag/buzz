@@ -6,6 +6,7 @@ import { preview } from "vite";
 import { chromium } from "playwright";
 import { fixture, image, mock, now } from "./fixtures/mobile-state.js";
 import { TWICE } from "./fixtures/press-twice.js";
+import { settled } from "./fixtures/page.js";
 import { stubs } from "./fixtures/voice-stubs.js";
 
 let browser, server, base;
@@ -621,6 +622,7 @@ for (const width of [390, 1280]) {
       const stop = composer.getByRole("button", { name: "Stop dictation" });
       await stop.waitFor();
       assert.equal(await stop.getAttribute("aria-pressed"), "true");
+      await settled(stop);
       const box = await stop.boundingBox();
       assert.ok(box.x >= 0 && box.x + box.width <= width);
       if (width < 500) assert.ok(box.height >= 44, `tap target ${box.height}px`);
@@ -651,7 +653,9 @@ for (const width of [390, 1280]) {
       await page.waitForTimeout(200);
       assert.equal(calls.speak.length, 1, "replay comes from the cache");
       if (width < 500) {
-        const box = await page.locator(".msg-speak").first().boundingBox();
+        const speak = page.locator(".msg-speak").first();
+        await settled(speak);
+        const box = await speak.boundingBox();
         assert.ok(box.height >= 44);
       }
       assert.deepEqual(errors, []);
