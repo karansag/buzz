@@ -14422,7 +14422,8 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   </${Dialog}>`;
 }
 function SwitchHarnessButton({ r, hub, refresh }) {
-	const [open, setOpen] = d(false);
+	const [open, setOpen] = d(0);
+	const opened = A(0);
 	const [result, setResult] = d("");
 	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `Not yet for agents on ${r.node}: switching runs on the hub's machine (${hub}).` : !r.pane_alive ? "The agent is not running." : "";
 	const why = `switch-why-${r.user_id}`;
@@ -14431,11 +14432,12 @@ function SwitchHarnessButton({ r, hub, refresh }) {
       aria-describedby=${reason ? why : null} onClick=${(event) => {
 		event.currentTarget.focus();
 		setResult("");
-		setOpen(true);
+		setOpen(opened.current += 1);
 	}}>switch harness</button>
     ${reason && m$1`<span class="agent-action-why" id=${why}>${reason}</span>`}
     ${result && m$1`<span class="agent-action-result" role="status">${result}</span>`}
-    ${open && m$1`<${SwitchHarnessDialog} r=${r} reason=${reason} onClose=${() => setOpen(false)}
+    ${open > 0 && m$1`<${SwitchHarnessDialog} key=${open} r=${r} reason=${reason}
+        onClose=${() => setOpen((now) => now === open ? 0 : now)}
         onApplied=${(to, warning) => {
 		setResult(warning ? `now ${to} · ${warning}` : `now ${to}`);
 		refresh();
@@ -19591,7 +19593,7 @@ function App() {
 				"INPUT",
 				"SELECT",
 				"TEXTAREA"
-			].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable) {
+			].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable && !document.querySelector("dialog[open]")) {
 				if (rosterOpenRef.current) closeRoster();
 			}
 			if (e.code === "KeyH" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector(".quick-switch[open]") && location.hash !== "#/" && location.hash !== "") {
@@ -19691,9 +19693,10 @@ function App() {
         onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
   </header>`;
-	if (!state) return m$1`${header}<main><div class="stage"><div class="empty">connecting…</div></div></main>`;
+	const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
+	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
 	const view = outboxView(state, outbox);
-	return m$1`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
+	return m$1`<main class=${layout}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />

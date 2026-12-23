@@ -422,7 +422,7 @@ function App() {
     const onKey = (e) => {
       if (e.key === "Escape" && !e.defaultPrevented && !e.repeat
           && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)
-          && !document.activeElement.isContentEditable) {
+          && !document.activeElement.isContentEditable && !document.querySelector("dialog[open]")) {
         if (rosterOpenRef.current) closeRoster();
       }
       // Alt+H goes home to the overview from any page, even while typing:
@@ -538,12 +538,14 @@ function App() {
     </div>
   </header>`;
 
-  if (!state) return html`${header}<main><div class="stage"><div class="empty">connecting…</div></div></main>`;
+  // The same columns while connecting, so the page does not slide into place.
+  const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
+  if (!state) return html`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
   const view = outboxView(state, outbox);
 
   // The header and machine bar sit in the left column, so the roster can run
   // the full height of the window beside them.
-  return html`<main class=${`dashboard-layout ${rosterOpen ? "roster-open" : ""}`}>
+  return html`<main class=${layout}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />

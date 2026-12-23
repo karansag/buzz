@@ -73,8 +73,13 @@ for (const width of [390, 1280]) {
       await apply.click();
       await dialog.getByText("Switching to codex…").waitFor();
       for (const control of [apply, cancel, target, model]) assert.equal(await control.isDisabled(), true);
+      // Every control is disabled, so the key goes to the page. It must not
+      // close the agents panel behind the dialog either.
+      const panelOpen = () => page.locator("main.dashboard-layout").evaluate(el => el.classList.contains("roster-open"));
+      assert.equal(await panelOpen(), width === 1280);
       await page.keyboard.press("Escape");
       assert.equal(await dialog.isVisible(), true);
+      assert.equal(await panelOpen(), width === 1280);
       assert.ok(await dialog.evaluate(el => {
         const box = el.getBoundingClientRect();
         return box.left >= 0 && box.right <= innerWidth && el.scrollWidth <= el.clientWidth;
@@ -208,6 +213,90 @@ for (const width of [390, 1280]) {
       await controls.getByText("now pi", { exact: true }).waitFor();
       assert.deepEqual(requests, [{ to: "pi", dry_run: true }, { to: "pi", dry_run: false, fingerprint: "after-3" },
         { to: "pi", dry_run: false, fingerprint: "after-8" }]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("the switch dialog opens again at once after a switch, before the browser has reported the last one closed", async () => {
+  const { page, errors } = await openPage(browser, { viewport: { width: 1280, height: 800 } });
+  const state = await mock(page);
+  const agent = state.recipients.find(row => row.user_id === "stoat");
+  agent.flavor = "claude";
+  // A busy browser: each close event waits until the test lets it go.
+  await page.addInitScript(() => {
+    window.heldCloses = [];
+    addEventListener("close", event => {
+      if (!event.isTrusted) return;
+      event.stopImmediatePropagation();
+      const dialog = event.target;
+      window.heldCloses.push(() => dialog.dispatchEvent(new Event("close")));
+    }, true);
+  });
+  await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [] } }));
+  await page.route("**/agents/stoat/switch", route => {
+    const { to, dry_run } = route.request().postDataJSON();
+    const plan = { from_flavor: agent.flavor, to, turns: 3, chars: 151, dropped: 0, fingerprint: "seen" };
+    if (!dry_run) agent.flavor = to;
+    return route.fulfill({ json: { ok: true, applied: !dry_run, plan } });
+  });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    const controls = page.locator(".agent-controls");
+    await controls.getByRole("button", { name: "more", exact: true }).click();
+    const trigger = controls.getByRole("button", { name: "switch harness" });
+    const dialog = page.getByRole("dialog", { name: "Switch harness for stoat" });
+    const target = dialog.getByRole("combobox", { name: "Target harness" });
+    await trigger.click();
+    await target.selectOption("pi");
+    await dialog.getByRole("button", { name: "switch", exact: true }).click();
+    await controls.getByText("now pi", { exact: true }).waitFor();
+    await page.waitForFunction(() => window.heldCloses.length === 1);
+    await trigger.press("Enter");
+    await target.waitFor();
+    await target.selectOption("agy");
+    await page.evaluate(() => window.heldCloses.shift()());
+    await dialog.getByText(/from pi to agy/).waitFor();
+    assert.equal(await target.inputValue(), "agy");
+    // Its own close event still closes it, and it opens once more.
+    await dialog.getByRole("button", { name: "cancel" }).click();
+    await page.waitForFunction(() => window.heldCloses.length === 1);
+    await page.evaluate(() => window.heldCloses.shift()());
+    await page.waitForFunction(() => !document.querySelector(".switch-harness-dialog"));
+    assert.doesNotMatch(await trigger.evaluate(el => el.parentElement.textContent), /harness\s*0/);
+    assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+    await trigger.press("Enter");
+    await target.waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const open of [true, false]) {
+  test(`the page keeps its width when it has loaded, with the agents panel ${open ? "open" : "closed"}`, async () => {
+    const { page, errors } = await openPage(browser, { viewport: { width: 1280, height: 800 } });
+    const state = await mock(page);
+    await page.addInitScript(value => localStorage.setItem("swarm-roster-open", value), String(open));
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    await page.route("**/api/state", async route => { await held; await route.fulfill({ json: state }); });
+    // The buttons must not move under the pointer, so nothing may animate here.
+    await page.addInitScript(() => {
+      window.moves = [];
+      addEventListener("transitionrun", event => {
+        if (event.propertyName === "grid-template-columns") window.moves.push(event.target.className);
+      }, true);
+    });
+    try {
+      await page.goto(base + "#/agent/stoat");
+      const width = () => page.locator("main .stage").evaluate(el => el.getBoundingClientRect().width);
+      await page.getByText("connecting…", { exact: true }).waitFor();
+      const before = await width();
+      release();
+      await page.locator(".agent-controls").waitFor();
+      assert.equal(await page.locator("main.roster-open").count(), open ? 1 : 0);
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.deepEqual(await page.evaluate(() => window.moves), []);
+      assert.equal(await width(), before);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });

@@ -96,8 +96,7 @@
   nav.views a:hover { color: var(--cream); }
   nav.views a.on, .nav-more-button.on { color: var(--honey); border-color: var(--honey-dim); background: rgba(242,169,59,.07); }
 
-  main { display: grid; grid-template-columns: minmax(0,1fr) 300px; gap: 0; align-items: start; }
-  @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) { main { grid-template-columns: 1fr; } }
+  main { display: grid; gap: 0; align-items: start; }
 
   .stage { padding: 26px 34px; min-width: 0; }
   aside.roster {
