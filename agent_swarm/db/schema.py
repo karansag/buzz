@@ -31,8 +31,8 @@ CREATE TABLE IF NOT EXISTS recipients (
     -- a launch Buzz made (db.held). A held message keeps the lineage it was
     -- sent to and is never typed into another one.
     lineage     TEXT,
-    -- The harness process that registered, "pid:start time" (occupant), for
-    -- an agent on the hub's machine whose client said it. NULL: not known.
+    -- The harness process that registered, "pid:start time" (occupant), when
+    -- its client said it. NULL: not known.
     harness_process TEXT,
     -- A reservation: a handle imported from another hub, holding its history
     -- until the agent registers here. It has no pane yet, so it is offline,

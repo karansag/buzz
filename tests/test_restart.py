@@ -115,7 +115,10 @@ def test_restart_cli_all_uses_the_hub_and_limits_a_node_to_its_own_agents(monkey
 
 
 def test_local_respawn_checks_the_server_and_running_pane_before_launching(monkeypatch):
-    from agent_swarm import nodes
+    from agent_swarm import nodes, occupant
+
+    expected = occupant.Expected("pi", "id", 1.0, None, None, True)
+    monkeypatch.setattr(occupant, "read", lambda pane, flavor: (occupant.Occupant("5", "7", 0.0), None))
 
     row = {"command": "pi", "cwd": "/a folder"}
     monkeypatch.setattr(tmux, "server_id", lambda: SERVER)
@@ -130,9 +133,9 @@ def test_local_respawn_checks_the_server_and_running_pane_before_launching(monke
 
     monkeypatch.setattr(tmux, "respawn_pane", record("respawn"))
     local = nodes.LocalNode("n1")
-    assert not local.respawn("old", "%1", "old-server", "/a folder", "pi --session id").ok
-    assert not local.respawn("changed", "%1", SERVER, "/old", "pi --session id").ok
+    assert not local.respawn("old", "%1", "old-server", "/a folder", "pi --session id", expected).ok
+    assert not local.respawn("changed", "%1", SERVER, "/old", "pi --session id", expected).ok
     assert not calls
-    assert local.respawn("valid", "%1", SERVER, "/a folder", "pi --session id").ok
+    assert local.respawn("valid", "%1", SERVER, "/a folder", "pi --session id", expected).ok
     assert calls == [("respawn", ("%1", "/a folder"),
                       {"launch": "cd '/a folder' && pi --session id"})]

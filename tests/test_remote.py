@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from agent_swarm import db, nodes, protocol, server, tmux
+from agent_swarm import db, nodes, occupant, protocol, server, tmux
 
 
 @pytest.fixture()
@@ -481,21 +481,41 @@ def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub
         assert remote.post("/agents/local-bird/restart", json={"force": True}).status_code == 403
         assert remote.post("/agents/unknown/restart", json={}).status_code == 404
         app.state.hub.registry["puffin"] = {"status": "working"}
-        skipped = owner.post(route, json={"dry_run": False}).json()
+        t, out = in_thread(lambda: owner.post(route, json={"dry_run": False}))
+        answer(ws, "check_respawn", status="ok")
+        t.join(5)
+        skipped = out["value"].json()
         assert skipped["status"] == "skipped" and "working" in skipped["reason"]
 
-        planned = remote.post(route, json={"force": True}).json()
+        # The node looks at what runs in the pane, for a dry run too.
+        t, out = in_thread(lambda: remote.post(route, json={"force": True}))
+        asked = answer(ws, "check_respawn", status="failed", error="sleep is in front", data={"forceable": False})
+        t.join(5)
+        assert asked["args"]["expected"]["agent_id"] == "fake-pi-session" and asked["args"]["expected"]["force"]
+        refused = out["value"].json()
+        assert (refused["status"], refused["reason"]) == ("skipped", "sleep is in front") and "forceable" not in refused
+        t, out = in_thread(lambda: remote.post(route, json={"force": True}))
+        answer(ws, "check_respawn", status="ok")
+        t.join(5)
+        planned = out["value"].json()
         assert planned["status"] == "planned"
         assert planned["launch"] == "cd '/remote folder' && pi --session fake-pi-session"
         assert "puffin" in app.state.hub.registry
 
         thread, out = in_thread(lambda: remote.post(route, json={"force": True, "dry_run": False}))
+        answer(ws, "check_respawn", status="ok")
         command = answer(ws, "respawn", status="ok")
+        expected = command["args"].pop("expected")
+        assert expected == {"flavor": "pi", "agent_id": "fake-pi-session", "registered_at": None, "harness_process": None,
+                            "idle_hash": None, "force": True, "planned": None}
         token = db.held.launch(conn, "puffin")["token"]
         assert command["args"] == {"pane": "%1", "tmux_server": "mac-srv", "cwd": "/remote folder",
                                    "command": f"(export AGENT_SWARM_LAUNCH={token} && pi --session fake-pi-session)"}
         assert thread.is_alive()
-        blocked = owner.post(route, json={"force": True, "dry_run": False}).json()
+        t, second = in_thread(lambda: owner.post(route, json={"force": True, "dry_run": False}))
+        answer(ws, "check_respawn", status="ok")
+        t.join(5)
+        blocked = second["value"].json()
         assert blocked["status"] == "skipped" and "already in progress" in blocked["reason"]
         # Only the launched harness's own registration, with its token, ends the restart.
         t, _ = in_thread(lambda: owner.post("/register", json={
@@ -510,13 +530,15 @@ def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub
     conn.close()
 
 
-def test_a_node_without_launch_tokens_is_not_restarted_or_resumed(remote_hub, tmp_path):
-    """Its agents could never prove they are the launched harness: their
-    messages would wait forever. Nothing is sent to the node."""
+@pytest.mark.parametrize("features", [("key_chords", "input_guard"), ("key_chords", "input_guard", "launch_token")])
+def test_a_node_that_cannot_restart_safely_is_not_asked_to(remote_hub, tmp_path, features):
+    """Without launch tokens its agents could never prove they are the
+    launched harness; without respawn_check it would kill whatever runs in
+    the pane. Nothing is sent to the node."""
     app, owner, token = remote_hub
     conn = db.connect(tmp_path / "db.sqlite")
     db.register(conn, "puffin", "%1", "fake-pi-session", flavor="pi", tmux_server="mac-srv", node="macbook")
-    old = protocol.hello("macbook", "0.1.0", "mac-srv", ["claude"], features=("key_chords", "input_guard"))
+    old = protocol.hello("macbook", "0.1.0", "mac-srv", ["claude"], features=features)
     with connect(owner, token, hello=old) as ws:
         ws.receive_json()
         ws.send_json(protocol.observe("mac-srv", {"%1": {**TABLE["%1"], "cwd": "/remote folder"}}, {}))
@@ -529,11 +551,13 @@ def test_a_node_without_launch_tokens_is_not_restarted_or_resumed(remote_hub, tm
             else:
                 break
         r = owner.post("/agents/puffin/restart", json={"force": True, "dry_run": False}).json()
-        assert r["ok"] is False and "update Buzz on that machine" in r["reason"], r
+        assert r["status"] == "skipped" and "update Buzz on that machine" in r["reason"], r
         assert db.held.launch(conn, "puffin") is None
         sent = []
         node._submit = lambda frame: sent.append(frame)  # noqa: E731 - nothing may reach the node
-        assert node.spawn("op", "pi --session s", "/remote folder", resume=True).error.endswith("machine first")
-        assert node.respawn("op", "%1", "mac-srv", "/remote folder", "pi").status == "failed"
+        if "launch_token" not in features:
+            assert node.spawn("op", "pi --session s", "/remote folder", resume=True).error.endswith("machine first")
+        expected = occupant.Expected("pi", "fake-pi-session", 1.0, None, None, True)
+        assert node.respawn("op", "%1", "mac-srv", "/remote folder", "pi", expected).status == "failed"
         assert sent == []
     conn.close()

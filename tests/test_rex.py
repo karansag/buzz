@@ -487,7 +487,7 @@ def test_restart_and_switch_refuse_rex_agents(client, fake_rex, monkeypatch):
     r = client.post("/agents/otter/switch", json={"to": "codex"})
     assert r.status_code == 409 and "Rex blocks" in r.json()["detail"]["error"]
     assert written == []
-    result = nodes.LocalNode("here").respawn("op", B1, f"rex:{HOST}", "/work", "claude --resume x")
+    result = nodes.LocalNode("here").respawn("op", B1, f"rex:{HOST}", "/work", "claude --resume x", None)
     assert result.status == "failed" and "Rex blocks" in result.error
 
 

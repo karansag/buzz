@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agent_swarm import config, node, nodes, protocol, rex, tmux
+from agent_swarm import config, node, nodes, occupant, protocol, rex, tmux
 
 
 class FakeLocal(nodes.LocalNode):
@@ -46,8 +46,8 @@ class FakeLocal(nodes.LocalNode):
         self.calls.append(("spawn", op_id, command))
         return self.results.get("spawn", nodes.Spawned("ok", "%7"))
 
-    def respawn(self, op_id, pane, tmux_server, cwd, command):
-        self.calls.append(("respawn", op_id, pane, tmux_server, cwd, command))
+    def respawn(self, op_id, pane, tmux_server, cwd, command, expected):
+        self.calls.append(("respawn", op_id, pane, tmux_server, cwd, command, expected.agent_id))
         return nodes.Result("ok")
 
     def kill(self, op_id, pane, tmux_server):
@@ -115,13 +115,34 @@ def test_executor_runs_each_kind_and_reports_a_result(executor):
     assert ex.run({"op_id": "x", "kind": "reboot", "ttl": 1}, now)["status"] == "failed"
 
 
+EXPECTED = {"flavor": "pi", "agent_id": "s1", "registered_at": None, "harness_process": None,
+            "idle_hash": None, "force": True, "planned": None}
+
+
+def test_a_respawn_from_a_hub_that_does_not_say_what_to_replace_is_refused(executor):
+    ex, local, _ = executor
+    cmd = protocol.command("restart", "respawn", 15, pane="%1", tmux_server="srv-1", cwd="/repo", command="pi")
+    r = ex.run(cmd, time.monotonic())
+    assert r["status"] == "failed" and "update Buzz on the hub's machine" in r["error"] and local.calls == []
+
+
+@pytest.mark.parametrize("refused", [None, occupant.Refusal("its input box already holds text", True)])
+def test_check_respawn_answers_without_touching_the_pane(executor, refused):
+    ex, local, _ = executor
+    local.check_respawn = lambda pane, server, expected: refused
+    r = ex.run(protocol.command("c", "check_respawn", 15, pane="%1", tmux_server="srv-1", expected=EXPECTED),
+               time.monotonic())
+    assert (r["status"], r["error"], r["data"]) == (
+        ("failed", refused.reason, {"forceable": True}) if refused else ("ok", None, {}))
+
+
 def test_respawn_is_idempotent_by_operation_id(executor):
     ex, local, _ = executor
     cmd = protocol.command("restart", "respawn", 15, pane="%1", tmux_server="srv-1",
-                           cwd="/repo", command="pi --session fake")
+                           cwd="/repo", command="pi --session fake", expected=EXPECTED)
     assert ex.run(cmd, time.monotonic()) == protocol.result("restart", "ok")
     assert ex.run(cmd, time.monotonic()) == protocol.result("restart", "ok")
-    assert local.calls == [("respawn", "restart", "%1", "srv-1", "/repo", "pi --session fake")]
+    assert local.calls == [("respawn", "restart", "%1", "srv-1", "/repo", "pi --session fake", "s1")]
 
 
 def test_a_resent_mutating_command_returns_the_earlier_result_without_acting(executor):

@@ -19,6 +19,12 @@ from agent_swarm import client, tmux
 PANE_SHELL = 100
 
 
+@pytest.fixture(autouse=True)
+def _start_times(monkeypatch):
+    """The made-up processes here start at ten times their pid."""
+    monkeypatch.setattr(client.occupant, "_start", lambda pid: (f"{pid}0", 1.0))
+
+
 def _tree(monkeypatch, *chain, pane_pid=PANE_SHELL):
     """This process's ancestry, nearest first, as (pid, command) pairs."""
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [(9, "python agent-swarm"), (8, "/bin/sh -c x"), *chain])
@@ -148,7 +154,7 @@ def test_hook_registers_with_the_hooks_session_and_model(monkeypatch, capsys, re
     _tree(monkeypatch, (7, "/x/codex/bin/codex"), (PANE_SHELL, "zsh"))
     out = _run(monkeypatch, capsys, {"session_id": "new-thread", "model": "gpt-6-sol"})
     assert register_hub.posts == [{"tmux_pane": "%5", "node": "laptop", "flavor": "codex",
-                      "agent_id": "new-thread", "harness_pid": 7, "model": "gpt-6-sol"}]
+                      "agent_id": "new-thread", "harness_process": "7:70", "model": "gpt-6-sol"}]
     context = json.loads(out.out)["hookSpecificOutput"]["additionalContext"]
     # The roster stays out of every session's context.
     assert "  - a" not in context and "(2 registered)" in context and "OFFLINE" not in context
@@ -300,12 +306,24 @@ def test_install_keeps_the_stable_symlink_path(tmp_path):
     assert shlex.split(command)[0] == str(launchers / "buzz")
 
 
-def test_a_registration_names_the_process_in_front_only_to_a_hub_on_this_machine(monkeypatch):
+def test_a_registration_names_the_process_in_front(monkeypatch):
     # The node launcher, not the binary under it, leads the pane's foreground job.
     _tree(monkeypatch, (7, "/n/lib/node_modules/@openai/codex/vendor/bin/codex --yolo --no-daemon"),
           (6, "node /n/bin/codex --yolo --no-daemon"), (PANE_SHELL, "bash"))
-    for hub, sent in (("http://127.0.0.1:8765", {"harness_pid": 6}), ("https://hub.example", {})):
-        monkeypatch.setattr(client, "base_url", lambda: hub)
-        payload = {}
-        client._add_process(payload, "%5")
-        assert payload == sent
+    payload = {}
+    client._add_process(payload, "%5")
+    assert payload == {"harness_process": "6:60"}
+
+
+def test_an_older_hub_that_refuses_the_process_still_registers(fake_hub):
+    fake_hub.handler = lambda method, path, kwargs: (
+        (422, {"detail": "extra"}) if "harness_process" in kwargs["json"] else (200, {"ok": True}))
+    assert client._post_registration({"tmux_pane": "%5", "harness_process": "6:60"}).status_code == 200
+    assert [k["json"] for _, _, k in fake_hub.calls] == [
+        {"tmux_pane": "%5", "harness_process": "6:60"}, {"tmux_pane": "%5"}]
+
+
+def test_a_registration_refused_for_another_reason_still_fails(fake_hub):
+    fake_hub.handler = lambda method, path, kwargs: (422, {"detail": "bad pane"})
+    with pytest.raises(client.HubError, match="bad pane"):
+        client._post_registration({"tmux_pane": ""})

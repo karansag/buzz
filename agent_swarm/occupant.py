@@ -1,11 +1,11 @@
-"""Which process a harness switch may kill.
+"""Which process a restart or a harness switch may kill.
 
-A switch replaces whatever runs in the agent's pane. Pane id, tmux server
-and folder stay the same when the agent's harness exits and something else
-starts there, so they do not say what would be killed. The switch notes the
-harness process when it plans (its pid and start time) and looks again
-right before it replaces the pane: only that same process is killed, and
-`force` does not change that.
+Both replace whatever runs in the agent's pane. Pane id, tmux server and
+folder stay the same when the agent's harness exits and something else
+starts there, so they do not say what would be killed. The machine that
+has the pane looks at the process in front right before it replaces the
+pane: it must be the harness that registered the agent (or one that resumes
+the agent's session), and `force` does not change that.
 
 Without `force`, the agent must also still be idle at that moment, on a
 fresh look at its screen and not on the hub's last poll.
@@ -16,8 +16,10 @@ from __future__ import annotations
 import os
 import subprocess
 import time
-from dataclasses import dataclass, field
+from calendar import timegm
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
+from typing import NamedTuple
 
 from . import activity, harnesses, input_guard, tmux
 
@@ -45,6 +47,41 @@ class Occupant:
         return f"{self.pid}:{self.started}"
 
 
+@dataclass(frozen=True)
+class Expected:
+    """What the hub knows of the agent whose pane is to be replaced."""
+
+    flavor: str | None
+    agent_id: str | None
+    registered_at: float | None  # None on another machine than the hub: its clock and the delay are unknown
+    harness_process: str | None  # the process that registered (process_key), when its client said it
+    idle_hash: str | None  # the screen on which the monitor judged it idle; None: it is not idle
+    force: bool
+    planned: str | None = None  # a switch: the process (Occupant.key) in front when it planned
+
+    @classmethod
+    def of(cls, row: dict, activity_row: dict | None, force: bool, planned: str | None = None) -> Expected:
+        seen = activity_row or {}
+        return cls(row.get("flavor"), row.get("agent_id"), row["registered_at"], row.get("harness_process"),
+                   seen.get("hash") if seen.get("status") == "idle" else None, force, planned)
+
+    def to_wire(self) -> dict:
+        """For another machine, which cannot compare its start times with
+        the hub's clock."""
+        return asdict(replace(self, registered_at=None))
+
+
+class Refusal(NamedTuple):
+    reason: str
+    forceable: bool  # `force` would go ahead
+
+
+def process_key(pid: int) -> str | None:
+    """How a client names the harness process it registers from (Occupant.key)."""
+    start = _start(str(pid))
+    return f"{pid}:{start[0]}" if start else None
+
+
 def _start(pid: str) -> tuple[str, float] | None:
     """When a process started: the system's own value, and epoch seconds."""
     try:
@@ -56,8 +93,8 @@ def _start(pid: str) -> tuple[str, float] | None:
         pass  # no /proc (macOS)
     try:
         shown = subprocess.run(["ps", "-o", "lstart=", "-p", pid], capture_output=True, text=True, check=True,
-                               timeout=2, env={**os.environ, "LC_ALL": "C"}).stdout.strip()
-        return shown, time.mktime(time.strptime(shown, "%a %b %d %H:%M:%S %Y"))
+                               timeout=2, env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"}).stdout.strip()
+        return shown, float(timegm(time.strptime(shown, "%a %b %d %H:%M:%S %Y")))
     except (subprocess.SubprocessError, OSError, ValueError):
         return None
 
@@ -78,13 +115,6 @@ def read(pane: str, flavor: str | None) -> tuple[Occupant | None, str | None]:
     return Occupant(pid, *start, tuple(argv) if exact else ()), None
 
 
-def registration(pane: str, flavor: str | None, pid: int) -> str:
-    """What to store with a registration sent from harness process `pid`:
-    the process, or a value no process matches when it is not in front."""
-    found, _ = read(pane, flavor)
-    return found.key if found is not None and found.pid == str(pid) else f"{pid}:not in front"
-
-
 def _resumed_session(argv: tuple[str, ...], flag: str) -> str | None:
     """The session id a harness's command line resumes, or None."""
     for i, arg in enumerate(argv[1:], 1):
@@ -95,26 +125,30 @@ def _resumed_session(argv: tuple[str, ...], flag: str) -> str | None:
     return None
 
 
-def unregistered(occupant: Occupant, row: dict) -> str | None:
-    """Why the process is not known to run the session in the agent's `row`,
-    or None.
+def unregistered(occupant: Occupant, expected: Expected) -> str | None:
+    """Why the process is not known to run the agent's session, or None.
 
     The process that registered is stored with the registration; a harness
     may change its session and register again, so its command line does not
     count against it. Otherwise the command line decides: a resumed agy
-    registers only on its next turn. With neither (the registration did not
-    say its process), the process must at least be older than it.
+    registers only on its next turn. With neither (an older client), a
+    process on the hub's machine must at least be older than the
+    registration; on another machine that cannot be told, so it is refused.
     """
-    if row.get("harness_process") == occupant.key:
+    if expected.harness_process == occupant.key:
         return None
-    spec = harnesses.get(row["flavor"])
+    spec = harnesses.get(expected.flavor)
     resumed = _resumed_session(occupant.argv, spec.resume_flag) if spec else None
-    if resumed is not None and resumed == row.get("agent_id"):
+    if resumed is not None and resumed == expected.agent_id:
         return None
-    if resumed is None and row.get("harness_process") is None and occupant.began <= row["registered_at"]:
+    recorded = expected.harness_process is not None
+    if resumed is None and not recorded and expected.registered_at is not None \
+            and occupant.began <= expected.registered_at:
         return None
-    what = f"resumed session {resumed}" if resumed else "is not the process that registered the agent"
-    return (f"the {row['flavor']} in its pane {what}, so the switch would carry over the wrong conversation; "
+    what = (f"resumed session {resumed}" if resumed
+            else "is not the process that registered the agent" if recorded or expected.registered_at is not None
+            else "is not proved to be the one that registered: its registration did not name its process")
+    return (f"the {expected.flavor} in its pane {what}, so it may be another conversation; "
             "run `buzz register` from inside it")
 
 
@@ -138,12 +172,22 @@ def not_idle(pane: str, flavor: str | None, idle_hash: str | None) -> str | None
     return None
 
 
-def refusal(pane: str, flavor: str | None, planned: Occupant, idle_hash: str | None, force: bool) -> str | None:
-    """Why the pane must not be replaced now, or None. The process is
-    looked at last, so as little time as possible passes before the kill."""
-    if not force and (why := not_idle(pane, flavor, idle_hash)):
-        return f"{why} (--force overrides)"
-    now, why = read(pane, flavor)
+def _wrong_process(pane: str, expected: Expected) -> str | None:
+    now, why = read(pane, expected.flavor)
     if now is None:
         return why
-    return None if now == planned else f"another {flavor} process took over its pane"
+    if expected.planned is not None and now.key != expected.planned:
+        return f"another {expected.flavor} process took over its pane"
+    return unregistered(now, expected)
+
+
+def refusal(pane: str, expected: Expected) -> Refusal | None:
+    """Why the pane must not be replaced now, or None. The process is
+    looked at last, so as little time as possible passes before the kill."""
+    if why := _wrong_process(pane, expected):
+        return Refusal(why, False)
+    if expected.force:
+        return None
+    if why := not_idle(pane, expected.flavor, expected.idle_hash):
+        return Refusal(f"{why} (--force overrides)", True)
+    return Refusal(why, False) if (why := _wrong_process(pane, expected)) else None

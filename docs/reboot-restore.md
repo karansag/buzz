@@ -56,7 +56,7 @@ buzz restart --all --flavor codex   # filter by harness
 buzz restart otter tapir --apply    # restart named agents
 ```
 
-Only `idle` agents are eligible unless you pass `--force` (which can interrupt a turn in progress). Panes already at a bare shell are skipped; use `buzz restore <handle>` for those. Background jobs or servers running inside the pane end when it respawns.
+Only `idle` agents are eligible unless you pass `--force` (which can interrupt a turn in progress). Panes already at a bare shell are skipped; use `buzz restore <handle>` for those. A restart kills only the agent's own harness process: the one that registered it, or one whose command line resumes its session. If another program, or another copy of the harness, has taken the pane, the restart is refused, with `--force` too; `buzz register` from inside the harness fixes a wrong record. Without `--force` the agent must also be idle on a fresh look, with an empty input box. A node that runs an older Buzz cannot check this, so its agents are not restarted until Buzz is updated there. An agent on another machine that registered before that update may also need `buzz register` once, from inside its harness, because its registration does not name its process. Background jobs or servers running inside the pane end when it respawns.
 
 ## Out-of-memory kills
 

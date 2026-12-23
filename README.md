@@ -107,7 +107,7 @@ buzz switch otter --to pi --apply         # respawns the pane on the new harness
 buzz switch --team --to claude --apply    # switch every member of your team
 ```
 
-A switch kills only the harness process it planned for. That must be the process that registered the agent, or one whose command line resumes its session. If another program, or another copy of the harness, has taken the pane, it refuses, with `--force` too; `buzz register` from inside the harness fixes a wrong record. Without `--force` the agent must also be idle on a fresh look, with no turn in progress on screen and an empty input box. Buzz cannot see subagents or background jobs, and each plan says so.
+A switch, like a restart, kills only the agent's own harness process. That must be the process that registered the agent, or one whose command line resumes its session. If another program, or another copy of the harness, has taken the pane, it refuses, with `--force` too; `buzz register` from inside the harness fixes a wrong record. Without `--force` the agent must also be idle on a fresh look, with no turn in progress on screen and an empty input box. Buzz cannot see subagents or background jobs, and each plan says so.
 
 `buzz switch` reads the source transcript (read-only), preserves the latest compaction summary if present, and launches the target harness in the same pane under the same handle. Claude, Pi and Codex (0.177.3 or later) resume a session Buzz writes for them. agy, and an older Codex, start fresh and read the conversation from handoff files in `~/.agent-swarm/handoffs`, in parts small enough for one read each.
 

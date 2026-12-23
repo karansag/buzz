@@ -25,7 +25,7 @@ PROTOCOL = 1
 MUTATING = frozenset({
     "deliver", "spawn", "respawn", "kill", "send_key", "tag_pane", "rename_window", "grow_pane", "restore_layout",
 })
-READ_ONLY = frozenset({"capture", "resolve"})
+READ_ONLY = frozenset({"capture", "resolve", "check_respawn"})
 KINDS = MUTATING | READ_ONLY
 
 # How long a node's silence lasts before the hub considers it gone, as a
@@ -51,7 +51,9 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #                before any input (input_guard); older nodes type blind.
 #   launch_token: its `buzz register` sends back the token a restart, switch
 #                 or resume gives the launched harness (AGENT_SWARM_LAUNCH).
-FEATURES = ("key_chords", "input_guard", "launch_token")
+#   respawn_check: respawn takes what the hub expects in the pane and kills
+#                  only that process (occupant); check_respawn asks first.
+FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check")
 
 
 def hello(

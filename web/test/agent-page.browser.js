@@ -822,6 +822,10 @@ for (const width of [390, 1280]) {
       if (activity === 'offline') {
         return route.fulfill({ json: { ok: true, status: 'skipped', reason: 'cannot observe tmux on node karans-mbp' } });
       }
+      if (activity === 'draft') {
+        return route.fulfill({ json: { ok: true, status: 'skipped',
+          reason: 'its input box already holds text', forceable: true, activity: 'idle' } });
+      }
       if (activity === 'working' && !payload.force) {
         return route.fulfill({ json: { ok: true, status: 'skipped',
           reason: 'Wait for a quieter moment', forceable: true, activity: 'working' } });
@@ -875,6 +879,14 @@ for (const width of [390, 1280]) {
       await apply.click();
       await controls.getByRole('status').getByText('Restarted on karans-mbp in pane %100.').waitFor();
       assert.deepEqual(requests.slice(1), [{ force: false, dry_run: true }, { force: false, dry_run: false }]);
+
+      activity = 'draft';
+      await restart.click();
+      await dialog.getByText('Agent is idle but not ready: its input box already holds text. Restarting may interrupt an active turn.', { exact: true }).waitFor();
+      assert.equal(await apply.isDisabled(), true);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      requests.splice(3);
 
       activity = 'working';
       forcedError = true;

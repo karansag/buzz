@@ -1,10 +1,11 @@
-"""A harness switch kills only the process it planned for, checked against
+"""A switch or restart kills only the agent's own harness process, checked against
 real processes in the test's own tmux server.
 
 The pane runs tests/fixtures/fake_claude_tui.py under the name `claude`. No
-switch here reaches the respawn itself: it is recorded, so no real harness
+switch or restart here reaches the respawn itself: it is recorded, so no real harness
 is ever launched.
 """
+import json
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from agent_swarm.routes import agents as agents_routes
 from agent_swarm import activity, db, handoff, input_guard, occupant, server, tmux
 from helpers import register
 
@@ -66,6 +68,13 @@ class Pane:
     def pid(self):
         return self.tmux("display-message", "-p", "-t", self.id, "#{pane_pid}")
 
+    def key(self):
+        """What a client in the pane sends as its harness process."""
+        return occupant.process_key(int(self.pid()))
+
+    def restart(self, **body):
+        return self.client.post(f"/agents/{self.user}/restart", json={"dry_run": False, **body}).json()
+
     def switch(self, **body):
         return self.client.post(f"/agents/{self.user}/switch", json={"to": "pi", **body})
 
@@ -91,6 +100,7 @@ def pane(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-home"))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
     monkeypatch.setenv("AGENT_SWARM_HANDOFF_DIR", str(tmp_path / "handoffs"))
+    monkeypatch.setattr(agents_routes, "RESTART_WAIT", 0.0)
     monkeypatch.setattr(handoff.restore, "startup", lambda *a, **k: ("ok", None))
     alias = tmp_path / "claude"
     alias.symlink_to(sys.executable)
@@ -154,12 +164,12 @@ def test_a_harness_that_replaced_the_registered_one_is_refused(pane, args, bound
     """serval: another session took the pane 0.35 s after the registration,
     before the plan, and was accepted."""
     if bound:
-        pane.register(harness_pid=int(pane.pid()))
+        pane.register(harness_process=pane.key())
         assert db.get_recipient(pane.hub.conn, pane.user)["harness_process"].startswith(f"{pane.pid()}:")
     pane.run_instead(pane.harness + args, "❯")
     pane.see_idle()
     r = pane.switch(force=force)
-    assert r.status_code == 409 and "wrong conversation" in r.json()["detail"]["error"]
+    assert r.status_code == 409 and "may be another conversation" in r.json()["detail"]["error"]
     assert pane.killed == []
 
 
@@ -168,15 +178,15 @@ def test_the_registered_process_keeps_its_pane_when_its_session_changed(pane):
     pane.run_instead(pane.harness + " --resume old-session", "❯")
     pane.see_idle()
     assert pane.switch().status_code == 409
-    pane.register(harness_pid=int(pane.pid()))
+    pane.register(harness_process=pane.key())
     assert pane.switch().status_code == 200
 
 
 def test_a_late_registration_from_a_process_that_is_gone_does_not_vouch_for_the_next(pane):
-    gone = int(pane.pid())
+    gone = pane.key()
     pane.run_instead(pane.harness, "❯")
     pane.see_idle()
-    pane.register(harness_pid=gone)  # arrives after the replacement started
+    pane.register(harness_process=gone)  # arrives after the replacement started
     r = pane.switch(force=True)
     assert r.status_code == 409 and "not the process that registered" in r.json()["detail"]["error"]
     pane.register()  # a client that does not say its process clears the record
@@ -192,12 +202,12 @@ def test_a_late_registration_from_a_process_that_is_gone_does_not_vouch_for_the_
 ])
 @pytest.mark.parametrize("bound", [None, "1:1"])
 def test_a_resumed_harness_is_known_by_the_session_on_its_command_line(argv, ours, bound):
-    row = {"flavor": "agy", "agent_id": "sess-1", "registered_at": 1000.0, "harness_process": bound}
+    row = occupant.Expected("agy", "sess-1", 1000.0, bound, None, True)
     assert (occupant.unregistered(occupant.Occupant("5", "7", 9000.0, argv), row) is None) is ours
 
 
 def test_an_older_process_that_resumes_another_session_is_refused():
-    row = {"flavor": "claude", "agent_id": "sess-1", "registered_at": 1000.0, "harness_process": None}
+    row = occupant.Expected("claude", "sess-1", 1000.0, None, None, True)
     found = occupant.Occupant("5", "7", 900.0, ("claude", "--resume", "sess-2"))
     assert "resumed session sess-2" in occupant.unregistered(found, row)
 
@@ -272,8 +282,118 @@ def test_start_times_agree_with_and_without_proc(monkeypatch):
         assert exact[0] == occupant._start(str(process.pid))[0]
         assert abs(exact[1] - time.time()) < 3
         monkeypatch.setattr(occupant.Path, "read_text", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+        # The harness's client and the hub or node may run with other time zones.
+        monkeypatch.setenv("TZ", "Asia/Tokyo")
+        named = occupant.process_key(process.pid)
+        monkeypatch.setenv("TZ", "America/New_York")
+        assert occupant.process_key(process.pid) == named
         assert abs(occupant._start(str(process.pid))[1] - exact[1]) < 3
     finally:
         process.kill()
         process.wait()
     assert occupant._start(str(process.pid)) is None
+
+
+# ---- restart ----
+
+def test_an_idle_agent_restarts(pane):
+    assert pane.restart(dry_run=True)["status"] == "planned" and pane.killed == []
+    pane.restart()
+    assert pane.killed == [pane.pid()]
+
+
+@pytest.mark.parametrize("bound", [False, True])
+@pytest.mark.parametrize("body", [{"dry_run": True}, {}, {"force": True}])
+@pytest.mark.parametrize("other", ["another program", "another claude", "another session"])
+def test_a_restart_refuses_a_program_that_took_the_pane(pane, other, body, bound):
+    if bound:
+        pane.register(harness_process=pane.key())
+    if other == "another program":
+        pane.run_instead("sleep 60")
+    else:
+        pane.run_instead(pane.harness + (" --resume other-session" if other == "another session" else ""), "❯")
+    pane.see_idle()
+    r = pane.restart(**body)
+    assert r["status"] == "skipped" and "forceable" not in r, r
+    assert ("sleep is in front" if other == "another program" else "may be another conversation") in r["reason"]
+    assert pane.killed == [] and db.held.launch(pane.hub.conn, pane.user) is None
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_a_program_that_takes_the_pane_after_the_plan_is_not_killed_by_a_restart(pane, monkeypatch, force):
+    real = db.held.begin_launch
+    monkeypatch.setattr(db.held, "begin_launch", lambda *a, **k: (pane.run_instead("sleep 60"), real(*a, **k))[1])
+    r = pane.restart(force=force)
+    assert r["status"] == "failed" and "sleep is in front" in r["reason"], r
+    assert pane.killed == [] and db.held.launch(pane.hub.conn, pane.user) is None
+
+
+def test_a_draft_is_lost_to_a_restart_only_with_force(pane):
+    pane.type("half a thought")
+    pane.see_idle()
+    r = pane.restart(dry_run=True)
+    assert (r["status"], r["forceable"], r["activity"]) == ("skipped", True, "idle")
+    assert "already holds text" in r["reason"]
+    assert pane.restart()["status"] == "skipped" and pane.killed == []
+    pane.restart(force=True)
+    assert pane.killed == [pane.pid()]
+
+
+def test_an_agent_that_resumed_its_own_session_restarts(pane):
+    pane.run_instead(pane.harness + " --resume switch-src", "❯")
+    pane.see_idle()
+    pane.restart()
+    assert pane.killed == [pane.pid()]
+
+
+@pytest.mark.parametrize("delay", [0, 0.5])
+@pytest.mark.parametrize("proof", ["none", "process", "resume"])
+def test_a_remote_node_needs_proof_and_no_delay_replaces_it(pane, proof, delay):
+    """serval: a Claude started 0.28 s after the registration passed a remote
+    check that arrived 0.5 s late. A start time proves nothing there."""
+    def remote_check():
+        row = db.get_recipient(pane.hub.conn, pane.user)
+        wire = json.loads(json.dumps(occupant.Expected.of(row, None, True).to_wire()))
+        time.sleep(delay)
+        return pane.hub.fleet.local.check_respawn(pane.id, row["tmux_server"], occupant.Expected(**wire))
+
+    if proof == "process":
+        pane.register(harness_process=pane.key())
+    elif proof == "resume":
+        pane.run_instead(pane.harness + " --resume switch-src", "❯")
+    refused = remote_check()
+    if proof == "none":
+        assert not refused.forceable and "did not name its process" in refused.reason
+        assert "run `buzz register`" in refused.reason
+    else:
+        assert refused is None
+    pane.run_instead(pane.harness, "❯")  # another conversation takes the pane
+    assert remote_check() is not None
+
+
+@pytest.mark.parametrize("body", [{"dry_run": True}, {}])
+def test_force_is_not_offered_for_a_busy_agent_when_it_would_be_refused(pane, body):
+    pane.hub.registry[pane.user]["status"] = "working"
+    r = pane.restart(**body)
+    assert r["status"] == "skipped" and r["forceable"] and r["activity"] == "working"
+    pane.run_instead("sleep 60")
+    r = pane.restart(**body)
+    assert r["status"] == "skipped" and "forceable" not in r and "sleep is in front" in r["reason"]
+    r = pane.switch(**body)
+    assert r.status_code == 409
+    assert "sleep is in front" in r.json()["detail"]["error"] and "--force" not in r.json()["detail"]["error"]
+    assert pane.killed == []
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_an_agent_switching_itself_is_checked_like_any_other(pane, force):
+    itself = {"tmux_pane": pane.id, "pane_verified": True, "pane_in_tree": True, "force": force}
+    pane.run_instead("sleep 60")
+    r = pane.switch(**itself)
+    assert r.status_code == 409 and "sleep is in front" in r.json()["detail"]["error"], r.text
+    assert pane.killed == [] and db.held.launch(pane.hub.conn, pane.user) is None
+    pane.run_instead(pane.harness, "❯")
+    pane.register()
+    pane.see_idle()
+    pane.switch(**itself)
+    assert pane.killed == [pane.pid()]

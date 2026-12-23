@@ -39,7 +39,7 @@ from pathlib import Path
 
 import httpx
 
-from . import attachments, config, harnesses, nodes, protocol, restore, tmux
+from . import attachments, config, harnesses, nodes, occupant, protocol, restore, tmux
 
 log = logging.getLogger("agent_swarm.node")
 
@@ -335,8 +335,17 @@ class Executor:
                 op_id, s.status, s.error, pane=s.pane, label=s.label, tmux_server=s.tmux_server
             )
         if kind == "respawn":
-            r = self.local.respawn(op_id, a["pane"], a["tmux_server"], a["cwd"], a["command"])
+            if not a.get("expected"):
+                return protocol.result(op_id, "failed", "this hub runs an older Buzz that does not say which "
+                                                        "process to replace; update Buzz on the hub's machine")
+            r = self.local.respawn(op_id, a["pane"], a["tmux_server"], a["cwd"], a["command"],
+                                   occupant.Expected(**a["expected"]))
             return protocol.result(op_id, r.status, r.error)
+        if kind == "check_respawn":
+            refused = self.local.check_respawn(
+                a["pane"], a["tmux_server"], occupant.Expected(**a["expected"]))
+            return (protocol.result(op_id, "failed", refused.reason, forceable=refused.forceable) if refused
+                    else protocol.result(op_id, "ok"))
         if kind == "kill":
             r = self.local.kill(op_id, a["pane"], a.get("tmux_server"))
             return protocol.result(op_id, r.status, r.error)

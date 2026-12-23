@@ -32,10 +32,10 @@ class RegisterReq(BaseModel):
         description="The token of the restart, switch or resume that started this process "
         "(its AGENT_SWARM_LAUNCH environment variable).",
     )
-    harness_pid: int | None = Field(
-        default=None,
-        description="The harness process this registration comes from, when the hub is on the same "
-        "machine. A switch kills only that process.",
+    harness_process: str | None = Field(
+        default=None, max_length=100,
+        description="The harness process this registration comes from, as \"pid:start time\". "
+        "A restart or switch kills only that process.",
     )
     requested_user: str | None = Field(
         default=None,
@@ -420,8 +420,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 node=node.name,
                 lineage=None if launched or _same_lineage(current, node.name, pane, server, flavor, session)
                 else secrets.token_hex(8),
-                harness_process=occupant.registration(pane, flavor, req.harness_pid)
-                if req.harness_pid and node is hub.fleet.local and not rex.is_block(pane) else None,
+                harness_process=req.harness_process,
             )
             # Whatever it was before, this row is a live registration now.
             db.clear_reservation(hub.conn, user_id)
@@ -672,6 +671,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                                "shows the level it took"} if effort and req.flavor == "pi" else {}),
         }
 
+    def _expected(row: dict, force: bool, planned: str | None = None) -> occupant.Expected:
+        return occupant.Expected.of(row, hub.registry.get(row["user_id"]), force, planned)
+
     def _begin_restart(user_id: str, req: RestartReq, request: Request):
         """Plan a restart and respawn the pane.
 
@@ -703,8 +705,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             observed if observed and observed.get("command") else None,
             node.name, epoch, force=req.force,
         )
+        if item.forceable_activity and (refused := node.check_respawn(pane, epoch, _expected(row, True))):
+            # Force would not help: never offer it.
+            return skipped(refused.reason)
         if item.skip:
             return skipped(item.skip, item.forceable_activity)
+        if refused := node.check_respawn(pane, epoch, _expected(row, req.force)):
+            return skipped(refused.reason, "idle" if refused.forceable else None)
         if req.dry_run:
             return {"ok": True, "status": "planned", "user_id": user_id,
                     "node": node.name, "pane": pane, "launch": item.launch}, None
@@ -743,7 +750,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             )
             generation = started.generation
             result = node.respawn(nodes.new_op_id(), pane, epoch, item.cwd,
-                                  db.held.launch_command(item.command, started))
+                                  db.held.launch_command(item.command, started), _expected(current, req.force))
             if result.status != "failed":
                 db.held.mark_respawned(hub.conn, user_id, generation)
         except BaseException:
@@ -987,7 +994,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # The process this switch may kill, noted before the transcript is read.
             planned, wrong = occupant.read(row["tmux_pane"], row["flavor"])
             if planned is not None:
-                wrong = occupant.unregistered(planned, row)
+                wrong = occupant.unregistered(planned, _expected(row, req.force))
             # Messages the agent sends after this one mean it is still at work.
             mark = db.newest_message_id(hub.conn)
             cwd = row.get("cwd")
@@ -996,11 +1003,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 cwd = place[2]["cwd"] if place else None
             item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
                                 max_chars=req.max_chars, force=req.force, over_window=req.over_window)
-            if item.skip:
+            if item.skip and wrong is None:
                 raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
-            if wrong is None and not req.force and (wrong := occupant.not_idle(
-                    row["tmux_pane"], row["flavor"], (hub.registry.get(user_id) or {}).get("hash"))):
-                wrong += " (--force overrides)"
+            if wrong is None and (refused := node.check_respawn(
+                    row["tmux_pane"], row["tmux_server"], _expected(row, req.force, planned.key))):
+                wrong = refused.reason
             if wrong:
                 raise HTTPException(status_code=409, detail={"error": wrong, "plan": item.describe()})
             if not req.dry_run and (gap := transitions.history_gap(hub.conn, row)):
@@ -1027,11 +1034,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 expected_session=None if item.route == "seed" else item.session_id,
             )
             launched.append(started.generation)
-            idle_hash = (hub.registry.get(user_id) or {}).get("hash")
             result = node.respawn(
                 nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
-                db.held.launch_command(command, started),
-                check=lambda: occupant.refusal(row["tmux_pane"], row["flavor"], planned, idle_hash, req.force),
+                db.held.launch_command(command, started), _expected(row, req.force, planned.key),
             )
             if result.status == "failed":
                 db.held.drop_launch(hub.conn, user_id, launched.pop())

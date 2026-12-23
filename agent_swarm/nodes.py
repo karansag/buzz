@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, harnesses, input_guard, protocol, rex, tmux
+from . import activity, config, harnesses, input_guard, occupant, protocol, rex, tmux
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -197,7 +197,14 @@ class Node(Protocol):
         """Each terminal in TERMINALS, with why a spawn there cannot work now
         (None when it can)."""
         ...
-    def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result: ...
+    def check_respawn(self, pane: str, tmux_server: str, expected: occupant.Expected) -> occupant.Refusal | None:
+        """Why respawn would refuse the pane's process now, or None."""
+        ...
+    def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str,
+                expected: occupant.Expected) -> Result:
+        """Replace the pane's process, only while it is the `expected`
+        agent's harness; "failed" means nothing was killed."""
+        ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
                  purpose: str, flavor: str | None = None, expect: str | None = None) -> Result:
@@ -388,9 +395,13 @@ class LocalNode:
             return Spawned(status, None, err)
         return Spawned(status, created.pane, err, label=created.label, tmux_server=created.tmux_server)
 
+    def check_respawn(self, pane: str, tmux_server: str, expected: occupant.Expected) -> occupant.Refusal | None:
+        if stale := _stale_server(tmux_server, pane):
+            return occupant.Refusal(stale, False)
+        return occupant.refusal(pane, expected)
+
     def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str,
-                check: Callable[[], str | None] | None = None) -> Result:
-        """`check` runs last before the pane's process is killed, and says why it must not be."""
+                expected: occupant.Expected) -> Result:
         if rex.is_block(pane):
             return Result("failed", rex.NO_RESTART)
         if not tmux_server:
@@ -402,8 +413,9 @@ class LocalNode:
             # Check the observed directory again before replacing the process.
             if snapshot.cwd(pane) not in (None, cwd):
                 return Result("failed", "the pane changed directory; plan the restart again")
-            if check is not None and (why := check()):
-                return Result("failed", why)
+            # Last before the kill.
+            if refused := occupant.refusal(pane, expected):
+                return Result("failed", refused.reason)
             ok, err = tmux.respawn_pane(pane, cwd, launch=f"cd {shlex.quote(cwd)} && {command}")
         except Unavailable as e:
             return Result("failed", str(e))
@@ -766,11 +778,29 @@ class RemoteNode:
         return (f"node {self.name} runs an older Buzz whose agents cannot prove they are the launched "
                 "harness, so its messages would wait forever; update Buzz on that machine first")
 
-    def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str) -> Result:
+    def _no_respawn(self) -> str | None:
         if why := self._no_launch_token():
+            return why
+        if "respawn_check" in self.features:
+            return None
+        return (f"node {self.name} runs an older Buzz that would replace the pane without checking which program "
+                "runs in it; update Buzz on that machine first")
+
+    def check_respawn(self, pane: str, tmux_server: str, expected: occupant.Expected) -> occupant.Refusal | None:
+        if why := self._no_respawn():
+            return occupant.Refusal(why, False)
+        r = self._call("check_respawn", COMMAND_TTL, pane=pane, tmux_server=tmux_server, expected=expected.to_wire())
+        if r.get("status") == "ok":
+            return None
+        return occupant.Refusal(r.get("error") or f"node {self.name} did not check its pane",
+                                bool((r.get("data") or {}).get("forceable")))
+
+    def respawn(self, op_id: str, pane: str, tmux_server: str, cwd: str, command: str,
+                expected: occupant.Expected) -> Result:
+        if why := self._no_respawn():
             return Result("failed", why)
         r = self._call("respawn", COMMAND_TTL, op_id=op_id, pane=pane,
-                       tmux_server=tmux_server, cwd=cwd, command=command)
+                       tmux_server=tmux_server, cwd=cwd, command=command, expected=expected.to_wire())
         return Result(r.get("status", "unknown"), r.get("error"))
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:

@@ -24,7 +24,7 @@ import httpx
 
 from pathlib import Path
 
-from . import bundle, config, handoff, harnesses, restore, rex, service_credentials, tmux
+from . import bundle, config, handoff, harnesses, occupant, restore, rex, service_credentials, tmux
 from .tmux import local_node
 
 
@@ -265,10 +265,18 @@ def _add_launch(payload: dict) -> None:
 
 
 def _add_process(payload: dict, pane: str) -> None:
-    """The harness process this registration comes from. Only the hub's own
-    machine can look at it, and an older hub elsewhere refuses the field."""
-    if urlparse(base_url()).hostname in ("127.0.0.1", "::1", "localhost") and (pid := _pane_harness(pane)[1]):
-        payload["harness_pid"] = pid
+    """The harness process this registration comes from: a restart or switch
+    kills only that one."""
+    if (pid := _pane_harness(pane)[1]) and (key := occupant.process_key(pid)):
+        payload["harness_process"] = key
+
+
+def _post_registration(payload: dict) -> httpx.Response:
+    r = hub_request("POST", "/register", json=payload, ok=(422,))
+    if r.status_code == 422:
+        # A hub from before this field refuses the whole request.
+        r = hub_request("POST", "/register", json={k: v for k, v in payload.items() if k != "harness_process"})
+    return r
 
 
 def cmd_register(args: argparse.Namespace) -> int:
@@ -304,7 +312,7 @@ def cmd_register(args: argparse.Namespace) -> int:
         payload["message_prefix"] = args.message_prefix
     if args.submit_key:
         payload["submit_key"] = args.submit_key
-    return _report(hub_request("POST", "/register", json=payload))
+    return _report(_post_registration(payload))
 
 
 # Processes that may sit between a pane's shell and its harness: shells and
@@ -487,7 +495,7 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     if model:
         payload["model"] = model
     try:
-        r = hub_request("POST", "/register", json=payload)
+        r = _post_registration(payload)
     except HubError as e:
         return skip(str(e))
     try:

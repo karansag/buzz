@@ -14194,7 +14194,7 @@ function RestartDialog({ user, initial, onClose }) {
       <h2>Restart ${user}?</h2>
       <p>Restarts the harness in the same pane and resumes its saved session. Work running in the pane will stop.</p>
       ${forceable && m$1`
-        <p>${activity === "unknown" ? "The hub could not verify that the agent is idle." : `Agent is currently ${activity.replaceAll("_", " ")}.`} Restarting may interrupt an active turn.</p>
+        <p>${activity === "unknown" ? "The hub could not verify that the agent is idle." : activity === "idle" ? `Agent is idle but not ready: ${initial.reason}.` : `Agent is currently ${activity.replaceAll("_", " ")}.`} Restarting may interrupt an active turn.</p>
         <label class="restart-force"><input type="checkbox" checked=${force}
           disabled=${checking} onChange=${changeForce} /> Force restart</label>
         ${!force && !hasPlan(plan) && m$1`<p class="restart-hint">Check Force restart to preview the launch.</p>`}`}
