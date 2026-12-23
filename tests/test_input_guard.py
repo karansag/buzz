@@ -440,6 +440,8 @@ def test_a_key_into_a_dialog_needs_the_dialog_on_screen(monkeypatch):
     ("claude", ["✽ Stewing… (1m 49s · ↓ 25.7k tokens)", "", RULE, "❯ ", RULE, "  /work"], (2, 3)),
     ("claude", ["● done", "", RULE, "❯ ", RULE, "  auto mode on · esc to interrupt"], (2, 3)),
     ("codex", ["• Working (12s • esc to interrupt)", "", "› ", "", "  gpt-6 · 100% left"], (2, 2)),
+    ("codex", ["• Working (3s)", "", "› ", "", "  gpt-6 · 100% left"], (2, 2)),
+    ("codex", ["◦ Working (1h 2m 3s • esc to inter", "", "› ", "", "  gpt-6 · 100% left"], (2, 2)),
     ("agy", ["● done", RULE, ">", RULE, "esc to cancel        Gemini 4 Neon · high"], (2, 2)),
     ("agy", ["⣾ Working...", RULE, ">", RULE, "? for shortcuts        Gemini 4 Neon · high"], (2, 2)),
     ("pi", ["hello", "── ⠇ Working " + "─" * 40, "", RULE, "/work", "↑1k ↓2k"], (0, 2)),
@@ -451,6 +453,7 @@ def test_a_turn_in_progress_shows_as_busy(flavor, rows, cursor):
 @pytest.mark.parametrize("flavor,rows,cursor", [
     # What a finished turn leaves, and an answer that quotes the markers.
     ("claude", ["✻ Baked for 1m 49s", "● It says esc to interrupt", "  ✽ Stewing… (1s)", RULE, "❯ ", RULE, "  /work"], (2, 4)),
+    ("codex", ["• Working (as intended) now.", "  • Working (3s)", "", "› ", "", "  gpt-6 · 100% left"], (2, 3)),
     ("codex", ["• The footer says esc to interrupt.", "", "› ", "", "  gpt-6 · 100% left"], (2, 2)),
     ("agy", ["● press esc to cancel", RULE, ">", RULE, "? for shortcuts        Gemini 4 Neon · high"], (2, 2)),
 ])

@@ -85,11 +85,11 @@ _PI_BUSY = re.compile(r"^[─━]{2,}\s.*\bWorking\b.*[─━]{2,}\s*$")
 
 
 # A turn in progress, on the row above the input box that shows its progress:
-# "✽ Stewing… (1m 49s · ↓ 25.7k tokens)", "• Working (12s • esc to interrupt)",
+# "✽ Stewing… (1m 49s · ↓ 25.7k tokens)", "• Working (12s • esc to interrupt)" (or without the hint),
 # "⣾ Working...". They start their row, so quoted and indented ones do not count.
 _BUSY_ROW = {
     "claude": re.compile(r"^[·✢✳✶✻✽∗*] [^…]+…(?: \(|\s*$)"),
-    "codex": re.compile(r"^[•◦] .*\(.*\besc to interrupt\b"),
+    "codex": re.compile(r"^[•◦] (?:Working \(\d+[hms]|.*\(.*\besc to interrupt\b)"),
     "agy": re.compile(r"^\s*[\u2800-\u28ff] Working\b"),
     "pi": _PI_BUSY,
 }
