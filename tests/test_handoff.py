@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+import time
 from pathlib import Path
 
 import pytest
@@ -177,15 +178,15 @@ def test_fit_drops_tool_notes_then_prose_then_messages_oldest_first():
     # Then the agent's prose; the messages to it stay.
     kept, dropped = handoff.fit(turns, 300)
     assert texts(kept) == texts([turns[0], turns[1], turns[5], turns[7]]) and dropped == 4
-    # When messages alone overflow, the newest stay; the summary and last turn always do.
+    # When messages alone overflow, the newest stay; the summary, the last order and the last turn always do.
     kept, dropped = handoff.fit(turns, 10)
-    assert [t.text for t in kept] == [turns[0].text, turns[7].text] and dropped == 6
+    assert kept == [turns[0], turns[5], turns[7]] and dropped == 5
     kept, dropped = handoff.fit(turns, 230)
     assert texts(kept) == texts([turns[0], turns[5], turns[7]])
     # A summary that fills the budget leaves no room for the newest turns.
     big = [T("user", "x" * 390, summary=True)] + turns[1:]
     kept, dropped = handoff.fit(big, 400)
-    assert texts(kept) == texts([big[0], big[7]])
+    assert texts(kept) == texts([big[0], big[5], big[7]])
 
 
 def test_fit_keeps_the_newest_tenth_of_the_budget_whole():
@@ -202,12 +203,12 @@ def test_fit_keeps_the_newest_tenth_of_the_budget_whole():
     assert handoff.fit([], 2000) == ([], 0)
 
 
-def test_large_tool_output_and_turns_are_clipped():
+def test_large_tool_output_is_clipped_and_a_message_is_not():
     record = {"type": "user", "message": {"role": "user", "content": [
         {"type": "text", "text": "x" * 20_000},
     ]}}
     turn = handoff._claude_turn(record)
-    assert len(turn.text) < handoff.TURN_CLIP + 100 and "clipped" in turn.text
+    assert turn.text == "x" * 20_000 and not turn.cut
     result = handoff._claude_turn({"type": "user", "message": {"role": "user", "content": [
         {"type": "tool_result", "content": [{"type": "text", "text": "y" * 50_000}]},
     ]}})
@@ -661,8 +662,9 @@ def test_fit_keeps_the_owner_over_other_agents_and_drops_a_call_with_its_result(
              T("user", "hey, check with galago")]
     peers = [T("user", f"[agent-msg from galago] note {i} " + "g" * 80) for i in range(3)]
     turns = [peers[0], owner[0], peers[1], owner[1], peers[2], owner[2], T("assistant", "ok")]
-    kept, _ = handoff.fit(turns, sum(len(t.text) for t in owner) + 2)
-    assert [t for t in kept if t in peers] == [] and all(t in kept for t in owner)
+    kept, _ = handoff.fit(turns, sum(len(t.text) for t in [*owner, peers[2]]) + 2)
+    # Only the last message from another agent stays beside the owner's.
+    assert [t for t in kept if t in peers] == [peers[2]] and all(t in kept for t in owner)
     calls = [T("assistant", "[called bash {}] " + "c" * 50), T("user", "[tool result] " + "r" * 50),
              T("assistant", "[called bash {}] " + "d" * 50), T("user", "[tool result] " + "s" * 50),
              T("user", "[agent-msg from owner] go"), T("assistant", "done")]
@@ -890,10 +892,11 @@ def test_agy_handoff_reads_the_latest_checkpoint_from_the_full_log(tmp_path):
 def test_fit_keeps_the_complete_summary_and_last_turn_under_pressure():
     summary = handoff.Turn("user", "summary " * 2000, summary=True)
     last = handoff.Turn("assistant", "last turn")
-    turns = [summary] + [handoff.Turn("user", "x" * 8000)] * 30 + [last]
+    order = handoff.Turn("user", "y" * 9000 + " STOP")
+    turns = [summary] + [handoff.Turn("user", "x" * 8000)] * 30 + [order, last]
     kept, dropped = handoff.fit(turns, 20000)
-    assert kept == [summary, last] and dropped == 30
-    assert handoff.fit(turns, 1) == ([summary, last], 30)
+    assert kept == [summary, order, last] and dropped == 30
+    assert handoff.fit(turns, 1) == ([summary, order, last], 30)
     assert handoff.fit([summary], 1) == ([summary], 0)
 
 
@@ -1157,15 +1160,15 @@ def test_a_final_tool_result_with_its_call_over_the_budget_is_named(catalogs):
         {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "tu1", "content": "r" * 1300}]}},
     ])
     item = handoff.plan(recipient(agent_id="pair"), "pi", "local-inkling/inkling-2-mini", max_chars=2000)
-    assert item.skip is None and item.chars > 2000 and item.turns == 2
-    assert item.budget_note == (f"its last turn and the tool call linked to it alone are {item.chars:,} "
-                                "characters, over the 2,000 budget")
+    assert item.skip is None and item.chars > 2000 and item.turns == 3
+    assert item.budget_note == (f"its last turn, the tool call linked to it and the last messages to it alone are "
+                                f"{item.chars:,} characters, over the 2,000 budget")
 
 
 @pytest.mark.parametrize("middle", ["codex", "pi"])
 def test_a_long_summary_survives_a_native_round_trip_whole_and_first(middle, fake_homes, monkeypatch):
     # The summary goes into the middle harness's session as a user message,
-    # which its reader would clip to TURN_CLIP. The next switch must bring it
+    # which its reader does not know for a summary. The next switch must bring it
     # back whole, as a summary, with the stop at its end.
     summary = "S" * 20_000 + "\nHOLD: do not push until galago says so."
     claude_session(fake_homes["home"], "trip-src", CWD, [
@@ -1235,3 +1238,477 @@ def test_a_long_index_is_paged_like_the_parts(fake_homes, monkeypatch):
     listed = [Path(p) for p in re.findall(r"^\d+\. (\S+) \(lines", "".join(pages), re.M)]
     assert listed == item.parts
     assert pages[-1].rstrip().endswith(f"{item.marker} ===\".")
+
+
+# ---------- the last order, and handoffs that may be incomplete ----------
+
+
+def message_session(flavor: str, homes, session: str, messages: list[tuple[str, str]]) -> Path:
+    """A session of plain (role, text) messages in `flavor`'s own format."""
+    if flavor == "claude":
+        return claude_session(homes["home"], session, CWD, [
+            {"type": role, "message": {"role": role, "content": [{"type": "text", "text": text}]}} for role, text in messages])
+    if flavor == "codex":
+        return codex_session(homes["codex"], session, CWD, [codex_message(text, role) for role, text in messages])
+    if flavor == "pi":
+        return pi_session(homes["pi"], session, CWD, [
+            {"role": role, "content": [{"type": "text", "text": text}]} for role, text in messages])
+    return agy_session(homes["agy"], session, [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>"}
+        if role == "user" else {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": text} for role, text in messages])
+
+
+def carried(item) -> str:
+    """Everything the new session is given to read."""
+    if item.route == "seed":
+        return "".join(part.read_text() for part in item.parts).replace("\n", "")
+    return "\n".join(turn.text for turn in handoff.read_turns(item.to, item.session_path))
+
+
+@pytest.fixture
+def started(monkeypatch):
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.177.3\n")
+
+
+def switched(**over):
+    """Plan and apply a switch; returns it with the prompt it launched with."""
+    to = over.pop("to")
+    max_chars = over.pop("max_chars", None)
+    item = handoff.plan(recipient(**over), to, max_chars=max_chars, force=True)
+    assert item.skip is None
+    calls = []
+    assert handoff.apply(item, lambda cwd, command: calls.append(command) or OK)[0] == "ok"
+    return item, shlex.split(calls[0])[-1]
+
+
+HARNESSES = ["claude", "codex", "pi", "agy"]
+
+
+@pytest.mark.parametrize("max_chars", [None, 2_000])
+@pytest.mark.parametrize("to", HARNESSES)
+@pytest.mark.parametrize("source", HARNESSES)
+def test_a_long_last_order_travels_whole_between_every_pair(source, to, max_chars, fake_homes, started):
+    order = "[agent-msg from owner] " + "x" * 8_200 + " STOP"
+    # The agent answered and worked on, so the order is not the last turn.
+    message_session(source, fake_homes, "long-order", [
+        ("user", "Build the parser."), ("assistant", "p" * 3_000), ("user", order), ("assistant", "Stopping.")])
+    item, prompt = switched(to=to, flavor=source, agent_id="long-order", max_chars=max_chars)
+    assert order in carried(item)
+    # Under pressure the first message goes, and that is said.
+    assert item.clipped == 0 and (item.budget_note is None) == (max_chars is None)
+    if max_chars is None:
+        assert item.dropped == 0 and item.review_note is None and handoff.WAIT not in prompt
+        assert "arry on from its last message" in prompt
+
+
+def test_the_last_order_is_found_behind_switch_notes_and_automatic_text():
+    T = handoff.Turn
+    order = T("user", "do not push " + "x" * 9_000 + " STOP")
+    peer = T("user", "[agent-msg from galago] rebase first " + "y" * 9_000 + " HOLD")
+    noise = [T("user", handoff.continue_prompt("pi")), T("user", handoff.continue_prompt("pi", True)),
+             handoff.preamble(handoff.Switch("otter", "pi", None)),
+             T("user", handoff._AUTOMATIC_LABEL + "scheduled check"), T("user", handoff._SUBAGENT_LABEL + "found it"),
+             T("user", "[Request interrupted by user]"), T("user", "<system-reminder>x</system-reminder>")]
+    turns = [order, peer, *noise, T("assistant", "ok")]
+    kept, _ = handoff.fit(turns, 10)
+    assert order in kept and peer in kept
+    # Text a person pasted is theirs, whatever wrapper the harness shows.
+    pasted = T("user", '<pasted_content id="1">\nplan ' + "z" * 9_000 + " END\n</pasted_content>")
+    assert pasted in handoff.fit([order, pasted, *noise], 10)[0]
+
+
+def test_fit_shortens_long_turns_only_when_over_budget_and_marks_them():
+    T = handoff.Turn
+    turns = [T("user", "old order " + "a" * 9_000), T("assistant", "plan " + "b" * 9_000),
+             T("user", "new order " + "c" * 9_000), T("assistant", "ok")]
+    total = sum(len(t.text) for t in turns)
+    assert handoff.fit(turns, total) == (turns, 0)
+    # The agent's own prose is shortened before a message to it.
+    kept, dropped = handoff.fit(turns, total - 500)
+    assert dropped == 0 and [t.cut for t in kept] == [False, True, False, False]
+    # Then prose is dropped, then the older order is shortened, never the last one.
+    kept, dropped = handoff.fit(turns, 17_500)
+    assert dropped == 1 and [t.cut for t in kept] == [True, False, False] and kept[1] == turns[2]
+
+
+def test_shortened_and_dropped_messages_make_the_new_session_wait(fake_homes, started):
+    messages = [("user", "first " + "a" * 9_000 + " END"), ("assistant", "ok"), ("user", "second"), ("assistant", "ok")]
+    message_session("claude", fake_homes, "tight", messages)
+    item, prompt = switched(to="pi", agent_id="tight", max_chars=8_500)
+    assert (item.clipped, item.dropped) == (1, 0)
+    assert item.review_note == "1 long turn was shortened"
+    assert prompt == handoff.continue_prompt("pi", True) and "arry on" not in prompt
+    note = handoff.read_turns("pi", item.session_path)[0].text
+    assert item.review_note in note and handoff.WAIT in note and "Carry on" not in note
+    item, prompt = switched(to="agy", agent_id="tight", max_chars=100)
+    assert item.clipped == 0 and item.review_note == "1 message to the agent was dropped"
+    assert handoff.WAIT in prompt and "arry on" not in prompt and "arry on" not in carried(item)
+
+
+def test_old_tool_notes_and_prose_left_out_are_routine(fake_homes, started):
+    message_session("claude", fake_homes, "routine", [
+        ("user", "Build it."), *[("assistant", f"step {i} " + "s" * 500) for i in range(20)]])
+    item, prompt = switched(to="pi", agent_id="routine", max_chars=2_000)
+    assert item.dropped > 0 and item.review_note is None and prompt == handoff.continue_prompt("pi")
+
+
+@pytest.mark.parametrize("source", ["claude", "queued", "codex", "pi"])
+def test_images_in_messages_are_counted_and_make_the_new_session_wait(source, fake_homes, started):
+    image = {"type": "input_image", "image_url": "data:x"} if source == "codex" else {"type": "image", "data": "x"}
+    # The image is the whole message: it must not vanish.
+    flavor = "claude" if source == "queued" else source
+    if source == "claude":
+        claude_session(fake_homes["home"], "pic", CWD, [{"type": "user", "message": {"role": "user", "content": [image]}}])
+    elif source == "queued":
+        claude_session(fake_homes["home"], "pic", CWD, [queued([image], "d1")])
+    elif source == "codex":
+        codex_session(fake_homes["codex"], "pic", CWD, [{"type": "message", "role": "user", "content": [image]}])
+    else:
+        pi_session(fake_homes["pi"], "pic", CWD, [{"role": "user", "content": [image]}])
+    item, prompt = switched(to="agy", flavor=flavor, agent_id="pic")
+    assert (item.images, item.clipped, item.unreadable) == (1, 0, 0)
+    assert item.review_note == "1 image was left out" and handoff.WAIT in prompt
+    assert handoff.IMAGE_NOTE in carried(item)
+
+
+def test_an_image_in_a_tool_result_is_noted_but_is_no_reason_to_wait(fake_homes, started):
+    claude_session(fake_homes["home"], "shot", CWD, [
+        {"type": "user", "message": {"content": "Look at the page."}},
+        {"type": "user", "message": {"content": [{"type": "tool_result", "content": [{"type": "image"}]}]}}])
+    item, _ = switched(to="pi", agent_id="shot")
+    assert item.images == 0 and item.review_note is None
+    assert f"[tool result] {handoff.IMAGE_NOTE}" in carried(item)
+
+
+@pytest.mark.parametrize("source", HARNESSES)
+def test_unreadable_lines_are_counted_and_make_the_new_session_wait(source, fake_homes, started):
+    path = message_session(source, fake_homes, "torn", [("user", "Build it."), ("assistant", "Done.")])
+    with path.open("a") as f:
+        f.write('\n[1]\n{"type": "user", "message": {"content": "STOP')
+    item, prompt = switched(to="agy", flavor=source, agent_id="torn")
+    assert (item.unreadable, item.clipped, item.images) == (2, 0, 0)
+    assert item.review_note == "2 transcript lines could not be read" and handoff.WAIT in prompt
+
+
+@pytest.mark.parametrize("content", ["<USER_REQUEST>\nship <truncated 900 bytes> it\n</USER_REQUEST>",
+                                     "<USER_REQUEST>\nship it, but <truncated 900 bytes>"])
+def test_a_message_agy_shortened_in_its_own_log_makes_the_new_session_wait(content, fake_homes, started):
+    agy_session(fake_homes["agy"], "compact", [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": content, "truncated_fields": ["content"]}])
+    item, prompt = switched(to="pi", flavor="agy", agent_id="compact")
+    assert item.clipped == 1 and handoff.WAIT in prompt and "<truncated 900 bytes>" in carried(item)
+
+
+def test_a_source_that_changes_after_the_plan_changes_the_prompt(fake_homes, started):
+    path = message_session("claude", fake_homes, "late", [("user", "Build it.")])
+    for to in ("pi", "agy"):
+        path.write_text(path.read_text().splitlines()[0] + "\n")
+        item = handoff.plan(recipient(agent_id="late"), to)
+        assert handoff.WAIT not in item.command
+        path.write_text(path.read_text() + '{"type": "user"')
+        calls = []
+        handoff.apply(item, lambda cwd, command: calls.append(command) or OK)
+        assert item.unreadable == 1 and handoff.WAIT in calls[0]
+
+
+@pytest.mark.parametrize("middle", ["codex", "agy"])
+def test_a_waiting_session_still_waits_after_a_second_switch(middle, fake_homes, started):
+    path = message_session("claude", fake_homes, "wait-src", [("user", "Build it.")])
+    with path.open("a") as f:
+        f.write("{torn\n")
+    first, prompt = switched(to=middle, agent_id="wait-src")
+    said = [("user", prompt), ("assistant", "A line may be missing."),
+            # A message from another agent does not answer for the owner.
+            ("user", "[agent-msg from galago] any news?")]
+
+    def go_on(messages):
+        if middle == "agy":
+            message_session("agy", fake_homes, "still", messages)
+            return "still"
+        with first.session_path.open("a") as f:
+            for role, text in messages:
+                f.write(json.dumps({"type": "response_item", "payload": codex_message(text, role)}) + "\n")
+        return first.session_id
+
+    item, prompt = switched(to="pi", flavor=middle, agent_id=go_on(said))
+    assert item.review_note == "an earlier switch still waits for the owner" and handoff.WAIT in prompt
+    order = ("user", "[agent-msg from owner] go on")
+    item, prompt = switched(to="pi", flavor=middle, agent_id=go_on([*said, order] if middle == "agy" else [order]))
+    assert item.review_note is None and prompt == handoff.continue_prompt("pi")
+
+
+def test_an_order_an_earlier_buzz_cut_short_makes_the_new_session_wait(fake_homes, started):
+    message_session("claude", fake_homes, "old-cut", [("user", handoff._clip("x" * 9_000 + " STOP", 8_000))])
+    item, prompt = switched(to="pi", agent_id="old-cut")
+    assert item.review_note == "an earlier switch left out part of the last message to the agent"
+    assert handoff.WAIT in prompt
+
+
+def test_a_seed_that_cannot_be_read_back_makes_the_new_session_wait(fake_homes, started):
+    message_session("claude", fake_homes, "seed-src", [("user", "Build it.")])
+    first, prompt = switched(to="agy", agent_id="seed-src")
+    message_session("agy", fake_homes, "seeded", [("user", prompt), ("assistant", "Read it.")])
+    item, _ = switched(to="pi", flavor="agy", agent_id="seeded")
+    assert item.review_note is None
+    first.session_path.with_name(first.session_path.name + ".turns.jsonl").unlink()
+    item, prompt = switched(to="pi", flavor="agy", agent_id="seeded")
+    assert item.review_note == "the files of an earlier switch could not be read back" and handoff.WAIT in prompt
+
+
+def test_an_order_typed_next_to_a_tool_result_is_kept(fake_homes, started):
+    order = "stop here " + "x" * 9_000 + " STOP"
+    claude_session(fake_homes["home"], "mixed", CWD, [
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "bash", "input": {}}]}},
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t1", "content": "README.md"}, {"type": "text", "text": order}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "Stopping."}]}}])
+    item, _ = switched(to="pi", agent_id="mixed", max_chars=100)
+    assert order in carried(item) and "[tool result] README.md" in carried(item)
+
+
+@pytest.mark.parametrize("source", ["codex", "agy", "agy-after-a-note"])
+def test_an_order_from_a_harness_native_agent_is_kept_whole(source, fake_homes, started):
+    order = "x" * 8_200 + " STOP"
+    if source == "codex":
+        codex_session(fake_homes["codex"], "native", CWD, [
+            codex_message("Build"), {"type": "agent_message", "author": "owl", "content": [{"type": "input_text", "text": order}]},
+            codex_message("ok", "assistant")])
+    else:
+        note = "<SYSTEM_MESSAGE>\n[Message] content=task finished\n</SYSTEM_MESSAGE>\n" if source != "agy" else ""
+        agy_session(fake_homes["agy"], "native", [
+            {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nBuild\n</USER_REQUEST>"},
+            {"source": "SYSTEM", "type": "SYSTEM_MESSAGE",
+             "content": f"{note}<SYSTEM_MESSAGE>\n[Message] sender=owl content={order}\n</SYSTEM_MESSAGE>"},
+            {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "ok"}])
+    item, _ = switched(to="pi", flavor=source[:3] if source != "codex" else source, agent_id="native", max_chars=2_000)
+    assert order in carried(item)
+    # An older one that is dropped is said, like any message to the agent.
+    codex_session(fake_homes["codex"], "native-2", CWD, [
+        {"type": "agent_message", "author": "owl", "content": [{"type": "input_text", "text": text}]}
+        for text in ("a" * 3_000, "b" * 100)] + [codex_message("ok", "assistant")])
+    item, prompt = switched(to="pi", flavor="codex", agent_id="native-2", max_chars=500)
+    assert item.review_note == "1 message to the agent was dropped" and handoff.WAIT in prompt
+
+
+@pytest.mark.parametrize("source", HARNESSES)
+@pytest.mark.parametrize("order,after", [
+    ("<rules>" + "x" * 8_200 + " STOP</rules>", "<system-reminder>update</system-reminder>"),
+    ("[tool result] " + "x" * 8_200 + " STOP", "[Request interrupted by user]"),
+    ("[called me] " + "x" * 8_200 + " STOP", "<turn_aborted>x</turn_aborted>"),
+    ("[Request interrupted by user] I did, because " + "x" * 8_200 + " STOP", "[Request interrupted by user for tool use]")])
+def test_typed_text_that_looks_like_a_harness_note_is_kept_whole(order, after, source, fake_homes, started):
+    message_session(source, fake_homes, "typed", [("user", "Build"), ("user", order), ("user", after), ("assistant", "ok")])
+    item, _ = switched(to="pi", flavor=source, agent_id="typed", max_chars=2_000)
+    assert order in carried(item)
+
+
+def test_dropped_tagged_text_makes_the_new_session_wait(fake_homes, started):
+    # A tag Buzz does not know can hold an order; the last such turn is kept.
+    message_session("claude", fake_homes, "tags", [
+        ("user", "<rules>" + "x" * 3_000 + "</rules>"), ("user", "<other>y</other>"), ("user", "go"), ("assistant", "ok")])
+    item, prompt = switched(to="pi", agent_id="tags", max_chars=500)
+    assert item.review_note == "1 message to the agent was dropped" and handoff.WAIT in prompt
+
+
+@pytest.mark.parametrize("middle", ["claude", "codex", "pi"])
+def test_a_wait_holds_before_the_new_session_has_logged_its_prompt(middle, fake_homes, started):
+    path = message_session("claude", fake_homes, "unlogged", [("user", "Build it")])
+    with path.open("a") as f:
+        f.write("{torn\n")
+    first, _ = switched(to=middle, agent_id="unlogged")
+    second, prompt = switched(to="agy", flavor=middle, agent_id=first.session_id)
+    assert second.review_note == "an earlier switch still waits for the owner" and handoff.WAIT in prompt
+    # The same words again, later, are a new message from the owner.
+    lines = first.session_path.read_text().splitlines()
+    repeat = next(line for line in lines if '"Build it"' in line and "event_msg" not in line)
+    with first.session_path.open("a") as f:
+        entry = json.loads(repeat)
+        if middle == "pi":
+            entry["parentId"], entry["id"] = json.loads(lines[-1])["id"], "0000beef"
+        f.write(json.dumps(entry) + "\n")
+    assert switched(to="agy", flavor=middle, agent_id=first.session_id)[0].review_note is None
+
+
+@pytest.mark.parametrize("middle", ["claude", "codex", "pi", "agy"])
+def test_a_second_switch_still_knows_tool_notes_from_messages(middle, fake_homes, started):
+    typed = "[tool result] is what I want " + "x" * 3_000 + " STOP"
+    claude_session(fake_homes["home"], "mix", CWD, [
+        {"type": "user", "message": {"content": typed}},
+        *[{"type": "user", "message": {"content": [{"type": "tool_result", "content": f"{i} " + "r" * 900}]}} for i in range(9)],
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}}])
+    first, prompt = switched(to=middle, agent_id="mix")
+    session = first.session_id
+    if middle == "agy":
+        session = "mix-agy"
+        message_session("agy", fake_homes, session, [("user", prompt)])
+    item, prompt = switched(to="pi", flavor=middle, agent_id=session, max_chars=4_000)
+    assert typed in carried(item) and item.dropped >= 6
+    assert item.review_note is None and prompt == handoff.continue_prompt("pi")
+
+
+@pytest.mark.parametrize("to", ["pi", "agy"])
+def test_the_write_makes_the_plans_checks_again(to, catalogs, started, monkeypatch):
+    monkeypatch.setattr(handoff, "AGY_WINDOW", 32_768)
+    model = "qwen-steer/qwen-test" if to == "pi" else None
+    path = message_session("claude", catalogs, "grows", [("user", "x" * 100)])
+    small = path.read_text()
+
+    def attempt(text, **over):
+        path.write_text(small)
+        item = handoff.plan(recipient(agent_id="grows"), to, model, **over)
+        assert item.skip is None
+        path.write_text(text)
+        launched = []
+        return handoff.apply(item, lambda cwd, command: launched.append(command) or OK), launched, item
+
+    big = small.replace("x" * 100, "x" * 70_000)
+    (state, reason), launched, item = attempt(big)
+    assert state == "failed" and "over half of" in reason and launched == []
+    assert not item.session_path.exists() and not any(part.exists() for part in item.parts)
+    assert attempt(big, over_window=True)[0][0] == "ok"
+    (state, reason), launched, _ = attempt("")
+    assert state == "failed" and "holds no conversation" in reason and launched == []
+
+
+@pytest.mark.parametrize("row", [
+    {"type": "user", "message": "STOP"}, {"type": "user", "message": {"content": 7}}, {"type": "user"},
+    {"type": "user", "message": {"content": ["STOP"]}}, {"type": "user", "message": {"content": [{"type": "text", "text": 7}]}},
+    {"type": "user", "message": {"content": [{"type": "text", "value": "STOP"}]}},
+    {"type": "user", "message": {"content": [{"type": "text"}]}}])
+def test_a_record_in_an_unknown_form_is_counted(row, fake_homes, started):
+    claude_session(fake_homes["home"], "odd", CWD, [{"type": "user", "message": {"content": "Build"}}, row])
+    item, prompt = switched(to="pi", agent_id="odd")
+    assert item.unreadable == 1 and handoff.WAIT in prompt
+
+
+def test_malformed_records_of_the_other_harnesses_are_counted(fake_homes, started):
+    codex_session(fake_homes["codex"], "odd-codex", CWD, [codex_message("Build"), "STOP", {"type": "message", "role": "user", "content": 7}])
+    pi_session(fake_homes["pi"], "odd-pi", CWD, [{"role": "user", "content": "Build"}, "STOP", {"role": "user", "content": 7}])
+    agy_session(fake_homes["agy"], "odd-agy", [
+        *AGY_RECORDS, *[{"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": bad} for bad in (7, ["STOP"])]])
+    for flavor in ("codex", "pi", "agy"):
+        assert switched(to="pi", flavor=flavor, agent_id=f"odd-{flavor}")[0].unreadable == 2
+    # A compaction in an unknown form leaves no way to tell what came before it.
+    claude_session(fake_homes["home"], "odd-compact", CWD, [
+        {"type": "user", "message": {"content": "Build"}},
+        {"type": "system", "subtype": "compact_boundary", "compactMetadata": "x"},
+        {"type": "user", "isCompactSummary": True, "message": {"content": "S"}}])
+    assert "in a form Buzz does not know" in handoff.plan(recipient(agent_id="odd-compact"), "pi").skip
+
+
+def test_a_transcript_over_the_read_limits_is_refused(fake_homes, monkeypatch):
+    message_session("claude", fake_homes, "huge", [("assistant", "x" * 600)] * 4)
+    monkeypatch.setattr(handoff, "MAX_READ_CHARS", 2_000)
+    assert "over 2,000 characters of conversation" in handoff.plan(recipient(agent_id="huge"), "pi").skip
+    monkeypatch.setattr(handoff, "MAX_LINE_CHARS", 300)
+    assert "a line over 300 characters" in handoff.plan(recipient(agent_id="huge"), "pi").skip
+
+
+def test_wrapping_a_long_line_cuts_between_characters_and_scales():
+    for text in ("é" * 1_501, "a" + "漢" * 2_000, "🙂" * 900, "x" * 1_000, "x" * 1_001, ""):
+        lines = handoff._wrap(text)
+        assert "".join(lines) == text and all(len(line.encode()) <= handoff.SEED_LINE_BYTES for line in lines)
+    began = time.perf_counter()
+    handoff._wrap("é" * 8_000_000)  # minutes when each cut copies the rest
+    assert time.perf_counter() - began < 5
+
+
+def test_text_a_compaction_replaced_or_repeats_does_not_count_towards_the_read_limit(fake_homes, monkeypatch):
+    monkeypatch.setattr(handoff, "MAX_READ_CHARS", 2_000)
+    old = [{"type": "assistant", "uuid": "a", "message": {"content": "x" * 1_500}},
+           {"type": "system", "subtype": "compact_boundary"},
+           {"type": "user", "uuid": "s", "isCompactSummary": True, "message": {"content": "S"}}]
+    claude_session(fake_homes["home"], "compacted", CWD, [*old, {"type": "user", "message": {"content": "y" * 1_500}}])
+    assert handoff.plan(recipient(agent_id="compacted"), "pi").skip is None
+    # A repeat is counted only until it is known to be one.
+    monkeypatch.setattr(handoff, "MAX_READ_CHARS", 3_100)
+    path = codex_session(fake_homes["codex"], "repeats", CWD, [codex_message("x" * 1_500)])
+    with path.open("a") as f:
+        f.write((json.dumps({"type": "compacted", "payload": {"replacement_history": [codex_message("x" * 1_500)]}}) + "\n") * 3)
+    assert handoff.plan(recipient(flavor="codex", agent_id="repeats"), "pi").skip is None
+    # The same for agy's checkpoint and Codex's plain-text summary.
+    monkeypatch.setattr(handoff, "MAX_READ_CHARS", 2_000)
+    say = lambda text: {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": text}
+    agy_session(fake_homes["agy"], "checked", [
+        say("x" * 1_500), {"type": "CHECKPOINT", "status": "DONE", "content": "S"}, say("y" * 1_500)])
+    assert handoff.plan(recipient(flavor="agy", agent_id="checked"), "pi").skip is None
+    path = codex_session(fake_homes["codex"], "plain", CWD, [codex_message("x" * 1_500, "assistant")])
+    with path.open("a") as f:
+        f.write(json.dumps({"type": "compacted", "payload": {"message": "S", "replacement_history": []}}) + "\n")
+        f.write(json.dumps({"type": "response_item", "payload": codex_message("y" * 1_500)}) + "\n")
+    assert handoff.plan(recipient(flavor="codex", agent_id="plain"), "pi").skip is None
+
+
+@pytest.mark.parametrize("source", HARNESSES)
+def test_a_transcript_of_very_many_short_turns_is_refused(source, fake_homes, monkeypatch):
+    monkeypatch.setattr(handoff, "MAX_READ_RECORDS", 10)
+    message_session(source, fake_homes, "many", [("assistant", "x")] * 10)
+    assert handoff.plan(recipient(flavor=source, agent_id="many"), "pi", force=True).skip is None
+    message_session(source, fake_homes, "many", [("assistant", "x")] * 11)
+    assert "over 10 records" in handoff.plan(recipient(flavor=source, agent_id="many"), "pi", force=True).skip
+
+
+def test_records_kept_only_for_their_ids_count_too(fake_homes, monkeypatch):
+    monkeypatch.setattr(handoff, "MAX_READ_RECORDS", 10)
+    claude_session(fake_homes["home"], "ids", CWD, [{"type": "progress", "uuid": f"u{i}"} for i in range(11)])
+    assert "over 10 records" in handoff.plan(recipient(agent_id="ids"), "pi").skip
+
+
+@pytest.mark.parametrize("damage", ["cut", "gone", "other", "partial", "empty", "short", "foreign"])
+@pytest.mark.parametrize("middle", ["claude", "codex", "pi"])
+def test_a_wait_outlives_its_note(middle, damage, fake_homes, started):
+    path = message_session("claude", fake_homes, "noted", [("user", "Build it")])
+    with path.open("a") as f:
+        f.write("{torn\n")
+    first, _ = switched(to=middle, agent_id="noted")
+    note = handoff._session_note(first.session_path)
+    assert note.stat().st_mode & 0o777 == 0o600 and note.parent.stat().st_mode & 0o777 == 0o700
+    assert "Build it" not in note.read_text() and [p.name for p in note.parent.iterdir()] == [note.name]
+    if damage == "gone":
+        note.unlink()
+    else:
+        whole = note.read_text()
+        about, rows, _ = whole.split("\n")
+        foreign = json.dumps([{**row, "digest": "0" * 64} for row in json.loads(rows)])
+        note.write_text({"cut": "{", "other": "[]\n[]\n", "partial": about + "\n[{",
+                         "empty": json.dumps({**json.loads(about), "turns": 0}) + "\n[]\n",
+                         "short": about + "\n[]\n", "foreign": f"{about}\n{foreign}\n"}[damage])
+    item, prompt = switched(to="agy", flavor=middle, agent_id=first.session_id)
+    assert item.review_note == "an earlier switch still waits for the owner" and handoff.WAIT in prompt
+
+
+def test_a_session_from_a_buzz_without_notes_goes_by_the_words(fake_homes, started):
+    source_for("claude", fake_homes)
+    first, prompt = switched(to="codex")
+    handoff._session_note(first.session_path).unlink()
+    typed = "[tool result] is what I want " + "x" * 3_000 + " STOP"
+    with first.session_path.open("a") as f:
+        for text in (prompt, typed):
+            f.write(json.dumps({"type": "response_item", "payload": codex_message(text)}) + "\n")
+    voices = [handoff._voice(turn) for turn in handoff.read_turns("codex", first.session_path)]
+    assert voices[0] == voices[-2] == "notice" and "tool" in voices and voices[-1] == "owner"
+    assert switched(to="pi", flavor="codex", agent_id=first.session_id)[0].review_note is None
+
+
+def test_notes_of_deleted_sessions_are_pruned(fake_homes, started):
+    source_for("claude", fake_homes)
+    kept, gone, unmounted = (switched(to=to)[0].session_path for to in ("pi", "pi", "codex"))
+    gone.unlink()
+    unmounted.unlink()
+    unmounted.parent.rmdir()
+    # Anything Buzz did not write stays, also when it looks like a note.
+    note = handoff._session_note(gone)
+    about = json.loads(note.read_text().split("\n")[0])
+    others = {"odd.json": "{", "mine.json": note.read_text(), "0" * 64 + ".json": note.read_text(),
+              "1" * 64 + ".json": "[1]", "notes.txt": "x"}
+    extra = handoff._session_note(gone.with_name("other.jsonl")).name
+    others[extra] = json.dumps({**about, "session": str(gone.with_name("other.jsonl")), "mine": 1})
+    for name, text in others.items():
+        note.with_name(name).write_text(text)
+    linked = handoff._session_note(gone.with_name("linked.jsonl"))
+    linked.symlink_to(note.with_name("notes.txt"))
+    switched(to="claude")
+    assert not note.exists() and linked.is_symlink()
+    assert all(note.with_name(name).read_text() == text for name, text in others.items())
+    assert handoff._session_note(kept).exists() and handoff._session_note(unmounted).exists()

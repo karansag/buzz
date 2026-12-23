@@ -118,3 +118,17 @@ def test_unset_budget_options_are_left_out_for_older_hubs(switch_hub):
 def test_over_window_is_sent_apart_from_force(switch_hub):
     assert client.main(["switch", "stoat", "--to", "pi", "--over-window"]) == 0
     assert [(p["over_window"], p["force"]) for _, p in switch_hub.posts] == [(True, False)]
+
+def test_an_applied_switch_says_the_agent_waits_and_why(switch_hub, fake_hub, capsys):
+    answer = fake_hub.handler
+
+    def with_note(method, path, kwargs):
+        status, body = answer(method, path, kwargs)
+        if "stoat" in path:
+            body["plan"]["review_note"] = "1 image was left out"
+        return status, body
+
+    fake_hub.handler = with_note
+    assert run("stoat", "marten", apply=True) == 0
+    out = capsys.readouterr().out
+    assert "stoat: waits for you before going on: 1 image was left out" in out and "marten: waits" not in out

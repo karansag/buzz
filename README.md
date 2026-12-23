@@ -109,6 +109,8 @@ buzz switch --team --to claude --apply    # switch every member of your team
 
 `buzz switch` reads the source transcript (read-only), preserves the latest compaction summary if present, and launches the target harness in the same pane under the same handle. Claude, Pi and Codex (0.177.3 or later) resume a session Buzz writes for them. agy, and an older Codex, start fresh and read the conversation from handoff files in `~/.agent-swarm/handoffs`, in parts small enough for one read each.
 
+The last message from you, and the last one from another agent, always travel whole. When something else may be missing (a message shortened or dropped to fit the budget, an image, a transcript line that cannot be read), the plan's `review_note` says so. The agent then waits for your next message instead of carrying on.
+
 ## Messaging
 
 Every message is recorded in SQLite and delivered via bracketed paste into the recipient's tmux pane with a header:

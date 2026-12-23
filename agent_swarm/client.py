@@ -1302,6 +1302,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
             continue
         session = plan.get("session_id") if plan.get("route") != "seed" else None
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
+        if plan.get("review_note"):
+            print(f"{h}: waits for you before going on: {plan['review_note']}")
         for note in ("budget_note", "effort_note"):
             if plan.get(note):
                 print(f"{h}: {plan[note]}")

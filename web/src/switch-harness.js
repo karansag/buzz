@@ -75,7 +75,8 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
         throw new Error("Switch not confirmed. Check the agent before retrying.");
       }
       dialog.current?.close();
-      onApplied(choice.to, result.warning);
+      const waits = result.plan.review_note && `waits for you: ${result.plan.review_note}`;
+      onApplied(choice.to, [result.warning, waits].filter(Boolean).join(" · "));
     } catch (error) {
       setError(error.message);
     } finally {
@@ -112,6 +113,9 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       ${" "}to fit ${plan.max_chars} chars.
     </p>`}
     ${plan?.budget_note && html`<p class="switch-harness-warning">${plan.budget_note}.</p>`}
+    ${plan?.review_note && html`<p class="switch-harness-warning">
+      ${user} will wait for you after the switch: ${plan.review_note}.
+    </p>`}
     ${plan && r.activity?.status === "working" && html`<p class="switch-harness-warning">
       This agent is working. Switching will interrupt its active turn.
     </p>`}
