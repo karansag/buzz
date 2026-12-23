@@ -53,6 +53,8 @@ def register(
     keeps the current one, or starts one for a new handle. `ended_launch` is
     the token of a launch that is proven to be over without registering: it
     would hold this agent's messages for a harness that never comes."""
+    if agent_id and displaced(conn, agent_id) not in (None, user_id):
+        agent_id = None  # another agent may get it back; this one names it again when it next registers
     if ended_launch:
         conn.execute("DELETE FROM launches WHERE token=? AND state='launching'", (ended_launch,))
     # One agent per pane. A row holding the same id under an earlier tmux
@@ -113,26 +115,36 @@ def register(
     )
 
 
+def displaced(conn: sqlite3.Connection, agent_id: str) -> str | None:
+    """The agent that gave up this session to go back to the one before a
+    failed switch, while it is not known whether that starts
+    (held.begin_return)."""
+    row = conn.execute("SELECT user_id FROM launches WHERE json_extract(prior, '$.session.agent_id')=?",
+                       (agent_id,)).fetchone()
+    return row["user_id"] if row else None
+
+
 @_writes
 def add_stopped(conn: sqlite3.Connection, user_id: str, *, agent_id: str, flavor: str, model: str | None,
                 submit_key: str, cwd: str | None, node: str) -> bool:
     """A new, stopped agent for a session that has none. Unlike `register`
     it never replaces or removes a row. False, and nothing is written, when
     the handle was ever used, or the session has an agent, was retired, or is
-    the target of a switch whose agent does not name it yet.
+    either session of a switch that has not registered (or displaced).
 
     Its pane is a placeholder: tmux reads "%..." as a pane id, never as the
     name of a session or window, so it stands for no other pane."""
-    if user_id in names.used(conn):
+    if user_id in names.used(conn) or displaced(conn, agent_id):
         return False
     return conn.execute(
         "INSERT INTO recipients(user_id, tmux_pane, pane_label, agent_id, flavor, model, submit_key, cwd, node, "
         "registered_at, lineage) SELECT ?,?,?,?,?,?,?,?,?,?,? "
         "WHERE NOT EXISTS (SELECT 1 FROM recipients WHERE agent_id=? OR user_id=?) "
         "AND NOT EXISTS (SELECT 1 FROM retired_agents WHERE agent_id=?) "
-        "AND NOT EXISTS (SELECT 1 FROM launches WHERE state='launching' AND expected_session=?)",
+        "AND NOT EXISTS (SELECT 1 FROM launches WHERE state='launching' "
+        "AND (expected_session=? OR json_extract(source, '$.agent_id')=?))",
         (user_id, f"%restored-{user_id}", "no pane yet", agent_id, flavor, model, submit_key, cwd, node,
-         time.time(), secrets.token_hex(8), agent_id, user_id, agent_id, agent_id)).rowcount == 1
+         time.time(), secrets.token_hex(8), agent_id, user_id, agent_id, agent_id, agent_id)).rowcount == 1
 
 
 def name_taken_by_other(
@@ -274,7 +286,9 @@ def adopt_agent_id(
     `replacing`, swap that id for this one (see Hub.resolve_caller).
     One statement, so it can't half-happen: it only applies while the row
     still holds the expected id (empty, or `replacing`) and no row holds
-    this id. True when this call recorded it."""
+    this id, nor may get it back (displaced). True when this call recorded it."""
+    if displaced(conn, agent_id) not in (None, user_id):
+        return False
     held = "agent_id=?" if replacing else "(agent_id IS NULL OR agent_id='')"
     cur = conn.execute(
         "UPDATE recipients SET agent_id=? WHERE user_id=? "
@@ -373,6 +387,17 @@ def retire_recipient(conn: sqlite3.Connection, expected: dict) -> dict | None:
 @_writes
 def set_cwd(conn: sqlite3.Connection, user_id: str, cwd: str) -> None:
     conn.execute("UPDATE recipients SET cwd=? WHERE user_id=?", (cwd, user_id))
+
+
+# What makes a row this session of this harness.
+SESSION_FIELDS = ("flavor", "agent_id", "model", "effort", "effort_pinned", "submit_key")
+
+
+@_writes
+def set_session(conn: sqlite3.Connection, user_id: str, session: dict) -> None:
+    """Make the agent the one in `session` (SESSION_FIELDS), whatever ran last."""
+    conn.execute(f"UPDATE recipients SET {', '.join(f'{k}=?' for k in SESSION_FIELDS)}, harness_process=NULL, "
+                 "registered_at=? WHERE user_id=?", (*(session[k] for k in SESSION_FIELDS), time.time(), user_id))
 
 
 @_writes

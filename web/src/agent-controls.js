@@ -118,7 +118,8 @@ function StopAgentButton({ r, refresh }) {
     ${r.pane_alive
       ? html`<button type="button" class="mini stop-agent" disabled=${busy} onClick=${stop}>
           ${busy ? "stopping…" : "stop agent"}</button>`
-      : html`<${ResumeAgentButton} r=${r} refresh=${refresh} />`}
+      : html`<${ResumeAgentButton} r=${r} refresh=${refresh} />
+          ${r.switched_from && html`<${ResumeAgentButton} r=${r} refresh=${refresh} source=${r.switched_from} />`}`}
     <button type="button" class="mini retire" disabled=${busy} onClick=${async () => {
       setBusy(true);
       try { await retireOne(r.user_id, refresh); } finally { setBusy(false); }
@@ -128,15 +129,17 @@ function StopAgentButton({ r, refresh }) {
 }
 
 // Resuming starts a stopped agent's own session again, in a new window in the
-// folder it last ran in, so it keeps its handle and conversation.
-function ResumeAgentButton({ r, refresh }) {
+// folder it last ran in, so it keeps its handle and conversation. `source` is
+// the harness from before a switch that never came up: its session starts instead.
+function ResumeAgentButton({ r, refresh, source }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const resume = async () => {
     if (busy) return;
     setBusy(true);
     setMessage("");
-    const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, { method: "POST" });
+    const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`,
+      source ? { json: { source: true } } : { method: "POST" });
     if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
     else if (ok && body) {
       setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
@@ -145,5 +148,5 @@ function ResumeAgentButton({ r, refresh }) {
     refresh();
   };
   return html`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
-    ${busy ? "resuming…" : "resume agent"}</button>${message && html`<span role="status"> ${message}</span>`} `;
+    ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>${message && html`<span role="status"> ${message}</span>`} `;
 }

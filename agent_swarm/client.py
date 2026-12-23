@@ -1389,7 +1389,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
 
 def cmd_resume(args: argparse.Namespace) -> int:
     r = hub_request("POST", f"/agents/{quote(args.handle, safe='')}/resume",
-                    json=_acting_fields(), timeout=60, ok=ANY_STATUS)
+                    json={**_acting_fields(), **({"source": True} if args.source else {})}, timeout=60, ok=ANY_STATUS)
     if not r.is_success:
         print(f"{args.handle}: failed: {_error_text(r)}", file=sys.stderr)
         return 1
@@ -1936,6 +1936,8 @@ def main(argv: list[str] | None = None) -> int:
         "resume", help="start a stopped agent's session again in a new window on its own machine "
         "(owner, its queen, or the swarm supervisor)")
     rsm.add_argument("handle")
+    rsm.add_argument("--source", action="store_true",
+                     help="after a switch whose harness never registered: start the harness and session from before it")
     rsm.set_defaults(func=cmd_resume)
 
     stp = sub.add_parser("stop", help="kill an agent's tmux pane")

@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from .. import config
 from .connection import _writes
 from .messages import _message
-from .recipients import record_harness_switch
+from .recipients import SESSION_FIELDS, get_recipient, is_retired, record_harness_switch, set_session
 
 
 @_writes
@@ -216,25 +216,78 @@ def missing_token(launch_row: dict | None) -> str | None:
 @_writes
 def begin_launch(conn: sqlite3.Connection, user_id: str, kind: str, *, node: str | None, tmux_pane: str,
                  tmux_server: str | None, flavor: str, expected_session: str | None = None,
-                 expected_argv: list[str] | None = None) -> Launch:
+                 expected_argv: list[str] | None = None, source: dict | None = None) -> Launch:
     """Record a restart, switch or resume before the pane is (re)spawned,
     with a new token for the launched process (launch_command). An earlier
     launch that never registered is kept under it: if this one is dropped,
-    that one holds the agent's messages again."""
+    that one holds the agent's messages again. `source` is the agent's row
+    before a switch; tries after a failed one keep it."""
     row = conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()
     # Only the launch just before, never its own earlier one: the pane ran
     # that one's process last, so it is the only one that can still prove itself.
     prior = {**dict(row), "prior": None} if row is not None and row["state"] == "launching" else None
+    if source is not None:
+        source = json.dumps({k: source[k] for k in SESSION_FIELDS})
+    elif prior:
+        source = prior["source"]
     started = Launch((row["generation"] if row else 0) + 1, secrets.token_hex(16))
     conn.execute(
         "INSERT OR REPLACE INTO launches(user_id, generation, kind, node, tmux_pane, tmux_server, flavor, "
-        "expected_session, expected_argv, started_at, state, registered_at, resume_used, token, respawned, prior) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?)",
+        "expected_session, expected_argv, started_at, state, registered_at, resume_used, token, respawned, prior, source) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?, ?)",
         (user_id, started.generation, kind, node, tmux_pane, tmux_server, flavor, expected_session,
          json.dumps(expected_argv) if expected_argv else None, time.time(), started.token,
-         json.dumps(prior) if prior else None),
+         json.dumps(prior) if prior else None, source),
     )
     return started
+
+
+@_writes
+def begin_switch(conn: sqlite3.Connection, recipient: dict, **launch) -> Launch | None:
+    """begin_launch for a switch, which keeps the session it leaves as the
+    way back. None, and nothing is written, when the agent registered or
+    changed since `recipient` was read."""
+    row = get_recipient(conn, recipient["user_id"])
+    if row is None or any(row[k] != recipient[k] for k in (
+            "registered_at", "flavor", "agent_id", "node", "tmux_pane", "tmux_server")):
+        return None
+    return begin_launch(conn, row["user_id"], "switch", source=row, **launch)
+
+
+@_writes
+def begin_return(conn: sqlite3.Connection, recipient: dict, failed: dict, kind: str, **launch) -> Launch | None:
+    """begin_launch for the session before the switch whose launch `failed`.
+    The row names that session from the same write on, so its registration
+    finds the agent. None, and nothing is written, when anything this was
+    decided on has changed: that launch, the agent's row, or the session,
+    which another agent may have by now, or which was retired.
+
+    The session it displaces is kept with the failed launch: drop_launch
+    puts both back, and until the outcome no other agent gets it (displaced)."""
+    user_id, source = recipient["user_id"], failed["source"]
+    if _launch_row(conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()) != failed \
+            or way_back(failed) is None or get_recipient(conn, user_id) != recipient \
+            or conn.execute("SELECT 1 FROM recipients WHERE agent_id=? AND user_id<>?",
+                            (source["agent_id"], user_id)).fetchone() \
+            or is_retired(conn, agent_id=source["agent_id"]):
+        return None
+    started = begin_launch(conn, user_id, kind, **launch)
+    prior = json.loads(conn.execute("SELECT prior FROM launches WHERE token=?", (started.token,)).fetchone()["prior"])
+    prior["session"] = {k: recipient[k] for k in SESSION_FIELDS}
+    conn.execute("UPDATE launches SET prior=? WHERE token=?", (json.dumps(prior), started.token))
+    set_session(conn, user_id, source)
+    return started
+
+
+def way_back(launch_row: dict | None) -> dict | None:
+    """The session before a switch that never registered, or None."""
+    return launch_row["source"] if launch_row and launch_row["state"] == "launching" else None
+
+
+def ways_back(conn: sqlite3.Connection) -> dict[str, dict]:
+    """way_back for every agent that has one."""
+    return {row["user_id"]: json.loads(row["source"]) for row in conn.execute(
+        "SELECT user_id, source FROM launches WHERE state='launching' AND source IS NOT NULL")}
 
 
 @_writes
@@ -258,7 +311,8 @@ def _launch_row(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
     out = dict(row)
-    out["expected_argv"] = json.loads(out["expected_argv"]) if out["expected_argv"] else None
+    for key in ("expected_argv", "source"):
+        out[key] = json.loads(out[key]) if out[key] else None
     return out
 
 
@@ -289,8 +343,10 @@ def drop_launch(conn: sqlite3.Connection, token: str) -> None:
     comes back if that one had not registered when this one began: its pane
     was respawned, and the process there proved itself only if it registered
     with its token since (launch_registered). Otherwise the old harness
-    still runs."""
-    row = conn.execute("SELECT user_id, generation, prior FROM launches WHERE token=?", (token,)).fetchone()
+    still runs. After a begin_return the agent's row goes back with it, but
+    without a session that another agent has by now."""
+    row = conn.execute("SELECT user_id, generation, prior, flavor, expected_session FROM launches WHERE token=?",
+                       (token,)).fetchone()
     if row is None:
         return
     if row["prior"] is None:
@@ -298,9 +354,16 @@ def drop_launch(conn: sqlite3.Connection, token: str) -> None:
         return
     # Under a new generation: anything that checked the dropped launch looks again.
     back = {**json.loads(row["prior"]), "user_id": row["user_id"], "generation": row["generation"] + 1}
+    session = back.pop("session", None)
     columns = ", ".join(back)
     conn.execute(f"INSERT OR REPLACE INTO launches({columns}) VALUES({', '.join('?' * len(back))})",
                  tuple(back.values()))
+    now = get_recipient(conn, row["user_id"])
+    if session is not None and now and (now["flavor"], now["agent_id"]) == (row["flavor"], row["expected_session"]):
+        if conn.execute("SELECT 1 FROM recipients WHERE agent_id=? AND user_id<>?",
+                        (session["agent_id"], row["user_id"])).fetchone():
+            session["agent_id"] = None
+        set_session(conn, row["user_id"], session)
 
 
 @_writes

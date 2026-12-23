@@ -317,7 +317,10 @@ CREATE TABLE IF NOT EXISTS launches (
     -- The harness registered from the launched pane without the token.
     untokened   INTEGER NOT NULL DEFAULT 0,
     -- The earlier launch, never registered, that this one replaced (JSON row).
-    prior       TEXT
+    prior       TEXT,
+    -- What the agent was before the switch that never registered (JSON of
+    -- recipients.SESSION_FIELDS): the way back. Later tries keep it.
+    source      TEXT
 );
 
 -- Messages the owner pinned in the dashboard.
@@ -348,6 +351,7 @@ ADDED_COLUMNS = (
     ("messages", "lineage", "TEXT"),
     ("recipients", "lineage", "TEXT"),
     ("recipients", "harness_process", "TEXT"),
+    ("launches", "source", "TEXT"),
 )
 
 

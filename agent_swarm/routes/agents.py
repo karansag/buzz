@@ -187,9 +187,11 @@ class TerminalReq(BaseModel):
 
 
 class ResumeReq(ActorFields):
-    """Who is resuming the agent. The dashboard sends no body."""
+    """Who is resuming the agent. The dashboard's plain resume sends no body."""
 
     model_config = ConfigDict(extra="forbid")
+
+    source: bool = Field(default=False, description="After a failed switch: start the harness and session from before it.")
 
 
 class SwitchModelReq(ActorFields):
@@ -302,7 +304,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "error": "the agent's window is in the wrong terminal", "status": status, "detail": f"{why}. {outcome}",
         })
 
-    def _not_running_or_409(recipient: dict, node: nodes.Node) -> None:
+    def _not_running_or_409(recipient: dict, node: nodes.Node, running: str) -> None:
         """Within hub.transition: nothing of this agent runs, or may still
         start, so its session can be resumed."""
         user_id, pane = recipient["user_id"], recipient["tmux_pane"]
@@ -312,21 +314,51 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=409, detail={
                 "error": f"node {recipient['node']} cannot be observed right now"})
         if hub.stale(recipient, snap.epoch(pane)) is None and pane in snap.live:
-            raise HTTPException(status_code=409, detail={"error": f"{user_id} is already running"})
+            raise HTTPException(status_code=409, detail={"error": running})
         if reason := hub.launch_may_run(user_id, node, snap):
             raise HTTPException(status_code=409, detail={"error": reason})
         if db.get_recipient(hub.conn, user_id)["registered_at"] != recipient["registered_at"]:
             raise HTTPException(status_code=409, detail={"error": f"{user_id} has just registered; try again"})
 
-    def _begin_resume(recipient: dict, kind: str, pane: str, server: str | None) -> db.held.Launch:
+    def _begin_resume(recipient: dict, kind: str, pane: str, server: str | None,
+                      failed: dict | None = None) -> db.held.Launch:
         """The launch first: from here on the agent's messages wait for the
         resumed harness to register from `pane`, even one that registers
-        before the outcome is recorded."""
-        spec = harnesses.get(recipient["flavor"])
-        return db.held.begin_launch(
-            hub.conn, recipient["user_id"], kind, node=recipient["node"], tmux_pane=pane, tmux_server=server,
-            flavor=recipient["flavor"], expected_session=recipient["agent_id"],
-            expected_argv=[spec.resume_flag, recipient["agent_id"]] if spec and spec.resume_flag else None)
+        before the outcome is recorded. With `failed`, the launch of
+        a switch, the session before it is resumed instead of the row's, and
+        the row names it."""
+        user_id, session = recipient["user_id"], failed["source"] if failed else recipient
+        spec = harnesses.get(session["flavor"])
+        launch = dict(
+            node=recipient["node"], tmux_pane=pane, tmux_server=server, flavor=session["flavor"],
+            expected_session=session["agent_id"],
+            expected_argv=[spec.resume_flag, session["agent_id"]] if spec and spec.resume_flag else None)
+        if failed:
+            started = db.held.begin_return(hub.conn, recipient, failed, kind, **launch)
+            if started is None:
+                _failed_switch_or_409(recipient)  # says what changed, when it still shows
+                raise HTTPException(status_code=409, detail={"error": f"{user_id} changed meanwhile; try again"})
+            return started
+        return db.held.begin_launch(hub.conn, user_id, kind, **launch)
+
+    def _failed_switch_or_409(recipient: dict) -> dict:
+        """The launch of the failed switch to go back from (its `source`)."""
+        user_id = recipient["user_id"]
+        failed = db.held.launch(hub.conn, user_id)
+        source = db.held.way_back(failed)
+        if source is None:
+            raise HTTPException(status_code=409, detail={"error": f"{user_id} has no failed switch to go back from"})
+        if hub.node_of(recipient) is not hub.fleet.local:
+            raise HTTPException(status_code=409, detail={
+                "error": f"{user_id} runs on {recipient['node']}; only an agent on the hub's machine can go back"})
+        holder = db.lookup_user_by_agent_id(hub.conn, source["agent_id"])
+        if holder not in (None, user_id):
+            raise HTTPException(status_code=409, detail={
+                "error": f"{holder} has the {source['flavor']} session from before the switch"})
+        if db.is_retired(hub.conn, agent_id=source["agent_id"]):
+            raise HTTPException(status_code=409, detail={
+                "error": f"the {source['flavor']} session from before the switch has been retired"})
+        return failed
 
     def _is_registered_as(row: dict, **claim) -> bool:
         return all(claim[k] == row[k] for k in ("node", "tmux_pane", "tmux_server", "flavor")) \
@@ -717,7 +749,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if recipient["node"] != node.name:
                 raise HTTPException(status_code=409, detail={
                     "error": f"{user_id} runs on {recipient['node']}; run restore there"})
-            _not_running_or_409(recipient, node)
+            _not_running_or_409(recipient, node, f"{user_id} is already running")
             return {"ok": True, "launch": _reserve(recipient, node, pane, server)}
 
     # One restore at a time decides that a pane is free, and takes it.
@@ -735,6 +767,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 if launch["expected_session"] == req.agent_id:  # a switch whose agent does not name it yet
                     raise HTTPException(status_code=409, detail={
                         "error": f"the last {launch['kind']} of {launch['user_id']} may still run this session"})
+            for agent, source in db.held.ways_back(hub.conn).items():
+                if source["agent_id"] == req.agent_id:
+                    raise HTTPException(status_code=409, detail={
+                        "error": f"this is {agent}'s session from before a failed switch; "
+                                 f"`buzz resume {agent} --source` starts it again"})
+            if agent := db.displaced(hub.conn, req.agent_id):
+                raise HTTPException(status_code=409, detail={
+                    "error": f"{agent} is going back from this session to the one before it; try again"})
             user_id = names.pick_unused(hub.conn)
             # All of this is checked again in the write; when it changed, look again.
             if db.add_stopped(hub.conn, user_id, agent_id=req.agent_id, flavor=req.flavor, model=req.model,
@@ -1047,28 +1087,37 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         """Start a stopped agent's own session again in a new window, in the
         folder it last ran in, on its own machine. It keeps its handle,
         conversation, tasks and history. Its old pane is left alone. The
-        owner, the agent's queen or the swarm supervisor may resume it."""
-        actor = hub.admin_actor(request, req or ResumeReq(), user_id)
+        owner, the agent's queen or the swarm supervisor may resume it.
+
+        `source` goes back after a switch whose harness never registered:
+        the session from before it starts, as it was. It needs the same
+        proof that nothing of the agent runs, and never happens by itself."""
+        req = req or ResumeReq()
+        actor = hub.admin_actor(request, req, user_id)
         with hub.transition(user_id):
             recipient = hub.agent_or_404(user_id)
             role = hub.manager_or_403(actor, recipient, "resume")
-            if not recipient.get("agent_id") or not recipient.get("flavor"):
+            failed = _failed_switch_or_409(recipient) if req.source else None
+            source = failed["source"] if failed else None
+            session = {**recipient, **(source or {})}
+            if not session.get("agent_id") or not session.get("flavor"):
                 raise HTTPException(status_code=409, detail={"error": f"{user_id} has no saved session to resume"})
             node = hub.node_of(recipient)
             if node is None:
                 raise HTTPException(status_code=409, detail={"error": f"node {recipient['node']} is not connected"})
-            _not_running_or_409(recipient, node)
+            _not_running_or_409(recipient, node, f"{recipient['flavor']} still runs in {user_id}'s pane; "
+                                f"`buzz stop {user_id}` ends it" if source else f"{user_id} is already running")
             cwd = recipient.get("cwd")
             if not cwd and node is hub.fleet.local:
-                place = restore.saved_place(restore.SNAPSHOT_DIR, recipient["agent_id"])
+                place = restore.saved_place(restore.SNAPSHOT_DIR, session["agent_id"])
                 cwd = place[2]["cwd"] if place else None
             if not cwd:
                 raise HTTPException(
                     status_code=409, detail={"error": f"the hub does not know which folder {user_id} ran in"}
                 )
-            command = restore.resume_command(recipient)
+            command = restore.resume_command(session)
             if command is None:
-                raise HTTPException(status_code=409, detail={"error": f"no resume command for {recipient['flavor']}"})
+                raise HTTPException(status_code=409, detail={"error": f"no resume command for {session['flavor']}"})
             # Back in the terminal it ran in: a Rex agent in a new Rex block.
             terminal = nodes.terminal_of(recipient["tmux_pane"])
             why = node.terminals().get(terminal) if terminal != "tmux" else None
@@ -1077,7 +1126,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if reason := hub.still_manages(actor, role, user_id):
                 raise HTTPException(status_code=403, detail={"error": f"{reason}; {user_id} was not resumed"})
             hub.hold_deaths([user_id], RESTART_WAIT)
-            started = _begin_resume(recipient, "resume", db.held.NEW_PANE, None)
+            started = _begin_resume(recipient, "resume", db.held.NEW_PANE, None, failed)
             spawned = _launch(started, lambda: node.spawn(
                 nodes.new_op_id(), db.held.launch_command(command, started), cwd, resume=True, terminal=terminal))
             if spawned.pane is None:
@@ -1094,7 +1143,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             node.tag_pane(nodes.new_op_id(), pane, server, user_id)
             node.rename_window(nodes.new_op_id(), pane, server, user_id)
             hub.refresh_watch(node.name)
-            hub.audit_supervisor(role, actor, recipient, f"resumed {user_id}")
+            hub.audit_supervisor(role, actor, recipient, f"resumed {user_id}"
+                                 + (f" on {source['flavor']}, from before its failed switch" if source else ""))
             return {
                 "ok": True, "user_id": user_id, "tmux_pane": pane, "pane_label": label, "node": node.name,
                 "launch": "ok" if spawned.ok else spawned.status, "launch_error": spawned.error,
@@ -1196,7 +1246,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if status == "registered":
             return done
         if status != "superseded":
-            why = f"{why}. {user_id}'s messages are held until {req.to} registers"
+            why = (f"{why}. {user_id}'s messages are held until {req.to} registers. If it never comes up, "
+                   f"`buzz resume {user_id} --source` starts {row['flavor']} again")
         if status in ("blocked", "registering"):
             return {**done, "status": status, "warning": why}
         raise HTTPException(status_code=502, detail={
@@ -1280,11 +1331,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     return nodes.Result("failed", f"{reason}; nothing was switched")
                 # agy takes a seed with -i and has no session id until its first
                 # turn: its messages wait for it to register like any other.
-                started = db.held.begin_launch(
-                    hub.conn, user_id, "switch", node=row["node"], tmux_pane=row["tmux_pane"],
+                started = db.held.begin_switch(
+                    hub.conn, row, node=row["node"], tmux_pane=row["tmux_pane"],
                     tmux_server=row.get("tmux_server"), flavor=req.to,
                     expected_session=None if item.route == "seed" else item.session_id,
                 )
+                if started is None:
+                    return nodes.Result("failed", f"{user_id}'s registration changed while the switch was prepared; "
+                                                  "nothing was switched, try again")
                 launched.append(started)
 
                 def record() -> None:

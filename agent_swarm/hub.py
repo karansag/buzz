@@ -1567,8 +1567,10 @@ class Hub:
                 pane = "its pane" if launch["tmux_pane"] == db.held.NEW_PANE else f"pane {launch['tmux_pane']}"
                 why = db.held.missing_token(launch) or (
                     f"if it runs in {pane}, type any prompt there, or run `buzz register` from inside it")
-                return Release(f"waiting for {user_id} to register after its {launch['kind']}; {why}. "
-                               f"If they still wait then, run `buzz restart {user_id} --apply`")
+                source = db.held.way_back(launch) if launch["kind"] == "switch" else None
+                return Release(f"waiting for {user_id} to register after its {launch['kind']}; {why}. " + (
+                    f"If it never comes up, `buzz resume {user_id} --source` starts {source['flavor']} again" if source
+                    else f"If they still wait then, run `buzz restart {user_id} --apply`"))
         node = self.node_of(current)
         if reason := self.offline(current, node, self.try_snapshot(node, fresh=True)):
             return Release(reason)
@@ -1666,8 +1668,10 @@ class Hub:
         recipients = self.annotated_recipients()
         if summaries is None:
             summaries = db.summaries_by_user(self.conn, db.SUMMARY_HISTORY)
+        ways_back = db.held.ways_back(self.conn)
         for r in recipients:
             r["pane_alive"] = r["alive"]
+            r["switched_from"] = (ways_back.get(r["user_id"]) or {}).get("flavor")
             r["summaries"] = summaries.get(r["user_id"], [])
             r["compact_command"] = harnesses.compact_command_for_flavor(r.get("flavor"))
             r["control_keys"] = [

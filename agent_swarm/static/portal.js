@@ -14857,7 +14857,8 @@ function StopAgentButton({ r, refresh }) {
 	};
 	return m$1`<span class="agent-stop-control">
     ${r.pane_alive ? m$1`<button type="button" class="mini stop-agent" disabled=${busy} onClick=${stop}>
-          ${busy ? "stopping…" : "stop agent"}</button>` : m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} />`}
+          ${busy ? "stopping…" : "stop agent"}</button>` : m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} />
+          ${r.switched_from && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} source=${r.switched_from} />`}`}
     <button type="button" class="mini retire" disabled=${busy} onClick=${async () => {
 		setBusy(true);
 		try {
@@ -14869,14 +14870,14 @@ function StopAgentButton({ r, refresh }) {
     ${message && m$1`<span role="status"> ${message}</span>`}
   </span>`;
 }
-function ResumeAgentButton({ r, refresh }) {
+function ResumeAgentButton({ r, refresh, source }) {
 	const [busy, setBusy] = d(false);
 	const [message, setMessage] = d("");
 	const resume = async () => {
 		if (busy) return;
 		setBusy(true);
 		setMessage("");
-		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, { method: "POST" });
+		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, source ? { json: { source: true } } : { method: "POST" });
 		if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
 		else if (ok && body) setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
 		else setMessage(`Could not resume: ${error}`);
@@ -14884,7 +14885,7 @@ function ResumeAgentButton({ r, refresh }) {
 		refresh();
 	};
 	return m$1`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
-    ${busy ? "resuming…" : "resume agent"}</button>${message && m$1`<span role="status"> ${message}</span>`} `;
+    ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>${message && m$1`<span role="status"> ${message}</span>`} `;
 }
 //#endregion
 //#region web/src/outcome.js
