@@ -19118,20 +19118,28 @@ function IdleCompactPanel() {
 	const [view, setView] = d(null);
 	const [error, setError] = d("");
 	const [saving, setSaving] = d(false);
+	const [draft, setDraft] = d(null);
+	const endDraft = (key) => setDraft((d) => d?.key === key ? null : d);
+	const saves = A(0), underway = A(false);
 	usePoll(async (signal) => {
+		const before = saves.current;
 		const res = await api("/idle-compact", { signal });
-		if (signal.aborted) return;
+		if (signal.aborted || saves.current !== before) return;
 		if (res.ok) {
 			setView(res.body);
 			setError("");
 		} else setError(res.error || "The hub did not answer.");
 	}, open ? 6e4 : null, [open]);
 	const change = async (changes) => {
+		saves.current++;
+		underway.current = true;
 		setSaving(true);
 		const res = await api("/idle-compact", {
 			method: "PUT",
 			json: changes
 		});
+		saves.current++;
+		underway.current = false;
 		setSaving(false);
 		if (res.ok) {
 			setView(res.body);
@@ -19139,10 +19147,18 @@ function IdleCompactPanel() {
 		} else setError(res.status ? `Not changed: ${res.error}` : "Change not confirmed. Reopen the panel to see the settings.");
 	};
 	const number = (key, label, min) => m$1`<label>${label}
-    <input type="number" min=${min} value=${view.settings[key]} disabled=${saving}
-      onChange=${(e) => {
+    <input type="number" min=${min} value=${draft?.key === key ? draft.text : view.settings[key]} disabled=${saving}
+      onInput=${(e) => setDraft({
+		key,
+		text: e.currentTarget.value
+	})}
+      onChange=${async (e) => {
 		const v = Number(e.currentTarget.value);
-		if (Number.isInteger(v) && v >= min) change({ [key]: v });
+		if (Number.isInteger(v) && v >= min) await change({ [key]: v });
+		endDraft(key);
+	}}
+      onBlur=${() => {
+		if (!underway.current) endDraft(key);
 	}} /></label>`;
 	const s = view?.settings;
 	return m$1`<details class="idle-compact" onToggle=${(e) => setOpen(e.currentTarget.open)}>

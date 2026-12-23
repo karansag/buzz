@@ -3,7 +3,7 @@
 // the settings, what each harness gets, why each covered agent was skipped at
 // the last check, and the last attempts. It asks the hub only while open.
 import { html } from "htm/preact";
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { usePoll } from "./use-poll.js";
 
@@ -14,22 +14,36 @@ export function IdleCompactPanel() {
   const [view, setView] = useState(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  // The number being typed, {key, text}. Every redraw writes the shown value
+  // back into its field, so without this a poll would wipe the typing.
+  const [draft, setDraft] = useState(null);
+  const endDraft = key => setDraft(d => (d?.key === key ? null : d));
+  // Counts each save's start and its end.
+  const saves = useRef(0), underway = useRef(false);
   usePoll(async signal => {
+    const before = saves.current;
     const res = await api("/idle-compact", { signal });
-    if (signal.aborted) return;
+    // An answer asked for before or during a save may be older than it.
+    if (signal.aborted || saves.current !== before) return;
     if (res.ok) { setView(res.body); setError(""); } else setError(res.error || "The hub did not answer.");
   }, open ? 60000 : null, [open]);
 
   const change = async changes => {
-    setSaving(true);
+    saves.current++; underway.current = true; setSaving(true);
     const res = await api("/idle-compact", { method: "PUT", json: changes });
-    setSaving(false);
+    saves.current++; underway.current = false; setSaving(false);
     if (res.ok) { setView(res.body); setError(""); }
     else setError(res.status ? `Not changed: ${res.error}` : "Change not confirmed. Reopen the panel to see the settings.");
   };
   const number = (key, label, min) => html`<label>${label}
-    <input type="number" min=${min} value=${view.settings[key]} disabled=${saving}
-      onChange=${e => { const v = Number(e.currentTarget.value); if (Number.isInteger(v) && v >= min) change({ [key]: v }); }} /></label>`;
+    <input type="number" min=${min} value=${draft?.key === key ? draft.text : view.settings[key]} disabled=${saving}
+      onInput=${e => setDraft({ key, text: e.currentTarget.value })}
+      onChange=${async e => {
+        const v = Number(e.currentTarget.value);
+        if (Number.isInteger(v) && v >= min) await change({ [key]: v });
+        endDraft(key); // saved, refused or not a valid number: show what the hub has
+      }}
+      onBlur=${() => { if (!underway.current) endDraft(key); }} /></label>`;
 
   const s = view?.settings;
   return html`<details class="idle-compact" onToggle=${e => setOpen(e.currentTarget.open)}>
