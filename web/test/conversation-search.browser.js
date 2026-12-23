@@ -441,6 +441,9 @@ for (const width of [390, 1500]) {
     try {
       await page.goto(`${base}#/agent/${names[0]}`);
       await page.locator('[data-message-id="1599"]').waitFor();
+      // The flash on a match ends after 2 s, sooner than a busy host may get
+      // through the checks below. Hold it; the test ends each one itself.
+      await page.addStyleTag({content:'.reply-highlight * { animation-play-state:paused !important; }'});
       assert.equal(await page.locator('[data-message-id="600"]').count(), 0);
       assert.equal(await page.locator('[data-message-id="20"]').count(), 0);
       const entries = await page.evaluate(() => history.length);
@@ -460,6 +463,8 @@ for (const width of [390, 1500]) {
           return message.bottom > box.top && message.top < box.bottom;
         });
         assert.equal(visible, true);
+        await target.evaluate(el => el.getAnimations({subtree:true}).forEach(a => a.finish()));
+        await target.waitFor({state:'detached'});
       }
       await input.press('Shift+Enter');
       await page.getByRole('status').filter({hasText:'2 of 3'}).waitFor();

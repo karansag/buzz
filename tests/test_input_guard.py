@@ -206,19 +206,22 @@ def test_a_resume_needs_the_exact_argument_boundaries():
     assert "type a first message in its pane" in ig.refusal(joined, "agy", "message", expect_argv=["--resume", "s-1"])
 
 
-def test_argv_of_keeps_argument_boundaries(tmp_path):
+def test_argv_of_keeps_argument_boundaries():
     import subprocess
     import sys
+    from pathlib import Path
 
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "two words"])
+    if not Path("/proc/self/cmdline").exists():
+        pytest.skip("no /proc on this machine")
+    command = [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)", "two words"]
+    proc = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
     try:
-        argv, exact = ig.argv_of(proc.pid)
+        # Until it runs, its command line can read as empty or as its parent's.
+        assert proc.stdout.readline() == "up\n"
+        assert ig.argv_of(proc.pid) == (command, True)
     finally:
         proc.kill()
-        proc.wait()
-    if not exact:
-        pytest.skip("no /proc on this machine")
-    assert argv[-1] == "two words"
+        proc.communicate()
 
 
 def test_a_shell_command_needs_a_shell_prompt():

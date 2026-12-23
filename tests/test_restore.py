@@ -4,6 +4,7 @@ import dataclasses
 import json
 import shutil
 import subprocess
+import time
 import uuid
 from types import SimpleNamespace
 
@@ -230,7 +231,10 @@ def isolated_tmux(monkeypatch):
 
     monkeypatch.setattr(restore.subprocess, "run", run)
     try:
-        t("new-session", "-d", "-s", "keeper")
+        # Plain sh in every pane: a login shell would run this user's startup
+        # files, which take over ten seconds on a busy host.
+        t("start-server", ";", "set-option", "-g", "default-command", "exec /bin/sh", ";",
+          "new-session", "-d", "-s", "keeper")
         yield t
     finally:
         t("kill-server")
@@ -258,7 +262,31 @@ def test_restore_nine_panes_with_saved_numbering_and_directories(isolated_tmux, 
     assert restore.plan(snap, restore.read_layout()) == []
 
 
-def test_apply_registers_each_resumed_agent_once_its_harness_runs(isolated_tmux):
+def wait_until(ready, what):
+    """Wait for a real process to get somewhere. The limit only ends a hung test."""
+    deadline = time.monotonic() + 60
+    while not ready():
+        assert time.monotonic() < deadline, f"timed out waiting for {what}"
+        time.sleep(0.02)
+
+
+def clock_that_waits_for(monkeypatch, ready):
+    """Give restore a clock that moves only when it sleeps, and only once
+    `ready()`: its limits then never run out on a pane that is merely slow."""
+    now = [0.0]
+
+    def sleep(seconds):
+        wait_until(ready, "the launched commands")
+        now[0] += seconds
+
+    monkeypatch.setattr(restore, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=sleep))
+
+
+def pane_command(t, pane):
+    return t("display-message", "-p", "-t", pane, "#{pane_current_command}").strip()
+
+
+def test_apply_registers_each_resumed_agent_once_its_harness_runs(isolated_tmux, monkeypatch, tmp_path):
     t = isolated_tmux
     t("new-session", "-d", "-s", "work")
     t("split-window", "-d", "-t", "=work:0")
@@ -268,13 +296,16 @@ def test_apply_registers_each_resumed_agent_once_its_harness_runs(isolated_tmux)
         registered.append((pane, agent["handle"]))
         return None
 
+    exited = tmp_path / "exited"
     # Made-up commands only: a real resume here would start a second copy of
     # a live session.
     steps = [
         restore.Step("resume a", target="=work:0.0", launch="exec sleep 30", agent={"handle": "a"}),
-        restore.Step("resume b", target="=work:0.1", launch="true", agent={"handle": "b"}),
+        restore.Step("resume b", target="=work:0.1", launch=f"true; : > {exited}", agent={"handle": "b"}),
     ]
     panes = t("list-panes", "-t", "=work:0", "-F", "#{pane_id}").split()
+    wait_until(lambda: all(pane_command(t, p) == "sh" for p in panes), "the panes' shells")
+    clock_that_waits_for(monkeypatch, lambda: pane_command(t, panes[0]) == "sleep" and exited.exists())
     lines = []
     assert restore.apply(steps, 0, register=register, wait=10, log=lines.append, settle=1).failed == 1
     # b's command exits at once and leaves a shell, so it is not registered:
@@ -296,7 +327,7 @@ CLAUDE_TRUST_SCREEN = """\
 """
 
 
-def test_apply_reports_an_agent_held_at_a_trust_prompt_and_still_registers_it(isolated_tmux, tmp_path):
+def test_apply_reports_an_agent_held_at_a_trust_prompt_and_still_registers_it(isolated_tmux, monkeypatch, tmp_path):
     t = isolated_tmux
     t("new-session", "-d", "-s", "work")
     screen = tmp_path / "screen.txt"
@@ -305,6 +336,9 @@ def test_apply_reports_an_agent_held_at_a_trust_prompt_and_still_registers_it(is
     steps = [restore.Step("resume a", target="=work:0.0", agent={"handle": "a"},
                           launch=f"cat {screen}; exec sleep 30")]
     lines = []
+    wait_until(lambda: pane_command(t, "=work:0.0") == "sh", "the pane's shell")
+    clock_that_waits_for(monkeypatch, lambda: pane_command(t, "=work:0.0") == "sleep"
+                         and "Esc to cancel" in t("capture-pane", "-p", "-t", "=work:0.0"))
     outcome = restore.apply(steps, 0, register=lambda pane, agent: registered.append(agent["handle"]),
                             wait=10, log=lines.append, settle=3)
     assert (outcome.failed, outcome.blocked) == (0, 1)
@@ -377,7 +411,7 @@ def test_plan_one_puts_an_agent_whose_pane_is_gone_in_a_new_window_where_it_ran(
     assert steps[0].argv[:7] == ["new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "system"]
 
 
-def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, tmp_path):
+def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, monkeypatch, tmp_path):
     t = isolated_tmux
     t("new-session", "-d", "-s", "system")
     folder = tmp_path / "project"
@@ -388,6 +422,8 @@ def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, tmp_path)
     # Made-up command in place of the real resume: never resume a real session in a test.
     steps[1].launch = steps[1].launch.split(" && ")[0] + " && exec sleep 30"
     registered = []
+    clock_that_waits_for(monkeypatch, lambda: "sleep" in t(
+        "list-panes", "-s", "-t", "=system", "-F", "#{pane_current_command}").split())
     outcome = restore.apply(steps, 0, register=lambda pane, agent: registered.append(pane), wait=10,
                             log=lambda line: None, settle=1)
     assert (outcome.failed, outcome.blocked) == (0, 0)

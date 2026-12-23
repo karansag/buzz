@@ -126,12 +126,19 @@ test("CSS values, URL and path context, and other scripts are not task reference
 test("a long list of references renders in linear time", () => {
   setTaskIds(Array.from({ length: 4000 }, (_, i) => i + 1));
   try {
-    const list = (n) => "PRs " + Array.from({ length: n }, (_, i) => `#${i + 1}`).join(", ") + ` and task #${n + 1}`;
+    const list = (n, run) => `Run ${run}: PRs ` + Array.from({ length: n }, (_, i) => `#${i + 1}`).join(", ") + ` and task #${n + 1}`;
     for (const n of [800, 3200]) {
-      const start = performance.now();
-      const out = renderMarkdown(list(n));
-      assert.ok(performance.now() - start < 250, `${n} entries took ${performance.now() - start} ms`);
-      assert.equal(out.match(/task-ref/g).length, 1);
+      // A busy machine can stall any one run, so the best of five counts. Each
+      // run has its own text: a repeated one would come from the cache.
+      let best = Infinity;
+      for (let run = 1; run <= 5 && best >= 250; run++) {
+        const text = list(n, run);
+        const start = performance.now();
+        const out = renderMarkdown(text);
+        best = Math.min(best, performance.now() - start);
+        assert.equal(out.match(/task-ref/g).length, 1);
+      }
+      assert.ok(best < 250, `${n} entries took ${best} ms at best`);
     }
   } finally { setTaskIds([]); }
 });

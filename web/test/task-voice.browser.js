@@ -269,14 +269,17 @@ for (const [how, twice] of Object.entries(TWICE)) for (const [what, posts, text,
   test(`${how} on Create after ${what} makes no extra request`, async () => {
     const { page, errors, calls, control } = await setup(how === "double tap" ? 390 : 1280);
     try {
-      const { button, title, submit, form } = await openForm(page);
+      const { button, title, submit, note } = await openForm(page);
       await title.fill("Typed first");
       await button(TITLE).click();
       await button(STOP).waitFor();
       await arrange(control, page);
       await twice(page, submit, title);
+      // Wait for the outcome the page shows, then watch a while longer, so an
+      // extra request sent late is still counted and the outcome still stands.
+      await note.filter({ hasText: text }).waitFor();
       await later(300);
-      assert.match(await form.getByRole("status").allTextContents().then(t => t.join(" ")), text);
+      assert.match(await note.allTextContents().then(t => t.join(" ")), text);
       assert.equal(calls.tasks.length, posts);
       assert.equal(await title.inputValue(), posts ? "Typed first fix the login page" : "Typed first");
       // A later, separate press is a retry.
