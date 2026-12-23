@@ -1005,6 +1005,19 @@ def test_a_rewrite_shows_and_binds_the_pi_provider(fake_homes):
     assert "model provider" in handoff.changed_since(after, before.fingerprint)
 
 
+def test_every_model_a_switch_offers_is_one_it_takes(fake_homes, client):
+    source_for("claude", fake_homes)
+    listed = ["vendor/think:high", "vendor/model-*", "vendor/think", "sonnet", "a/twice", "b/twice"]
+    pi_shortlist(fake_homes, *listed)
+    options = client.get("/api/spawn-options").json()
+    assert options["switch_models"]["pi"] == ["vendor/think", "a/twice", "b/twice"]
+    assert all(handoff.plan(recipient(), "pi", model).skip is None for model in options["switch_models"]["pi"])
+    # A spawn takes patterns: `pi --model` resolves them.
+    spawn = {row["flavor"]: row["models"] for row in options["harnesses"]}
+    assert spawn["pi"] == listed
+    assert all(options["switch_models"][name] == spawn[name] for name in ("claude", "codex", "agy"))
+
+
 def test_pi_patterns_are_refused_and_a_thinking_level_in_the_shortlist_is_not_part_of_the_name(fake_homes):
     source_for("claude", fake_homes)
     pi_shortlist(fake_homes, "vendor/model-*", "vendor/think:high", "sonnet")

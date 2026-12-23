@@ -23,7 +23,7 @@ async function switchRequest(user, { to, model }, fingerprint, signal) {
 function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   const dialog = useRef(null);
   const applying = useRef(false);
-  const [harnesses, setHarnesses] = useState([]);
+  const [switchModels, setSwitchModels] = useState({});
   const [optionsError, setOptionsError] = useState(false);
   const [choice, setChoice] = useState({ to: "", model: "" });
   const [preview, setPreview] = useState(null);
@@ -32,7 +32,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   const [changed, setChanged] = useState("");
   const user = r.user_id;
   const targets = TARGETS.filter(target => target !== r.flavor);
-  const models = harnesses.find(h => h.flavor === choice.to)?.models ?? [];
+  const models = switchModels[choice.to] ?? [];
   const available = !reason && targets.includes(choice.to);
   const currentPreview = available && preview?.choice === choice && preview.flavor === r.flavor ? preview : null;
   const plan = currentPreview?.plan;
@@ -41,7 +41,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     const controller = new AbortController();
     api("/api/spawn-options", { signal: controller.signal }).then(({ ok, body }) => {
       if (controller.signal.aborted) return;
-      if (ok && Array.isArray(body?.harnesses)) setHarnesses(body.harnesses);
+      if (ok && body?.switch_models) setSwitchModels(body.switch_models);
       else setOptionsError(true);
     });
     return () => controller.abort();

@@ -18,9 +18,11 @@ for (const width of [390, 1280]) {
     const requests = [];
     let warning;
     let release;
-    await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [
-      { flavor: "codex", models: ["codex-test-model"] },
-    ] } }));
+    await page.route("**/api/spawn-options", route => route.fulfill({ json: {
+      // What a spawn takes; the dialog offers what a switch takes.
+      harnesses: [{ flavor: "codex", models: ["codex-spawn-only"] }],
+      switch_models: { codex: ["codex-test-model"] },
+    } }));
     await page.route("**/agents/stoat/switch", async route => {
       assert.equal(route.request().method(), "POST");
       const request = route.request().postDataJSON();
@@ -61,6 +63,7 @@ for (const width of [390, 1280]) {
       assert.equal(await target.evaluate(el => document.activeElement === el), true);
       assert.equal(await apply.isDisabled(), true);
       await target.selectOption("codex");
+      assert.deepEqual(await model.locator("option").allTextContents(), ["Harness default", "codex-test-model"]);
       await dialog.getByText("Moves 14 turns (3200 chars) from claude to codex in /tmp/fictional-project. 3 older turns dropped to fit 150000 chars.", { exact: true }).waitFor();
       assert.equal(await dialog.getByText(/over the .* budget/).count(), 0);
       assert.equal(await dialog.getByText(/will wait for you/).count(), 0);
@@ -117,7 +120,7 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
   const { page, errors } = await openPage(browser);
   const state = await mock(page);
   const requests = [];
-  await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [] } }));
+  await page.route("**/api/spawn-options", route => route.fulfill({ json: { switch_models: {} } }));
   await page.route("**/agents/stoat/switch", route => {
     const request = route.request().postDataJSON();
     requests.push(request);
@@ -184,7 +187,7 @@ for (const width of [390, 1280]) {
     agent.flavor = "claude";
     const requests = [];
     let turns = 3;
-    await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [] } }));
+    await page.route("**/api/spawn-options", route => route.fulfill({ json: { switch_models: {} } }));
     await page.route("**/agents/stoat/switch", route => {
       const request = route.request().postDataJSON();
       requests.push(request);
@@ -238,7 +241,7 @@ test("the switch dialog opens again at once after a switch, before the browser h
       window.heldCloses.push(() => dialog.dispatchEvent(new Event("close")));
     }, true);
   });
-  await page.route("**/api/spawn-options", route => route.fulfill({ json: { harnesses: [] } }));
+  await page.route("**/api/spawn-options", route => route.fulfill({ json: { switch_models: {} } }));
   await page.route("**/agents/stoat/switch", route => {
     const { to, dry_run } = route.request().postDataJSON();
     const plan = { from_flavor: agent.flavor, to, turns: 3, chars: 151, dropped: 0, fingerprint: "seen" };

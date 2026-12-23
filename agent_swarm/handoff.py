@@ -2089,6 +2089,13 @@ def _pi_model(model: str | None) -> tuple[str, str] | None:
     return provider, model_id
 
 
+def switch_models() -> dict[str, list[str]]:
+    """The models to offer for a switch to each harness: those it lists. Of
+    Pi's shortlist only what names one model, as a switch takes it."""
+    return {name: [model for model in _pi_shortlist() if _pi_model(model)] if name == "pi"
+            else harnesses.HARNESSES[name].models for name in FLAVORS}
+
+
 def _pi_session(turns, *, cwd, pair, session_id, now) -> tuple[Path, list[dict]]:
     stamp = datetime.fromtimestamp(now, timezone.utc)
     folder = pi_session_dir(cwd)

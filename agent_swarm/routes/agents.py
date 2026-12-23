@@ -862,15 +862,17 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.get("/api/spawn-options")
     def spawn_options(_: None = Depends(hub.require_owner)):
-        """The harnesses a spawn can start, and per connected machine the
-        terminals it can start them in, each with why it cannot now."""
+        """The harnesses a spawn can start, the models a switch to each can
+        take, and per connected machine the terminals a spawn can use, each
+        with why it cannot now."""
         terminals = {}
         for name in hub.fleet.names():
             node = hub.fleet.get(name)
             if node is not None:
                 terminals[name] = [{"name": t, "available": why is None, "reason": why}
                                    for t, why in node.terminals().items()]
-        return {"harnesses": harnesses.spawn_options(), "terminals": terminals}
+        return {"harnesses": harnesses.spawn_options(), "switch_models": handoff.switch_models(),
+                "terminals": terminals}
 
     @app.post("/agents/spawn")
     def agents_spawn(req: SpawnReq, _: None = Depends(hub.require_owner)):
