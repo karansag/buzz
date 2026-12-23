@@ -276,6 +276,40 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "error": "the agent's window is in the wrong terminal", "status": status, "detail": f"{why}. {outcome}",
         })
 
+    def _is_registered_as(row: dict, **claim) -> bool:
+        return all(claim[k] == row[k] for k in ("node", "tmux_pane", "tmux_server", "flavor")) \
+            and (claim["agent_id"] is None or row["agent_id"] in (None, claim["agent_id"]))
+
+    def _launch_in_the_way(handle: str, **claim) -> str | None:
+        """Why this harness may not take `handle` now: the agent's restart,
+        switch or resume has not registered and may still run, and this is
+        neither it nor the agent as registered. The agent then counts as
+        live, whatever its pane shows: another harness made the messages
+        held for it fail. A launch that is proven to be over is dropped:
+        its pane is gone, or on this machine it is a plain shell again."""
+        launch, row = db.held.launch(hub.conn, handle), db.get_recipient(hub.conn, handle)
+        if row is None or launch is None or launch["state"] != "launching":
+            return None
+        claim["flavor"] = claim["flavor"] or row["flavor"]
+        if _is_registered_as(row, **claim) or db.held.claims_launch(launch, **claim):
+            return None
+        kind, pane, where = launch["kind"], launch["tmux_pane"], launch["node"] or "its machine"
+        may_run = f"the last {kind} of {handle} never registered and may still run"
+        if pane == db.held.NEW_PANE:
+            return f"{may_run} in a new window on {where}"
+        node = hub.fleet.get(launch["node"])
+        snap = hub.try_snapshot(node, fresh=True) if node else None
+        if snap is None or not snap.known(pane):
+            return f"{may_run}: {where} cannot be observed right now"
+        server = snap.epoch(pane)
+        gone = pane not in snap.existing or (server and launch["tmux_server"] and server != launch["tmux_server"])
+        # A resume is typed into its window's shell, so there the pane says nothing.
+        if gone or (node is hub.fleet.local and kind != "resume" and launch["respawned"] == 1
+                    and occupant.launch_ended(pane, launch["token"])):
+            db.held.drop_launch(hub.conn, handle, launch["generation"])
+            return None
+        return f"{may_run} in pane {pane} on {where}. Close that pane, or wait until it registers, then try again"
+
     @app.post("/register")
     def register(req: RegisterReq, request: Request):
         node = hub.claimed_node(request, req.node)
@@ -286,6 +320,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                          "register from the agent's live pane or supply its --pane explicitly"
             })
         flavor_hint = req.flavor or (harnesses.infer_flavor(req.model) if req.model else None)
+
+        def launch_in_the_way(handle: str) -> str | None:
+            return _launch_in_the_way(handle, token=req.launch, node=node.name, tmux_pane=pane, tmux_server=server,
+                                      flavor=flavor_hint, agent_id=req.agent_id or None)
+
         existing_id = None
         session = req.agent_id or None
         if session:
@@ -295,7 +334,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if existing_id is not None:
                 # A node naming another machine's agent is refused outright.
                 _own_row_or_403(request, existing_id)
-            if existing_id and hub.live_elsewhere(existing_id, node.name, pane, server):
+            if existing_id and (hub.live_elsewhere(existing_id, node.name, pane, server)
+                                or launch_in_the_way(existing_id)):
                 # A copy of a live agent's session in another pane: this pane
                 # is its own agent. It does not record the id, which would
                 # replace the live agent's (one row per session id).
@@ -309,6 +349,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             existing_id = db.lookup_user_by_restored_label(
                 hub.conn, node.name, label, flavor_hint, server
             )
+            if existing_id and launch_in_the_way(existing_id):
+                existing_id = None
 
         if existing_id is not None:
             _own_row_or_403(request, existing_id)
@@ -367,6 +409,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         # changes: a message checked for one registration is never typed
         # after another one took the handle.
         with hub.input_paused(*{h for h in (existing_id, requested) if h}):
+            # Whoever this pane holds would lose its registration to this one.
+            for handle in {existing_id, requested, db.lookup_user_by_pane(hub.conn, node.name, pane, server)} - {None}:
+                if why := launch_in_the_way(handle):
+                    raise HTTPException(status_code=409, detail={"error": why})
             renamed_from = None
             if requested is not None:
                 # Honor the request, moving an already-registered agent's history
@@ -752,7 +798,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             result = node.respawn(nodes.new_op_id(), pane, epoch, item.cwd,
                                   db.held.launch_command(item.command, started), _expected(current, req.force))
             if result.status != "failed":
-                db.held.mark_respawned(hub.conn, user_id, generation)
+                db.held.mark_respawned(hub.conn, user_id, generation, confirmed=result.ok)
         except BaseException:
             if generation is not None:
                 db.held.drop_launch(hub.conn, user_id, generation)
@@ -872,7 +918,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             db.held.drop_launch(hub.conn, user_id, generation)
             raise _wrong_terminal(node, spawned, terminal)
         pane, label, server = spawned.pane, spawned.label or spawned.pane, spawned.tmux_server
-        db.held.mark_respawned(hub.conn, user_id, generation, tmux_pane=pane, tmux_server=server)
+        db.held.mark_respawned(hub.conn, user_id, generation, confirmed=spawned.ok, tmux_pane=pane,
+                               tmux_server=server)
         # Bound to the new pane now, so the harness's own registration from
         # there finds this handle by its session id.
         db.register(hub.conn, user_id, pane, tmux_server=server, pane_label=label, node=node.name)
@@ -1041,7 +1088,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if result.status == "failed":
                 db.held.drop_launch(hub.conn, user_id, launched.pop())
             else:
-                db.held.mark_respawned(hub.conn, user_id, launched[-1])
+                db.held.mark_respawned(hub.conn, user_id, launched[-1], confirmed=result.ok)
             return result
 
         try:

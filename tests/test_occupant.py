@@ -6,6 +6,8 @@ switch or restart here reaches the respawn itself: it is recorded, so no real ha
 is ever launched.
 """
 import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -397,3 +399,50 @@ def test_an_agent_switching_itself_is_checked_like_any_other(pane, force):
     pane.see_idle()
     pane.switch(**itself)
     assert pane.killed == [pane.pid()]
+
+
+def test_a_launch_has_ended_only_when_its_pane_is_a_plain_shell_again(monkeypatch, tmp_path):
+    socket = tmp_path / "s"
+    real = subprocess.run
+    env = {**{k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}, "HOME": str(tmp_path)}
+
+    def run(args, **kw):
+        if args[0] == "tmux":
+            args = ["tmux", "-S", str(socket), "-f", "/dev/null", *args[1:]]
+            kw.setdefault("env", env)
+        return real(args, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    out = lambda *a: run(["tmux", *a], capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
+    token = "ab" * 16
+
+    def until(want):
+        deadline = time.monotonic() + 15
+        while occupant.launch_ended(pane, token) != want:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+    pane = out("new-session", "-d", "-P", "-F", "#{pane_id}", "-x", "80", "-y", "24", "bash --norc")
+    try:
+        out("set-option", "-g", "default-shell", shutil.which("bash"))
+        gate = tmp_path / "gate"
+        launch = db.held.Launch(1, token)
+        wait = f"until [ -e {shlex.quote(str(gate))} ]; do sleep 0.1; done"
+        assert tmux.respawn_pane(pane, str(tmp_path), launch=db.held.launch_command(wait, launch)) == (True, None)
+        time.sleep(0.5)
+        assert not occupant.launch_ended(pane, token)
+        gate.touch()
+        until(True)
+        # What the launch left running in the background is still there, behind a plain shell.
+        assert tmux.respawn_pane(pane, str(tmp_path), launch=db.held.launch_command("sleep 60 &", launch)) == (
+            True, None)
+        deadline = time.monotonic() + 15
+        while token in " ".join(occupant.input_guard.argv_of(out("display-message", "-p", "-t", pane, "#{pane_pid}"))[0]):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert not occupant.launch_ended(pane, token)
+        # An unreadable command line proves nothing.
+        monkeypatch.setattr(occupant.input_guard, "argv_of", lambda pid: ([], False))
+        assert not occupant.launch_ended(pane, token)
+    finally:
+        run(["tmux", "kill-server"], capture_output=True)

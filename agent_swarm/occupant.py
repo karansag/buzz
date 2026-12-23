@@ -115,6 +115,38 @@ def read(pane: str, flavor: str | None) -> tuple[Occupant | None, str | None]:
     return Occupant(pid, *start, tuple(argv) if exact else ()), None
 
 
+def launch_ended(pane: str, token: str) -> bool:
+    """Whether a respawned pane has gone back to a plain shell. Until its
+    launch ends the pane's own process is `shell ... -c <launch>`, with the
+    launch's token (tmux.respawn_pane). A launched process that was left in
+    the background has the token in its environment. Whatever cannot be
+    read counts as still running."""
+    info = tmux._pane_info(pane)
+    argv = input_guard.argv_of(info[0])[0] if info else []
+    if not argv or any(token in arg for arg in argv):
+        return False
+    try:
+        tty = subprocess.run(["ps", "-o", "tty=", "-p", info[0]], capture_output=True, text=True, check=True,
+                             timeout=2).stdout.strip()
+        if not tty or tty.startswith("?"):
+            return False
+        pids = subprocess.run(["ps", "-o", "pid=", "-t", tty], capture_output=True, text=True, check=True,
+                              timeout=2).stdout.split()
+    except (subprocess.SubprocessError, OSError):
+        return False
+    return all(pid == info[0] or not _has_in_environment(pid, token) for pid in pids)
+
+
+def _has_in_environment(pid: str, token: str) -> bool:
+    """Also True when the environment cannot be read (macOS, another user)."""
+    try:
+        return token.encode() in Path(f"/proc/{pid}/environ").read_bytes()
+    except FileNotFoundError:
+        return not Path("/proc/self").exists()  # it ended meanwhile
+    except OSError:
+        return True
+
+
 def _resumed_session(argv: tuple[str, ...], flag: str) -> str | None:
     """The session id a harness's command line resumes, or None."""
     for i, arg in enumerate(argv[1:], 1):

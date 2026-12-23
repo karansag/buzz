@@ -192,6 +192,7 @@ def client(tmp_path, monkeypatch):
     # it is always the agent's harness, idle. test_occupant.py has the rest.
     monkeypatch.setattr(occupant, "read", lambda pane, flavor: (occupant.Occupant("100", "1", 0.0), None))
     monkeypatch.setattr(occupant, "not_idle", lambda pane, flavor, idle_hash: None)
+    monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: False)
 
     spawns = []
     spawn_cwds = []

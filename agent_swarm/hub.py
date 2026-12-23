@@ -1456,7 +1456,7 @@ class Hub:
             same_pane = (launch["node"], launch["tmux_pane"], launch["tmux_server"]) == (
                 current.get("node"), current["tmux_pane"], current.get("tmux_server"))
             if (launch["kind"] in ("restart", "resume") and launch["flavor"] == "agy" and launch["expected_argv"]
-                    and launch["respawned"] and not launch["resume_used"] and same_pane
+                    and launch["respawned"] == 1 and not launch["resume_used"] and same_pane
                     and current.get("flavor") == "agy"):
                 expect_argv, generation = launch["expected_argv"], launch["generation"]
             else:

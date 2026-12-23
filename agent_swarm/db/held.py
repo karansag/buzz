@@ -240,15 +240,17 @@ def begin_launch(conn: sqlite3.Connection, user_id: str, kind: str, *, node: str
 
 
 @_writes
-def mark_respawned(conn: sqlite3.Connection, user_id: str, generation: int, *, tmux_pane: str | None = None,
-                   tmux_server: str | None = None) -> None:
-    """The launch's pane now runs (or may run) the new process; for a resume,
-    the new pane is named here. The launch it replaced is gone for good."""
+def mark_respawned(conn: sqlite3.Connection, user_id: str, generation: int, *, confirmed: bool = True,
+                   tmux_pane: str | None = None, tmux_server: str | None = None) -> None:
+    """The launch's pane now runs the new process (respawned=1), or may run
+    it (2, not `confirmed`: the machine did not say). For a resume, the new
+    pane is named here. The launch it replaced is gone for good."""
     if tmux_pane is not None:
         conn.execute("UPDATE launches SET tmux_pane=?, tmux_server=? WHERE user_id=? AND generation=?",
                      (tmux_pane, tmux_server, user_id, generation))
-    conn.execute("UPDATE launches SET respawned=1, prior=NULL WHERE user_id=? AND generation=?",
-                 (user_id, generation))
+    # A harness that registered in the meantime is proof that it runs.
+    conn.execute("UPDATE launches SET respawned=CASE state WHEN 'registered' THEN 1 ELSE ? END, prior=NULL "
+                 "WHERE user_id=? AND generation=?", (1 if confirmed else 2, user_id, generation))
 
 
 def launch(conn: sqlite3.Connection, user_id: str) -> dict | None:
@@ -302,10 +304,13 @@ def completes_launch(row: dict | None, *, token: str | None, node: str | None, t
 def claims_launch(row: dict | None, *, token: str | None, node: str | None, tmux_pane: str,
                   tmux_server: str | None, flavor: str | None, agent_id: str | None) -> bool:
     """Whether a registration says it is the pending launch's harness: the
-    launched pane, harness and session, proved by its token or not. It
-    keeps the agent's lineage; only completes_launch releases messages."""
+    launched pane, harness and session, proved by its token or not. One
+    in the launched pane that does not name its session yet counts too;
+    while that pane is not known, only the session tells it from any other.
+    It keeps the agent's lineage; only completes_launch releases messages."""
     return row is not None and row["state"] == "launching" and _fits(
-        row, node=node, tmux_pane=tmux_pane, tmux_server=tmux_server, flavor=flavor, agent_id=agent_id)
+        row, node=node, tmux_pane=tmux_pane, tmux_server=tmux_server, flavor=flavor,
+        agent_id=agent_id or (None if row["tmux_pane"] == NEW_PANE else row["expected_session"]))
 
 
 def _fits(row: dict, *, node: str | None, tmux_pane: str, tmux_server: str | None, flavor: str | None,

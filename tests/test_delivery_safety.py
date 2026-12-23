@@ -15,9 +15,10 @@ import time
 
 import pytest
 
-from agent_swarm import config, db, handoff, nodes, tmux, transitions
+from agent_swarm import config, db, handoff, nodes, occupant, tmux, transitions
 from agent_swarm.hub import Hub
 from agent_swarm.input_guard import Uncertain
+from agent_swarm.routes import agents as agents_routes
 from helpers import register
 
 NEW_CLAUDE_TRUST = (
@@ -735,3 +736,185 @@ def test_the_earlier_launch_registering_does_not_release_a_retry_that_respawned(
                                          tmux_pane=row["tmux_pane"], tmux_server=row["tmux_server"],
                                          flavor="claude", agent_id="sess-1")
     assert db.held.launch(hub.conn, user)["state"] == "launching"
+
+
+# ---------- another harness registers from the pane of a pending launch ----------
+
+
+@pytest.fixture
+def launched(client, monkeypatch, tmp_path):
+    """launched(kind, front) restarts or resumes an agent and returns it. Its pane shows `front`."""
+    monkeypatch.setattr(agents_routes, "RESTART_WAIT", 0.0)
+    base, panes = tmux.pane_table(), {}
+    monkeypatch.setattr(tmux, "pane_table", lambda: {**base, **{
+        p: {"label": p, "title": "", "cwd": str(tmp_path), "command": c} for p, c in panes.items()}})
+    answer = [(True, None)]
+
+    def respawn(*args, **kwargs):
+        if isinstance(answer[0], Exception):
+            raise answer[0]
+        return answer[0]
+
+    def spawn(**kwargs):
+        panes["agents:1.0"] = "bash"
+        return tmux.Created("agents:1.0", "agents:1.0", "srv-1"), None
+
+    monkeypatch.setattr(tmux, "respawn_pane", respawn)
+    monkeypatch.setattr(tmux, "spawn_window", spawn)
+
+    def launch(kind, front="claude"):
+        pane = "0:1.0" if kind == "restart" else "0:2.0"
+        panes[pane] = "claude" if kind == "restart" else "bash"
+        user = register(client, pane, flavor="claude", agent_id="sess-1")
+        db.set_cwd(hub_of(client).conn, user, str(tmp_path))
+        r = client.post(f"/agents/{user}/{kind}", json={"force": True, "dry_run": False} if kind == "restart" else None)
+        assert r.status_code == 200 and r.json().get("status") != "skipped", r.text
+        record = db.held.launch(hub_of(client).conn, user)
+        assert record["state"] == "launching"
+        panes[record["tmux_pane"]] = front
+        return user, record
+
+    launch.panes, launch.answer, launch.patch = panes, answer, monkeypatch
+    return launch
+
+
+def claim(client, record, **said):
+    return client.post("/register", json={"tmux_pane": record["tmux_pane"], "flavor": "claude", **said})
+
+
+OTHERS = pytest.mark.parametrize("other", [
+    {"agent_id": "sess-2"}, {"flavor": "pi", "agent_id": "pi-1"}, {"flavor": "pi"}])
+
+
+@OTHERS
+@pytest.mark.parametrize("kind", ["restart", "resume"])
+@pytest.mark.parametrize("front", ["bash", "claude"])
+def test_another_harness_in_the_launched_pane_does_not_take_the_agent(client, launched, kind, other, front):
+    """It took the handle, and the messages held for the launched agent failed."""
+    hub = hub_of(client)
+    user, record = launched(kind, front)
+    before = send(client, user, "first")
+    r = claim(client, record, **other)
+    assert r.status_code == 409 and "may still run in pane" in r.json()["detail"]["error"]
+    after = send(client, user, "second")
+    assert (before["status"], after["status"]) == ("held", "held") and not client._calls
+    launched.panes[record["tmux_pane"]] = "claude"
+    r = claim(client, record, agent_id="sess-1", launch=record["token"])
+    assert r.status_code == 200 and r.json()["user_id"] == user
+    hub.drain(user)
+    assert bodies(client, 2) == ["first", "second"] and len(client._calls) == 2
+    assert {call[0] for call in client._calls} == {record["tmux_pane"]}
+
+
+@pytest.mark.parametrize("kind", ["restart", "resume"])
+@pytest.mark.parametrize("asks", [True, False])
+@pytest.mark.parametrize("front", ["bash", "claude", None])
+def test_another_pane_does_not_take_a_pending_agent_until_its_pane_is_gone(client, launched, kind, asks, front):
+    """With a shell in front the agent looked offline. After the claim even new messages stayed held."""
+    hub = hub_of(client)
+    user, record = launched(kind, front or "bash")
+    held = send(client, user, "first")
+    if front is None:
+        table = tmux.pane_table()
+        del table[record["tmux_pane"]]
+        launched.patch.setattr(tmux, "pane_table", lambda: table)
+    r = client.post("/register", json={"tmux_pane": "0:0.0", "flavor": "claude", **(
+        {"requested_user": user, "agent_id": "sess-2"} if asks else {"agent_id": "sess-1"})})
+    row = db.get_recipient(hub.conn, user)
+    if front is None:
+        assert r.status_code == 200 and r.json()["user_id"] == user and row["tmux_pane"] == "0:0.0"
+        assert send(client, user, "second")["status"] == "delivered"
+        assert db.get_message(hub.conn, held["message_id"])["status"] == "failed"  # it was for the earlier one
+        return
+    assert (row["tmux_pane"], row["agent_id"]) == (record["tmux_pane"], "sess-1")
+    # The same session in a second pane is an agent of its own, as with a live agent.
+    assert r.status_code == 409 if asks else r.json()["user_id"] != user
+    launched.panes[record["tmux_pane"]] = "claude"
+    assert claim(client, record, agent_id="sess-1", launch=record["token"]).json()["user_id"] == user
+    hub.drain(user)
+    assert bodies(client, 1) == ["first"]
+
+
+def test_another_agents_registration_does_not_push_a_pending_one_out_of_its_pane(client, launched):
+    """It asks for its own handle, but the pane's agent would lose its row."""
+    other = register(client, "0:2.0", flavor="claude", agent_id="sess-2")
+    user, record = launched("restart")
+    assert claim(client, record, agent_id="sess-2").status_code == 409
+    rows = {u: db.get_recipient(hub_of(client).conn, u)["tmux_pane"] for u in (user, other)}
+    assert rows == {user: "0:1.0", other: "0:2.0"}
+
+
+def test_a_pending_agent_can_register_without_its_token_and_take_a_name(client, launched):
+    user, record = launched("restart")
+    held = send(client, user, "first")
+    assert claim(client, record).json()["user_id"] == user  # it does not name its session yet
+    r = claim(client, record, agent_id="sess-1", requested_user="newname")
+    assert r.status_code == 200 and r.json()["renamed_from"] == user
+    assert db.get_message(hub_of(client).conn, held["message_id"])["status"] == "held"
+    claim(client, record, agent_id="sess-1", launch=record["token"])
+    hub_of(client).drain("newname")
+    assert bodies(client, 1) == ["first"]
+
+
+def test_an_unconfirmed_agy_restart_gets_no_early_message(client):
+    """serval: the old agy, resumed with the same command, got it before the late respawn killed it."""
+    hub = hub_of(client)
+    user, *_ = _agy_restart(client, respawned=False)
+    record = db.held.launch(hub.conn, user)
+    db.held.mark_respawned(hub.conn, user, record["generation"], confirmed=False)
+    assert send(client, user, "first")["status"] == "held" and not client._calls
+    assert db.held.launch(hub.conn, user)["resume_used"] == 0
+    db.held.mark_respawned(hub.conn, user, record["generation"])
+    hub.drain(user)
+    assert bodies(client, 1) == ["first"]
+
+
+@pytest.mark.parametrize("sure, respawned", [(True, 1), (False, 2)])
+def test_a_resume_records_whether_its_command_was_confirmed(client, launched, monkeypatch, sure, respawned):
+    spawn = tmux.spawn_window
+
+    def unsure(**kwargs):
+        lost = tmux.Uncertain("timed out")
+        lost.created = spawn(**kwargs)[0]
+        raise lost
+
+    if not sure:
+        monkeypatch.setattr(tmux, "spawn_window", unsure)
+    _, record = launched("resume")
+    assert (record["tmux_pane"], record["respawned"]) == ("agents:1.0", respawned)
+
+
+@pytest.mark.parametrize("sure", [True, False])
+def test_a_launch_that_is_over_does_not_keep_the_pane(client, launched, monkeypatch, sure):
+    """The restarted harness ended, and the owner starts another in its pane.
+    A respawn that tmux did not confirm may still come, whatever the pane shows."""
+    monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: token == record["token"])
+    if not sure:
+        launched.answer[0] = tmux.Uncertain("timed out")
+    user, record = launched("restart")
+    assert record["respawned"] == (1 if sure else 2)
+    r = claim(client, record, agent_id="sess-2")
+    assert r.status_code == (200 if sure else 409)
+    if sure:
+        assert r.json()["user_id"] == user and send(client, user, "first")["status"] == "delivered"
+
+
+def test_the_replaced_harness_does_not_undo_a_switch(client, monkeypatch):
+    """The switch's own rule: a late hook of claude, and pi without its session id at first."""
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    hub = hub_of(client)
+    row = db.get_recipient(hub.conn, user)
+    started = db.held.begin_launch(hub.conn, user, "switch", node=row["node"], tmux_pane="0:1.0",
+                                   tmux_server=row["tmux_server"], flavor="pi", expected_session="pi-1")
+    held = send(client, user, "first")
+    # Pi can be faster than the hub, which still has claude there.
+    early = client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "pi"})
+    assert early.status_code == 200 and early.json()["user_id"] == user
+    assert client.post("/register", json={
+        "tmux_pane": "0:1.0", "flavor": "claude", "agent_id": "sess-1"}).status_code == 409
+    assert client.post("/register", json={"tmux_pane": "0:1.0", "flavor": "pi", "agent_id": "pi-1",
+                                          "launch": started.token}).json()["user_id"] == user
+    table = tmux.pane_table()
+    monkeypatch.setattr(tmux, "pane_table", lambda: {**table, "0:1.0": {**table["0:1.0"], "command": "pi"}})
+    hub.drain(user)
+    assert db.get_message(hub.conn, held["message_id"])["status"] == "delivered"
