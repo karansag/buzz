@@ -12,6 +12,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
+import shlex
 import socket
 import tempfile
 import tomllib
@@ -81,6 +83,50 @@ def extra_models(flavor: str) -> list[str]:
         if isinstance(item, str) and (model := item.strip()) and model not in out:
             out.append(model)
     return out
+
+
+# A word every shell reads as it is written: plain characters and quoted text.
+_WORD = re.compile(r"""(?:[\w./:=,@%+-]|'[^'\n]*'|"[^"$`\\!\n]*")+""", re.ASCII)
+ASSIGNMENT = re.compile(r"([A-Za-z_]\w*)=(.*)", re.ASCII | re.DOTALL)
+_OPTION = re.compile(r"(--[A-Za-z][\w-]*)(=?)|(-[A-Za-z])", re.ASCII)
+
+
+def command_words(command: str) -> list[str] | None:
+    """The words of a shell command, still quoted. None when it has syntax
+    that a shell would act on."""
+    words = []
+    at = 0
+    while at < len(command):
+        if command[at] in " \t":
+            at += 1
+            continue
+        word = _WORD.match(command, at)
+        if word is None or (word.end() < len(command) and command[word.end()] not in " \t"):
+            return None
+        words.append(word.group())
+        at = word.end()
+    return words
+
+
+def shown_command(command: str) -> str:
+    """A configured command as others may see it. It can hold keys, so every
+    value is left out: only the names of options and of the variables before
+    the program, and the program, are shown."""
+    shown = []
+    program = False
+    for raw in command_words(command) or ():
+        word = "".join(shlex.split(raw))
+        if not program and (found := ASSIGNMENT.match(raw)):
+            shown.append(f"{found.group(1)}=…")
+        elif not program:
+            program = True
+            shown.append(word if re.fullmatch(r"[\w./+-]+", word) else "…")
+        elif found := _OPTION.match(word):
+            name = found.group(1) or found.group(3)
+            shown.append(word if word == name else name + found.group(2) + "…" if found.group(1) else name + "…")
+        else:
+            shown.append("…")
+    return " ".join(shown) or "(configured command)"
 
 
 def spawn_dirs() -> list[str]:

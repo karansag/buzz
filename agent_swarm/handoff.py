@@ -39,7 +39,6 @@ import re
 from collections import Counter, deque
 import secrets
 import shlex
-import subprocess
 import tempfile
 import time
 import uuid
@@ -47,7 +46,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import harnesses, occupant, restart, restore
+from . import codex_launch, config, harnesses, occupant, restart, restore
 
 # Harnesses this module can move an agent to (and read transcripts from).
 FLAVORS = harnesses.HANDOFF_TARGETS
@@ -149,7 +148,7 @@ class Switch:
     pane: str | None = None
     session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     session_path: Path | None = None
-    command: str | None = None
+    command: str | None = field(default=None, repr=False)
     turns: int = 0
     dropped: int = 0
     clipped: int = 0  # turns that travel with part of their text missing
@@ -159,6 +158,13 @@ class Switch:
     route: str = "native"
     max_chars: int = MAX_BUDGET_CHARS
     over_window: bool = False  # the caller allows more than half the window
+    # Codex: the model provider a launch in this pane uses (see codex_launch).
+    provider: str | None = None
+    codex: codex_launch.Launch | None = None
+    # `command` as others may see it. The command itself can hold keys.
+    shown: str | None = None
+    # Said when the switch starts the owner's login shell to look for Codex.
+    startup_note: str | None = None
     # The target model's window in tokens, when known.
     window: int | None = None
     skip: str | None = None
@@ -190,7 +196,7 @@ class Switch:
             "pane": self.pane,
             "session_id": self.session_id,
             "session_path": str(self.session_path) if self.session_path else None,
-            "command": self.command,
+            "command": self.shown,
             "turns": self.turns,
             "dropped": self.dropped,
             "clipped": self.clipped,
@@ -199,6 +205,8 @@ class Switch:
             "chars": self.chars,
             "max_chars": self.max_chars,
             "window": self.window,
+            "provider": self.provider,
+            "startup_note": self.startup_note,
             "budget_note": self.budget_note,
             "review_note": self.review_note,
             "unchecked": occupant.UNCHECKED,
@@ -1198,8 +1206,9 @@ def _token() -> str:
 
 
 def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None,
-                  session_id: str, now: float | None = None) -> Path:
-    """Write a new resumable session for `flavor`; returns its path.
+                  session_id: str, now: float | None = None, provider: str | None = None) -> Path:
+    """Write a new resumable session for `flavor`; returns its path. `provider`
+    is the model provider Codex uses where it will be resumed.
 
     The file is created next to the harness's own sessions, so its resume
     command finds it by id. Nothing here reads or writes the source session.
@@ -1210,7 +1219,9 @@ def write_session(flavor: str, turns: list[Turn], *, cwd: str, model: str | None
     if flavor == "pi":
         return _write_pi(turns, cwd=cwd, model=model, session_id=session_id, now=now)
     if flavor == "codex":
-        return _write_codex(turns, cwd=cwd, session_id=session_id, now=now)
+        if not provider:
+            raise ValueError("the Codex model provider is unknown")
+        return _write_codex(turns, cwd=cwd, session_id=session_id, now=now, provider=provider)
     raise ValueError(f"cannot write {flavor} sessions")
 
 
@@ -1276,17 +1287,18 @@ def _codex_rollout_path(session_id: str, now: float) -> Path:
             / f"rollout-{local:%Y-%m-%dT%H-%M-%S}-{session_id}.jsonl")
 
 
-def _write_codex(turns, *, cwd, session_id, now) -> Path:
+def _write_codex(turns, *, cwd, session_id, now, provider) -> Path:
     """A rollout as Codex writes one, with only what `codex resume` needs:
     the session's metadata, each turn as a model message, and each turn
     again as an event, which is what the resumed screen shows. Codex indexes
     the file and adds its own records when it resumes it. The model is not
-    named here; the resume command passes it."""
+    named here; the resume command passes it. Codex resumes with the provider
+    named here, not the one in its settings."""
     stamp = _iso(now)
     lines: list[dict] = [{"timestamp": stamp, "type": "session_meta", "payload": {
         "id": session_id, "session_id": session_id, "timestamp": stamp, "cwd": cwd,
         "originator": "codex_cli_rs", "cli_version": ".".join(map(str, CODEX_NATIVE_FROM)),
-        "source": "cli", "model_provider": "openai"}}]
+        "source": "cli", "model_provider": provider}}]
     for index, turn in enumerate(turns):
         stamp = _iso(now + index / 1000)
         user = turn.role == "user"
@@ -1296,21 +1308,6 @@ def _write_codex(turns, *, cwd, session_id, now) -> Path:
         lines.append({"timestamp": stamp, "type": "event_msg", "payload": {
             "type": "user_message" if user else "agent_message", "message": turn.text}})
     return _write_lines(_codex_rollout_path(session_id, now), lines)
-
-
-def _codex_version_output() -> str:
-    spec = harnesses.HARNESSES["codex"]
-    try:
-        return subprocess.run([spec.binary, "--version"], capture_output=True, text=True,
-                              timeout=10, check=False).stdout
-    except (subprocess.SubprocessError, OSError):
-        return ""
-
-
-def codex_version() -> tuple[int, int, int] | None:
-    """The installed Codex release ("codex-cli 0.177.3"), or None when unknown."""
-    found = re.search(r"(\d+)\.(\d+)\.(\d+)", _codex_version_output())
-    return tuple(int(part) for part in found.groups()) if found else None
 
 
 # ---------- seed route: handoff files a fresh session reads ----------
@@ -1727,7 +1724,9 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
             except (OSError, ValueError) as error:
                 item.skip = str(error)
                 return item
-            if to in SEED_TARGETS or (to == "codex" and (codex_version() or (0,)) < CODEX_NATIVE_FROM):
+            if to == "codex" and (reason := _resolve_codex(item)):
+                item.skip = f"{reason}; nothing was switched"
+            elif to in SEED_TARGETS or item.route == "seed":
                 item.route = "seed"
                 item.marker = f"HANDOFF-END-{secrets.token_hex(4).upper()}"
                 item.session_path = handoff_path(item.handle, _stamp(_now()))
@@ -1779,13 +1778,51 @@ def _carry(item: Switch) -> list[Turn]:
 
 def resume_command(item: Switch) -> str | None:
     """Resume the written session, with the prompt that fits the handoff."""
+    configured = config.harness_command(item.to)
     resume = restore.resume_command({"flavor": item.to, "agent_id": item.session_id, "model": item.model})
-    return resume and f"{resume} {shlex.quote(continue_prompt(item.to, bool(item.review_note)))}"
+    return _show(item, resume and f"{resume} {shlex.quote(continue_prompt(item.to, bool(item.review_note)))}",
+                 configured)
+
+
+STARTUP_NOTE = (
+    "to find Codex, Buzz starts your login shell once for a dry run and twice for a switch, before the launch "
+    "itself; anything your shell profile does, such as writing files or starting jobs, happens each time")
+
+
+def _show(item: Switch, command: str | None, configured: str | None) -> str | None:
+    """Keep what may be shown of `command`, which was built while the
+    harness's configured command was `configured`; returns `command`."""
+    if command is None or configured != config.harness_command(item.to):
+        item.shown = None
+    elif configured is None:
+        item.shown = command
+    else:
+        item.shown = config.shown_command(configured) + command.removeprefix(configured)
+    return command
+
+
+def _resolve_codex(item: Switch) -> str | None:
+    """Find out which Codex the pane would start, and set the route and the
+    provider from it; returns why that is not possible, or None."""
+    if not item.pane:
+        return "it has no pane to start Codex in"
+    item.startup_note = STARTUP_NOTE
+    try:
+        launch = codex_launch.resolve(item.pane, item.cwd)
+    except codex_launch.Unresolved as error:
+        return str(error)
+    if item.codex not in (None, launch):
+        return "the Codex command, version or model provider changed since the plan"
+    item.codex, item.provider = launch, launch.provider
+    if launch.version < CODEX_NATIVE_FROM:
+        item.route = "seed"
+    return None
 
 
 def seed_command(item: Switch, model: str | None) -> str | None:
     """Launch the target harness with one prompt: read every handoff part, to
     the end marker, and go on."""
+    configured = config.harness_command(item.to)
     launch = harnesses.spawn_launch_command(item.to, model, allow_unlisted=True)
     if not launch or not item.parts:
         return None
@@ -1793,7 +1830,7 @@ def seed_command(item: Switch, model: str | None) -> str | None:
                          bool(item.review_note))
     # agy takes no bare prompt; -i runs one and stays interactive.
     flag = "-i " if item.to == "agy" else ""
-    return f"{launch} {flag}{shlex.quote(prompt)}"
+    return _show(item, f"{launch} {flag}{shlex.quote(prompt)}", configured)
 
 
 def seed_prompt(index: Path, index_lines: int, count: int, marker: str, waiting: bool = False) -> str:
@@ -1835,6 +1872,8 @@ def write(item: Switch) -> Path:
     # The source may have changed since the plan, so the plan's checks and
     # counts are made again, and the launch prompt follows from them.
     turns = _carry(item)
+    if item.to == "codex" and (reason := _resolve_codex(item)):
+        raise ValueError(reason)
     with_preamble = [preamble(item), *turns]
     item.chars = sum(len(turn.text) for turn in with_preamble)
     if item.route == "seed":
@@ -1844,7 +1883,7 @@ def write(item: Switch) -> Path:
     item.command = resume_command(item)
     item.session_path = write_session(
         item.to, with_preamble, cwd=item.cwd, model=item.model,
-        session_id=item.session_id,
+        session_id=item.session_id, provider=item.provider,
     )
     _write_session_note(item, turns)
     return item.session_path
@@ -1870,6 +1909,8 @@ def apply(item: Switch, respawn) -> tuple[str, str | None]:
         return "failed", "no pane to switch"
     try:
         write(item)
+        if item.codex and item.codex.command != config.harness_command("codex"):
+            raise ValueError("the Codex command changed since the plan")
     except (OSError, ValueError) as error:
         return "failed", f"could not write the {item.to} session: {error}"
     launched_at = time.monotonic()

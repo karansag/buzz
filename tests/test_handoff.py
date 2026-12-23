@@ -220,7 +220,8 @@ def test_written_session_is_resumable_and_the_source_is_untouched(target, fake_h
     session_id, source = source_for("claude", fake_homes)
     before = source.read_bytes()
     item = handoff.Switch(handle="otter", to=target, model=None, from_flavor="claude",
-                          from_agent_id=session_id, source_path=source, cwd=CWD, pane="%1")
+                          from_agent_id=session_id, source_path=source, cwd=CWD, pane="%1",
+                          provider="openai")
     item.command = handoff.restore.resume_command({"flavor": target, "agent_id": item.session_id})
     path = handoff.write(item)
     assert path == item.session_path if item.session_path else True
@@ -373,12 +374,12 @@ def test_codex_target_resumes_a_written_rollout(fake_homes, monkeypatch):
     assert handoff.uuid.UUID(item.session_id).version == 7
 
 
-@pytest.mark.parametrize("version", ["codex-cli 0.176.9\n", "codex-cli 0.150.0\n", ""])
-def test_an_older_or_unknown_codex_is_seeded_instead(version, fake_homes, monkeypatch):
+@pytest.mark.parametrize("version", [(0, 176, 9), (0, 150, 0)])
+def test_an_older_codex_is_seeded_instead(version, fake_homes, monkeypatch):
     # Before 0.177.3 a hand-written rollout resumed empty, so the conversation
-    # goes in handoff files a fresh session reads. An unknown release is
-    # treated as old.
-    monkeypatch.setattr(handoff, "_codex_version_output", lambda: version)
+    # goes in handoff files a fresh session reads.
+    monkeypatch.setattr(handoff.codex_launch, "resolve",
+                        lambda pane, cwd: handoff.codex_launch.Launch(version, "openai"))
     source_for("claude", fake_homes)
     calls = []
     monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
@@ -399,13 +400,35 @@ def test_an_older_or_unknown_codex_is_seeded_instead(version, fake_homes, monkey
     assert f"1. {part} (lines 1-{len(body.splitlines())})" in index.read_text()
 
 
-def test_codex_version_reads_the_release_number(monkeypatch):
-    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.177.3\n")
-    assert handoff.codex_version() == (0, 177, 3) >= handoff.CODEX_NATIVE_FROM
-    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.99.12\n")
-    assert handoff.codex_version() == (0, 99, 12) < handoff.CODEX_NATIVE_FROM
-    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "command not found")
-    assert handoff.codex_version() is None
+def test_codex_target_names_the_provider_the_launch_uses(fake_homes, monkeypatch):
+    monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
+    asked = []
+    monkeypatch.setattr(handoff.codex_launch, "resolve", lambda pane, cwd: asked.append((pane, cwd))
+                        or handoff.codex_launch.Launch((0, 177, 4), "my-gateway"))
+    source_for("claude", fake_homes)
+    item = handoff.plan(recipient(), "codex")
+    assert item.describe()["provider"] == "my-gateway" and asked == [("%1", CWD)]
+    handoff.apply(item, lambda cwd, command: OK)
+    meta = json.loads(item.session_path.read_text().splitlines()[0])
+    assert meta["payload"]["model_provider"] == "my-gateway"
+    # Only Codex is asked, and only for a switch that would go ahead.
+    assert handoff.plan(recipient(), "pi").provider is None
+    assert handoff.plan(recipient(activity={"status": "working"}), "codex").skip and len(asked) == 2
+
+
+def test_an_unresolved_codex_provider_refuses_before_anything_is_written(fake_homes, monkeypatch):
+    def unknown(pane, cwd):
+        raise handoff.codex_launch.Unresolved("Codex did not start there")
+    monkeypatch.setattr(handoff.codex_launch, "resolve", unknown)
+    source_for("claude", fake_homes)
+    item = handoff.plan(recipient(), "codex", force=True)
+    assert item.skip == "Codex did not start there; nothing was switched" and item.command is None
+    respawned = []
+    assert handoff.apply(item, lambda *args: respawned.append(args))[0] == "failed"
+    assert respawned == [] and not fake_homes["codex"].exists()
+    assert "no pane" in handoff.plan(recipient(tmux_pane=None), "codex").skip
+    with pytest.raises(ValueError, match="provider"):
+        handoff.write_session("codex", [handoff.Turn("user", "x")], cwd=CWD, model=None, session_id="s")
 
 
 def _part_bounds_hold(bodies):
@@ -1268,7 +1291,6 @@ def carried(item) -> str:
 @pytest.fixture
 def started(monkeypatch):
     monkeypatch.setattr(handoff.restore, "startup", lambda *args, **kwargs: ("ok", None))
-    monkeypatch.setattr(handoff, "_codex_version_output", lambda: "codex-cli 0.177.3\n")
 
 
 def switched(**over):
@@ -1712,3 +1734,70 @@ def test_notes_of_deleted_sessions_are_pruned(fake_homes, started):
     assert not note.exists() and linked.is_symlink()
     assert all(note.with_name(name).read_text() == text for name, text in others.items())
     assert handoff._session_note(kept).exists() and handoff._session_note(unmounted).exists()
+
+
+@pytest.mark.parametrize("now", [
+    ((0, 177, 4), "other", None), ((0, 170, 0), "mine", None), ((0, 177, 4), "mine", "codex --yolo"), None])
+def test_a_codex_that_changed_since_the_plan_stops_the_switch(now, fake_homes, started, monkeypatch):
+    source_for("claude", fake_homes)
+    Launch = handoff.codex_launch.Launch
+    monkeypatch.setattr(handoff.codex_launch, "resolve", lambda pane, cwd: Launch((0, 177, 4), "mine"))
+    item = handoff.plan(recipient(), "codex")
+
+    def later(pane, cwd):
+        if now is None:
+            raise handoff.codex_launch.Unresolved("Codex did not start there")
+        return Launch(*now)
+    monkeypatch.setattr(handoff.codex_launch, "resolve", later)
+    respawned = []
+    state, reason = handoff.apply(item, lambda *args: respawned.append(args) or OK)
+    assert state == "failed" and ("changed since the plan" in reason or "did not start" in reason)
+    assert respawned == [] and not item.session_path.exists()
+
+
+def test_a_codex_command_edited_during_the_write_stops_the_switch(fake_homes, started, monkeypatch):
+    source_for("claude", fake_homes)
+    item = handoff.plan(recipient(), "codex")
+    real = handoff.write_session
+    monkeypatch.setattr(handoff, "write_session", lambda *a, **k: (
+        monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --oss"), real(*a, **k))[1])
+    respawned = []
+    state, reason = handoff.apply(item, lambda *args: respawned.append(args) or OK)
+    assert state == "failed" and "command changed" in reason and respawned == []
+
+
+SECRET_COMMANDS = [
+    ("MARK=SECRET codex -c 'x=\"SECRET\"' -m SECRET --config=SECRET --yolo", "MARK=… codex -c … -m … --config=… --yolo"),
+    ("A='b SECRET' B=SECRET /opt/bin/codex", "A=… B=… /opt/bin/codex"),
+]
+
+
+@pytest.mark.parametrize("command,shown", SECRET_COMMANDS)
+@pytest.mark.parametrize("version", [(0, 177, 4), (0, 177, 2)])  # resumed, and seeded from files
+def test_the_plan_shows_a_configured_command_without_its_values(version, command, shown, fake_homes, started, monkeypatch):
+    source_for("claude", fake_homes)
+    monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", command)
+    monkeypatch.setattr(handoff.codex_launch, "resolve", lambda pane, cwd: handoff.codex_launch.Launch(version, "openai", command))
+    item = handoff.plan(recipient(), "codex", "gpt-x")
+    calls = []
+    for _ in range(2):
+        assert item.describe()["command"].startswith(f"{shown} ") and "gpt-x" in item.describe()["command"]
+        assert "SECRET" not in json.dumps(item.describe()) and "SECRET" not in repr(item)
+        if not calls:
+            state, _reason = handoff.apply(item, lambda cwd, launch: calls.append(launch) or OK)
+    assert state != "failed" and calls[0].startswith(f"{command} ")
+
+
+def test_a_command_built_while_the_setting_changes_is_not_shown(fake_homes, monkeypatch):
+    source_for("claude", fake_homes)
+    real = handoff.restore.resume_command
+    monkeypatch.setattr(handoff.restore, "resume_command", lambda agent: (
+        monkeypatch.setenv("AGENT_SWARM_PI_COMMAND", "KEY=SECRET pi"), real(agent))[1])
+    item = handoff.plan(recipient(), "pi")
+    assert "SECRET" in item.command and item.describe()["command"] is None
+
+
+def test_only_a_switch_into_codex_says_it_starts_the_login_shell(fake_homes):
+    source_for("claude", fake_homes)
+    assert "twice for a switch" in handoff.plan(recipient(), "codex").describe()["startup_note"]
+    assert handoff.plan(recipient(), "pi").describe()["startup_note"] is None

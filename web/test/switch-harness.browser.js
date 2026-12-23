@@ -28,6 +28,8 @@ for (const width of [390, 1280]) {
       const plan = {
         from_flavor: agent.flavor, to: request.to, model: request.model || null,
         turns: 14, chars: 3200, cwd: "/tmp/fictional-project", dropped: 3, max_chars: 150000,
+        startup_note: request.to === "codex" ? "to find Codex, Buzz starts your login shell" : null,
+        provider: request.model ? "my-gateway" : request.to === "codex" ? "openai" : null,
         budget_note: request.model ? "its summary and last turn alone are 3,200 characters, over the 2,000 budget" : null,
         review_note: request.model ? "1 image was left out" : null,
         unchecked: "Buzz cannot check for subagents or background jobs",
@@ -59,11 +61,14 @@ for (const width of [390, 1280]) {
       assert.equal(await dialog.getByText(/over the .* budget/).count(), 0);
       assert.equal(await dialog.getByText(/will wait for you/).count(), 0);
       await dialog.getByText("Buzz cannot check for subagents or background jobs.", { exact: true }).waitFor();
+      assert.equal(await dialog.getByText(/model provider/).count(), 0);
       await dialog.getByText("This agent is working. Switching will interrupt its active turn.").waitFor();
       assert.equal(await model.inputValue(), "");
       await model.selectOption("codex-test-model");
       await dialog.getByText("its summary and last turn alone are 3,200 characters, over the 2,000 budget.", { exact: true }).waitFor();
       await dialog.getByText("stoat will wait for you after the switch: 1 image was left out.", { exact: true }).waitFor();
+      await dialog.getByText("Note: to find Codex, Buzz starts your login shell.", { exact: true }).waitFor();
+      await dialog.getByText("Codex uses the model provider my-gateway here. The conversation goes to it.", { exact: true }).waitFor();
       await apply.click();
       await dialog.getByText("Switching to codex…").waitFor();
       for (const control of [apply, cancel, target, model]) assert.equal(await control.isDisabled(), true);

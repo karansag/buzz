@@ -244,7 +244,10 @@ class Created(NamedTuple):
 
 def _error_text(e: Exception) -> str:
     if isinstance(e, subprocess.CalledProcessError):
-        return (e.stderr or "").strip() or str(e)
+        return (e.stderr or "").strip() or f"tmux exited with status {e.returncode}"
+    if isinstance(e, subprocess.TimeoutExpired):
+        # Its own text has the whole command: a launch can hold the owner's keys.
+        return f"tmux did not answer within {e.timeout:g} s"
     return str(e)
 
 
@@ -604,7 +607,7 @@ def respawn_pane(pane: str, cwd: str | None = None, *, launch: str | None = None
     except subprocess.CalledProcessError as e:
         return False, _error_text(e)
     except (subprocess.SubprocessError, FileNotFoundError) as e:
-        raise Uncertain(str(e)) from e
+        raise Uncertain(f"respawn did not report back: {_error_text(e)}") from e
     return True, None
 
 

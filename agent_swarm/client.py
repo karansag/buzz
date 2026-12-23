@@ -1343,7 +1343,7 @@ def cmd_switch(args: argparse.Namespace) -> int:
         print(f"{h}: now {plan.get('to') or args.to}" + (f" (session {session})" if session else ""))
         if plan.get("review_note"):
             print(f"{h}: waits for you before going on: {plan['review_note']}")
-        for note in ("budget_note", "effort_note", "unchecked"):
+        for note in ("budget_note", "effort_note", "unchecked", "startup_note"):
             if plan.get(note):
                 print(f"{h}: {plan[note]}")
         if warning := body.get("warning"):

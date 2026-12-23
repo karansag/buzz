@@ -1295,7 +1295,9 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     # A seeded harness names its own session when it starts; the made-up id
     # in the plan, or the old harness's id, would resume the wrong conversation.
     # Codex is seeded only below the release that resumes a written rollout.
-    monkeypatch.setattr(handoff, "_codex_version_output", lambda: f"codex-cli {codex}\n")
+    release = tuple(map(int, codex.split(".")))
+    monkeypatch.setattr(handoff.codex_launch, "resolve",
+                        lambda pane, cwd: handoff.codex_launch.Launch(release, "openai"))
     folder = tmp_path / "work"
     folder.mkdir()
     user = register(client, "0:0.0", agent_id="switch-src", flavor="claude", model="old-claude")

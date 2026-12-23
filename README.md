@@ -113,6 +113,12 @@ A switch, like a restart, kills only the agent's own harness process. That must 
 
 The last message from you, and the last one from another agent, always travel whole. When something else may be missing (a message shortened or dropped to fit the budget, an image, a transcript line that cannot be read), the plan's `review_note` says so. The agent then waits for your next message instead of carrying on.
 
+A Codex session names its model provider, and Codex resumes with that one. So a switch into Codex first asks Codex which provider it would use, in the pane's own environment, shell and folder. If that cannot be known, the switch is refused and the running agent is left alone. This happens when `codex` there is an alias, a function or a wrapper, when the configured command has anything but `codex` and common options (`--profile` and `--oss` are not among them), or when Codex's settings do not load. The check covers the provider's name, not the URL its settings give it.
+
+To find Codex, Buzz starts your login shell once for a dry run (the dashboard's preview is one) and twice for a switch, and the launch then starts it again. The second check catches a change since the first. So anything your shell profile does, such as writing files, starting jobs or asking questions, happens each time, also when nothing is switched. The plan's `startup_note` says so.
+
+The plan shows a command you configured without its values (`KEY=… codex -c …`), because they can hold keys.
+
 ## Messaging
 
 Every message is recorded in SQLite and delivered via bracketed paste into the recipient's tmux pane with a header:

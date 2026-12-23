@@ -112,6 +112,10 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped</span>
       ${" "}to fit ${plan.max_chars} chars.
     </p>`}
+    ${plan?.provider && plan.provider !== "openai" && html`<p>
+      Codex uses the model provider <code>${plan.provider}</code> here. The conversation goes to it.
+    </p>`}
+    ${plan?.startup_note && html`<p>Note: ${plan.startup_note}.</p>`}
     ${plan?.budget_note && html`<p class="switch-harness-warning">${plan.budget_note}.</p>`}
     ${plan?.review_note && html`<p class="switch-harness-warning">
       ${user} will wait for you after the switch: ${plan.review_note}.
