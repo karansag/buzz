@@ -350,6 +350,8 @@ def _shell_starting(tty: str) -> bool:
         os.close(fd)
 
 
+# How long a new pane may take to start its shell.
+PANE_WAIT = 5.0
 # How long a launched harness may take to start.
 WAIT = 30.0
 # How long it may take when the shell it was typed into is itself slow to
@@ -436,11 +438,19 @@ class Outcome:
 
 def _bare_shell(target: str) -> str:
     """The id of the pane at `target`, which has to be at a shell.
-    Positional targets can move during a staggered restore."""
-    current = subprocess.run(
-        ["tmux", "display-message", "-p", "-t", target, "#{pane_id}\t#{pane_current_command}"],
-        capture_output=True, text=True, check=True, timeout=10,
-    ).stdout.strip().split("\t")
+    Positional targets can move during a staggered restore. A pane that was
+    just made shows tmux itself until its shell starts, so that is waited
+    out for up to PANE_WAIT seconds, and only for the pane seen first."""
+    deadline = time.monotonic() + PANE_WAIT
+    while True:
+        current = subprocess.run(
+            ["tmux", "display-message", "-p", "-t", target, "#{pane_id}\t#{pane_current_command}"],
+            capture_output=True, text=True, check=True, timeout=10,
+        ).stdout.strip().split("\t")
+        if current[1:] != ["tmux"] or time.monotonic() >= deadline:
+            break
+        target = current[0]
+        time.sleep(0.05)
     if len(current) != 2 or current[1] not in tmux.SHELL_COMMANDS:
         raise ValueError("target is no longer a bare shell")
     return current[0]

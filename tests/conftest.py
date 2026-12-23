@@ -53,6 +53,31 @@ def _fake_tmux_answers(monkeypatch):
     monkeypatch.setattr(tmux, "no_server", lambda: True)
 
 
+@pytest.fixture(scope="session")
+def _harness_stand_ins(tmp_path_factory):
+    """A folder with a program for each harness that only notes it was run, and that note."""
+    folder = tmp_path_factory.mktemp("harnesses")
+    ran = folder / "ran"
+    for name in {harnesses.get(flavor).binary for flavor in harnesses.SPAWNABLE_FLAVORS}:
+        program = folder / name
+        program.write_text(f"#!/bin/sh\necho {name} \"$@\" >> '{ran}'\nexit 1\n")
+        program.chmod(0o755)
+    return folder, ran
+
+
+@pytest.fixture(autouse=True)
+def _no_real_harness(_harness_stand_ins, monkeypatch):
+    """No test may start a real harness by its name: it could resume a real
+    session or update itself. The test that tries fails."""
+    folder, ran = _harness_stand_ins
+    ran.write_text("")
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    yield ran
+    if os.path.getsize(ran):  # the test's own fakes are still in place, some for Path
+        with open(ran) as lines:
+            pytest.fail(f"the test started a harness by its real name: {lines.read()}")
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_network: the test may open real HTTP connections")
 

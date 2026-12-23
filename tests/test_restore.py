@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent_swarm import harnesses, restore, tmux
+from agent_swarm import harnesses, restore
 
 SERVER = "100:1700000000"
 
@@ -216,7 +216,7 @@ def test_apply_checks_shell_again_and_uses_immutable_pane_id(monkeypatch):
 
 
 @pytest.fixture
-def isolated_tmux(monkeypatch):
+def isolated_tmux(monkeypatch, tmp_path):
     if not shutil.which("tmux"):
         pytest.skip("tmux is not installed")
     sock = "restore-test-" + uuid.uuid4().hex
@@ -234,8 +234,10 @@ def isolated_tmux(monkeypatch):
     monkeypatch.setattr(restore.subprocess, "run", run)
     try:
         # Plain sh in every pane: a login shell would run this user's startup
-        # files, which take over ten seconds on a busy host.
+        # files, which take over ten seconds on a busy host. No home either:
+        # ~/.bashrc would put the real harnesses first in PATH again.
         t("start-server", ";", "set-option", "-g", "default-command", "exec /bin/sh", ";",
+          "set-environment", "-g", "HOME", str(tmp_path / "no-home"), ";",
           "new-session", "-d", "-s", "keeper")
         yield t
     finally:
@@ -264,9 +266,12 @@ def test_restore_nine_panes_with_saved_numbering_and_directories(isolated_tmux, 
     assert restore.plan(snap, restore.read_layout()) == []
 
 
+HUNG = 60
+
+
 def wait_until(ready, what):
     """Wait for a real process to get somewhere. The limit only ends a hung test."""
-    deadline = time.monotonic() + 60
+    deadline = time.monotonic() + HUNG
     while not ready():
         assert time.monotonic() < deadline, f"timed out waiting for {what}"
         time.sleep(0.02)
@@ -274,10 +279,23 @@ def wait_until(ready, what):
 
 def clock_that_waits_for(monkeypatch, ready):
     """Give restore a clock that moves only when it sleeps, and only once
-    `ready()`: its limits then never run out on a pane that is merely slow."""
-    now = [0.0]
+    `ready()`: its limits then never run out on a pane that is merely slow.
+    Before anything is typed, it only waits for a new pane's shell."""
+    deadline = time.monotonic() + HUNG
+    now, typed, type_launch = [0.0], [], restore._type_launch
+
+    def typing(*args):
+        restore._bare_shell(args[0])
+        typed.append(True)
+        type_launch(*args)
+
+    monkeypatch.setattr(restore, "_type_launch", typing)
 
     def sleep(seconds):
+        if not typed:
+            assert time.monotonic() < deadline, "timed out waiting for the new pane's shell"
+            time.sleep(0.02)
+            return
         wait_until(ready, "the launched commands")
         now[0] += seconds
 
@@ -423,7 +441,7 @@ def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, monkeypat
     assert why is None
     # Made-up command in place of the real resume: never resume a real session in a test.
     # It only carries Claude's name.
-    steps[1].launch = steps[1].launch.split(" && ")[0] + " && exec bash -c 'exec -a claude sleep 30'"
+    steps[1].launch = "exec bash -c 'exec -a claude sleep 30'"
     registered = []
     clock_that_waits_for(monkeypatch, lambda: "claude" in t(
         "list-panes", "-s", "-t", "=system", "-F", "#{pane_current_command}").split())
@@ -434,6 +452,95 @@ def test_restore_one_agent_into_a_new_window_end_to_end(isolated_tmux, monkeypat
     assert len(panes) == 2
     new = panes[1].split()
     assert registered == [new[0]] and new[1:] == [str(folder), "claude"]
+
+
+def test_a_harness_name_is_a_stand_in_even_in_an_interactive_bash(isolated_tmux, _harness_stand_ins, tmp_path):
+    """Only looked up, never run: if this fails, the name is the real program."""
+    found = tmp_path / "found"
+    pane = isolated_tmux("new-session", "-d", "-P", "-F", "#{pane_id}", "exec bash -i").strip()
+    isolated_tmux("send-keys", "-t", pane, f"command -v claude > {found}; echo end >> {found}", "C-m")
+    wait_until(lambda: found.exists() and "end" in found.read_text(), "the lookup")
+    assert found.read_text().split() == [str(_harness_stand_ins[0] / "claude"), "end"]
+
+
+def test_a_stand_in_notes_that_it_was_run(_harness_stand_ins, _no_real_harness):
+    subprocess.run([_harness_stand_ins[0] / "claude", "--resume", "sid-1"])
+    assert _no_real_harness.read_text() == "claude --resume sid-1\n"
+    _no_real_harness.write_text("")  # this once it was meant
+
+
+def shows(monkeypatch, *commands, then="%7"):
+    """Restore into =work:0.0, which is pane %7 at the first look and `then`
+    after it. tmux answers with these commands, the last one for good."""
+    now, left, typed, looks = [0.0], list(commands), [], []
+
+    def run(argv, **kwargs):
+        pane = argv[argv.index("-t") + 1]
+        if argv[1] == "send-keys":
+            typed.append((pane, argv[-1]))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if pane == "=work:0.0":
+            pane = then if looks else "%7"
+        looks.append(pane)
+        command = left.pop(0) if len(left) > 1 else left[0]
+        return subprocess.CompletedProcess(argv, 0, f"{pane}\t{command}\n", "")
+
+    monkeypatch.setattr(restore.subprocess, "run", run)
+    monkeypatch.setattr(restore, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda seconds: now.__setitem__(0, now[0] + seconds)))
+    step = restore.Step("resume a", target="=work:0.0", launch="claude --resume s", agent={"handle": "a"})
+    lines = []
+    return restore.apply([step], 0, log=lines.append), typed, lines, now[0]
+
+
+def test_a_new_pane_that_still_shows_tmux_is_waited_for(monkeypatch):
+    outcome, typed, _, waited = shows(monkeypatch, "tmux", "tmux", "tmux", "bash")
+    assert outcome.failed == 0 and typed == [("%7", "claude --resume s"), ("%7", "C-m")] and 0 < waited < 1
+
+
+def test_only_the_pane_seen_first_is_waited_for(monkeypatch):
+    """serval: it moved during the wait, and the pane now at its position got the keys."""
+    _, typed, _, _ = shows(monkeypatch, "tmux", "bash", then="%99")
+    assert {pane for pane, _ in typed} == {"%7"}
+
+
+def test_a_pane_that_closes_during_the_wait_is_refused(isolated_tmux, monkeypatch):
+    t = isolated_tmux
+    first = t("new-session", "-d", "-P", "-F", "#{pane_id}", "-s", "work").strip()
+    other = t("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", first).strip()
+    wait_until(lambda: pane_command(t, other) == "sh", "the other pane's shell")
+    run, looks = restore.subprocess.run, []
+
+    def closing(argv, **kwargs):
+        out = run(argv, **kwargs)
+        if argv[:2] == ["tmux", "display-message"] and not looks:
+            looks.append(out.stdout.split("\t")[0])
+            out.stdout = f"{first}\ttmux\n"  # as if its shell had not started yet
+            t("kill-pane", "-t", first)
+        return out
+
+    monkeypatch.setattr(restore.subprocess, "run", closing)
+    step = restore.Step("resume a", target="=work:0.0", launch="echo typed", agent={"handle": "a"})
+    outcome = restore.apply([step], 0, log=lambda line: None)
+    assert looks == [first] and outcome.failed == 1
+    assert t("display-message", "-p", "-t", "=work:0.0", "#{pane_id}").strip() == other
+    assert "typed" not in t("capture-pane", "-p", "-t", other)
+
+
+def test_the_waiting_clock_ends_for_a_pane_that_never_gets_a_shell(monkeypatch):
+    monkeypatch.setitem(globals(), "HUNG", 0.1)
+    monkeypatch.setattr(restore.subprocess, "run",
+                        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "%7\ttmux\n", ""))
+    clock_that_waits_for(monkeypatch, lambda: True)
+    with pytest.raises(AssertionError, match="new pane's shell"):
+        restore.apply([restore.Step("resume a", target="%7", launch="x", agent={"handle": "a"})], 0)
+
+
+@pytest.mark.parametrize("command, waits", [("tmux", True), ("vim", False)])
+def test_a_pane_that_is_not_at_a_shell_is_left_alone(monkeypatch, command, waits):
+    outcome, typed, lines, waited = shows(monkeypatch, command)
+    assert outcome.failed == 1 and typed == [] and "no longer a bare shell" in lines[0]
+    assert (restore.PANE_WAIT <= waited < restore.PANE_WAIT + 1) if waits else waited == 0
 
 
 def test_plan_one_uses_the_hub_recorded_folder_without_a_snapshot(tmp_path):
