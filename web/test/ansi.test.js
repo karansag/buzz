@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { color256, parseAnsi, runStyle, trimAnsiEnd } from "../src/ansi.js";
 
 const E = "\x1b";
@@ -51,6 +52,27 @@ test("malformed or truncated codes do not throw or leak into the text", () => {
   }
   assert.deepEqual(parseAnsi(`${E}[38;5;999mx`), [{ text: "x", style: {} }]);
   assert.equal(parseAnsi(`${E}[;;31mx`)[0].style.fg, "#e06c55");
+});
+
+test("a code with colons is one style", () => {
+  for (const [code, style] of [
+    ["4:2", { underline: true }], ["4:3", { underline: true }], ["4:0", {}], ["5:3", {}],
+    ["48:2:0:9:9:2", { bg: "#090902" }], ["38:2:0:9:9:2", { fg: "#090902" }], ["38:2::9:9:2", { fg: "#090902" }],
+    ["38:2:9:9:2", { fg: "#090902" }], ["38:5:174;2", { fg: color256(174), dim: true }], ["58:2:0:9:9:2", {}],
+    ["58;2;9;9;2", {}], ["90;91", { fg: "#ff8f78" }],
+  ]) assert.deepEqual(parseAnsi(`${E}[${code}mx`), [{ text: "x", style }], code);
+});
+
+test("in recorded input boxes only the placeholders are dim", () => {
+  const screens = JSON.parse(readFileSync(new URL("../../tests/fixtures/screens/input-boxes.json", import.meta.url), "utf8"));
+  for (const { name, holds, cursor, rows } of screens) {
+    const box = parseAnsi(rows[cursor[1]]).filter(run => run.text.trim());
+    const dim = box.filter(run => run.style.dim).map(run => run.text);
+    const faint = { "codex, empty": ["Ask Codex to do anything"], "codex between rules, empty": ["Ask Codex to do anything"],
+      "claude, a suggested prompt": ["run the tests again"] };
+    assert.deepEqual(dim, faint[name] || [], name);
+    if (holds) assert.ok(box.map(run => run.text).join("").includes(holds.split("\n").at(-1).trim()), name);
+  }
 });
 
 test("trailing blank lines and their reset codes are trimmed", () => {

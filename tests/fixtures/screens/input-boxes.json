@@ -1,0 +1,164 @@
+[
+ {
+  "name": "claude, empty",
+  "flavor": "claude",
+  "holds": "",
+  "cursor": [
+   2,
+   3
+  ],
+  "rows": [
+   "● done",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m❯ ",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/work  \u001b[38;5;248m[Opus 5.6 | ctx:11% | wk:65%]\u001b[39m",
+   "  \u001b[38;5;220m⏵⏵ auto mode on \u001b[38;5;248m(shift+tab to cycle)\u001b[39m"
+  ]
+ },
+ {
+  "name": "claude, empty while it works",
+  "flavor": "claude",
+  "holds": "",
+  "cursor": [
+   2,
+   3
+  ],
+  "rows": [
+   "● done",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[38;5;248m❯ \u001b[39m",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/work  \u001b[38;5;248m[Opus 5.6 | ctx:11% | wk:65%]\u001b[39m",
+   "  \u001b[38;5;220m⏵⏵ auto mode on \u001b[38;5;248m(shift+tab to cycle)\u001b[39m"
+  ]
+ },
+ {
+  "name": "claude, a suggested prompt",
+  "flavor": "claude",
+  "holds": "",
+  "cursor": [
+   2,
+   3
+  ],
+  "rows": [
+   "● done",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m❯ \u001b[2mrun the tests again\u001b[0m",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/work  \u001b[38;5;248m[Opus 5.6 | ctx:11% | wk:65%]\u001b[39m",
+   "  \u001b[38;5;220m⏵⏵ auto mode on \u001b[38;5;248m(shift+tab to cycle)\u001b[39m"
+  ]
+ },
+ {
+  "name": "claude, a draft",
+  "flavor": "claude",
+  "holds": "fix the parser, then run the tests",
+  "cursor": [
+   36,
+   3
+  ],
+  "rows": [
+   "● done",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m❯ fix the parser, then run the tests",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/work  \u001b[38;5;248m[Opus 5.6 | ctx:11% | wk:65%]\u001b[39m",
+   "  \u001b[38;5;220m⏵⏵ auto mode on \u001b[38;5;248m(shift+tab to cycle)\u001b[39m"
+  ]
+ },
+ {
+  "name": "codex, empty",
+  "flavor": "codex",
+  "holds": "",
+  "cursor": [
+   2,
+   2
+  ],
+  "rows": [
+   "• done",
+   "\u001b[48;2;65;69;76m",
+   "\u001b[1m›\u001b[0m\u001b[48;2;65;69;76m \u001b[2mAsk Codex to do anything\u001b[0m\u001b[48;2;65;69;76m",
+   "",
+   "\u001b[49m  \u001b[38;2;246;226;183mGPT-6.3 medium\u001b[38;2;169;170;173m · \u001b[38;2;171;223;167m~/work\u001b[38;2;169;170;173m · \u001b[38;2;242;181;144mContext 93% used\u001b[39m",
+   "  \u001b[1m\u001b[38;2;255;255;255m←\u001b[0m\u001b[38;2;169;170;173m for agents · \u001b[1m\u001b[38;2;255;255;255m?\u001b[0m\u001b[38;2;169;170;173m for shortcuts\u001b[39m            \u001b[38;5;5mGoal achieved (43m)\u001b[38;2;169;170;173m · ⚠ \u001b[38;2;196;167;103m1 warning\u001b[39m"
+  ]
+ },
+ {
+  "name": "codex, a draft of three rows",
+  "flavor": "codex",
+  "holds": "fix the parser, then run the tests\n  and tell me what you\n  found.",
+  "cursor": [
+   8,
+   4
+  ],
+  "rows": [
+   "• done",
+   "\u001b[48;2;65;69;76m",
+   "\u001b[1m›\u001b[0m\u001b[48;2;65;69;76m fix the parser, then run the tests",
+   "  and tell me what you",
+   "  found.",
+   "",
+   "\u001b[49m  \u001b[38;2;246;226;183mGPT-6.3 medium\u001b[38;2;169;170;173m · \u001b[38;2;171;223;167m~/work\u001b[38;2;169;170;173m · \u001b[38;2;242;181;144mContext 93% used\u001b[39m",
+   "  \u001b[1m\u001b[38;2;255;255;255m←\u001b[0m\u001b[38;2;169;170;173m for agents · \u001b[1m\u001b[38;2;255;255;255m?\u001b[0m\u001b[38;2;169;170;173m for shortcuts\u001b[39m            \u001b[38;5;5mGoal achieved (43m)\u001b[38;2;169;170;173m · ⚠ \u001b[38;2;196;167;103m1 warning\u001b[39m"
+  ]
+ },
+ {
+  "name": "codex between rules, empty",
+  "flavor": "codex",
+  "holds": "",
+  "cursor": [
+   2,
+   3
+  ],
+  "rows": [
+   "• done",
+   "",
+   "\u001b[38;2;128;128;128m────────────────────────────────────────────────────────────",
+   "\u001b[1m\u001b[39m›\u001b[0m \u001b[2mAsk Codex to do anything\u001b[0m",
+   "\u001b[38;2;128;128;128m────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[38;2;246;226;183mGPT-6.3 medium\u001b[39m · \u001b[38;2;171;223;167m~/work\u001b[39m",
+   "  \u001b[1m?\u001b[0m for shortcuts"
+  ]
+ },
+ {
+  "name": "pi, empty",
+  "flavor": "pi",
+  "holds": "",
+  "cursor": [
+   0,
+   3
+  ],
+  "rows": [
+   "done",
+   "",
+   "\u001b[38;2;151;118;229m────────────────────────────────────────────────────────────",
+   "\u001b[7m\u001b[39m \u001b[0m",
+   "\u001b[38;2;151;118;229m────────────────────────────────────────────────────────────",
+   "\u001b[38;2;126;136;142m~/work\u001b[39m",
+   "\u001b[38;2;126;136;142m↑76k ↓15k 31.4%/131k (auto)      (local) model-27b • high\u001b[39m"
+  ]
+ },
+ {
+  "name": "agy, empty",
+  "flavor": "agy",
+  "holds": "",
+  "cursor": [
+   2,
+   3
+  ],
+  "rows": [
+   "done",
+   "",
+   "\u001b[90m────────────────────────────────────────────────────────────",
+   "\u001b[94m>\u001b[39m",
+   "\u001b[90m────────────────────────────────────────────────────────────",
+   "? for shortcuts\u001b[39m                    \u001b[2mGemini 4 · high",
+   "\u001b[0m\u001b[32mctx [███░░░░░░░] 27.9%\u001b[39m \u001b[2m(133k / 1.0M)\u001b[0m"
+  ]
+ }
+]

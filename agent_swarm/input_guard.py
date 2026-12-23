@@ -113,33 +113,20 @@ def _visible(colored: str) -> list[tuple[str, bool]]:
     for m in re.finditer(r"\x1b\[([0-9;:]*)m", colored):
         out += [(c, dim or grey) for c in re.sub(r"\x1b[^m]*m?", "", colored[at:m.start()])]
         at = m.end()
-        codes = [c for c in re.split("[;:]", m.group(1)) if c != ""] or ["0"]
-        i = 0
-        while i < len(codes):
-            code = codes[i]
-            if code == "0":
+        for code, *values in activity.styles(m.group(1)):
+            if code == 0:
                 dim = grey = False
-            elif code == "2":
+            elif code == 2:
                 dim = True
-            elif code == "22":
+            elif code == 22:
                 dim = False
-            elif code in ("90", "37"):
-                grey = code == "90"
-            elif code == "39" or (code.isdigit() and 30 <= int(code) <= 36):
-                grey = False
-            elif code in ("48", "58") and i + 1 < len(codes):
-                # A background or underline color: its numbers are not styles
-                # (the 2 in 48;2;R;G;B is not "dim").
-                i += {"5": 2, "2": 4}.get(codes[i + 1], 0)
-            elif code == "38" and i + 2 < len(codes) and codes[i + 1] == "5":
-                n = int(codes[i + 2]) if codes[i + 2].isdigit() else 0
-                grey = n == 8 or 240 <= n <= 248
-                i += 2
-            elif code == "38" and i + 4 < len(codes) and codes[i + 1] == "2":
-                rgb = [int(c) if c.isdigit() else 0 for c in codes[i + 2:i + 5]]
+            elif 30 <= code <= 37 or code == 39 or 90 <= code <= 97:
+                grey = code == 90
+            elif code == 38 and values[:1] == [5] and len(values) == 2:
+                grey = values[1] == 8 or 240 <= values[1] <= 248
+            elif code == 38 and values[:1] == [2] and len(values) == 4:
+                rgb = values[1:]
                 grey = max(rgb) - min(rgb) < 16 and 90 <= sum(rgb) / 3 <= 160
-                i += 4
-            i += 1
     out += [(c, dim or grey) for c in re.sub(r"\x1b[^m]*m?", "", colored[at:])]
     return out
 
@@ -380,10 +367,14 @@ _PASTED = {
 }
 
 
-# Claude shows a text itself up to these limits (in a pane of 11 rows it
-# collapses a text of 2 newlines too).
+# Claude collapses a longer text, however many lines it has.
 CLAUDE_INLINE_CHARS = 800
-CLAUDE_INLINE_NEWLINES = 2
+
+
+def _length(flavor: str | None, text: str) -> int:
+    """The characters of `text` as the harness counts them: Claude and Pi run
+    on JavaScript, where an emoji is 2 (UTF-16 units)."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2 if flavor in ("claude", "pi") else len(text)
 
 
 def holds_literal(box: Composer, text: str) -> bool:
@@ -397,18 +388,19 @@ def holds_pasted(flavor: str | None, box: Composer, text: str) -> bool:
     The box shows the text itself, wrapped, so it is compared with all
     whitespace removed; or a placeholder that names the paste's size.
     """
+    flavor = (flavor or "").lower()
     shown = box.text.strip()
-    if (pattern := _PASTED.get((flavor or "").lower())) and (m := pattern.fullmatch(shown)):
+    if (pattern := _PASTED.get(flavor)) and (m := pattern.fullmatch(shown)):
         size = m.groupdict()
         if "newlines" in size:
             # Claude names every newline ("+1 line", "+2 lines"), so no
             # count means a long text on one line.
             if size["newlines"] is None:
-                return len(text) > CLAUDE_INLINE_CHARS and "\n" not in text
+                return _length(flavor, text) > CLAUDE_INLINE_CHARS and "\n" not in text
             return int(size["newlines"]) == text.count("\n")
         if size.get("lines") is not None:
             return int(size["lines"]) == len(text.split("\n"))
-        return int(size["chars"]) == len(text)
+        return int(size["chars"]) == _length(flavor, text)
     return holds_literal(box, text)
 
 
@@ -511,7 +503,7 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
 
 # Past these sizes each harness shows a paste as one placeholder row
 # (measured; see _PASTED): (characters, newlines).
-_COLLAPSE = {"claude": (800, 2), "codex": (1000, None), "agy": (1000, 14), "pi": (1000, 9)}
+_COLLAPSE = {"claude": (CLAUDE_INLINE_CHARS, 2), "codex": (1000, None), "agy": (1000, 14), "pi": (1000, 9)}
 
 
 def cell_width(ch: str) -> int:
@@ -538,8 +530,9 @@ def _rows_for(flavor: str | None, text: str, width: int) -> int:
     """How many rows the box needs to show `text` after a paste. Whether the
     harness collapses the paste goes by its own limits (in characters and
     newlines); the rows it would take go by terminal cells."""
-    chars, newlines = _COLLAPSE.get((flavor or "").lower(), (None, None))
-    if (chars is not None and len(text) > chars) or (newlines is not None and text.count("\n") > newlines):
+    flavor = (flavor or "").lower()
+    chars, newlines = _COLLAPSE.get(flavor, (None, None))
+    if (chars is not None and _length(flavor, text) > chars) or (newlines is not None and text.count("\n") > newlines):
         return 1
     usable = max(1, width - 2)  # the glyph or indent before each row
     return sum(wrapped_rows(line, usable) for line in text.split("\n"))

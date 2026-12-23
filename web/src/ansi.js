@@ -32,35 +32,50 @@ export function color256(n) {
 
 const byte = v => Number.isInteger(v) && v >= 0 && v <= 255;
 
-// Reads an extended color (38/48/58 ;5;n or ;2;r;g;b) starting at codes[i].
-// Returns [color or null, how many codes it used].
-function extended(codes, i) {
-  if (codes[i + 1] === 5) {
-    return [byte(codes[i + 2]) ? color256(codes[i + 2]) : null, 3];
+// The styles in one code's parameters, each as [code, ...its values]. A style
+// written with colons is one group: 4:2 is a double underline, not underline
+// and dim. A color is [38, 2, r, g, b] however it is written, also with a
+// color-space id (38:2:0:r:g:b or 38:2::r:g:b).
+function styles(params) {
+  const groups = params.split(";").map(group => group.split(":").map(Number));
+  const out = [];
+  for (let i = 0; i < groups.length; i++) {
+    let [code, ...values] = groups[i];
+    if (code === 38 || code === 48 || code === 58) {
+      if (values.length) {
+        if (values[0] === 2 && values.length >= 5) values.splice(1, 1);
+      } else {
+        const size = { 5: 2, 2: 4 }[groups[i + 1]?.[0]] || 0;
+        values = groups.slice(i + 1, i + 1 + size).map(group => group[0]);
+        i += size;
+      }
+    }
+    out.push([code, ...values]);
   }
-  if (codes[i + 1] === 2) {
-    const [r, g, b] = codes.slice(i + 2, i + 5);
-    return [byte(r) && byte(g) && byte(b) ? hex(r, g, b) : null, 5];
-  }
-  return [null, 1];
+  return out;
+}
+
+function color([mode, ...values]) {
+  if (mode === 5) return byte(values[0]) ? color256(values[0]) : null;
+  if (mode !== 2) return null;
+  const [r, g, b] = values;
+  return byte(r) && byte(g) && byte(b) ? hex(r, g, b) : null;
 }
 
 function apply(style, params) {
-  // "ESC[m" means reset, same as "ESC[0m".
-  const codes = params === "" ? [0] : params.split(/[;:]/).map(p => (p === "" ? 0 : Number(p)));
+  // "ESC[m" means reset, same as "ESC[0m": an empty parameter is 0.
   const s = { ...style };
-  for (let i = 0; i < codes.length; i++) {
-    const c = codes[i];
+  for (const [c, ...values] of styles(params)) {
     if (c === 0) Object.keys(s).forEach(k => delete s[k]);
     else if (c === 1) s.bold = true;
     else if (c === 2) s.dim = true;
     else if (c === 3) s.italic = true;
-    else if (c === 4) s.underline = true;
+    else if (c === 4 && values[0] !== 0) s.underline = true;
     else if (c === 7) s.reverse = true;
     else if (c === 9) s.strike = true;
     else if (c === 22) { delete s.bold; delete s.dim; }
     else if (c === 23) delete s.italic;
-    else if (c === 24) delete s.underline;
+    else if (c === 24 || c === 4) delete s.underline;
     else if (c === 27) delete s.reverse;
     else if (c === 29) delete s.strike;
     else if (c >= 30 && c <= 37) s.fg = BASIC[c - 30];
@@ -69,11 +84,9 @@ function apply(style, params) {
     else if (c >= 100 && c <= 107) s.bg = BASIC[c - 100 + 8];
     else if (c === 39) delete s.fg;
     else if (c === 49) delete s.bg;
-    else if (c === 38 || c === 48 || c === 58) {
-      const [value, used] = extended(codes, i);
-      if (value && c === 38) s.fg = value;
-      if (value && c === 48) s.bg = value;
-      i += used - 1;
+    else if (c === 38 || c === 48) {
+      const value = color(values);
+      if (value) s[c === 38 ? "fg" : "bg"] = value;
     }
   }
   return s;

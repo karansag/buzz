@@ -10,6 +10,7 @@ from __future__ import annotations
 import colorsys
 import hashlib
 import re
+from collections.abc import Iterator
 from typing import NamedTuple
 
 from . import context_usage
@@ -237,6 +238,31 @@ def strip_colors(text: str) -> str:
     return _CSI.sub("", _OTHER_ESCAPE.sub("", text))
 
 
+def styles(params: str) -> Iterator[tuple[int, ...]]:
+    """Each style in the parameters of a color code (ESC [ params m), with the
+    values that belong to it: "1;38;5;244" gives (1,) and (38, 5, 244).
+
+    A style written with colons is one group: "4:2" is a double underline, not
+    underline and dim. A color is (38, 2, r, g, b) however it is written, also
+    with a color-space id ("38:2:0:r:g:b" or "38:2::r:g:b").
+    """
+    groups = [[int(n) if n.isdigit() else 0 for n in group.split(":")] for group in params.split(";")]
+    i = 0
+    while i < len(groups):
+        code, *values = groups[i]
+        i += 1
+        if code in (38, 48, 58):
+            if values:
+                if values[0] == 2 and len(values) >= 5:
+                    del values[1]
+                values = values[:{5: 2, 2: 4}.get(values[0], 1)]
+            elif i < len(groups):
+                size = {5: 2, 2: 4}.get(groups[i][0], 0)
+                values = [group[0] for group in groups[i:i + size]]
+                i += size
+        yield code, *values
+
+
 def _cube(n: int) -> tuple[int, int, int]:
     """RGB of xterm 256-color index n."""
     if n < 16:
@@ -295,34 +321,15 @@ def _red_lines(colored: str) -> list[tuple[str, str, bool]]:
             at = m.end()
             if m.group(2) != "m":
                 continue
-            # A color given with colons ("38:2::r:g:b", "38:5:n") is one
-            # group with its own fields; with semicolons it spans several.
-            params: list = []
-            for group in m.group(1).split(";"):
-                if ":" in group:
-                    sub = [int(p) if p.isdigit() else 0 for p in group.split(":")]
-                    if sub[0] in (38, 48, 58) and len(sub) >= 3:
-                        rgb = sub[1] == 2 and len(sub) >= 5
-                        sub = [sub[0], sub[1], *(sub[-3:] if rgb else sub[-1:])]
-                    params.extend(sub)
-                else:
-                    params.append(int(group) if group.isdigit() else 0)
-            i = 0
-            while i < len(params):
-                p = params[i]
-                if p in (0, 39):
+            for code, *values in styles(m.group(1)):
+                if code in (0, 39):
                     red = False
-                elif 30 <= p <= 37 or 90 <= p <= 97:
-                    red = p in (31, 91)
-                elif p == 38 and i + 2 < len(params) and params[i + 1] == 5:
-                    red = _is_red(_cube(params[i + 2] % 256))
-                    i += 2
-                elif p == 38 and i + 4 < len(params) and params[i + 1] == 2:
-                    red = _is_red(tuple(min(c, 255) for c in params[i + 2:i + 5]))
-                    i += 4
-                elif p in (48, 58) and i + 1 < len(params):
-                    i += 2 if params[i + 1] == 5 else 4 if params[i + 1] == 2 else 0
-                i += 1
+                elif 30 <= code <= 37 or 90 <= code <= 97:
+                    red = code in (31, 91)
+                elif code == 38 and values[:1] == [5] and len(values) == 2:
+                    red = _is_red(_cube(values[1] % 256))
+                elif code == 38 and values[:1] == [2] and len(values) == 4:
+                    red = _is_red(tuple(min(c, 255) for c in values[1:]))
         add(line[at:])
         is_red = bool(red_visible) and red_visible * 2 >= visible
         out.append(("".join(text), "".join(red_parts), is_red))

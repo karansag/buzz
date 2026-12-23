@@ -6,11 +6,13 @@ Codex, agy, Pi and hermes, each at rest, with a draft, busy and in a menu.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from agent_swarm import input_guard as ig
+from agent_swarm import activity, input_guard as ig
 
 RULE = "─" * 60
 
@@ -135,6 +137,49 @@ def test_a_background_color_does_not_make_text_faint(bg):
     assert "already holds text" in ig.refusal(look("PRIVATE DRAFT"), "codex", "message")
     assert ig.holds_pasted("codex", ig.composer("codex", look("hello")), "hello")
     assert ig.refusal(look("Ask Codex to do anything", "\x1b[2m"), "codex", "message") is None
+
+
+# The input box and footer of each harness as `tmux capture-pane -e` gave them
+# (2026-12-23), codes unchanged. The texts are made up and rules are shorter.
+# web/test/ansi.test.js reads them too.
+RECORDED = json.loads((Path(__file__).parent / "fixtures" / "screens" / "input-boxes.json").read_text(encoding="utf-8"))
+
+
+def recorded(screen, old="", new=""):
+    """A recorded screen; `new` replaces the codes or text `old` in it."""
+    colored = [row.replace(old, new) if old else row for row in screen["rows"]]
+    return view([activity.strip_colors(row).rstrip() for row in colored], tuple(screen["cursor"]),
+                fg=screen["flavor"], colored=colored)
+
+
+@pytest.mark.parametrize("screen", RECORDED, ids=lambda screen: screen["name"])
+def test_a_recorded_box_is_read_as_it_looks(screen):
+    look = recorded(screen)
+    assert ig.composer(screen["flavor"], look).text == screen["holds"]
+    refusal = ig.refusal(look, screen["flavor"], "message")
+    assert refusal == ("its input box already holds text" if screen["holds"] else None)
+
+
+# Codes that end in or hold a 2 or 90 without making text faint. The first
+# three are as tmux 3.4 writes them (a double underline sent as 21 becomes
+# 4:2); it writes a color with a color-space id without the id.
+NOT_FAINT = ["\x1b[4:2m", "\x1b[90m\x1b[91m", "\x1b[90m\x1b[97m", "\x1b[21m", "\x1b[90;94m",
+             "\x1b[48:2:0:9:9:2m", "\x1b[58:2:0:9:9:2m", "\x1b[38:2:0:9:9:2m", "\x1b[38:2:0:200:200:90m"]
+
+
+@pytest.mark.parametrize("code", NOT_FAINT)
+@pytest.mark.parametrize("screen", [s for s in RECORDED if s["holds"]], ids=lambda screen: screen["name"])
+def test_no_other_code_makes_a_draft_look_empty(screen, code):
+    first = screen["holds"].split("\n")[0]
+    look = recorded(screen, first, code + first)
+    assert ig.composer(screen["flavor"], look).text == screen["holds"]
+
+
+@pytest.mark.parametrize("code", ["2", "4:2;2", "90", "91;90", "38;5;244", "38:5:244", "38;2;120;120;120",
+                                  "38:2::120:120:120", "38:2:0:120:120:120"])
+def test_faint_text_is_a_placeholder_however_it_is_written(code):
+    screen = next(s for s in RECORDED if s["name"] == "claude, a suggested prompt")
+    assert ig.composer("claude", recorded(screen, "\x1b[2m", f"\x1b[{code}m")).text == ""
 
 
 def codex(box_rows, *, rules):
@@ -413,6 +458,29 @@ def test_a_menu_after_enter_is_unknown_without_another_key():
 ])
 def test_a_collapsed_paste_counts_when_its_size_matches(flavor, shown, text):
     assert ig.holds_pasted(flavor, ig.Composer(shown, (0, 0)), text)
+
+
+# Measured on Claude Code 2.1.357, Codex 0.177.4, agy and Pi: Claude and Pi
+# count an emoji as 2 characters, Codex and agy as 1; é and 中 are 1 in all.
+@pytest.mark.parametrize("flavor, text, shown", [
+    ("claude", "😀" * 11 + "x" * 779, "[Pasted text #1]"),
+    ("claude", "😀" * 10 + "x" * 780, None),
+    ("claude", "中" * 20 + "x" * 770, None),
+    ("pi", "😀" * 11 + "x" * 979, "[paste #1 1001 chars]"),
+    ("pi", "😀" * 10 + "x" * 980, None),
+    ("pi", "é" * 20 + "x" * 990, "[paste #1 1010 chars]"),
+    ("codex", "😀" * 20 + "x" * 970, None),
+    ("codex", "😀" * 20 + "x" * 990, "[Pasted Content 1010 chars]"),
+    ("agy", "😀" * 20 + "x" * 970, None),
+    ("agy", "😀" * 20 + "x" * 990, "[Pasted text #1 1010 chars]"),
+])
+def test_an_emoji_counts_as_the_harness_counts_it(flavor, text, shown):
+    assert (ig._rows_for(flavor, text, 80) == 1) == (shown is not None)  # collapsed, so one row
+    if shown:
+        assert ig.holds_pasted(flavor, ig.Composer(shown, (0, 0)), text)
+    else:
+        for placeholder in ("[Pasted text #1]", f"[paste #1 {len(text)} chars]"):
+            assert not ig.holds_pasted(flavor, ig.Composer(placeholder, (0, 0)), text)
 
 
 @pytest.mark.parametrize("shown, text", [
