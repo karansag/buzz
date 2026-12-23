@@ -312,6 +312,7 @@ CREATE TABLE IF NOT EXISTS launches (
     registered_at REAL,
     resume_used INTEGER NOT NULL DEFAULT 0,
     token       TEXT NOT NULL,
+    -- 0: not yet, or the hub stopped before it knew; 1: yes; 2: maybe (no answer).
     respawned   INTEGER NOT NULL DEFAULT 0,
     -- The harness registered from the launched pane without the token.
     untokened   INTEGER NOT NULL DEFAULT 0,

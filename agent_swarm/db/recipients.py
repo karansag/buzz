@@ -20,6 +20,8 @@ def _drop_recipient(conn: sqlite3.Connection, user_id: str) -> bool:
     so a row deleted alone leaves both pointing at an agent that is gone.
     """
     cur = conn.execute("DELETE FROM recipients WHERE user_id=?", (user_id,))
+    # It would hold the messages of the next agent with this handle.
+    conn.execute("DELETE FROM launches WHERE user_id=?", (user_id,))
     conn.execute("UPDATE teams SET queen=NULL WHERE queen=?", (user_id,))
     conn.execute("DELETE FROM summaries WHERE user_id=?", (user_id,))
     conn.execute("DELETE FROM pane_sightings WHERE user_id=?", (user_id,))
@@ -44,10 +46,15 @@ def register(
     node: str | None = None,
     lineage: str | None = None,
     harness_process: str | None = None,
+    ended_launch: str | None = None,
 ) -> None:
     """Record an agent in its pane. `lineage` starts a new lineage for the
     handle (held messages sent to the old one are not typed into it); None
-    keeps the current one, or starts one for a new handle."""
+    keeps the current one, or starts one for a new handle. `ended_launch` is
+    the token of a launch that is proven to be over without registering: it
+    would hold this agent's messages for a harness that never comes."""
+    if ended_launch:
+        conn.execute("DELETE FROM launches WHERE token=? AND state='launching'", (ended_launch,))
     # One agent per pane. A row holding the same id under an earlier tmux
     # server is a different pane, so it stays (offline) with its history.
     evicted = conn.execute(
@@ -273,8 +280,9 @@ def list_recipients(conn: sqlite3.Connection) -> list[dict]:
 
 
 @_writes
-def delete_recipient(conn: sqlite3.Connection, user_id: str) -> bool:
-    return _drop_recipient(conn, user_id)
+def delete_recipient(conn: sqlite3.Connection, expected: dict) -> bool:
+    """Remove a registration, only while it is still the `expected` row."""
+    return get_recipient(conn, expected["user_id"]) == expected and _drop_recipient(conn, expected["user_id"])
 
 
 def retired_agents(conn: sqlite3.Connection) -> list[dict]:

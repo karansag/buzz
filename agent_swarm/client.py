@@ -271,11 +271,21 @@ def _add_process(payload: dict, pane: str) -> None:
         payload["harness_process"] = key
 
 
-def _post_registration(payload: dict) -> httpx.Response:
-    r = hub_request("POST", "/register", json=payload, ok=(422,))
+def _post_registration(payload: dict, timeout: float = 5) -> httpx.Response:
+    def post(*ok: int) -> httpx.Response:
+        return hub_request("POST", "/register", json=payload, ok=ok, timeout=timeout)
+
+    r = post(409, 422)
     if r.status_code == 422:
         # A hub from before this field refuses the whole request.
-        r = hub_request("POST", "/register", json={k: v for k, v in payload.items() if k != "harness_process"})
+        payload = {k: v for k, v in payload.items() if k != "harness_process"}
+        return post()
+    if r.status_code == 409:
+        detail = r.json().get("detail")
+        if isinstance(detail, dict) and detail.get("retry"):
+            # The agent changed while the hub waited: it decides anew, once.
+            return post()
+        raise HubError(f"{_error_text(r)} (HTTP 409)")
     return r
 
 
@@ -312,7 +322,8 @@ def cmd_register(args: argparse.Namespace) -> int:
         payload["message_prefix"] = args.message_prefix
     if args.submit_key:
         payload["submit_key"] = args.submit_key
-    return _report(_post_registration(payload))
+    # The hub may wait for another machine's next reports.
+    return _report(_post_registration(payload, timeout=30))
 
 
 # Processes that may sit between a pane's shell and its harness: shells and
@@ -848,7 +859,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    r = hub_request("POST", "/recipients/prune", json={"include_shells": args.include_shells}, timeout=10)
+    r = hub_request("POST", "/recipients/prune", json={"include_shells": args.include_shells}, timeout=120)
     return _report(r, pretty=True)
 
 
@@ -861,7 +872,8 @@ def cmd_unregister(args: argparse.Namespace) -> int:
     if user is None:
         print("error: current pane is not registered; pass --user HANDLE", file=sys.stderr)
         return 2
-    return _report(hub_request("DELETE", f"/recipients/{quote(user, safe='')}"))
+    return _report(hub_request("DELETE", f"/recipients/{quote(user, safe='')}",
+                               params={"force": "true"} if args.force else None, timeout=60))
 
 
 def cmd_tasks(args: argparse.Namespace) -> int:
@@ -1365,7 +1377,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    return _report(hub_request("POST", f"/agents/{quote(args.handle, safe='')}/stop", timeout=15))
+    return _report(hub_request("POST", f"/agents/{quote(args.handle, safe='')}/stop", timeout=60))
 
 
 def cmd_retire(args: argparse.Namespace) -> int:
@@ -1379,7 +1391,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
             return 1
         if answer.strip().lower() not in {"y", "yes"}:
             return 1
-    result = hub_request("POST", f"/agents/{quote(args.handle, safe='')}/retire", timeout=30).json()
+    result = hub_request("POST", f"/agents/{quote(args.handle, safe='')}/retire", timeout=60).json()
     print(f"Retired {args.handle}. History: {result['archive_id']}. The name is available again.")
     for task in result["reopened_tasks"]:
         print(f"Reopened and unassigned #{task['id']}: {task['title']}")
@@ -1580,6 +1592,8 @@ def main(argv: list[str] | None = None) -> int:
 
     unregister = sub.add_parser("unregister", help="remove one registration without deleting messages or tasks")
     unregister.add_argument("--user", help="handle to remove (default: current pane's handle)")
+    unregister.add_argument("--force", action="store_true",
+                            help="remove it even when its last restart, switch or resume may still be running")
     unregister.set_defaults(func=cmd_unregister)
 
     snap = sub.add_parser(

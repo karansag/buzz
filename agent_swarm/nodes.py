@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shlex
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -166,6 +167,10 @@ class Node(Protocol):
 
     def snapshot(self) -> PaneSnapshot: ...
     def server_id(self) -> str | None: ...
+    def snapshot_from_now(self, pane: str) -> PaneSnapshot:
+        """A snapshot surely taken after this call began: whatever happened
+        on the machine before it shows. `pane` is any pane id there."""
+        ...
     def resolve(self, target: str) -> Resolved | None: ...
     def capture(
         self, pane: str, tmux_server: str | None, colors: bool = False
@@ -302,6 +307,9 @@ class LocalNode:
 
     def server_id(self) -> str | None:
         return tmux.server_id()
+
+    def snapshot_from_now(self, pane: str) -> PaneSnapshot:
+        return self.snapshot()
 
     def resolve(self, target: str) -> Resolved | None:
         if rex.is_block(target):
@@ -559,6 +567,8 @@ class RemoteNode:
         self._pending: dict[str, asyncio.Future] = {}
         self._last: dict | None = None
         self._last_at: float | None = None
+        self._reports = 0
+        self._reported = threading.Condition()
         self.fenced: str | None = None
         self.tmux_server: str | None = None
         self.version: str | None = None
@@ -576,9 +586,12 @@ class RemoteNode:
         self.features = frozenset(frame.get("features") or ())
 
     def observed(self, frame: dict) -> None:
-        self._last = frame
-        self._last_at = time.monotonic()
-        self.tmux_server = frame.get("tmux_server")
+        with self._reported:
+            self._last = frame
+            self._last_at = time.monotonic()
+            self.tmux_server = frame.get("tmux_server")
+            self._reports += 1
+            self._reported.notify_all()
 
     def resolved(self, frame: dict) -> None:
         fut = self._pending.pop(frame.get("op_id"), None)
@@ -596,6 +609,8 @@ class RemoteNode:
         if self.fenced:
             return
         self.fenced = reason
+        with self._reported:
+            self._reported.notify_all()
         try:
             on_loop = asyncio.get_running_loop() is self._loop
         except RuntimeError:
@@ -686,6 +701,22 @@ class RemoteNode:
             table=table,
             rex_unavailable=self._last.get("rex_unavailable"),
         )
+
+    def snapshot_from_now(self, pane: str) -> PaneSnapshot:
+        """The time a report arrives does not say when its pane table was
+        read. The node reads and sends one report at a time, on the same
+        ordered socket as command results. So after its answer to a command
+        sent now, at most the next report has an older table: that one is
+        skipped. A lost connection proves nothing."""
+        self.resolve(pane)
+        with self._reported:
+            wanted = self._reports + 2
+            self._reported.wait_for(lambda: self.fenced or self._reports >= wanted,
+                                    timeout=self.stale_after * self.interval + 5.0)
+            if self.fenced or self._reports < wanted:
+                raise Unavailable(f"node {self.name} did not report its panes again"
+                                  + (f": {self.fenced}" if self.fenced else ""))
+            return self.snapshot()
 
     def server_id(self) -> str | None:
         return self.tmux_server

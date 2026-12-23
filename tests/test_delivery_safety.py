@@ -181,7 +181,7 @@ def test_after_a_restart_only_the_launched_session_registering_releases_messages
     assert len(client._calls) == before
     # The old harness registering again proves nothing, before the respawn or after.
     register(client, "0:1.0", name=user, flavor="claude", agent_id="sess-1")
-    db.held.mark_respawned(hub.conn, user, started.generation)
+    db.held.mark_respawned(hub.conn, started.token)
     register(client, "0:1.0", name=user, flavor="claude", agent_id="sess-1")
     register(client, "0:1.0", name=user, flavor="claude", agent_id="sess-1", launch="not-the-token")
     assert db.held.launch(hub.conn, user)["state"] == "launching"
@@ -254,7 +254,7 @@ def test_a_registration_from_another_session_does_not_complete_the_launch(client
     row = db.get_recipient(hub.conn, user)
     started = db.held.begin_launch(hub.conn, user, "switch", node=row["node"], tmux_pane=row["tmux_pane"],
                                    tmux_server=row["tmux_server"], flavor="codex", expected_session="new-sess")
-    db.held.mark_respawned(hub.conn, user, started.generation)
+    db.held.mark_respawned(hub.conn, started.token)
     same = dict(token=started.token, node=row["node"], tmux_server=row["tmux_server"])
     assert not db.held.launch_registered(hub.conn, user, **same, tmux_pane=row["tmux_pane"], flavor="claude",
                                          agent_id="sess-1")
@@ -271,7 +271,7 @@ def _agy_restart(client, respawned=True):
     hub = hub_of(client)
     started = _launch(client, user, flavor="agy", session="agy-1", expected_argv=["--resume", "agy-1"])
     if respawned:
-        db.held.mark_respawned(hub.conn, user, started.generation)
+        db.held.mark_respawned(hub.conn, started.token)
     return user, hub
 
 
@@ -334,10 +334,10 @@ def test_a_spent_agy_turn_leaves_the_claimed_message_held(client):
     body = send(client, user)
     hub.restarting.discard(user)
     launch = db.held.launch(hub.conn, user)
-    assert db.held.use_resume_exception(hub.conn, user, launch["generation"])  # spent elsewhere
+    assert db.held.use_resume_exception(hub.conn, launch["token"])  # spent elsewhere
     row = db.get_recipient(hub.conn, user)
     assert db.held.claim_head(hub.conn, user, body["message_id"], row, launch,
-                              resume_generation=launch["generation"]) is None
+                              resume_token=launch["token"]) is None
     assert db.get_message(hub.conn, body["message_id"])["status"] == "held"
 
 
@@ -647,10 +647,11 @@ def test_a_failed_resume_after_an_unproved_restart_keeps_the_hold(client, monkey
     hub = hub_of(client)
     db.set_cwd(hub.conn, user, str(tmp_path))
     earlier = _launch(client, user, session="sess-9")
-    db.held.mark_respawned(hub.conn, user, earlier.generation)
+    db.held.mark_respawned(hub.conn, earlier.token)
+    monkeypatch.setattr(occupant, "launch_ended", lambda pane, token: token == earlier.token)
     monkeypatch.setattr(tmux, "spawn_window", lambda **k: (None, "no room for a window"))
     r = client.post(f"/agents/{user}/resume")
-    assert r.status_code >= 400, r.text
+    assert r.status_code == 500 and "no room" in r.text
     launch = db.held.launch(hub.conn, user)
     assert launch["state"] == "launching" and launch["token"] == earlier.token
     assert launch["generation"] > earlier.generation
@@ -661,9 +662,9 @@ def test_dropping_a_launch_brings_back_the_unproved_one_it_replaced(client, kind
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     earlier = _launch(client, user)
-    db.held.mark_respawned(hub.conn, user, earlier.generation)
+    db.held.mark_respawned(hub.conn, earlier.token)
     retry = _launch(client, user, kind=kind)
-    db.held.drop_launch(hub.conn, user, retry.generation)
+    db.held.drop_launch(hub.conn, retry.token)
     launch = db.held.launch(hub.conn, user)
     assert (launch["state"], launch["kind"], launch["token"], launch["respawned"]) == (
         "launching", "restart", earlier.token, 1)
@@ -672,7 +673,7 @@ def test_dropping_a_launch_brings_back_the_unproved_one_it_replaced(client, kind
                               tmux_pane=launch["tmux_pane"], tmux_server=launch["tmux_server"],
                               flavor="claude", agent_id="sess-1")
     retry = _launch(client, user, kind=kind)
-    db.held.drop_launch(hub.conn, user, retry.generation)
+    db.held.drop_launch(hub.conn, retry.token)
     assert db.held.launch(hub.conn, user) is None
 
 
@@ -692,7 +693,7 @@ def test_restarts_that_never_register_keep_the_launch_row_small(client, monkeypa
     retry = _launch(client, user)
     row = db.held.launch(hub.conn, user)
     assert len(row["prior"]) < 1000 and json.loads(row["prior"])["prior"] is None
-    db.held.drop_launch(hub.conn, user, retry.generation)
+    db.held.drop_launch(hub.conn, retry.token)
     assert db.held.launch(hub.conn, user)["prior"] is None
 
 
@@ -728,9 +729,9 @@ def test_the_earlier_launch_registering_does_not_release_a_retry_that_respawned(
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     a = _launch(client, user)
-    db.held.mark_respawned(hub.conn, user, a.generation)
+    db.held.mark_respawned(hub.conn, a.token)
     b = _launch(client, user)
-    db.held.mark_respawned(hub.conn, user, b.generation)  # B replaced A's process
+    db.held.mark_respawned(hub.conn, b.token)  # B replaced A's process
     row = db.get_recipient(hub.conn, user)
     assert not db.held.launch_registered(hub.conn, user, token=a.token, node=row["node"],
                                          tmux_pane=row["tmux_pane"], tmux_server=row["tmux_server"],
@@ -861,10 +862,10 @@ def test_an_unconfirmed_agy_restart_gets_no_early_message(client):
     hub = hub_of(client)
     user, *_ = _agy_restart(client, respawned=False)
     record = db.held.launch(hub.conn, user)
-    db.held.mark_respawned(hub.conn, user, record["generation"], confirmed=False)
+    db.held.mark_respawned(hub.conn, record["token"], confirmed=False)
     assert send(client, user, "first")["status"] == "held" and not client._calls
     assert db.held.launch(hub.conn, user)["resume_used"] == 0
-    db.held.mark_respawned(hub.conn, user, record["generation"])
+    db.held.mark_respawned(hub.conn, record["token"])
     hub.drain(user)
     assert bodies(client, 1) == ["first"]
 

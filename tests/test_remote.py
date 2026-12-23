@@ -504,7 +504,15 @@ def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub
 
         thread, out = in_thread(lambda: remote.post(route, json={"force": True, "dry_run": False}))
         answer(ws, "check_respawn", status="ok")
-        command = answer(ws, "respawn", status="ok")
+        command = ws.receive_json()
+        assert command["kind"] == "respawn"
+        # Until the node answers, nothing else may replace or stop the agent.
+        t, second = in_thread(lambda: owner.post(route, json={"force": True, "dry_run": False}))
+        answer(ws, "check_respawn", status="ok")
+        t.join(5)
+        blocked = second["value"].json()
+        assert blocked["status"] == "skipped" and "already in progress" in blocked["reason"]
+        ws.send_json(protocol.result(command["op_id"], status="ok"))
         expected = command["args"].pop("expected")
         assert expected == {"flavor": "pi", "agent_id": "fake-pi-session", "registered_at": None, "harness_process": None,
                             "idle_hash": None, "force": True, "planned": None}
@@ -512,11 +520,6 @@ def test_restart_remote_agent_from_its_node_and_wait_for_registration(remote_hub
         assert command["args"] == {"pane": "%1", "tmux_server": "mac-srv", "cwd": "/remote folder",
                                    "command": f"(export AGENT_SWARM_LAUNCH={token} && pi --session fake-pi-session)"}
         assert thread.is_alive()
-        t, second = in_thread(lambda: owner.post(route, json={"force": True, "dry_run": False}))
-        answer(ws, "check_respawn", status="ok")
-        t.join(5)
-        blocked = second["value"].json()
-        assert blocked["status"] == "skipped" and "already in progress" in blocked["reason"]
         # Only the launched harness's own registration, with its token, ends the restart.
         t, _ = in_thread(lambda: owner.post("/register", json={
             "tmux_pane": "%1", "node": "macbook", "requested_user": "puffin",
@@ -561,3 +564,29 @@ def test_a_node_that_cannot_restart_safely_is_not_asked_to(remote_hub, tmp_path,
         assert node.respawn("op", "%1", "mac-srv", "/remote folder", "pi", expected).status == "failed"
         assert sent == []
     conn.close()
+
+
+def test_a_remote_resume_skips_the_report_that_may_be_older_than_the_request(remote_hub):
+    """Over the real socket: the answer to a command, then two reports."""
+    app, owner, token = remote_hub
+    conn = app.state.hub.conn
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        ws.send_json(protocol.observe("mac-srv", {}, {}))
+        db.register(conn, "puffin", "%1", "s1", flavor="claude", tmux_server="mac-srv", node="macbook")
+        db.set_cwd(conn, "puffin", "/w")
+        for late, now, status in (({}, TABLE, 409), (TABLE, {}, 200)):
+            t, out = in_thread(lambda: owner.post("/agents/puffin/resume"))
+            answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
+            time.sleep(0.05)
+            ws.send_json(protocol.observe("mac-srv", late, {}))
+            time.sleep(0.05)
+            assert t.is_alive()
+            ws.send_json(protocol.observe("mac-srv", now, {}))
+            if status == 200:
+                answer(ws, "spawn", status="ok", pane="%2", label="a:1.0", tmux_server="mac-srv")
+                answer(ws, "tag_pane", status="ok")
+                answer(ws, "rename_window", status="ok")
+            t.join(5)
+            assert out["value"].status_code == status, out["value"].text
+        assert db.get_recipient(conn, "puffin")["tmux_pane"] == "%2"

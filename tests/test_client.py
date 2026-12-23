@@ -17,7 +17,7 @@ def test_unregister_defaults_to_current_pane(monkeypatch, fake_hub):
     monkeypatch.setattr(client, "base_url", lambda: "http://localhost:8765")
     fake_hub.handler = lambda method, path, kwargs: (200, {"ok": True})
     assert client.main(["unregister"]) == 0
-    assert [(m, p, k["timeout"]) for m, p, k in fake_hub.calls] == [("DELETE", "/recipients/marten", 5)]
+    assert [(m, p, k["timeout"]) for m, p, k in fake_hub.calls] == [("DELETE", "/recipients/marten", 60)]
 
 
 def test_unregister_explicit_handle_propagates_failure(monkeypatch, fake_hub, capsys):

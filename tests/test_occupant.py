@@ -401,6 +401,7 @@ def test_an_agent_switching_itself_is_checked_like_any_other(pane, force):
     assert pane.killed == [pane.pid()]
 
 
+@pytest.mark.skipif(not shutil.which("tmux") or not os.path.exists("/proc/self/environ"), reason="needs tmux and /proc")
 def test_a_launch_has_ended_only_when_its_pane_is_a_plain_shell_again(monkeypatch, tmp_path):
     socket = tmp_path / "s"
     real = subprocess.run

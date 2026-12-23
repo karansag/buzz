@@ -110,7 +110,7 @@ export function RestartAgentButton({ r, refresh }) {
         setMessage(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
       } else if (result.status === "skipped") {
         setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
-      } else if (result.status === "unknown" || !result.reason) {
+      } else if (["unknown", "superseded"].includes(result.status) || !result.reason) {
         setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
       } else {
         setMessage(`Could not restart agent: ${result.reason}`);

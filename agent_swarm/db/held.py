@@ -26,14 +26,14 @@ from .messages import _message
 
 @_writes
 def claim_head(conn: sqlite3.Connection, recipient: str, message_id: int, registration: dict,
-               launch_row: dict | None, *, resume_generation: int | None = None) -> dict | None:
+               launch_row: dict | None, *, resume_token: str | None = None) -> dict | None:
     """Mark the agent's oldest held message pending and return it, or None.
 
     Only while it is still `message_id`, sent to the lineage of
     `registration`, and the agent's registration and launch are still the
     ones the caller checked: anything that changed since is checked again.
     One UPDATE decides the claim, so two drains of the same agent cannot
-    both take a row. With `resume_generation`, the claim also takes that
+    both take a row. With `resume_token`, the claim also takes that
     agy resume's one message before it registers, in the same transaction:
     neither happens without the other.
     """
@@ -43,15 +43,15 @@ def claim_head(conn: sqlite3.Connection, recipient: str, message_id: int, regist
         "AND id=(SELECT MIN(id) FROM messages WHERE recipient=? AND status='held') "
         "AND EXISTS(SELECT 1 FROM recipients WHERE user_id=? AND lineage IS ? AND registered_at=? "
         "AND tmux_pane=? AND tmux_server IS ? AND node IS ? AND flavor IS ? AND agent_id IS ?) "
-        "AND (SELECT generation || ':' || state FROM launches WHERE user_id=?) IS ?",
+        "AND (SELECT token || ':' || generation || ':' || state FROM launches WHERE user_id=?) IS ?",
         (time.time(), message_id, registration.get("lineage"), recipient, recipient, registration.get("lineage"),
          registration["registered_at"], registration["tmux_pane"], registration.get("tmux_server"),
          registration.get("node"), registration.get("flavor"), registration.get("agent_id"), recipient,
-         f"{launch_row['generation']}:{launch_row['state']}" if launch_row else None),
+         f"{launch_row['token']}:{launch_row['generation']}:{launch_row['state']}" if launch_row else None),
     )
     if cur.rowcount != 1:
         return None
-    if resume_generation is not None and not use_resume_exception(conn, recipient, resume_generation):
+    if resume_token is not None and not use_resume_exception(conn, resume_token):
         conn.execute("UPDATE messages SET status='held', typed_at=NULL WHERE id=?", (message_id,))
         return None
     return _message(conn.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone())
@@ -240,21 +240,23 @@ def begin_launch(conn: sqlite3.Connection, user_id: str, kind: str, *, node: str
 
 
 @_writes
-def mark_respawned(conn: sqlite3.Connection, user_id: str, generation: int, *, confirmed: bool = True,
-                   tmux_pane: str | None = None, tmux_server: str | None = None) -> None:
+def mark_respawned(conn: sqlite3.Connection, token: str, *, confirmed: bool = True, tmux_pane: str | None = None,
+                   tmux_server: str | None = None) -> None:
     """The launch's pane now runs the new process (respawned=1), or may run
     it (2, not `confirmed`: the machine did not say). For a resume, the new
     pane is named here. The launch it replaced is gone for good."""
     if tmux_pane is not None:
-        conn.execute("UPDATE launches SET tmux_pane=?, tmux_server=? WHERE user_id=? AND generation=?",
-                     (tmux_pane, tmux_server, user_id, generation))
+        conn.execute("UPDATE launches SET tmux_pane=?, tmux_server=? WHERE token=?", (tmux_pane, tmux_server, token))
     # A harness that registered in the meantime is proof that it runs.
     conn.execute("UPDATE launches SET respawned=CASE state WHEN 'registered' THEN 1 ELSE ? END, prior=NULL "
-                 "WHERE user_id=? AND generation=?", (1 if confirmed else 2, user_id, generation))
+                 "WHERE token=?", (1 if confirmed else 2, token))
 
 
 def launch(conn: sqlite3.Connection, user_id: str) -> dict | None:
-    row = conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()
+    return _launch_row(conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone())
+
+
+def _launch_row(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
     out = dict(row)
@@ -262,22 +264,28 @@ def launch(conn: sqlite3.Connection, user_id: str) -> dict | None:
     return out
 
 
+def launch_with(conn: sqlite3.Connection, token: str) -> dict | None:
+    """The launch that has this token, under whatever handle it is now, or
+    None once it was dropped or replaced. Only the token names a launch:
+    the generation starts again at 1 after a launch is dropped."""
+    return _launch_row(conn.execute("SELECT * FROM launches WHERE token=?", (token,)).fetchone())
+
+
 @_writes
-def drop_launch(conn: sqlite3.Connection, user_id: str, generation: int) -> None:
+def drop_launch(conn: sqlite3.Connection, token: str) -> None:
     """Forget a launch whose pane was never respawned. The launch before it
     comes back if that one had not registered when this one began: its pane
     was respawned, and the process there proved itself only if it registered
     with its token since (launch_registered). Otherwise the old harness
     still runs."""
-    row = conn.execute("SELECT prior FROM launches WHERE user_id=? AND generation=?",
-                       (user_id, generation)).fetchone()
+    row = conn.execute("SELECT user_id, generation, prior FROM launches WHERE token=?", (token,)).fetchone()
     if row is None:
         return
     if row["prior"] is None:
-        conn.execute("DELETE FROM launches WHERE user_id=? AND generation=?", (user_id, generation))
+        conn.execute("DELETE FROM launches WHERE token=?", (token,))
         return
     # Under a new generation: anything that checked the dropped launch looks again.
-    back = {**json.loads(row["prior"]), "user_id": user_id, "generation": generation + 1}
+    back = {**json.loads(row["prior"]), "user_id": row["user_id"], "generation": row["generation"] + 1}
     columns = ", ".join(back)
     conn.execute(f"INSERT OR REPLACE INTO launches({columns}) VALUES({', '.join('?' * len(back))})",
                  tuple(back.values()))
@@ -358,21 +366,18 @@ def launch_registered(conn: sqlite3.Connection, user_id: str, **proof) -> bool:
 
 
 @_writes
-def use_resume_exception(conn: sqlite3.Connection, user_id: str, generation: int) -> bool:
+def use_resume_exception(conn: sqlite3.Connection, token: str) -> bool:
     """Take the single message allowed before a verified agy resume registers."""
     cur = conn.execute(
-        "UPDATE launches SET resume_used=1 WHERE user_id=? AND generation=? AND state='launching' "
-        "AND resume_used=0",
-        (user_id, generation),
+        "UPDATE launches SET resume_used=1 WHERE token=? AND state='launching' AND resume_used=0", (token,)
     )
     return cur.rowcount == 1
 
 
 @_writes
-def give_back_resume_exception(conn: sqlite3.Connection, user_id: str, generation: int) -> None:
+def give_back_resume_exception(conn: sqlite3.Connection, token: str) -> None:
     """The one message before an agy resume registers was not typed after all."""
-    conn.execute("UPDATE launches SET resume_used=0 WHERE user_id=? AND generation=? AND state='launching'",
-                 (user_id, generation))
+    conn.execute("UPDATE launches SET resume_used=0 WHERE token=? AND state='launching'", (token,))
 
 
 @_writes

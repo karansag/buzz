@@ -592,7 +592,7 @@ def test_delivery_waits_while_restarting_or_at_a_bare_shell(client, monkeypatch)
         with hub.restart_lock:
             hub.restarting.discard(user)
     assert body["ok"] is False and body["status"] == "held"
-    assert "restarting or switching harnesses" in body["delivery_error"]
+    assert "is being started, replaced or stopped" in body["delivery_error"]
     assert len(client._calls) == before
 
     # Bare shell between sessions: pane exists, but is not in live.
@@ -823,7 +823,7 @@ def test_only_one_drain_claims_a_held_message(tmp_path):
     conn.execute("UPDATE messages SET lineage=? WHERE id=?", (x["lineage"], mid))
     assert db.held.claim_head(conn, "y", mid, y, None) is None  # another agent's queue
     assert db.held.claim_head(conn, "x", mid, y, None) is None  # checked for another registration
-    assert db.held.claim_head(conn, "x", mid, x, {"generation": 1, "state": "launching"}) is None
+    assert db.held.claim_head(conn, "x", mid, x, {"token": "t", "generation": 1, "state": "launching"}) is None
     assert db.held.claim_head(conn, "x", mid, x, None)["id"] == mid
     assert db.held.claim_head(conn, "x", mid, x, None) is None
     assert db.get_message(conn, mid)["status"] == "pending"

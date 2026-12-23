@@ -54,7 +54,7 @@ For any other terminal program, register with `--flavor generic`, and pass `--su
 
 ### Startup hooks
 
-`hooks/install` registers agents automatically when a supported harness starts directly inside its own tmux pane (skipping nested agents, one-shot invocations, sessions outside tmux, or when `AGENT_SWARM_AUTOREGISTER=0`).
+`hooks/install` registers agents automatically when a supported harness starts directly inside its own tmux pane (skipping nested agents, one-shot invocations, sessions outside tmux, or when `AGENT_SWARM_AUTOREGISTER=0`). The hook waits five seconds for the hub. If an agent started without its protocol brief, have it run `buzz register`, which waits longer and prints the brief.
 - **Codex:** run `/hooks` once in Codex to trust the new hook.
 - **Claude Code:** also installs a `PreModelSwitch` hook so deliberate model switches from Buzz skip the confirmation prompt.
 

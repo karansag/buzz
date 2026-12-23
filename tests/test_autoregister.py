@@ -327,3 +327,25 @@ def test_a_registration_refused_for_another_reason_still_fails(fake_hub):
     fake_hub.handler = lambda method, path, kwargs: (422, {"detail": "bad pane"})
     with pytest.raises(client.HubError, match="bad pane"):
         client._post_registration({"tmux_pane": ""})
+
+
+def test_a_registration_whose_agent_changed_meanwhile_is_sent_once_more(monkeypatch, capsys, register_hub):
+    """The hub decides on a new request; without it the new agent would stay unregistered."""
+    monkeypatch.setenv("TMUX_PANE", "%5")
+    monkeypatch.setattr(client, "own_pane_harness", lambda pane: ("claude", ""))
+    register, changed = register_hub.fake.handler, (409, {"detail": {"error": "changed meanwhile", "retry": True}})
+    answers = [changed]
+    register_hub.fake.handler = lambda *a: answers.pop() if answers else register(*a)
+    assert BRIEF.splitlines()[0] in _run(monkeypatch, capsys, {"session_id": "s1"}).out
+    assert len(register_hub.fake.calls) == 2
+    # Only once, and it never fails the harness.
+    answers += [changed] * 3
+    assert "changed meanwhile" in _run(monkeypatch, capsys, {"session_id": "s1"}).err
+    assert len(register_hub.fake.calls) == 4
+
+
+def test_a_registration_refused_for_good_is_not_sent_again(fake_hub):
+    fake_hub.handler = lambda method, path, kwargs: (409, {"detail": {"error": "name already taken by another agent"}})
+    with pytest.raises(client.HubError, match="already taken"):
+        client._post_registration({"tmux_pane": "%5"})
+    assert len(fake_hub.calls) == 1

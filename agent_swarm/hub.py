@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, model_switch, nodes, rex, tmux
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, model_switch, nodes, occupant, rex, tmux
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -129,6 +129,19 @@ SIGHTING_INTERVAL = 30.0
 # How long after a deliberate stop or restart an agent counts as running again.
 # Longer than the oldest look a remote node's snapshot may be.
 END_SETTLE = 30.0
+
+# Per node: (the node, when the look was asked for, the look). For one request.
+Looks = dict[str, tuple[nodes.Node, float, nodes.PaneSnapshot]]
+
+TRANSITION = "a restart, switch, resume or stop of {} is already in progress"
+
+
+class Busy(HTTPException):
+    """The agent cannot be replaced or stopped right now (Hub.transition)."""
+
+    def __init__(self, reason: str):
+        super().__init__(status_code=409, detail={"error": reason})
+        self.reason = reason
 
 # What a note needs, said where a worker meets it when it matters: the error it
 # gets if it tries to close without one. Task messages only say a note is
@@ -316,13 +329,13 @@ HELD_QUEUED = "held: waiting for the messages before it"
 @dataclass
 class Release:
     """Hub.release's answer. `blocker` set: hold. Else deliver through
-    `node`; with `resume_generation`, as the one message allowed before an
+    `node`; with `resume_token`, as the one message allowed before an
     agy resume registers, to the session `expect_argv` names."""
 
     blocker: str | None
     node: nodes.Node | None = None
     expect_argv: list[str] | None = None
-    resume_generation: int | None = None
+    resume_token: str | None = None
     launch: dict | None = None  # the agent's launch row as checked
 OWNER_REPLY_IDLE_SECONDS = 25 * 60
 
@@ -395,9 +408,9 @@ class Hub:
         # default for every new session).
         self.pane_locks: dict[str, threading.Lock] = {}
         self.pane_locks_lock = threading.Lock()
-        # Restarts and switches in progress, and panes the dashboard's
-        # terminal input (or idle compaction) is typing into. One may not
-        # start while the other runs; see type_into.
+        # Agents being started, replaced, stopped or removed (transition), and
+        # panes the dashboard's terminal input (or idle compaction) is typing
+        # into. One may not start while the other runs; see type_into.
         self.restart_lock = threading.Lock()
         self.restarting: set[str] = set()
         self.pressing: set[str] = set()
@@ -446,10 +459,19 @@ class Hub:
             db.forget_sighting(self.conn, user_id)
 
     def end_settled(self, user_id: str) -> None:
-        """The operation is over. A look taken before it may still show the
+        """The operation is over (see expect_end). A look taken before it may still show the
         old pane running (a remote node's is some seconds old), so the agent is
         noted as running again only after END_SETTLE."""
         self.expected_ends[user_id] = time.monotonic() + END_SETTLE
+
+    @contextlib.contextmanager
+    def ending(self, user_id: str):
+        """The block ends or replaces the agent's process on purpose."""
+        self.expect_end(user_id)
+        try:
+            yield
+        finally:
+            self.end_settled(user_id)
 
     def hold_deaths(self, user_ids: list[str], seconds: float) -> None:
         """A restore of these agents is running: say nothing about them until
@@ -1258,6 +1280,87 @@ class Hub:
         return current is not None and all(
             current[key] == row[key] for key in ("node", "tmux_pane", "tmux_server", "agent_id"))
 
+    @contextlib.contextmanager
+    def transition(self, user_id: str):
+        """The one fence for all that starts, replaces, stops or removes an
+        agent: one at a time, with nothing typed into its pane and its
+        messages held until the block ends. Raises Busy instead of waiting
+        for another one. Read the agent's row inside the block.
+
+        It ends once the outcome is recorded, not when a launched harness
+        has registered: from there the launch record holds the messages.
+        """
+        # In-flight typing first (lock order: pane lock, then restart_lock, as in drain and type_into).
+        pane_lock = self.pane_lock(user_id)
+        if not pane_lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS):
+            raise Busy(f"something else is typing into {user_id}'s pane; try again")
+        try:
+            with self.restart_lock:
+                if user_id in self.restarting:
+                    raise Busy(f"{TRANSITION.format(user_id)}; try again when it ends")
+                if user_id in self.pressing:
+                    raise Busy(f"the dashboard is typing into {user_id}'s pane; try again")
+                self.restarting.add(user_id)
+        finally:
+            pane_lock.release()
+        try:
+            yield
+        finally:
+            with self.restart_lock:
+                self.restarting.discard(user_id)
+            self.wake_drain(user_id)
+
+    def snapshot_since(self, node: nodes.Node | None, row: dict,
+                       looks: "Looks | None" = None) -> nodes.PaneSnapshot | None:
+        """A look at the agent's machine from after the agent's last launch
+        and registration, so a pane missing from it is gone. None: nothing
+        is known. The latest report of a remote node can be older than that,
+        whenever it arrived; a newer one takes a few seconds, so a request
+        for many agents keeps its `looks` for those that did not change since."""
+        if node is None or node is self.fleet.local:
+            return self.try_snapshot(node, fresh=True)
+        launch = db.held.launch(self.conn, row["user_id"])
+        since = max(row["registered_at"], (launch or {}).get("registered_at") or 0)
+        if launch and launch["state"] == "launching":
+            since = math.inf  # when it started, if it did, is not known
+        looks = {} if looks is None else looks
+        held = looks.get(node.name)
+        if held and held[0] is node and held[1] > since:
+            return held[2]
+        asked = time.time()
+        try:
+            snap = node.snapshot_from_now(row["tmux_pane"])
+        except nodes.Unavailable:
+            return None
+        looks[node.name] = (node, asked, snap)
+        return snap
+
+    def launch_may_run(self, user_id: str, node: nodes.Node, snap: nodes.PaneSnapshot | None) -> str | None:
+        """Why a second copy of the agent may not be started: its last
+        restart, switch or resume never registered, and may still run. None
+        only with proof that it is over: its pane is gone, or (on this
+        machine) the pane has gone back to a plain shell. Time is no proof.
+        `snap` is a snapshot_since of the agent's `node`.
+        """
+        launch = db.held.launch(self.conn, user_id)
+        if launch is None or launch["state"] != "launching":
+            return None
+        kind, pane, where = launch["kind"], launch["tmux_pane"], launch["node"] or "its machine"
+        may_run = f"the last {kind} of {user_id} never registered and may still run"
+        if pane == db.held.NEW_PANE:
+            return (f"{may_run} in a new window on {where}: that machine did not say whether it opened one. If there "
+                    f"is none, start the session by hand and run `buzz restart {user_id} --apply`")
+        if snap is None or launch["node"] != node.name or not snap.known(pane):
+            return f"{may_run}: {where} cannot be observed right now"
+        server = snap.epoch(pane)
+        if launch["tmux_server"] and (pane not in snap.existing or (server and server != launch["tmux_server"])):
+            return None
+        # A resume is typed into its window's shell, so there the pane says nothing.
+        if node is self.fleet.local and kind != "resume" and launch["respawned"] == 1 \
+                and occupant.launch_ended(pane, launch["token"]):
+            return None
+        return f"{may_run} in pane {pane} on {where}. Close that pane, or wait until it registers, then try again"
+
     def pending_launch(self, user_id: str) -> str | None:
         """Why automatic input must wait: a restart or switch whose new
         harness has not registered yet. None otherwise."""
@@ -1292,7 +1395,7 @@ class Hub:
             with self.restart_lock:
                 if user_id in self.restarting:
                     raise HTTPException(status_code=409, detail={
-                        "error": f"a restart or switch of {user_id} is in progress; try again when it ends"})
+                        "error": f"{TRANSITION.format(user_id)}; try again when it ends"})
                 current = db.get_recipient(self.conn, user_id)
                 if not self.same_agent(current, recipient) or current["registered_at"] != recipient["registered_at"] \
                         or current["flavor"] != recipient["flavor"]:
@@ -1421,18 +1524,18 @@ class Hub:
                 # registration or launch that changed since is checked again.
                 # An agy resume's one early message is taken with the claim.
                 row = db.held.claim_head(self.conn, user_id, head["id"], current, ready.launch,
-                                         resume_generation=ready.resume_generation)
+                                         resume_token=ready.resume_token)
                 if row is None:
                     continue
                 status, err = self.type_message(ready.node, current, row, ready.expect_argv)
                 if status == "failed":
                     # The node proved nothing was typed: back to its place.
-                    if ready.resume_generation is not None:
-                        db.held.give_back_resume_exception(self.conn, user_id, ready.resume_generation)
+                    if ready.resume_token is not None:
+                        db.held.give_back_resume_exception(self.conn, ready.resume_token)
                     db.held.hold_again(self.conn, row["id"], f"held: {err}")
                     return
                 db.set_message_status(self.conn, row["id"], status, err)
-                if row["id"] == until or ready.resume_generation is not None or head["id"] == until:
+                if row["id"] == until or ready.resume_token is not None or head["id"] == until:
                     return
         finally:
             lock.release()
@@ -1449,16 +1552,16 @@ class Hub:
         user_id = current["user_id"]
         with self.restart_lock:
             if user_id in self.restarting:
-                return Release(f"{user_id} is restarting or switching harnesses")
+                return Release(f"{user_id} is being started, replaced or stopped")
         launch = db.held.launch(self.conn, user_id)
-        expect_argv, generation = None, None
+        expect_argv, resume_token = None, None
         if launch and launch["state"] == "launching":
             same_pane = (launch["node"], launch["tmux_pane"], launch["tmux_server"]) == (
                 current.get("node"), current["tmux_pane"], current.get("tmux_server"))
             if (launch["kind"] in ("restart", "resume") and launch["flavor"] == "agy" and launch["expected_argv"]
                     and launch["respawned"] == 1 and not launch["resume_used"] and same_pane
                     and current.get("flavor") == "agy"):
-                expect_argv, generation = launch["expected_argv"], launch["generation"]
+                expect_argv, resume_token = launch["expected_argv"], launch["token"]
             else:
                 why = db.held.missing_token(launch)
                 return Release(f"waiting for {user_id} to register after its {launch['kind']}"
@@ -1468,7 +1571,7 @@ class Hub:
             return Release(reason)
         if err := self.blocking_prompt_error(node, current):
             return Release(err)
-        return Release(None, node, expect_argv, generation, launch)
+        return Release(None, node, expect_argv, resume_token, launch)
 
     def type_message(self, node: nodes.Node, recipient: dict, row: dict,
                      expect_argv: list[str] | None = None) -> tuple[str, str | None]:

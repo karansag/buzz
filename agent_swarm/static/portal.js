@@ -14244,7 +14244,7 @@ function RestartAgentButton({ r, refresh }) {
 			if (result.ok === true && result.status === "restarted") setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
 			else if (result.ok === true && result.status === "registering") setMessage(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
 			else if (result.status === "skipped") setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
-			else if (result.status === "unknown" || !result.reason) setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
+			else if (["unknown", "superseded"].includes(result.status) || !result.reason) setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
 			else setMessage(`Could not restart agent: ${result.reason}`);
 		} catch {
 			setMessage("Restart not confirmed. Check the agent's status before retrying.");
