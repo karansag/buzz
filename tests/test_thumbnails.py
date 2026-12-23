@@ -1,11 +1,16 @@
 """Thumbnails of image attachments: small previews, the original on tap."""
 
+import asyncio
 import io
 import os
 import struct
+import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
+import anyio
+import httpx
 import pytest
 from PIL import Image
 
@@ -263,42 +268,49 @@ def test_png_trns_transparency_survives(client, mode):
 
 
 def test_waiting_previews_do_not_hold_worker_threads(client, monkeypatch):
-    import anyio
-    import httpx
-
     names = [upload(client, encode(screenshot(1600, 1000 + i), "PNG")) for i in range(3)]
-    plain = names[0]
-    running, most = [0], [0]
-    real = attachments._make_thumbnail
+    looked_up, decodes, served = set(), [], []
+    release = threading.Event()
+    lookup, decode = attachments.cached_thumbnail, attachments._make_thumbnail
 
-    def slow(source):
-        running[0] += 1
-        most[0] = max(most[0], running[0])
-        time.sleep(0.4)
-        try:
-            return real(source)
-        finally:
-            running[0] -= 1
+    def noted_lookup(root, name):
+        looked_up.add(name)
+        return lookup(root, name)
 
-    monkeypatch.setattr(attachments, "_make_thumbnail", slow)
+    def held_decode(source):
+        decodes.append(source)
+        release.wait(30)
+        return decode(source)
+
+    monkeypatch.setattr(attachments, "cached_thumbnail", noted_lookup)
+    monkeypatch.setattr(attachments, "_make_thumbnail", held_decode)
 
     async def main():
         # One worker thread for plain (sync) routes, as if the pool were busy.
+        # In asyncio's own pool the three previews could hold every thread.
         anyio.to_thread.current_default_thread_limiter().total_tokens = 1
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(3))
         transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 1234))
         async with httpx.AsyncClient(transport=transport, base_url="http://hub") as http:
             async with anyio.create_task_group() as group:
                 for name in names:
                     group.start_soon(http.get, f"/attachments/{name}/thumb")
-                await anyio.sleep(0.1)
-                started = time.monotonic()
-                r = await http.get(f"/attachments/{plain}")
-                assert r.status_code == 200
-                return time.monotonic() - started
+                # A ceiling for a broken hub, not a measurement: the decode is
+                # held until this block ends, however long that takes.
+                with anyio.move_on_after(10):
+                    while len(looked_up) < 3 or not decodes:
+                        await anyio.sleep(0.01)
+                    await anyio.wait_all_tasks_blocked()
+                    # One preview decodes and two wait. Both pools still serve.
+                    served.append((await http.get(f"/attachments/{names[0]}")).status_code)
+                    served.append(await asyncio.to_thread(lambda: "asyncio"))
+                    served.append(len(decodes))
+                release.set()
 
-    waited = anyio.run(main)
-    assert most[0] == 1  # one decode at a time
-    assert waited < 0.35  # the plain request did not queue behind the previews
+    anyio.run(main)
+    # Both answered while the previews were held, with one decode at a time.
+    assert served == [200, "asyncio", 1]
+    assert len(decodes) == 3
 
 
 def test_the_sweep_leaves_links_in_the_cache_alone(client):

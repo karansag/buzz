@@ -685,9 +685,10 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
     await box.fill('Any news?');
     await dialog.getByRole('button', { name: 'post' }).click();
     await dialog.getByRole('status').filter({ hasText: 'Unknown whether it was posted. Check the thread' }).waitFor();
-    // The thread was read again and shows the stored comment; the draft stays.
-    assert.ok(gets > loaded);
+    // The thread is read again after that and shows the stored comment; the
+    // draft stays.
     await dialog.locator('.task-comment .md', { hasText: 'Any news?' }).waitFor();
+    assert.ok(gets > loaded);
     assert.equal(await box.inputValue(), 'Any news?');
     // A 201 whose body breaks after the headers is unclear too: draft kept.
     mode = 'broken';
