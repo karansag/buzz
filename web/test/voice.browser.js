@@ -1561,8 +1561,8 @@ test("walkie: another tab's unknown outcome still leads to the reply", async () 
 for (const answer of ["pending", "none"]) {
   test(`walkie: an uncertain answer here (${answer}), delivered by another tab: the reply is read`, async () => {
     const { page, errors, state, calls } = await setup(390);
-    // This tab never learns the outcome: the hub says an earlier attempt is
-    // still being delivered, or the request gets no answer at all.
+    // This tab never learns the outcome: the hub is still delivering it (then
+    // it has the message), or the request gets no answer at all.
     await page.route("**/owner/send", r => {
       const body = r.request().postDataJSON();
       calls.send.push(body);
@@ -1570,14 +1570,15 @@ for (const answer of ["pending", "none"]) {
         state.messages.push({ id: 40, sender: "owner", recipient: "stoat", ts: Date.now() / 1000, content: body.content, status: "pending", attachments: [], client_id: body.client_id });
       }
       return answer === "pending"
-        ? r.fulfill({ json: { ok: false, status: "pending", message_id: 40, delivery_error: "an earlier attempt is still being delivered" } })
+        ? r.fulfill({ json: { ok: false, status: "pending", message_id: 40, delivery_error: "the hub is delivering this message now" } })
         : r.abort("connectionreset");
     });
     try {
       await openWalkie(page);
       await press(page); await later(450); await lift(page);
-      await page.waitForFunction(() => /Not sent yet/.test(document.querySelector(".walkie-note")?.textContent || ""), null, { timeout: 8000 });
-      assert.equal(await walkieStatus(page).innerText(), "Sending…");
+      const [note, status] = answer === "pending" ? ["Waiting: ", "Waiting for stoat…"] : ["Not sent yet", "Sending…"];
+      await page.waitForFunction(note => document.querySelector(".walkie-note")?.textContent.includes(note), note, { timeout: 8000 });
+      assert.equal(await walkieStatus(page).innerText(), status);
       const clientId = calls.send[0].client_id;
       state.messages.find(m => m.id === 40).status = "delivered";
       state.messages.push({ id: 41, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Delivered after all.", status: "delivered", attachments: [] });

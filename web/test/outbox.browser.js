@@ -22,9 +22,16 @@ async function setup({ width = 1280, page: given, state: shared } = {}) {
   const { page, errors } = opened;
   const state = shared || await mock(page);
   if (shared) await mock(page, shared);
-  const hub = { posts: [], held: [], open: 0, most: 0, nextId: 700,
+  const hub = { posts: [], cancels: [], cancel: () => ({ json: { ok: true, status: "cancelled", message_id: null } }), held: [], open: 0, most: 0, nextId: 700,
     answer: () => ({ json: { ok: true, status: "delivered" } }) };
   hub.release = () => { const h = hub.held.splice(0); h.forEach(resolve => resolve()); };
+  await page.route("**/owner/cancel", async route => {
+    const body = route.request().postDataJSON();
+    hub.cancels.push(body.client_id);
+    const reply = hub.cancel(body);
+    if (reply === "none") return route.abort();
+    await route.fulfill(reply);
+  });
   await page.route("**/owner/send", async route => {
     const body = route.request().postDataJSON();
     hub.posts.push(body);
@@ -131,11 +138,326 @@ test("discarding a failed message lets the next one go", async () => {
     await later(300);
     assert.equal(hub.posts.length, 1);
     await bubble(page, "doomed").getByRole("button", { name: "discard" }).click();
-    assert.match(await answer(page, "OK"), /Remove this message from the outbox and stop retrying it/);
+    assert.match(await answer(page, "OK"), /Discard this message\? The agent will not get it/);
     await until(() => hub.posts.length === 2, "the next message");
     assert.equal(hub.posts[1].content, "next one");
+    assert.deepEqual(hub.cancels, [hub.posts[0].client_id], "the hub was told before the message went");
     await until(async () => (await outbox(page)).length === 0, "the outbox to empty");
     assert.equal(await bubble(page, "doomed").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+const lost = { status: 503, body: "hub restarting" };
+const gone = async page => (await outbox(page)).length === 0;
+
+test("a discard without an answer is not a discard yet, and is asked again until the hub confirms", async () => {
+  const { page, errors, hub } = await setup();
+  hub.answer = () => lost;
+  hub.cancel = () => "none";
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await send(page, "doomed");
+    const doomed = bubble(page, "doomed");
+    await doomed.locator(".outbox-state.failed").waitFor();
+    await doomed.getByRole("button", { name: "discard" }).click();
+    await answer(page, "OK");
+    await page.waitForFunction(() => /not discarded yet: no answer from the hub/.test(document.querySelector(".msg .outbox-state")?.textContent));
+    assert.equal(await doomed.getByRole("button", { name: "retry" }).count(), 0);
+    const posts = hub.posts.length;
+    await page.reload();
+    await until(() => hub.cancels.length >= 2, "the hub to be asked again", 10000);
+    assert.equal(hub.posts.length, posts, "it is not sent meanwhile");
+    hub.cancel = () => ({ json: { ok: true, status: "cancelled", message_id: null } });
+    await page.evaluate(() => window.dispatchEvent(new Event("online"))); // back: now, not after the delay
+    await until(() => gone(page), "the outbox to empty");
+    assert.equal(hub.posts.length, posts);
+    assert.equal(new Set([...hub.cancels, ...hub.posts.map(p => p.client_id)]).size, 1);
+    assert.equal(await doomed.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const [status, says] of [["delivered", /the agent already has this message/], ["unknown", /the agent may have it/],
+  ["pending", /cancelled only if nothing reaches the agent/]]) {
+  for (const wish of ["discard", "edit"]) {
+    test(`${wish} of a message whose lost send is ${status} says so and shows the hub's copy`, async () => {
+      const { page, errors, hub, state } = await setup();
+      hub.answer = body => {
+        if (hub.posts.length === 1) state.messages.push({ id: 650, client_id: body.client_id, sender: "owner", recipient: "stoat",
+          content: body.content, ts: state.now + 5, status, delivery_error: null, attachments: [], cancel_wanted: 0 });
+        return lost;
+      };
+      hub.cancel = () => ({ json: { ok: false, status, message_id: 650 } });
+      try {
+        await page.goto(base + "#/agent/stoat");
+        await send(page, "too late");
+        await bubble(page, "too late").locator(".outbox-state.failed").waitFor();
+        await bubble(page, "too late").getByRole("button", { name: wish }).click();
+        if (wish === "discard") await answer(page, "OK");
+        assert.match(await answer(page, "OK"), says);
+        await page.locator('[data-message-id="650"]').waitFor();
+        assert.equal(await bubble(page, "too late").count(), 1);
+        assert.equal(await gone(page), true);
+        assert.equal(await composerOf(page).locator("textarea").inputValue(), "", "nothing to send twice");
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
+  }
+}
+
+test("edit waits for the hub, and without an answer the message stays and is not sent", async () => {
+  const { page, errors, hub } = await setup();
+  hub.answer = () => lost;
+  hub.cancel = () => "none";
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await send(page, "second thoughts");
+    const mine = bubble(page, "second thoughts");
+    await mine.locator(".outbox-state.failed").waitFor();
+    await mine.getByRole("button", { name: "edit" }).click();
+    await page.waitForFunction(() => /not taken back yet: no answer from the hub/.test(document.querySelector(".msg .outbox-state")?.textContent));
+    assert.equal(await composerOf(page).locator("textarea").inputValue(), "");
+    const posts = hub.posts.length;
+    await later(2500);
+    assert.deepEqual([hub.posts.length, hub.cancels.length], [posts, 1]);
+    hub.cancel = () => ({ json: { ok: true, status: "cancelled", message_id: null } });
+    await mine.getByRole("button", { name: "edit" }).click();
+    await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "second thoughts");
+    assert.equal(await gone(page), true);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// The page retries a failed message by itself, also while the owner reads the
+// question: the discard is of the message that was clicked, wherever it is now.
+for (const where of ["on the wire", "at the hub", "on the wire in another tab", "queued, then at the hub"]) {
+  test(`a discard confirmed when the message is ${where} still reaches the hub`, async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const { page, errors, hub, state } = await setup({ page: await context.newPage() });
+    const other = where.includes("another tab") ? await setup({ page: await context.newPage(), state }) : null;
+    const sender = other?.hub || hub;
+    const queued = where.startsWith("queued");
+    const held = { json: { ok: false, status: "held", message_id: 650, delivery_error: "held: stoat is busy" } };
+    hub.answer = () => lost;
+    try {
+      await page.goto(base + "#/agent/stoat");
+      if (queued) await send(page, "the first");
+      await send(page, "doomed");
+      const doomed = bubble(page, "doomed");
+      await (queued ? bubble(page, "the first") : doomed).locator(".outbox-state.failed").waitFor();
+      await doomed.getByRole("button", { name: "discard" }).click();
+      await page.locator("dialog.page-dialog[open]").waitFor();
+      const [{ client_id: id }] = (await outbox(page)).filter(i => i.content === "doomed");
+      const onWire = where.startsWith("on the wire");
+      if (other) sender.answer = () => (sender.released ? held : "hold");
+      else hub.answer = () => (onWire && !hub.released ? "hold" : held);
+      if (other) {
+        // Only the other tab gets the lock for a send, so the retry is its own.
+        await page.evaluate(() => {
+          const request = navigator.locks.request.bind(navigator.locks);
+          navigator.locks.request = (name, options, run) => (options?.ifAvailable ? run(null) : request(name, options));
+        });
+        await other.page.goto(base + "#/agent/stoat");
+      }
+      if (onWire) await until(async () => sender.held.length === 1 && (await outbox(page))[0]?.state === "sending", "the retry");
+      else await until(() => gone(page), "the hub to have it", 8000);
+      await answer(page, "OK");
+      await later(200);
+      if (onWire) { assert.deepEqual(hub.cancels, []); sender.released = true; sender.release(); }
+      await until(() => hub.cancels.length > 0, "the hub to be told");
+      await until(() => gone(page), "the entry to go");
+      assert.deepEqual([...new Set(hub.cancels)], [id]);
+      const posts = hub.posts.length + (other?.hub.posts.length || 0);
+      await later(1200);
+      assert.equal(hub.posts.length + (other?.hub.posts.length || 0), posts, "and it is not sent again");
+      assert.deepEqual([...errors, ...(other?.errors || [])], []);
+    } finally { await context.close(); }
+  });
+}
+
+test("a discard confirmed while the page still refreshes after the send reaches the hub", async () => {
+  const { page, errors, hub } = await setup();
+  hub.answer = () => lost;
+  let slow = false;
+  const waiting = [];
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await send(page, "doomed");
+    await bubble(page, "doomed").locator(".outbox-state.failed").waitFor();
+    await bubble(page, "doomed").getByRole("button", { name: "discard" }).click();
+    await page.route("**/api/state**", async route => {
+      if (slow) await new Promise(resolve => waiting.push(resolve));
+      await route.fallback();
+    });
+    hub.answer = () => { slow = true; return { json: { ok: false, status: "held", message_id: 650 } }; };
+    await until(() => hub.posts.length === 2 && waiting.length > 0, "the retry, and the refresh after it", 8000);
+    await later(100);
+    assert.equal((await outbox(page))[0]?.state, "sending");
+    await answer(page, "OK");
+    slow = false;
+    waiting.splice(0).forEach(go => go());
+    await until(() => hub.cancels.length === 1, "the hub to be told");
+    await until(() => gone(page), "the entry to go");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a discard of a message that has left, without an answer, is asked again after a reload", async () => {
+  const { page, errors, hub } = await setup();
+  hub.answer = () => lost;
+  hub.cancel = () => "none";
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await send(page, "doomed");
+    await bubble(page, "doomed").locator(".outbox-state.failed").waitFor();
+    await bubble(page, "doomed").getByRole("button", { name: "discard" }).click();
+    hub.answer = () => ({ json: { ok: false, status: "held", message_id: 650 } });
+    await until(() => gone(page), "the hub to have it", 8000);
+    await answer(page, "OK");
+    await bubble(page, "doomed").getByText("not discarded yet: no answer from the hub").waitFor();
+    await page.reload();
+    hub.cancel = () => ({ json: { ok: true, status: "cancelled", message_id: 650 } });
+    await bubble(page, "doomed").waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await until(() => gone(page), "the outbox to empty");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// Room for the compact record only, so this tab keeps its own full copy.
+const compactOnly = page => page.addInitScript(() => {
+  const set = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (key, value) {
+    if (key.startsWith("agent-swarm:outbox:") && value.includes('"nextAt"')) throw new DOMException("full", "QuotaExceededError");
+    return set.call(this, key, value);
+  };
+});
+
+test("with full storage a discard without an answer says so and waits before it asks again", async () => {
+  const { page, errors, hub } = await setup();
+  await compactOnly(page);
+  hub.answer = () => offline;
+  hub.cancel = () => "none";
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await send(page, "doomed");
+    await bubble(page, "doomed").locator(".outbox-state.failed").waitFor();
+    await bubble(page, "doomed").getByRole("button", { name: "discard" }).click();
+    await answer(page, "OK");
+    await bubble(page, "doomed").getByText("not discarded yet: no answer from the hub").waitFor();
+    await later(3000); // the next try is 5 s after the first
+    assert.equal(hub.cancels.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a tab with full storage sees a discard made in another tab, and does not send", async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const full = await setup({ page: await context.newPage() });
+  const other = await setup({ page: await context.newPage(), state: full.state });
+  full.hub.answer = other.hub.answer = () => offline;
+  other.hub.cancel = full.hub.cancel = () => "none";
+  await compactOnly(full.page);
+  try {
+    await full.page.goto(base + "#/agent/stoat");
+    await send(full.page, "doomed");
+    await bubble(full.page, "doomed").locator(".outbox-state.failed").waitFor();
+    assert.equal("nextAt" in (await outbox(full.page))[0], false, "stored compact");
+    await other.page.goto(base + "#/agent/stoat");
+    await bubble(other.page, "doomed").getByRole("button", { name: "discard" }).click();
+    await answer(other.page, "OK");
+    const sent = full.hub.posts.length + other.hub.posts.length;
+    await bubble(other.page, "doomed").getByText("not discarded yet").waitFor();
+    full.state.recipients.find(r => r.user_id === "stoat").registered_at += 50; // the agent is back
+    await later(3000); // a poll or two
+    assert.equal(full.hub.posts.length + other.hub.posts.length, sent, "nothing is sent after the discard");
+    await bubble(full.page, "doomed").getByText(/not discarded yet|discarding…/).waitFor();
+    assert.deepEqual([...full.errors, ...other.errors], []);
+  } finally { await context.close(); }
+});
+
+for (const wish of ["edit", "discard"]) {
+  test(`${wish === "edit" ? "an edit" : "a discard"} cut off when the page was killed can go on`, async () => {
+    const { page, errors, hub } = await setup();
+    // What a page that dies during the request leaves behind.
+    await page.addInitScript(item => {
+      if (sessionStorage.getItem("seeded")) return;
+      sessionStorage.setItem("seeded", "1");
+      localStorage.setItem(`agent-swarm:outbox:${item.client_id}`, JSON.stringify(item));
+    }, { client_id: "cut-1", recipient: "stoat", content: "half back", text: "half back", attachments: [], ts: Date.now() / 1000 - 60,
+      order: Date.now() - 60000, state: "failed", kind: "transient", wish, error: "", attempts: 1, nextAt: Date.now() - 1000, messageIds: [] });
+    try {
+      await page.goto(base + "#/agent/stoat");
+      if (wish === "edit") {
+        const mine = bubble(page, "half back");
+        await mine.getByText("not taken back yet: no answer from the hub").waitFor();
+        assert.equal(hub.posts.length, 0, "it is not sent meanwhile");
+        await mine.getByRole("button", { name: "edit" }).click();
+        await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "half back");
+        await composerOf(page).locator("textarea").fill("");
+      }
+      await until(() => gone(page), "the entry to go");
+      await send(page, "the next one");
+      await until(() => hub.posts.length === 1, "the next message");
+      assert.deepEqual([hub.cancels, hub.posts[0].content], [["cut-1"], "the next one"]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("a message the hub tries again stays a waiting one, with its cancel button", async () => {
+  const { page, errors, hub, state } = await setup();
+  hub.answer = body => {
+    state.messages.push({ id: 650, client_id: body.client_id, sender: "owner", recipient: "stoat", content: body.content,
+      ts: state.now + 5, status: "pending", held_reason: "held: stoat is busy", attachments: [], cancel_wanted: 0, history_wait: 0, in_history: 0 });
+    return { json: { ok: false, status: "pending", message_id: 650, delivery_error: "the hub is delivering this message now" } };
+  };
+  const cancelled = [];
+  await page.route("**/api/messages/650/cancel", route => {
+    cancelled.push(1);
+    Object.assign(state.messages.find(m => m.id === 650), { status: "cancelled" });
+    return route.fulfill({ json: { ok: true, message: {} } });
+  });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    await send(page, "update it");
+    const row = page.locator('[data-message-id="650"]');
+    await row.waitFor();
+    assert.equal(await gone(page), true, "the hub has it: nothing failed");
+    assert.match(await row.textContent(), /held: stoat is busy/);
+    assert.doesNotMatch(await row.locator(".tag").textContent(), /0/, "no stray number from a flag");
+    assert.match(await composerOf(page).locator(".compose-status").textContent(), /waiting: the hub delivers it/);
+    await row.getByRole("button", { name: "Cancel message 650" }).click();
+    await row.getByText("cancelled, not delivered").waitFor();
+    assert.equal(await row.getByRole("button", { name: "Cancel message 650" }).count(), 0);
+    assert.equal(cancelled.length, 1);
+    assert.equal(hub.posts.length, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("on a phone each message has a button for the menu with copy and pin", async () => {
+  const { page, errors } = await openPage(browser, { viewport: { width: 390, height: 800 }, hasTouch: true, isMobile: true });
+  const state = await mock(page);
+  state.messages.push({ id: 650, sender: "stoat", recipient: "owner", content: "keep this", ts: state.now + 5, status: "delivered", attachments: [] });
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(base).origin });
+  const pins = [];
+  await page.route("**/api/messages/650/pin", route => { pins.push(route.request().postDataJSON().pinned); return route.fulfill({ json: { ok: true, pins: [] } }); });
+  try {
+    await page.goto(base + "#/agent/stoat");
+    const more = page.getByRole("button", { name: "More for message 650" });
+    await more.tap();
+    const menu = page.getByRole("menu");
+    for (const item of await menu.getByRole("menuitem").all()) assert.ok((await item.boundingBox()).height >= 43.5);
+    const box = await menu.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y + box.height <= 800);
+    await menu.getByRole("menuitem", { name: "copy text" }).tap();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "keep this");
+    await more.tap();
+    await menu.getByRole("menuitem", { name: "pin" }).tap();
+    await until(() => pins.length === 1, "the pin");
+    assert.deepEqual(pins, [true]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

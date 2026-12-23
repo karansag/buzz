@@ -5,6 +5,8 @@
 // Order is per recipient and strict: only the oldest message to an agent
 // (its head) is ever on the wire. Later ones wait behind it, even when the
 // head has failed, until it is delivered or the owner discards or edits it.
+// Either of those first cancels the message at the hub, which may have it
+// although its answer was lost (withdraw).
 // Every attempt of a message carries the same client_id, so the hub records
 // it once and pastes it at most once, however often it is retried.
 import { useEffect, useState } from "preact/hooks";
@@ -22,11 +24,10 @@ const TICK_MS = 1000;
 // ---- Pure decisions (unit tested) ----
 
 // What one /owner/send answer means for the outbox.
-//   done:    the hub has the message (delivered; held, which the hub
-//            delivers itself when the agent is ready; cancelled by the owner;
-//            or recorded with an unknown outcome: the agent may have it, so
-//            never paste again).
-//            Not "pending": that attempt is still running and may fail.
+//   done:    the hub has the message (delivered; held or pending, which the
+//            hub delivers itself when the agent is ready; cancelled by the
+//            owner; or recorded with an unknown outcome: the agent may have
+//            it, so never paste again).
 //   failed:  kept, with `kind` saying when to try again:
 //            "transient": by itself, after a delay (no answer, 5xx, busy agent)
 //            "offline":   when the agent comes back (409)
@@ -34,12 +35,7 @@ const TICK_MS = 1000;
 //                         a client id the hub says was used for another message)
 export function classify(httpStatus, body) {
   const messageId = body?.message_id ?? body?.detail?.message_id ?? null;
-  if (httpStatus === 0) return { done: false, kind: "transient", reason: "no answer from the hub", messageId };
-  // An earlier attempt is still on its way: it may yet fail, so the
-  // message stays at the head and is asked about again shortly.
-  if (body?.status === "pending") {
-    return { done: false, kind: "transient", reason: body.delivery_error || "an earlier attempt is still being delivered", messageId };
-  }
+  if (httpStatus === 0) return { done: false, kind: "transient", reason: NO_ANSWER, messageId };
   const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
   if (["delivered", "unknown", "held", "cancelled"].includes(outcome.status)) {
     return { done: true, status: outcome.status, reason: outcome.reason, messageId };
@@ -79,12 +75,17 @@ export function heads(items) {
   return seen;
 }
 
-// Heads that should go out now. `busy` holds recipients this tab is sending to.
+const NO_ANSWER = "no answer from the hub";
+// Whether a failure is tried again by itself: a send, or a discard the hub
+// has not confirmed. A message with a wish (withdraw) is never sent.
+const retried = item => item.state === "failed" && (item.wish ? item.wish === "discard" : item.kind === "transient");
+
+// Heads that should go out now (or, discarded, be cancelled at the hub). `busy` holds recipients this tab is sending to.
 export function due(items, now, busy = new Set()) {
   return [...heads(items).values()].filter(item => {
     if (busy.has(item.recipient)) return false;
     if (item.state === "queued" || item.state === "sending") return true;
-    return item.state === "failed" && item.kind === "transient" && (item.nextAt ?? 0) <= now;
+    return retried(item) && (item.nextAt ?? 0) <= now;
   });
 }
 
@@ -133,8 +134,10 @@ function read() {
   const byId = new Map(stored().map(i => [i.client_id, i]));
   for (const [id, item] of trimmed) {
     const kept = byId.get(id);
-    // Only while storage still holds this tab's compact copy of it.
-    if (kept && kept.state === item.state && kept.kind === item.kind) byId.set(id, item);
+    // Only while storage still holds this tab's compact copy of it. With a
+    // wish, that has no kind.
+    const same = kept && kept.state === item.state && (kept.wish ?? null) === (item.wish ?? null);
+    if (same && (item.wish || kept.kind === item.kind)) byId.set(id, item);
     else trimmed.delete(id);
   }
   for (const [id, item] of unsaved) byId.set(id, item);
@@ -144,6 +147,7 @@ function read() {
 // The smallest record that still says what a message is and what to do
 // with it: the message itself, its state and kind. Error text, retry
 // time, hub ids, the agent's offline sign and the reply quote are left out
+// (as is the kind of failure when the owner is taking the message back)
 // (parseItems fills the defaults back in), and so is a failed message's
 // attempt count, which pays for its longer kind. So it is shorter than the
 // message as first queued, even when that was itself stored compact:
@@ -151,6 +155,8 @@ function read() {
 // left for a reload to post again.
 export function compact(item) {
   const { error, nextAt, messageIds, offlineSign, reply_preview, text, attempts, ...kept } = item;
+  if (kept.wish) delete kept.kind;
+  else delete kept.wish;
   const small = text === undefined || text === item.content ? kept : { ...kept, text };
   return item.state === "failed" || attempts === undefined ? small : { ...small, attempts };
 }
@@ -188,7 +194,6 @@ function patch(clientId, fields) {
   return true;
 }
 
-export const outboxItems = () => read();
 export const outboxError = () => (unsaved.size
   ? "This device could not save the outbox. Keep this tab open until it empties." : "");
 
@@ -202,19 +207,80 @@ export function enqueue(message) {
   return item;
 }
 
+// Queue a failed message again. It keeps an attempt on record: the hub may
+// have it (neverSent).
+const requeue = item => patch(item.client_id, { state: "queued", kind: null, wish: null, error: "", nextAt: 0, attempts: Math.max(1, item.attempts || 0) });
+
 export function retry(clientId) {
-  patch(clientId, { state: "queued", error: "", nextAt: 0 });
+  const item = read().find(i => i.client_id === clientId);
+  if (item) requeue(item);
   pump();
 }
 
-// Take a message out of the outbox (discard, or edit back into a draft).
-// Not while it is on the wire: the hub may be storing it right now.
-export function remove(clientId) {
-  const item = read().find(i => i.client_id === clientId);
-  if (!item || item.state === "sending") return null;
-  drop(clientId);
+// Only a message that never went out needs no cancel at the hub.
+export const neverSent = item => item.state === "queued" && !item.attempts;
+
+// Whether an /owner/cancel answer settles a message, and how: "cancelled"
+// (the agent never gets it), or the hub's status when the agent has it or may
+// get it. Null: no clear answer, so nothing is known.
+export function withdrawal(httpStatus, body) {
+  const known = ["cancelled", "delivered", "unknown", "pending"].includes(body?.status);
+  return httpStatus >= 200 && httpStatus < 300 && known ? body.status : null;
+}
+
+// Take a message back: `wish` is "discard", or "edit" to put it into a draft
+// with `take(item)`, which says whether the text is safe there. The hub is
+// asked first, by client id, also when it may not have the message: one that
+// is still on its way is then refused when it arrives.
+//
+// `item` is the message the owner chose. It may have gone out since, here or
+// in another tab: then its entry is put back to carry the wish. The wish is
+// its own field, so an attempt that ends meanwhile leaves it in place.
+//
+// The message leaves the outbox once the hub answers. If the agent has it or
+// may get it, the hub's copy shows and a "kept" event says so. Without an
+// answer it stays, and is not sent: a discard is asked again by itself, an
+// edit when the owner presses edit again. Resolves to what the hub said, or
+// null.
+export async function withdraw(item, { wish = "discard", take = () => true } = {}) {
+  const clientId = item.client_id;
+  const find = () => read().find(i => i.client_id === clientId);
+  const present = find();
+  if (present && neverSent(present)) {
+    if (!take(present)) return null;
+    drop(clientId);
+    pump();
+    return "cancelled";
+  }
+  // Marked before anything waits, so no tab sends it from now on. If this tab
+  // closes before the answer, a discard goes on after nextAt, and an edit can
+  // be pressed again (pump). Before the request there may be an attempt to
+  // wait for, as long as a request of its own.
+  save({ ...(present || item), state: "failed", wish, error: "", nextAt: Date.now() + 2 * REQUEST_TIMEOUT_MS });
+  const status = await withRecipient(item.recipient, async () => {
+    const now = find();
+    if (now?.wish !== wish) return null; // settled or changed in another tab
+    patch(clientId, { error: "", nextAt: Date.now() + REQUEST_TIMEOUT_MS });
+    const res = await request("/owner/cancel", { client_id: clientId });
+    const answer = withdrawal(res.status, res.body);
+    if (!answer) {
+      const attempts = (now.attempts || 0) + 1;
+      patch(clientId, { error: res.status ? res.error || `HTTP ${res.status}` : NO_ANSWER,
+        attempts, nextAt: Date.now() + retryDelay(attempts) });
+      return null;
+    }
+    await showHubCopy();
+    // Into the draft and out of the outbox in one step: never in both.
+    if (answer === "cancelled" && !take(now)) {
+      patch(clientId, { error: "it is cancelled, but the message box could not take it" });
+      return null;
+    }
+    drop(clientId);
+    if (answer !== "cancelled") events.dispatchEvent(new CustomEvent("kept", { detail: { wish, status: answer } }));
+    return answer;
+  });
   pump();
-  return item;
+  return status;
 }
 
 // Hub messages the outbox stands for: failed attempts of messages it still
@@ -234,7 +300,7 @@ export function standsFor(items) {
 // After the hub comes back (or the browser goes online), try the waiting
 // transient failures now instead of at the end of their delay.
 export function recover() {
-  for (const i of read()) if (i.state === "failed" && i.kind === "transient") patch(i.client_id, { nextAt: 0 });
+  for (const i of read()) if (retried(i)) patch(i.client_id, { nextAt: 0 });
   pump();
 }
 
@@ -247,11 +313,34 @@ export function observe(recipients) {
   let woke = false;
   const items = read();
   for (const head of heads(items).values()) {
-    if (head.state !== "failed" || head.kind !== "offline") continue;
+    if (head.state !== "failed" || head.kind !== "offline" || head.wish) continue;
     const now = liveness(byId.get(head.recipient));
-    if (now.alive && now.sign !== head.offlineSign) { woke = true; patch(head.client_id, { state: "queued", nextAt: 0 }); }
+    if (now.alive && now.sign !== head.offlineSign) { woke = true; requeue(head); }
   }
   if (woke) pump();
+}
+
+async function request(url, json) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try { return await api(url, { signal: controller.signal, json }); } finally { clearTimeout(timeout); }
+}
+
+// Show the hub's copy before the outbox entry goes, so it does not blink.
+async function showHubCopy() {
+  if (refresh) await Promise.race([refresh(), new Promise(resolve => setTimeout(resolve, 5000))]);
+}
+
+// Run `run` once nothing else from this tab or another is on the wire to
+// this recipient.
+async function withRecipient(recipient, run) {
+  while (busy.has(recipient)) await new Promise(resolve => setTimeout(resolve, 50));
+  busy.add(recipient);
+  try {
+    return navigator.locks?.request ? await navigator.locks.request(LOCK_PREFIX + recipient, run) : await run();
+  } finally {
+    busy.delete(recipient);
+  }
 }
 
 // One attempt for one head, under a lock named for its recipient, so two
@@ -264,20 +353,19 @@ async function attempt(clientId, recipient) {
       // Checked again under the lock: another tab may have sent, failed,
       // refused or removed this message since it looked due.
       const head = heads(read()).get(recipient);
-      if (!head || head.client_id !== clientId || !due([head], Date.now()).length) return;
+      if (!head || head.client_id !== clientId || head.wish || !due([head], Date.now()).length) return;
       ran = true;
       patch(clientId, { state: "sending" });
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-      const res = await api("/owner/send", { signal: controller.signal, json: {
+      const res = await request("/owner/send", {
         recipient: head.recipient, content: head.content, attachments: head.attachments || [],
-        ...(head.context && { context: head.context }), reply_to: head.reply_to ?? null, client_id: head.client_id } });
-      clearTimeout(timeout);
+        ...(head.context && { context: head.context }), reply_to: head.reply_to ?? null, client_id: head.client_id });
       const result = classify(res.status, res.body);
-      if (!read().some(i => i.client_id === clientId)) return; // discarded meanwhile in another tab
+      // Gone, or the owner takes it back: then withdraw asks the hub next.
+      const takenBack = () => { const i = read().find(i => i.client_id === clientId); return !i || !!i.wish; };
+      if (takenBack()) return;
       if (result.done) {
-        // Show the hub's copy before the outbox entry goes, so it does not blink.
-        if (refresh) await Promise.race([refresh(), new Promise(resolve => setTimeout(resolve, 5000))]);
+        await showHubCopy();
+        if (takenBack()) return;
         drop(clientId);
         events.dispatchEvent(new CustomEvent("settled", { detail: { clientId, recipient, ok: true, status: result.status, reason: result.reason, messageId: result.messageId } }));
         return;
@@ -303,7 +391,12 @@ async function attempt(clientId, recipient) {
 
 // Send every head that is due. Cheap: called after each change and on a timer.
 export function pump() {
-  for (const head of due(read(), Date.now(), busy)) attempt(head.client_id, head.recipient);
+  // An edit whose page went away before the answer: the owner can go on.
+  for (const i of read()) if (i.wish === "edit" && !i.error && (i.nextAt ?? 0) <= Date.now()) patch(i.client_id, { error: NO_ANSWER });
+  for (const head of due(read(), Date.now(), busy)) {
+    if (head.wish) withdraw(head);
+    else attempt(head.client_id, head.recipient);
+  }
 }
 
 // Start the outbox in this tab: resume what a reload or another tab left.
@@ -323,6 +416,13 @@ export function startOutbox(refreshState) {
 export function onSettled(listener) {
   events.addEventListener("settled", listener);
   return () => events.removeEventListener("settled", listener);
+}
+
+// A message the owner took back that the agent has, or may get: {wish, status}.
+export function onKept(listener) {
+  const heard = e => listener(e.detail);
+  events.addEventListener("kept", heard);
+  return () => events.removeEventListener("kept", heard);
 }
 
 // The outbox as component state.

@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -137,9 +139,111 @@ def test_a_cancelled_message_is_never_typed_even_when_retried(client):
     assert again["status"] == "cancelled" and again["message_id"] == held["message_id"]
     hub.drain(user)
     assert len(client._calls) == before
-    # Only a held message can be cancelled: one being typed may already be in.
+    # Cancelling it again (the first answer was lost) says the same.
+    assert client.post(f"/api/messages/{held['message_id']}/cancel").status_code == 200
     done = send(client, user, "typed")
-    assert client.post(f"/api/messages/{done['message_id']}/cancel").status_code == 409
+    r = client.post(f"/api/messages/{done['message_id']}/cancel")
+    assert r.status_code == 409 and r.json()["detail"]["error"] == "the agent already has it"
+    assert db.get_message(hub.conn, done["message_id"])["status"] == "delivered"
+
+
+@pytest.mark.parametrize("by", ["id", "client_id"])
+@pytest.mark.parametrize("typed, status", [((False, "the agent is busy"), "cancelled"), ((True, None), "delivered"),
+                                           (Uncertain("pasted, then lost"), "unknown")])
+def test_a_cancel_while_the_hub_tries_a_message_waits_for_how_that_ends(client, monkeypatch, by, typed, status):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    hub = hub_of(client)
+    monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (False, "the agent is busy"))
+    mid = send(client, user, client_id="c1")["message_id"]
+    trying, go, tries = threading.Event(), threading.Event(), []
+
+    def deliver(*a, **k):
+        tries.append(a)
+        trying.set()
+        assert go.wait(10)
+        if isinstance(typed, Exception):
+            raise typed
+        return typed
+
+    monkeypatch.setattr(tmux, "deliver", deliver)
+    with ThreadPoolExecutor(2) as pool:
+        drain = pool.submit(hub.drain, user)
+        assert trying.wait(10)
+        assert db.get_message(hub.conn, mid)["status"] == "pending"
+        asked = pool.submit(client.post, *((f"/api/messages/{mid}/cancel",) if by == "id" else ("/owner/cancel",)),
+                            json=None if by == "id" else {"client_id": "c1"})
+        until = time.monotonic() + 10
+        while not db.get_message(hub.conn, mid)["cancel_wanted"]:
+            assert time.monotonic() < until
+            time.sleep(0.01)
+        assert not asked.done()  # nothing is known yet, so nothing is said
+        go.set()
+        answer = asked.result(10)
+        drain.result(10)
+    assert db.get_message(hub.conn, mid)["status"] == status
+    if by == "id":
+        assert answer.status_code == (200 if status == "cancelled" else 409)
+    else:
+        assert answer.json() == {"ok": status == "cancelled", "status": status, "message_id": mid}
+    hub.drain(user)
+    send(client, user, client_id="c1")
+    assert len(tries) == 1
+
+
+def test_a_message_cancelled_after_its_claim_is_not_typed_and_the_next_one_goes(client, monkeypatch):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    hub = hub_of(client)
+    hub.restarting.add(user)
+    first = send(client, user, "first", client_id="c1")["message_id"]
+    second = send(client, user, "second")["message_id"]
+    hub.restarting.discard(user)
+    note = db.held.note_typed
+
+    def cancel_first(conn, message_id, *a):
+        if message_id == first:
+            assert db.held.cancel(conn, first) == "pending"
+        return note(conn, message_id, *a)
+
+    monkeypatch.setattr(db.held, "note_typed", cancel_first)
+    before = len(client._calls)
+    hub.drain(user)
+    assert [db.get_message(hub.conn, m)["status"] for m in (first, second)] == ["cancelled", "delivered"]
+    assert len(client._calls) == before + 1 and bodies(client, 1) == ["second"]
+
+
+def test_a_message_discarded_before_it_arrives_is_refused_when_it_does(client):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    for _ in range(2):
+        assert client.post("/owner/cancel", json={"client_id": "late"}).json() == {
+            "ok": True, "status": "cancelled", "message_id": None}
+    before = len(client._calls)
+    late = send(client, user, client_id="late")
+    assert late["status"] == "cancelled" and late["message_id"] is None
+    assert len(client._calls) == before
+    assert db.message_by_client_id(hub_of(client).conn, "owner", "late") is None
+    # Also when its agent is not there.
+    assert send(client, "nobody", client_id="late")["status"] == "cancelled"
+    assert send(client, user, client_id="other")["status"] == "delivered"
+
+
+def test_a_failed_message_the_owner_discards_is_not_queued_again(client):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    hub = hub_of(client)
+    db.record_message(hub.conn, "owner", user, None, "hello", status="failed", delivery_error="gone", client_id="c1")
+    assert client.post("/owner/cancel", json={"client_id": "c1"}).json()["status"] == "cancelled"
+    before = len(client._calls)
+    assert send(client, user, client_id="c1")["status"] == "cancelled"
+    hub.drain(user)
+    assert len(client._calls) == before
+
+
+def test_a_cancel_does_not_wait_forever_and_claims_nothing(client, monkeypatch):
+    user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
+    monkeypatch.setattr("agent_swarm.hub.CANCEL_WAIT_SECONDS", 0.1)
+    mid = db.record_message(hub_of(client).conn, "owner", user, None, "typing", status="pending", client_id="c1")
+    assert client.post("/owner/cancel", json={"client_id": "c1"}).json()["status"] == "pending"
+    r = client.post(f"/api/messages/{mid}/cancel")
+    assert r.status_code == 409 and "typing it now" in r.json()["detail"]["error"]
 
 
 def test_held_messages_survive_a_hub_restart_and_pending_ones_become_unknown(tmp_path):

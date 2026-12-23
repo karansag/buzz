@@ -56,6 +56,12 @@ class OwnerSendReq(BaseModel):
     )
 
 
+class OwnerCancelReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_id: str = Field(min_length=1, max_length=100)
+
+
 class NotifyReq(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
@@ -246,14 +252,26 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.post("/api/messages/{message_id}/cancel")
     def cancel_message(message_id: int, _: None = Depends(hub.require_owner)):
-        """Cancel a held message for good: it is never typed, and a retry
-        with its client id reports it cancelled."""
-        if not db.held.cancel(hub.conn, message_id):
-            found = db.get_message(hub.conn, message_id)
-            raise HTTPException(status_code=404 if found is None else 409, detail={
-                "error": f"no message {message_id}" if found is None
-                else f"message {message_id} is {found['status']}; only a held message can be cancelled"})
-        return {"ok": True, "message": db.get_message(hub.conn, message_id)}
+        """Cancel a message for good: it is never typed, and a retry with its
+        client id reports it cancelled. Refused once it was typed."""
+        if db.held.cancel(hub.conn, message_id) is None:
+            raise HTTPException(status_code=404, detail={"error": f"no message {message_id}"})
+        found = hub.withdrawn(message_id)
+        if found["status"] != "cancelled":
+            raise HTTPException(status_code=409, detail={"error": {
+                "pending": "the hub is typing it now; it is cancelled only if nothing reaches the agent",
+                "unknown": "it was typed, and the agent may have it",
+            }.get(found["status"], "the agent already has it")})
+        return {"ok": True, "message": found}
+
+    @app.post("/owner/cancel")
+    def owner_cancel(req: OwnerCancelReq, _: None = Depends(hub.require_owner)):
+        """Withdraw the dashboard's message by its client id, whether or not
+        the hub has it yet. `status` says how it stands: only "cancelled"
+        means that the agent does not get it."""
+        message_id = db.held.withdraw(hub.conn, req.client_id)
+        status = hub.withdrawn(message_id)["status"] if message_id else "cancelled"
+        return {"ok": status == "cancelled", "status": status, "message_id": message_id}
 
     @app.post("/api/messages/{message_id}/seen")
     def message_seen(message_id: int, _: None = Depends(hub.require_owner)):

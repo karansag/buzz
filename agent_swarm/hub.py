@@ -343,6 +343,8 @@ def protocol_brief(
 # Node result -> message status.
 MESSAGE_STATUS = {"ok": "delivered", "failed": "failed", "unknown": "unknown"}
 HELD_QUEUED = "held: waiting for the messages before it"
+# How long a cancel waits for a message the hub is typing right now.
+CANCEL_WAIT_SECONDS = 10.0
 
 
 @dataclass
@@ -1217,6 +1219,8 @@ class Hub:
                                             owner_reply_reminder=owner_reply_reminder)
         except Replayed as earlier:
             mid, status, err = self.replayed(earlier.existing)
+        except db.WithdrawnMessage:
+            mid, status, err = None, "cancelled", db.held.CANCELLED
         return {
             "ok": status == "delivered", "status": status,
             "message_id": mid, "delivery_error": err,
@@ -1287,11 +1291,20 @@ class Hub:
         mid, status, err = self.replayed(db.get_message(self.conn, mid))
         return {"ok": status == "delivered", "status": status, "message_id": mid, "delivery_error": err}
 
+    def withdrawn(self, message_id: int) -> dict:
+        """A message after db.held.cancel. If the hub was typing it, wait a
+        while for how that ended: only then is it known whether the agent has it."""
+        deadline = time.monotonic() + CANCEL_WAIT_SECONDS
+        while (m := db.get_message(self.conn, message_id))["status"] == "pending" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return m
+
     def replayed(self, m: dict) -> tuple[int, str, str | None]:
         """An earlier attempt's (id, status, error), for a repeated client id."""
         if m["status"] == "pending":
-            # Not unknown: the attempt is still running.
-            return m["id"], "pending", "an earlier attempt of this message is still being delivered"
+            # Not unknown: the attempt is still running, and the message is
+            # held again if nothing is typed.
+            return m["id"], "pending", "the hub is delivering this message now"
         if m["status"] == "held":
             return m["id"], "held", m.get("held_reason") or HELD_QUEUED
         return m["id"], m["status"], m.get("delivery_error")
@@ -1569,6 +1582,12 @@ class Hub:
                         db.held.give_back_resume_exception(self.conn, ready.resume_token)
                     db.held.hold_again(self.conn, row["id"], f"held: {err}")
                     return
+                if status == "cancelled":
+                    if ready.resume_token is not None:
+                        db.held.give_back_resume_exception(self.conn, ready.resume_token)
+                    if row["id"] == until:
+                        return
+                    continue
                 db.set_message_status(self.conn, row["id"], status, err)
                 if row["id"] == until or ready.resume_token is not None or head["id"] == until:
                     return
@@ -1662,8 +1681,8 @@ class Hub:
                      expect_argv: list[str] | None = None) -> tuple[str, str | None]:
         """Type one claimed message into the agent's pane: (status, error).
 
-        "failed" means the node proved nothing was typed. Each attempt has
-        its own operation id; a node answers a repeated one with its old result.
+        "failed" means the node proved nothing was typed; "cancelled", that
+        the owner withdrew it before anything was. Each attempt has its own operation id; a node answers a repeated one with its old result.
         """
         user_id, sender = recipient["user_id"], row["sender"]
         reply_note = ""
@@ -1687,8 +1706,9 @@ class Hub:
             suffix = "\n\n" + hint[1] if hint else ""
             body = tmux.format_message(sender, row.get("context"), reply_note + row["content"] + suffix,
                                        owner_reply_reminder=reminder)
-            db.held.note_typed(self.conn, row["id"], (recipient.get("message_prefix") or "") + body,
-                               recipient.get("agent_id"), recipient.get("flavor"))
+            if not db.held.note_typed(self.conn, row["id"], (recipient.get("message_prefix") or "") + body,
+                                      recipient.get("agent_id"), recipient.get("flavor")):
+                return "cancelled", None
             try:
                 result = node.deliver(
                     f"{row['id']}.{nodes.new_op_id()}",

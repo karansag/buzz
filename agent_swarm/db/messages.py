@@ -65,8 +65,9 @@ class ServiceMessageLimit(ValueError):
 
 
 # held: stored, nothing reached the pane; the hub delivers it when the agent
-# is ready. pending: input may have started. cancelled: the owner withdrew a
-# held message; it is never sent, whatever retries arrive under its client id.
+# is ready. pending: the hub is typing it, or checking the pane first; it goes
+# back to held if nothing was typed. cancelled: the owner withdrew it before it
+# was typed; it is never sent, whatever retries arrive under its client id.
 MESSAGE_STATUSES = ("held", "pending", "delivered", "failed", "unknown", "cancelled")
 
 
@@ -76,6 +77,10 @@ class DuplicateMessage(Exception):
     def __init__(self, existing: dict):
         super().__init__(f"message {existing['id']} already has this client id")
         self.existing = existing
+
+
+class WithdrawnMessage(Exception):
+    """The owner discarded this client id before its message arrived (held.withdraw)."""
 
 
 @_writes
@@ -107,6 +112,7 @@ def record_message(
     lost answer is recognised: if a row with it exists, DuplicateMessage is
     raised instead of recording a second message. A failed message keeps
     its client id; sending it again queues that row again (held.hold_failed).
+    WithdrawnMessage is raised for one the owner discarded before it arrived.
     """
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"invalid message status: {status}")
@@ -116,6 +122,9 @@ def record_message(
         ).fetchone()
         if row:
             raise DuplicateMessage(_message(row))
+        if sender == "owner" and conn.execute(
+                "SELECT 1 FROM withdrawn_sends WHERE client_id=?", (client_id,)).fetchone():
+            raise WithdrawnMessage(client_id)
     cur = conn.execute(
         "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
         "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage, "

@@ -2,7 +2,7 @@
 // pins, and history loading.
 import { selectedReplyQuote } from "./replies.js";
 import { ConversationSearchBar } from "./conversation-search.js";
-import { ChatMessage } from "./chat-message.js";
+import { ChatMessage, isWaiting } from "./chat-message.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { IS_MAC, platformModifier, plural, stamp, pairKey, disp, isServiceSender } from "./shared.js";
@@ -11,8 +11,8 @@ import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { CancelHeld, MarkSeen, Resend, MessageComposer, editIntoDraft } from "./composer.js";
-import { remove as removeFromOutbox, retry as retryOutbox } from "./outbox.js";
-import { confirmDialog } from "./dialogs.js";
+import { neverSent, retry as retryOutbox, withdraw } from "./outbox.js";
+import { confirmDialog, showNotice } from "./dialogs.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
 import { WalkiePanel, WalkieToggle, setWalkieMode, useWalkieMode, walkieAvailable } from "./walkie.js";
 
@@ -99,8 +99,9 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
-    const quote = selectedReplyQuote(e.currentTarget.querySelector(".bubble > .md"), window.getSelection());
-    setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 124) });
+    e.stopPropagation(); // the click that opens it must not close it
+    const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection());
+    setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 160) });
   };
   // A layout effect, so the listeners go as soon as the menu closes: a late
   // cleanup would swallow the Escape that cancels the reply.
@@ -122,7 +123,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
   const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
   const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
-  const held = msgs.filter(m => m.status === "held").length;
+  const held = msgs.filter(isWaiting).length;
   // Only a registered agent has a page; the hub (supervisor nudges) has none.
   const peer = other && agents?.has(other) ? other : null;
   const [expanded, setExpanded] = useState(() => returnState?.expanded ?? (!!recipient || isServiceSender(page || "")));
@@ -432,11 +433,13 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
             words=${search?.words} onContextMenu=${e => openMenu(e, m)}>
           ${m.outbox && html` <${OutboxControls} item=${m.outbox} />`}
           ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
-          ${m.status === "held" && typeof m.id === "number" && html` <${CancelHeld} m=${m} refresh=${refresh} />`}
-          ${typeof m.id === "number" && m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
+          ${isWaiting(m) && typeof m.id === "number" && html` <${CancelHeld} m=${m} refresh=${refresh} />`}
+          ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
             && html` <${MarkSeen} m=${m} refresh=${refresh} />`}
           ${canReply(m) && html` <button type="button" class="msg-reply"
-            title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
+            title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
+            <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
+              aria-label=${`More for message ${m.id}`} onClick=${e => openMenu(e, m)}>⋯</button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
         </${ChatMessage}>`)}
       ${typing && html`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
@@ -449,7 +452,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     ${menu && html`<div class="msg-menu" role="menu" style=${{ left: `${menu.x}px`, top: `${menu.y}px` }}
         onClick=${e => e.stopPropagation()}>
       <button type="button" role="menuitem" autofocus onClick=${() => { setReplyTo({ ...menu.m, quote: menu.quote }); setMenu(null); }}>↩ reply</button>
-      <button type="button" role="menuitem" onClick=${() => { navigator.clipboard?.writeText(menu.m.content || ""); setMenu(null); }}>copy text</button>
+      <button type="button" role="menuitem" onClick=${async () => { setMenu(null); if (!await copyText(menu.m.content || "")) showNotice("Could not copy the text."); }}>copy text</button>
       <button type="button" role="menuitem" onClick=${() => { setPinned(menu.m.id, !pinned.has(menu.m.id), refresh); setMenu(null); }}>
         ${pinned.has(menu.m.id) ? "unpin" : "📌 pin"}</button>
     </div>`}
@@ -472,22 +475,36 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   </div>`;
 }
 
+// Whether the text is on the clipboard now. A page without https has none.
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
 // What the owner can do with a message still in the outbox. Nothing but
-// copy while it is on the wire: the hub may be storing it right now.
+// copy while it is on the wire: the hub may be storing it right now. One the
+// owner is taking back is not sent again: the hub may have cancelled it.
 function OutboxControls({ item }) {
-  const busy = item.state === "sending";
+  const takingBack = !!item.wish;
+  const busy = item.state === "sending" || (takingBack && !item.error);
   const [copied, setCopied] = useState(false);
   const [note, setNote] = useState("");
   const copy = async () => {
-    try { await navigator.clipboard.writeText(item.content); setCopied(true); setTimeout(() => setCopied(false), 1500); } catch { /* no clipboard */ }
+    if (!await copyText(item.content)) return setNote("could not copy it");
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
   const discard = async () => {
-    if (await confirmDialog("Remove this message from the outbox and stop retrying it? If an earlier attempt's answer was lost, the agent may still have it.")) removeFromOutbox(item.client_id);
+    if (await confirmDialog("Discard this message? The agent will not get it.")) withdraw(item);
+  };
+  const edit = async () => {
+    setNote("");
+    // For one that went out, the entry itself says what the hub answered.
+    if (await editIntoDraft(item) === null && neverSent(item)) setNote("could not move it to the message box; it stays here");
   };
   return html`<span class="outbox-actions">
-    ${item.state === "failed" && html`<button type="button" class="mini" onClick=${() => retryOutbox(item.client_id)}>retry</button>`}
+    ${item.state === "failed" && !takingBack && html`<button type="button" class="mini" onClick=${() => retryOutbox(item.client_id)}>retry</button>`}
     <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>
-    <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${() => setNote(editIntoDraft(item.client_id) ? "" : "could not move it to the message box; it stays here")}>edit</button>
+    <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${edit}>edit</button>
     <button type="button" class="mini" disabled=${busy} onClick=${discard}>discard</button>
     ${note && html`<span class="ctx" role="status">${note}</span>`}
   </span>`;

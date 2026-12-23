@@ -13,9 +13,10 @@ export async function openMocked(browser, width, height, touch = true) {
 export async function answer(page, button = 'OK') {
   const dialog = page.locator('dialog.page-dialog[open]');
   await dialog.waitFor();
+  const answered = await dialog.elementHandle(); // another may open as soon as it closes
   const message = await dialog.locator('.page-dialog-message').textContent();
   await dialog.getByRole('button', { name: button, exact: true }).click();
-  await dialog.waitFor({ state: 'detached' });
+  await answered.waitForElementState('hidden');
   return message;
 }
 // Asserts that nothing overflows the window and every control is big enough to touch.

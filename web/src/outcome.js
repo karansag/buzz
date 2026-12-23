@@ -17,7 +17,9 @@ export function deliveryOutcome(httpOk, body) {
   if (b.status === "delivered") return { status: "delivered", reason: null };
   if (b.status === "unknown") return { status: "unknown", reason: b.delivery_error || "result lost" };
   // Stored; the hub types it once the agent is ready.
-  if (b.status === "held") return { status: "held", reason: b.delivery_error || "waiting for the agent" };
+  // Pending is the same to the sender: the hub is trying now, and the message
+  // is held again if nothing was typed.
+  if (b.status === "held" || b.status === "pending") return { status: "held", reason: b.delivery_error || "waiting for the agent" };
   if (b.status === "cancelled") return { status: "cancelled", reason: b.delivery_error || "cancelled" };
   if (b.status === "failed") return { status: "failed", reason: b.delivery_error || "delivery failed" };
   const detail = structured(b.detail) ? b.detail : {};

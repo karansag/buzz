@@ -97,6 +97,7 @@ from .messages import (  # noqa: F401
     DuplicateMessage,
     LIMIT_MESSAGE,
     MAX_TEXT_LENGTH,
+    WithdrawnMessage,
     MESSAGE_STATUSES,
     NotificationLimit,
     _CONVERSATION_PAGE,

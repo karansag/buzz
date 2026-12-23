@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { newClientId, plural } from "./shared.js";
 import { api, controlRequest } from "./api.js";
 import { deliveryOutcome, unansweredOutcome } from "./outcome.js";
-import { enqueue, onSettled, outboxError, outboxItems, remove as removeFromOutbox } from "./outbox.js";
+import { enqueue, onSettled, outboxError, withdraw } from "./outbox.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
@@ -38,7 +38,7 @@ export function Resend({ m, refresh }) {
     setNote("");
     const outcome = await ownerSend({ recipient: m.recipient, content: m.content, context: m.context, attachments: m.attachments || [], reply_to: m.reply_to ?? null, client_id: clientId.current });
     if (!outcome) setNote(`not confirmed: ${unansweredOutcome().reason}`);
-    else if (outcome.status === "delivered") setSent(true);
+    else if (["delivered", "held"].includes(outcome.status)) setSent(true); // held: the hub delivers it
     else setNote(`${outcome.status}: ${outcome.reason}`);
     setBusy(false);
     refresh();
@@ -48,8 +48,8 @@ export function Resend({ m, refresh }) {
     title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
 }
 
-// Withdraw a message the hub is still holding. Once the hub takes it to
-// type, it can no longer be cancelled and the hub says so.
+// Withdraw a message the hub has not typed yet. If the hub is typing it now,
+// the answer comes once that has ended: cancelled, or too late.
 export function CancelHeld({ m, refresh }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -62,8 +62,8 @@ export function CancelHeld({ m, refresh }) {
     setBusy(false);
     refresh();
   };
-  return html`<button type="button" class="resend" disabled=${busy} onClick=${cancel}
-    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy ? "cancelling…" : "cancel"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
+  return html`<button type="button" class="resend" disabled=${busy || !!m.cancel_wanted} onClick=${cancel}
+    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy || m.cancel_wanted ? "cancelling…" : "cancel"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
 }
 
 // A typed message a restart or switch waits for until it shows in the
@@ -95,31 +95,25 @@ const joinText = (before, after) => {
 const joinImages = (a, b) => [...new Set([...(Array.isArray(a) ? a : []), ...(b || [])])];
 const draftKeyFor = recipient => `agent-swarm:draft:${recipient}:thread`;
 
-// Take a message out of the outbox and back into its agent's draft. Text
-// already in the draft stays: the message's text goes after it, and its
-// files join the draft's. False while it is on the wire.
-export function editIntoDraft(clientId) {
-  const item = outboxItems().find(i => i.client_id === clientId);
-  if (!item || item.state === "sending") return false;
+// Put an outbox message's text into its agent's draft. Text already in the
+// draft stays: the message's text goes after it, and its files join the
+// draft's. False when the text is not safe there: neither saved, nor in an
+// open composer (which merges it into what it holds, saved or not).
+function intoDraft(item) {
   const key = draftKeyFor(item.recipient);
   const mounted = mountedDrafts.has(key);
-  const previous = readStored(key);
   const draft = readJSON(key) || {};
   const merged = { text: joinText(draft.text, item.text ?? item.content),
     images: joinImages(draft.images, item.attachments), reply: draft.reply || item.reply || null };
   writeJSON(key, merged);
-  const saved = readStored(key) === JSON.stringify(merged);
-  // Out of the outbox only once the text is safe: saved, or in an open
-  // composer (which merges it into what it holds, saved or not).
-  if (!saved && !mounted) return false;
-  if (!removeFromOutbox(clientId)) {
-    // It went on the wire meanwhile: the draft stays as it was.
-    if (saved) writeStored(key, previous);
-    return false;
-  }
+  if (readStored(key) !== JSON.stringify(merged) && !mounted) return false;
   if (mounted) draftEvents.dispatchEvent(new CustomEvent("reload", { detail: { key, item } }));
   return true;
 }
+
+// Take a message out of the outbox and back into its agent's draft, once the
+// hub says that the agent does not get it. The entry says how that goes.
+export const editIntoDraft = item => withdraw(item, { wish: "edit", take: intoDraft });
 
 // Which reply a message answers, quote included.
 const replyKey = r => (r ? `${r.id}\u0000${r.quote || ""}` : "");
@@ -230,6 +224,8 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
       const { ok, status: hub, kind, reason } = e.detail;
       const next = ok
         ? (hub === "delivered" ? { tone: "sent", message: "delivered" }
+          : hub === "held" ? { tone: "sent", message: "waiting: the hub delivers it when the agent is ready" }
+          : hub === "cancelled" ? { tone: "warning", message: "cancelled: the agent does not get it" }
           : { tone: "warning", message: `outcome unknown: ${reason}. The agent may have it; see the marked message.` })
         : { tone: kind === "transient" ? "warning" : "error",
           message: `not sent: ${reason}. It waits in the outbox${kind === "transient" ? " and will be tried again" : ""}.${outboxError() ? ` ${outboxError()}` : ""}` };

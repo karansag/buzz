@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS messages (
     held_since  REAL,
     held_reason TEXT,
     reminder    INTEGER,
+    -- 1 once the owner asked to cancel it while the hub was typing it
+    -- (held.cancel): it ends as cancelled if nothing reached the pane.
+    cancel_wanted INTEGER NOT NULL DEFAULT 0,
     -- 1 once the message is seen as its own user turn in the agent's
     -- transcript (history_key names that turn, so no other message can use
     -- it), or the owner marked it seen; a restart or switch then knows it
@@ -126,6 +129,13 @@ CREATE TABLE IF NOT EXISTS counters (
     value       INTEGER NOT NULL
 );
 INSERT OR IGNORE INTO counters(name, value) VALUES('message_rev', 0);
+-- Client ids of owner messages discarded before the hub had them. A send
+-- that arrives later under one is not stored and never typed.
+CREATE TABLE IF NOT EXISTS withdrawn_sends (
+    client_id    TEXT PRIMARY KEY,
+    withdrawn_at REAL NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS messages_rev_insert AFTER INSERT ON messages BEGIN
     UPDATE counters SET value = value + 1 WHERE name = 'message_rev';
     UPDATE messages SET rev = (SELECT value FROM counters WHERE name = 'message_rev') WHERE id = NEW.id;
@@ -348,6 +358,7 @@ ADDED_COLUMNS = (
     ("messages", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "held_since", "REAL"),
     ("messages", "held_reason", "TEXT"),
+    ("messages", "cancel_wanted", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "reminder", "INTEGER"),
     ("messages", "in_history", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "typed_at", "REAL"),

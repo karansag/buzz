@@ -68,8 +68,11 @@ def head(conn: sqlite3.Connection, recipient: str) -> dict | None:
 
 @_writes
 def hold_again(conn: sqlite3.Connection, message_id: int, reason: str) -> None:
-    """Put a claimed message back at its place in the queue. Only for a
-    claim whose node proved that nothing reached the pane."""
+    """Put a claimed message back at its place in the queue, or cancel it if
+    the owner asked for that meanwhile. Only for a claim whose node proved
+    that nothing reached the pane."""
+    if _cancel_claimed(conn, message_id):
+        return
     conn.execute(
         "UPDATE messages SET status='held', held_reason=?, delivery_error=?, "
         "held_since=COALESCE(held_since, ?) WHERE id=? AND status='pending'",
@@ -136,22 +139,53 @@ def _fail(conn: sqlite3.Connection, where: str, params: tuple, reason: str,
 
 @_writes
 def note_typed(conn: sqlite3.Connection, message_id: int, text: str, session: str | None,
-               flavor: str | None) -> None:
-    """What is about to be typed for a claimed message, and into which session."""
+               flavor: str | None) -> bool:
+    """What is about to be typed for a claimed message, and into which session.
+    False, and the message is cancelled, if the owner asked for that since
+    the claim: then nothing may be typed."""
+    if _cancel_claimed(conn, message_id):
+        return False
     conn.execute("UPDATE messages SET typed_text=?, typed_session=?, typed_flavor=? WHERE id=?",
                  (text, session, flavor, message_id))
+    return True
+
+
+CANCELLED = "cancelled by the owner before delivery"
 
 
 @_writes
-def cancel(conn: sqlite3.Connection, message_id: int) -> bool:
-    """Withdraw a held message for good. Only a held row can be cancelled:
-    once claimed, input may already be reaching the pane."""
-    cur = conn.execute(
-        "UPDATE messages SET status='cancelled', delivery_error='cancelled by the owner before delivery' "
-        "WHERE id=? AND status='held'",
-        (message_id,),
-    )
-    return cur.rowcount == 1
+def cancel(conn: sqlite3.Connection, message_id: int) -> str | None:
+    """Withdraw a message for good and return its status, None if there is
+    none. A held or failed one is cancelled at once. One the hub is typing
+    now is only marked: it is cancelled when nothing reached the pane
+    (hold_again, note_typed). One already typed stays as it is."""
+    conn.execute(
+        "UPDATE messages SET status='cancelled', delivery_error=? WHERE id=? AND status IN ('held', 'failed')",
+        (CANCELLED, message_id))
+    conn.execute("UPDATE messages SET cancel_wanted=1 WHERE id=? AND status='pending'", (message_id,))
+    row = conn.execute("SELECT status FROM messages WHERE id=?", (message_id,)).fetchone()
+    return row["status"] if row else None
+
+
+@_writes
+def withdraw(conn: sqlite3.Connection, client_id: str) -> int | None:
+    """Cancel the owner's message with this client id and return its id. If
+    it has not arrived, None: its client id is kept, so it is refused when
+    it does (messages.WithdrawnMessage)."""
+    row = conn.execute("SELECT id FROM messages WHERE sender='owner' AND client_id=?", (client_id,)).fetchone()
+    if row is None:
+        conn.execute("INSERT OR IGNORE INTO withdrawn_sends(client_id, withdrawn_at) VALUES(?, ?)",
+                     (client_id, time.time()))
+        return None
+    cancel(conn, row["id"])
+    return row["id"]
+
+
+def _cancel_claimed(conn: sqlite3.Connection, message_id: int) -> bool:
+    """Cancel a claimed message that the owner withdrew meanwhile."""
+    return conn.execute(
+        "UPDATE messages SET status='cancelled', delivery_error=?, typed_at=NULL "
+        "WHERE id=? AND status='pending' AND cancel_wanted=1", (CANCELLED, message_id)).rowcount == 1
 
 
 def held_recipients(conn: sqlite3.Connection) -> list[str]:

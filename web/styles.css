@@ -675,13 +675,16 @@
   .msg .outbox-state.failed { color: var(--alert); }
   .msg .outbox-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; vertical-align: middle; }
   .msg .outbox-actions .mini { font-size: 10px; padding: 0 6px; min-height: 0; }
-  @media (pointer: coarse) { .msg .outbox-actions .mini { min-height: 32px; padding: 0 10px; font-size: 12px; } }
+  @media (pointer: coarse) { .msg .outbox-actions .mini, .msg .resend { min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 12px; } }
   .msg .msg-reply { font: inherit; font-size: 11px; padding: 0 6px; margin-left: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--cream-dim); cursor: pointer; opacity: .55; }
   .msg:hover .msg-reply, .msg .msg-reply:focus-visible { opacity: 1; border-color: var(--line); color: var(--honey); }
   @media (pointer: coarse) {
     .msg .msg-reply { min-width: 44px; min-height: 44px; opacity: .8; }
     .msg .msg-reply-label { display: none; }
+    .msg-menu button { min-height: 44px; }
   }
+  /* A mouse has the right-click menu; an iPhone sends no such event. */
+  @media (pointer: fine) { .msg .msg-more { display: none; } }
   .msg .msg-speak { font: inherit; font-size: 11px; padding: 0 6px; margin-left: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--cream-dim); cursor: pointer; opacity: .55; }
   .msg:hover .msg-speak, .msg .msg-speak:focus-visible, .msg .msg-speak:not(.idle) { opacity: 1; border-color: var(--line); color: var(--honey); }
   .msg .msg-speak.blocked { border-color: var(--honey-dim); }

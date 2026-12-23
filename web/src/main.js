@@ -25,7 +25,8 @@ import { parseAgentRoute } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
-import { heads, observe, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
+import { showNotice } from "./dialogs.js";
+import { heads, observe, onKept, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
 import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
@@ -411,6 +412,11 @@ function App() {
   // The outbox sends from this tab; a reconnect retries what failed while
   // the hub was away, and a returning agent gets what it missed.
   useEffect(() => { startOutbox(() => poll()); }, []);
+  useEffect(() => onKept(({ wish, status }) => showNotice(`${wish === "edit" ? "Not taken back" : "Not discarded"}: ${{
+    delivered: "the agent already has this message.",
+    unknown: "it was typed, and the agent may have it.",
+    pending: "the hub is typing it now. It is cancelled only if nothing reaches the agent. The chat shows how it ends.",
+  }[status]}`)), []);
   const wasConnected = useRef(true);
   useEffect(() => {
     if (connected && !wasConnected.current) recover();

@@ -10503,11 +10503,21 @@ function ReplyPreview({ message, messages }) {
 //#endregion
 //#region web/src/chat-message.js
 function outboxLabel(item) {
+	if (item.wish === "discard") return item.error ? `not discarded yet: ${item.error} (asking again by itself)` : "discarding…";
+	if (item.wish === "edit") return item.error ? `not taken back yet: ${item.error}. It is not sent meanwhile` : "taking it back…";
 	if (item.state === "sending") return "sending…";
 	if (item.state === "queued") return item.isHead ? "queued" : "queued behind an earlier message";
 	const when = item.kind === "transient" ? " (retrying by itself)" : item.kind === "offline" ? " (retrying when the agent is back)" : "";
 	return `failed: ${item.error || "not delivered"}${when}`;
 }
+var isWaiting = (m) => !m.outbox && (m.status === "held" || m.status === "pending");
+function waitingLabel(m) {
+	if (m.cancel_wanted) return "cancelling: the hub is typing it now";
+	const reason = m.held_reason || m.delivery_error;
+	if (m.status === "pending" && (!reason || reason === FIRST_IN_QUEUE)) return "delivering…";
+	return reason || "held";
+}
+var FIRST_IN_QUEUE = "held: waiting for the messages before it";
 function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], mentions, historyId, onContextMenu, children }) {
 	const markup = m.content && highlightSearch(renderMarkdown(shellNewlines(m.content)), words);
 	return m$1`<div data-message-id=${historyId} tabindex=${historyId === void 0 ? null : "-1"}
@@ -10516,7 +10526,7 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
 		"msg",
 		right ? "right" : "",
 		fresh ? "fresh" : "",
-		m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : m.status === "held" ? "held" : m.status === "cancelled" ? "cancelled" : "",
+		m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : isWaiting(m) ? "held" : m.status === "cancelled" ? "cancelled" : "",
 		m.sender === "owner" ? "from-owner" : "",
 		m.pending ? "pending" : ""
 	].join(" ")}>
@@ -10532,7 +10542,8 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
       ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${contextLabel(m.context)}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
       ${m.status === "failed" && !m.outbox && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
       ${m.status === "unknown" && m$1` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
-      ${m.status === "held" && m$1` · <span class="ctx" role="status">${m.held_reason || m.delivery_error || "held"}</span>`}
+      ${isWaiting(m) && m$1` · <span class="ctx" role="status">${waitingLabel(m)}</span>`}
+      ${!!m.cancel_wanted && ["delivered", "unknown"].includes(m.status) && m$1` · <span class="ctx">too late to cancel</span>`}
       ${m.status === "cancelled" && m$1` · <span class="ctx">cancelled, not delivered</span>`}
       ${children}
     </div>
@@ -14933,7 +14944,7 @@ function deliveryOutcome(httpOk, body) {
 		status: "unknown",
 		reason: b.delivery_error || "result lost"
 	};
-	if (b.status === "held") return {
+	if (b.status === "held" || b.status === "pending") return {
 		status: "held",
 		reason: b.delivery_error || "waiting for the agent"
 	};
@@ -15048,13 +15059,7 @@ function classify(httpStatus, body) {
 	if (httpStatus === 0) return {
 		done: false,
 		kind: "transient",
-		reason: "no answer from the hub",
-		messageId
-	};
-	if (body?.status === "pending") return {
-		done: false,
-		kind: "transient",
-		reason: body.delivery_error || "an earlier attempt is still being delivered",
+		reason: NO_ANSWER,
 		messageId
 	};
 	const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
@@ -15121,11 +15126,13 @@ function heads(items) {
 	for (const item of items) if (!seen.has(item.recipient)) seen.set(item.recipient, item);
 	return seen;
 }
+var NO_ANSWER = "no answer from the hub";
+var retried = (item) => item.state === "failed" && (item.wish ? item.wish === "discard" : item.kind === "transient");
 function due(items, now, busy = /* @__PURE__ */ new Set()) {
 	return [...heads(items).values()].filter((item) => {
 		if (busy.has(item.recipient)) return false;
 		if (item.state === "queued" || item.state === "sending") return true;
-		return item.state === "failed" && item.kind === "transient" && (item.nextAt ?? 0) <= now;
+		return retried(item) && (item.nextAt ?? 0) <= now;
 	});
 }
 function parseItems(raw) {
@@ -15169,7 +15176,7 @@ function read() {
 	const byId = new Map(stored().map((i) => [i.client_id, i]));
 	for (const [id, item] of trimmed) {
 		const kept = byId.get(id);
-		if (kept && kept.state === item.state && kept.kind === item.kind) byId.set(id, item);
+		if (kept && kept.state === item.state && (kept.wish ?? null) === (item.wish ?? null) && (item.wish || kept.kind === item.kind)) byId.set(id, item);
 		else trimmed.delete(id);
 	}
 	for (const [id, item] of unsaved) byId.set(id, item);
@@ -15177,6 +15184,8 @@ function read() {
 }
 function compact(item) {
 	const { error, nextAt, messageIds, offlineSign, reply_preview, text, attempts, ...kept } = item;
+	if (kept.wish) delete kept.kind;
+	else delete kept.wish;
 	const small = text === void 0 || text === item.content ? kept : {
 		...kept,
 		text
@@ -15220,7 +15229,6 @@ function patch(clientId, fields) {
 	});
 	return true;
 }
-var outboxItems = () => read();
 var outboxError = () => unsaved.size ? "This device could not save the outbox. Keep this tab open until it empties." : "";
 function enqueue$1(message) {
 	const now = Date.now();
@@ -15239,20 +15247,78 @@ function enqueue$1(message) {
 	pump();
 	return item;
 }
+var requeue = (item) => patch(item.client_id, {
+	state: "queued",
+	kind: null,
+	wish: null,
+	error: "",
+	nextAt: 0,
+	attempts: Math.max(1, item.attempts || 0)
+});
 function retry(clientId) {
-	patch(clientId, {
-		state: "queued",
-		error: "",
-		nextAt: 0
-	});
+	const item = read().find((i) => i.client_id === clientId);
+	if (item) requeue(item);
 	pump();
 }
-function remove(clientId) {
-	const item = read().find((i) => i.client_id === clientId);
-	if (!item || item.state === "sending") return null;
-	drop(clientId);
+var neverSent = (item) => item.state === "queued" && !item.attempts;
+function withdrawal(httpStatus, body) {
+	const known = [
+		"cancelled",
+		"delivered",
+		"unknown",
+		"pending"
+	].includes(body?.status);
+	return httpStatus >= 200 && httpStatus < 300 && known ? body.status : null;
+}
+async function withdraw(item, { wish = "discard", take = () => true } = {}) {
+	const clientId = item.client_id;
+	const find = () => read().find((i) => i.client_id === clientId);
+	const present = find();
+	if (present && neverSent(present)) {
+		if (!take(present)) return null;
+		drop(clientId);
+		pump();
+		return "cancelled";
+	}
+	save({
+		...present || item,
+		state: "failed",
+		wish,
+		error: "",
+		nextAt: Date.now() + 2 * REQUEST_TIMEOUT_MS
+	});
+	const status = await withRecipient(item.recipient, async () => {
+		const now = find();
+		if (now?.wish !== wish) return null;
+		patch(clientId, {
+			error: "",
+			nextAt: Date.now() + REQUEST_TIMEOUT_MS
+		});
+		const res = await request("/owner/cancel", { client_id: clientId });
+		const answer = withdrawal(res.status, res.body);
+		if (!answer) {
+			const attempts = (now.attempts || 0) + 1;
+			patch(clientId, {
+				error: res.status ? res.error || `HTTP ${res.status}` : NO_ANSWER,
+				attempts,
+				nextAt: Date.now() + retryDelay(attempts)
+			});
+			return null;
+		}
+		await showHubCopy();
+		if (answer === "cancelled" && !take(now)) {
+			patch(clientId, { error: "it is cancelled, but the message box could not take it" });
+			return null;
+		}
+		drop(clientId);
+		if (answer !== "cancelled") events.dispatchEvent(new CustomEvent("kept", { detail: {
+			wish,
+			status: answer
+		} }));
+		return answer;
+	});
 	pump();
-	return item;
+	return status;
 }
 function hiddenIds(items) {
 	return new Set(items.flatMap((i) => i.messageIds || []));
@@ -15263,7 +15329,7 @@ function standsFor(items) {
 	return (m) => ids.has(m.id) || m.sender === "owner" && !!m.client_id && clientIds.has(m.client_id);
 }
 function recover() {
-	for (const i of read()) if (i.state === "failed" && i.kind === "transient") patch(i.client_id, { nextAt: 0 });
+	for (const i of read()) if (retried(i)) patch(i.client_id, { nextAt: 0 });
 	pump();
 }
 function observe(recipients) {
@@ -15272,17 +15338,38 @@ function observe(recipients) {
 	let woke = false;
 	const items = read();
 	for (const head of heads(items).values()) {
-		if (head.state !== "failed" || head.kind !== "offline") continue;
+		if (head.state !== "failed" || head.kind !== "offline" || head.wish) continue;
 		const now = liveness(byId.get(head.recipient));
 		if (now.alive && now.sign !== head.offlineSign) {
 			woke = true;
-			patch(head.client_id, {
-				state: "queued",
-				nextAt: 0
-			});
+			requeue(head);
 		}
 	}
 	if (woke) pump();
+}
+async function request(url, json) {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+	try {
+		return await api(url, {
+			signal: controller.signal,
+			json
+		});
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+async function showHubCopy() {
+	if (refresh) await Promise.race([refresh(), new Promise((resolve) => setTimeout(resolve, 5e3))]);
+}
+async function withRecipient(recipient, run) {
+	while (busy.has(recipient)) await new Promise((resolve) => setTimeout(resolve, 50));
+	busy.add(recipient);
+	try {
+		return navigator.locks?.request ? await navigator.locks.request(LOCK_PREFIX + recipient, run) : await run();
+	} finally {
+		busy.delete(recipient);
+	}
 }
 async function attempt(clientId, recipient) {
 	busy.add(recipient);
@@ -15290,27 +15377,26 @@ async function attempt(clientId, recipient) {
 	try {
 		const run = async () => {
 			const head = heads(read()).get(recipient);
-			if (!head || head.client_id !== clientId || !due([head], Date.now()).length) return;
+			if (!head || head.client_id !== clientId || head.wish || !due([head], Date.now()).length) return;
 			ran = true;
 			patch(clientId, { state: "sending" });
-			const controller = new AbortController();
-			const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-			const res = await api("/owner/send", {
-				signal: controller.signal,
-				json: {
-					recipient: head.recipient,
-					content: head.content,
-					attachments: head.attachments || [],
-					...head.context && { context: head.context },
-					reply_to: head.reply_to ?? null,
-					client_id: head.client_id
-				}
+			const res = await request("/owner/send", {
+				recipient: head.recipient,
+				content: head.content,
+				attachments: head.attachments || [],
+				...head.context && { context: head.context },
+				reply_to: head.reply_to ?? null,
+				client_id: head.client_id
 			});
-			clearTimeout(timeout);
 			const result = classify(res.status, res.body);
-			if (!read().some((i) => i.client_id === clientId)) return;
+			const takenBack = () => {
+				const i = read().find((i) => i.client_id === clientId);
+				return !i || !!i.wish;
+			};
+			if (takenBack()) return;
 			if (result.done) {
-				if (refresh) await Promise.race([refresh(), new Promise((resolve) => setTimeout(resolve, 5e3))]);
+				await showHubCopy();
+				if (takenBack()) return;
 				drop(clientId);
 				events.dispatchEvent(new CustomEvent("settled", { detail: {
 					clientId,
@@ -15349,7 +15435,9 @@ async function attempt(clientId, recipient) {
 	if (ran) pump();
 }
 function pump() {
-	for (const head of due(read(), Date.now(), busy)) attempt(head.client_id, head.recipient);
+	for (const i of read()) if (i.wish === "edit" && !i.error && (i.nextAt ?? 0) <= Date.now()) patch(i.client_id, { error: NO_ANSWER });
+	for (const head of due(read(), Date.now(), busy)) if (head.wish) withdraw(head);
+	else attempt(head.client_id, head.recipient);
 }
 function startOutbox(refreshState) {
 	refresh = refreshState;
@@ -15366,6 +15454,11 @@ function startOutbox(refreshState) {
 function onSettled(listener) {
 	events.addEventListener("settled", listener);
 	return () => events.removeEventListener("settled", listener);
+}
+function onKept(listener) {
+	const heard = (e) => listener(e.detail);
+	events.addEventListener("kept", heard);
+	return () => events.removeEventListener("kept", heard);
 }
 function useOutbox() {
 	const [items, setItems] = d(read);
@@ -16584,7 +16677,7 @@ function Resend({ m, refresh }) {
 			client_id: clientId.current
 		});
 		if (!outcome) setNote(`not confirmed: ${unansweredOutcome().reason}`);
-		else if (outcome.status === "delivered") setSent(true);
+		else if (["delivered", "held"].includes(outcome.status)) setSent(true);
 		else setNote(`${outcome.status}: ${outcome.reason}`);
 		setBusy(false);
 		refresh();
@@ -16605,8 +16698,8 @@ function CancelHeld({ m, refresh }) {
 		setBusy(false);
 		refresh();
 	};
-	return m$1`<button type="button" class="resend" disabled=${busy} onClick=${cancel}
-    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy ? "cancelling…" : "cancel"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
+	return m$1`<button type="button" class="resend" disabled=${busy || !!m.cancel_wanted} onClick=${cancel}
+    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy || m.cancel_wanted ? "cancelling…" : "cancel"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
 }
 function MarkSeen({ m, refresh }) {
 	const [busy, setBusy] = d(false);
@@ -16632,12 +16725,9 @@ var joinText = (before, after) => {
 };
 var joinImages = (a, b) => [.../* @__PURE__ */ new Set([...Array.isArray(a) ? a : [], ...b || []])];
 var draftKeyFor = (recipient) => `agent-swarm:draft:${recipient}:thread`;
-function editIntoDraft(clientId) {
-	const item = outboxItems().find((i) => i.client_id === clientId);
-	if (!item || item.state === "sending") return false;
+function intoDraft(item) {
 	const key = draftKeyFor(item.recipient);
 	const mounted = mountedDrafts.has(key);
-	const previous = readStored(key);
 	const draft = readJSON(key) || {};
 	const merged = {
 		text: joinText(draft.text, item.text ?? item.content),
@@ -16645,18 +16735,17 @@ function editIntoDraft(clientId) {
 		reply: draft.reply || item.reply || null
 	};
 	writeJSON(key, merged);
-	const saved = readStored(key) === JSON.stringify(merged);
-	if (!saved && !mounted) return false;
-	if (!remove(clientId)) {
-		if (saved) writeStored(key, previous);
-		return false;
-	}
+	if (readStored(key) !== JSON.stringify(merged) && !mounted) return false;
 	if (mounted) draftEvents.dispatchEvent(new CustomEvent("reload", { detail: {
 		key,
 		item
 	} }));
 	return true;
 }
+var editIntoDraft = (item) => withdraw(item, {
+	wish: "edit",
+	take: intoDraft
+});
 var replyKey = (r) => r ? `${r.id}\u0000${r.quote || ""}` : "";
 function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {}, hidden = false }) {
 	const narrow = useMedia(COMPACT_LAYOUT);
@@ -16759,6 +16848,12 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 			const next = ok ? hub === "delivered" ? {
 				tone: "sent",
 				message: "delivered"
+			} : hub === "held" ? {
+				tone: "sent",
+				message: "waiting: the hub delivers it when the agent is ready"
+			} : hub === "cancelled" ? {
+				tone: "warning",
+				message: "cancelled: the agent does not get it"
 			} : {
 				tone: "warning",
 				message: `outcome unknown: ${reason}. The agent may have it; see the marked message.`
@@ -18499,12 +18594,13 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
-		const quote = selectedReplyQuote(e.currentTarget.querySelector(".bubble > .md"), window.getSelection());
+		e.stopPropagation();
+		const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection());
 		setMenu({
 			m,
 			quote,
 			x: Math.min(e.clientX, innerWidth - 160),
-			y: Math.min(e.clientY, innerHeight - 124)
+			y: Math.min(e.clientY, innerHeight - 160)
 		});
 	};
 	_(() => {
@@ -18528,7 +18624,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
 	const lastPeerMessage = a !== "owner" && b !== "owner" ? msgs.at(-1) : null;
 	const lastActive = lastPeerMessage && stamp(lastPeerMessage.ts, now);
-	const held = msgs.filter((m) => m.status === "held").length;
+	const held = msgs.filter(isWaiting).length;
 	const peer = other && agents?.has(other) ? other : null;
 	const [expanded, setExpanded] = d(() => returnState?.expanded ?? (!!recipient || isServiceSender(page || "")));
 	const [focused, setFocused] = d(() => !!recipient && (savedFocus(recipient) ?? !!switchCarry?.focus));
@@ -18838,10 +18934,12 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
             words=${search?.words} onContextMenu=${(e) => openMenu(e, m)}>
           ${m.outbox && m$1` <${OutboxControls} item=${m.outbox} />`}
           ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && m$1` <${Resend} m=${m} refresh=${refresh} />`}
-          ${m.status === "held" && typeof m.id === "number" && m$1` <${CancelHeld} m=${m} refresh=${refresh} />`}
-          ${typeof m.id === "number" && m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status) && m$1` <${MarkSeen} m=${m} refresh=${refresh} />`}
+          ${isWaiting(m) && typeof m.id === "number" && m$1` <${CancelHeld} m=${m} refresh=${refresh} />`}
+          ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status) && m$1` <${MarkSeen} m=${m} refresh=${refresh} />`}
           ${canReply(m) && m$1` <button type="button" class="msg-reply"
-            title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>`}
+            title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
+            <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
+              aria-label=${`More for message ${m.id}`} onClick=${(e) => openMenu(e, m)}>⋯</button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && m$1`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
         </${ChatMessage}>`)}
       ${typing && m$1`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
@@ -18863,9 +18961,9 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		});
 		setMenu(null);
 	}}>↩ reply</button>
-      <button type="button" role="menuitem" onClick=${() => {
-		navigator.clipboard?.writeText(menu.m.content || "");
+      <button type="button" role="menuitem" onClick=${async () => {
 		setMenu(null);
+		if (!await copyText(menu.m.content || "")) showNotice("Could not copy the text.");
 	}}>copy text</button>
       <button type="button" role="menuitem" onClick=${() => {
 		setPinned(menu.m.id, !pinned.has(menu.m.id), refresh);
@@ -18893,24 +18991,35 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
     </div>
   </div>`;
 }
+async function copyText(text) {
+	try {
+		await navigator.clipboard.writeText(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
 function OutboxControls({ item }) {
-	const busy = item.state === "sending";
+	const takingBack = !!item.wish;
+	const busy = item.state === "sending" || takingBack && !item.error;
 	const [copied, setCopied] = d(false);
 	const [note, setNote] = d("");
 	const copy = async () => {
-		try {
-			await navigator.clipboard.writeText(item.content);
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
-		} catch {}
+		if (!await copyText(item.content)) return setNote("could not copy it");
+		setCopied(true);
+		setTimeout(() => setCopied(false), 1500);
 	};
 	const discard = async () => {
-		if (await confirmDialog("Remove this message from the outbox and stop retrying it? If an earlier attempt's answer was lost, the agent may still have it.")) remove(item.client_id);
+		if (await confirmDialog("Discard this message? The agent will not get it.")) withdraw(item);
+	};
+	const edit = async () => {
+		setNote("");
+		if (await editIntoDraft(item) === null && neverSent(item)) setNote("could not move it to the message box; it stays here");
 	};
 	return m$1`<span class="outbox-actions">
-    ${item.state === "failed" && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>retry</button>`}
+    ${item.state === "failed" && !takingBack && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>retry</button>`}
     <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>
-    <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${() => setNote(editIntoDraft(item.client_id) ? "" : "could not move it to the message box; it stays here")}>edit</button>
+    <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${edit}>edit</button>
     <button type="button" class="mini" disabled=${busy} onClick=${discard}>discard</button>
     ${note && m$1`<span class="ctx" role="status">${note}</span>`}
   </span>`;
@@ -19586,6 +19695,11 @@ function App() {
 	h(() => {
 		startOutbox(() => poll());
 	}, []);
+	h(() => onKept(({ wish, status }) => showNotice(`${wish === "edit" ? "Not taken back" : "Not discarded"}: ${{
+		delivered: "the agent already has this message.",
+		unknown: "it was typed, and the agent may have it.",
+		pending: "the hub is typing it now. It is cancelled only if nothing reaches the agent. The chat shows how it ends."
+	}[status]}`)), []);
 	const wasConnected = A(true);
 	h(() => {
 		if (connected && !wasConnected.current) recover();

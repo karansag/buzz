@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compact, classify, due, heads, hiddenIds, liveness, outboxMessage, parseItems, retryDelay, RETRY_DELAYS_MS } from "../src/outbox.js";
-import { outboxLabel } from "../src/chat-message.js";
+import { compact, classify, due, heads, hiddenIds, liveness, outboxMessage, parseItems, neverSent, retryDelay, RETRY_DELAYS_MS, withdrawal } from "../src/outbox.js";
+import { isWaiting, outboxLabel } from "../src/chat-message.js";
 
 test("only a stored message leaves the outbox", () => {
   assert.equal(classify(200, { ok: true, status: "delivered", message_id: 7 }).done, true);
@@ -18,9 +18,35 @@ test("a held message leaves the outbox: the hub delivers it when the agent is re
   assert.equal(classify(200, { ok: false, status: "cancelled", message_id: 7 }).done, true);
 });
 
-test("a hub still delivering an earlier attempt keeps the message at the head", () => {
-  const busy = classify(200, { ok: false, status: "pending", delivery_error: "an earlier attempt of this message is still being delivered", message_id: 7 });
-  assert.deepEqual(busy, { done: false, kind: "transient", reason: "an earlier attempt of this message is still being delivered", messageId: 7 });
+test("a message the hub is trying now has left the outbox: the hub holds it again if nothing is typed", () => {
+  const busy = classify(200, { ok: false, status: "pending", delivery_error: "the hub is delivering this message now", message_id: 7 });
+  assert.deepEqual(busy, { done: true, status: "held", reason: "the hub is delivering this message now", messageId: 7 });
+  assert.equal(isWaiting({ status: "pending" }) && isWaiting({ status: "held" }), true);
+  assert.equal(isWaiting({ status: "delivered" }), false);
+});
+
+test("only the hub's clear answer settles a discard", () => {
+  for (const status of ["cancelled", "delivered", "unknown", "pending"]) assert.equal(withdrawal(200, { status }), status);
+  assert.equal(withdrawal(0, null), null);
+  assert.equal(withdrawal(502, null), null);
+  assert.equal(withdrawal(500, { status: "cancelled" }), null);
+  assert.equal(withdrawal(200, null), null);
+  assert.equal(withdrawal(200, { status: "held" }), null);
+});
+
+test("a discard is asked again by itself, an edit is not, and neither is sent", () => {
+  const wish = kind => ({ client_id: "a", recipient: "stoat", content: "a", state: "failed", kind: "transient", wish: kind, nextAt: 1000 });
+  assert.equal(due([wish("discard")], 1000).length, 1);
+  assert.equal(due([wish("discard")], 999).length, 0);
+  assert.equal(due([wish("edit")], 1000).length, 0);
+  assert.match(outboxLabel({ ...wish("discard"), error: "no answer from the hub" }), /not discarded yet: no answer from the hub/);
+  assert.match(outboxLabel({ ...wish("edit"), error: "no answer from the hub" }), /not taken back yet: no answer from the hub/);
+  assert.equal(neverSent({ state: "queued", attempts: 0 }), true);
+  assert.equal(neverSent({ state: "queued", attempts: 1 }), false);
+  assert.equal(neverSent({ state: "failed", attempts: 0 }), false);
+});
+
+test("a client id used for another message is refused", () => {
   const reused = classify(422, { detail: { error: "this client id was already used for a different message", message_id: 7 } });
   assert.equal(reused.kind, "refused");
 });
@@ -35,6 +61,11 @@ test("a compact failed record is no longer than the message as first queued", ()
   const size = item => JSON.stringify(item).length;
   assert.ok(size(small) <= size(queued));
   // Also when the queued record itself had to be stored compact.
+  for (const wish of ["discard", "edit"]) {
+    const record = compact({ ...failed, kind: "transient", wish });
+    assert.ok(size(record) <= size(compact(queued)), wish);
+    assert.equal(parseItems(`[${JSON.stringify(record)}]`)[0].wish, wish);
+  }
   for (const kind of ["refused", "offline", "transient"]) {
     assert.ok(size(compact({ ...failed, kind })) <= size(compact(queued)), kind);
   }
