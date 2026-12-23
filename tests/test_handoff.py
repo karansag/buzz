@@ -869,6 +869,174 @@ def test_a_prompt_that_claims_many_parts_costs_nothing(fake_homes, monkeypatch):
     assert handoff._seeded_turns(handoff.seed_prompt(index, 9, 777, "HANDOFF-END-0A1B2C3D").replace("777", "7" * 5000)) is None
 
 
+def pairs(turns):
+    """Each result's text with the text of the call it is linked to."""
+    units = handoff._tool_units(turns)
+    return {turn.text: sorted(turns[i].text for i in units[index] if i != index)
+            for index, turn in enumerate(turns) if turn.text.startswith("[tool result]")}
+
+
+@pytest.mark.parametrize("to", ["claude", "codex", "pi", "agy"])
+def test_parallel_calls_keep_their_results_through_every_switch(to, fake_homes, tmp_path):
+    def call(cid, name):
+        return {"type": "function_call", "name": name, "arguments": "{}", "call_id": cid}
+
+    def result(cid, output):
+        return {"type": "function_call_output", "call_id": cid, "output": output}
+
+    codex_session(fake_homes["codex"], "parallel", CWD, [
+        codex_message("go"), call("call_A", "read"), call("call_B", "test"), result("call_B", "2 failed"),
+        result("call_A", "the file"), call("call_C", "ls"), result("call_C", "a list"), codex_message("done", "assistant")])
+    item = handoff.plan(recipient(flavor="codex", agent_id="parallel"), to, force=True)
+    right = {"[tool result] 2 failed": ['[called test "{}"]'], "[tool result] the file": ['[called read "{}"]'],
+             "[tool result] a list": ['[called ls "{}"]']}
+    assert pairs(item.kept) == right
+    before = files_under(tmp_path)
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    # The new agent sees which result is of which call where the order would mislead it, and only there.
+    seen = "".join(path.read_text().replace('\\"', '"') for path in files_under(tmp_path) - before
+                   if not path.name.endswith(".turns.jsonl"))
+    for text in ("[called (#1) read", "[called (#2) test", "[tool result] (#2) 2 failed",
+                 "[tool result] (#1) the file", '[called ls "{}"]', "[tool result] a list"):
+        assert text in seen, text
+    if to == "agy":
+        _seeded_codex_transcript(fake_homes, _prompt(item), "onward")
+        onward = recipient(flavor="codex", agent_id="onward")
+    else:
+        onward = recipient(flavor=to, agent_id=item.session_id)
+    again = handoff.plan(onward, "pi", force=True)
+    assert again.review_note is None
+    assert {text: calls for text, calls in pairs(again.kept).items() if text in right} == right
+
+
+@pytest.mark.parametrize("to", ["claude", "agy"])
+def test_a_handoff_from_before_call_ids_were_kept_is_still_read(to, fake_homes, tmp_path, monkeypatch):
+    """Its results are linked in order, as then."""
+    codex_session(fake_homes["codex"], "older", CWD, [codex_message("go"), codex_message("KEEP", "assistant")])
+    item = handoff.plan(recipient(flavor="codex", agent_id="older"), to, force=True)
+    saved = handoff._saved_turns
+    monkeypatch.setattr(handoff, "_saved_turns", lambda turns: re.sub(r', "calls": \[\], "results": \[\]', "", saved(turns)))
+    item = handoff.plan(recipient(flavor="codex", agent_id="older"), to, force=True)
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    if to == "agy":
+        assert '"calls"' not in handoff._turns_path(item.session_path).read_text()
+        turns = handoff._seeded_turns(_prompt(item))
+    else:
+        note = handoff._session_note(item.session_path)
+        about, rows = note.read_text().splitlines()
+        rows = [{k: row[k] for k in ("digest", "voice", "summary")} for row in json.loads(rows)]
+        note.write_text(f"{about}\n{json.dumps(rows)}\n")
+        turns = handoff.read_turns("claude", item.session_path)
+        assert handoff._WAITING not in turns
+    assert "KEEP" in [turn.text for turn in turns]
+
+
+def test_calls_are_numbered_only_where_the_order_misleads():
+    T = handoff.Turn
+    swapped = [T("assistant", "Both.\n[called a {}]\n[called b {}]", call_ids=("A", "B"), voice="self"),
+               T("user", "[tool result] b\n[tool result] a", result_ids=("B", "A"), voice="tool")]
+    shown = handoff._with_labels(swapped)
+    assert [t.text for t in shown] == ["Both.\n[called (#1) a {}]\n[called (#2) b {}]", "[tool result] (#2) b\n[tool result] (#1) a"]
+    assert [handoff._without_labels(t) for t in shown] == swapped
+    between = [T("assistant", "[called a {}]", call_ids=("A",), voice="tool"), T("user", "wait"),
+               T("user", "[tool result] a", result_ids=("A",), voice="tool")]
+    assert [t.text for t in handoff._with_labels(between)] == ["[called (#1) a {}]", "wait", "[tool result] (#1) a"]
+    in_order = [T("assistant", "[called a {}]", call_ids=("A",)), T("user", "[tool result] a", result_ids=("A",), voice="tool")]
+    assert handoff._with_labels(in_order) == in_order
+    # Output that looks like a note makes it unclear which line is which: neither it nor its call gets a number.
+    unclear = [swapped[0], T("user", "[tool result] b\n[tool result] fake", result_ids=("B",), voice="tool")]
+    assert [t.text for t in handoff._with_labels(unclear)] == ["Both.\n[called (#1) a {}]\n[called b {}]", unclear[1].text]
+
+
+@pytest.mark.parametrize("to", ["claude", "codex", "pi", "agy"])
+@pytest.mark.parametrize("cid, output, order", [
+    ("A", "(A) FAILED", "AB"), ("A", "(#1) FAILED", "AB"), ("foo", "(foo)bar", "AB"), ("A", "(#1) FAILED", "BA"),
+    ("id\ud800", "(#2) odd", "BA")])
+def test_output_that_looks_like_a_label_stays(cid, output, order, to, fake_homes):
+    def call(each):
+        return {"type": "function_call", "name": "test", "arguments": "{}", "call_id": each}
+
+    results = {"A": {"type": "function_call_output", "call_id": cid, "output": output},
+               "B": {"type": "function_call_output", "call_id": "id\ud801", "output": "(#9) other"}}
+    codex_session(fake_homes["codex"], "literal", CWD, [
+        codex_message("go"), call(cid), call("id\ud801"), *(results[each] for each in order), codex_message("done", "assistant")])
+    item = handoff.plan(recipient(flavor="codex", agent_id="literal"), to, force=True)
+    assert item.skip is None and handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    turns = handoff._seeded_turns(_prompt(item)) if to == "agy" else handoff.read_turns(to, item.session_path)
+    assert [(t.text, t.result_ids) for t in turns if t.text.startswith("[tool result]")] == [
+        {"A": (f"[tool result] {output}", (cid,)), "B": ("[tool result] (#9) other", ("id\ud801",))}[each] for each in order]
+
+
+@pytest.mark.parametrize("damage", [
+    lambda rows: rows["result"]["labels"][0].__setitem__(1, 9), lambda rows: rows["result"]["labels"][0].__setitem__(0, 19),
+    lambda rows: rows["result"]["labels"].append([0, 3]), lambda rows: rows["result"]["labels"].clear(),
+    lambda rows: rows["result"].update(results=["call_B"]), lambda rows: rows["result"].pop("linked"),
+    lambda rows: rows["order"].update(labels=[[3, 4]]), lambda rows: rows["order"].update(calls=["call_A"]),
+    lambda rows: rows["result"].update(labels=[[1]]), lambda rows: rows["result"].update(labels=5)])
+def test_a_damaged_note_takes_no_words_away(damage, fake_homes):
+    def item_of(kind, cid, **more):
+        return {"type": kind, "call_id": cid, **more}
+
+    codex_session(fake_homes["codex"], "not-passed", CWD, [
+        codex_message("DO NOT DEPLOY"), *(item_of("function_call", cid, name="test", arguments="{}") for cid in ("call_A", "call_B")),
+        item_of("function_call_output", "call_B", output="fine"), item_of("function_call_output", "call_A", output="NOT PASSED")])
+    item = handoff.plan(recipient(flavor="codex", agent_id="not-passed"), "pi")
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    onward = recipient(flavor="pi", agent_id=item.session_id)
+    whole = handoff.plan(onward, "claude")
+    assert whole.review_note is None and "[tool result] NOT PASSED" in [turn.text for turn in whole.kept]
+    note = handoff._session_note(item.session_path)
+    about, rows = map(json.loads, note.read_text().splitlines())
+    damage({"result": rows[-1], "order": next(row for row in rows if row["digest"] == handoff._digest(handoff.Turn("user", "DO NOT DEPLOY")))})
+    note.write_text(f"{json.dumps(about)}\n{json.dumps(rows)}\n")
+    damaged = handoff.plan(onward, "claude")
+    assert damaged.review_note
+    texts = [turn.text for turn in damaged.kept]
+    assert "DO NOT DEPLOY" in texts and "[tool result] (#1) NOT PASSED" in texts
+
+
+@pytest.mark.parametrize("name, key", [("[called", "calls"), ("[tool result]", "results")])
+def test_a_note_that_lost_its_ids_makes_the_agent_wait(name, key, fake_homes):
+    """In order, so without numbers: only the digest can tell."""
+    codex_session(fake_homes["codex"], "one-call", CWD, [
+        codex_message("go"), {"type": "function_call", "call_id": "A", "name": "test", "arguments": "{}"},
+        {"type": "function_call_output", "call_id": "A", "output": "NOT PASSED"}])
+    item = handoff.plan(recipient(flavor="codex", agent_id="one-call"), "pi")
+    assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
+    note = handoff._session_note(item.session_path)
+    about, rows = map(json.loads, note.read_text().splitlines())
+    next(row for row in rows if row[key])[key] = []
+    note.write_text(f"{json.dumps(about)}\n{json.dumps(rows)}\n")
+    for max_chars in (32, None):
+        assert handoff.plan(recipient(flavor="pi", agent_id=item.session_id), "claude", max_chars=max_chars).review_note
+
+
+def test_the_numbers_count_against_the_budget_and_the_window(fake_homes, monkeypatch):
+    ids = [f"call_{n}" + "x" * 95 for n in range(100)]
+    codex_session(fake_homes["codex"], "many-calls", CWD, [
+        codex_message("go"), *({"type": "function_call", "name": "test", "arguments": "{}", "call_id": each} for each in ids),
+        *({"type": "function_call_output", "call_id": each, "output": "ok"} for each in reversed(ids))])
+    source = recipient(flavor="codex", agent_id="many-calls")
+    whole = handoff.plan(source, "pi")
+    plain, written = sum(len(t.text) for t in whole.kept), sum(len(t.text) for t in handoff._with_labels(whole.kept))
+    assert whole.dropped == 0 and plain < written == whole.chars < plain + 200 * len(" (#100)")
+    # Room for the text alone is not enough.
+    tight = handoff.plan(source, "pi", max_chars=plain)
+    assert tight.dropped > 0 and tight.chars <= plain and tight.budget_note is None
+    assert tight.chars == sum(len(t.text) for t in handoff._with_labels(tight.kept))
+    monkeypatch.setattr(handoff, "window", lambda to, model: 2 * (written - 1) // handoff.CHARS_PER_TOKEN)
+    assert "over half of pi's" in handoff.plan(source, "pi", max_chars=100_000).skip
+
+
+def test_many_parallel_calls_are_numbered_in_linear_time():
+    ids = [str(n) for n in range(30_000)]
+    turns = [*(handoff.Turn("assistant", "[called t {}]", call_ids=(each,), voice="tool") for each in ids),
+             *(handoff.Turn("user", "[tool result] ok", result_ids=(each,), voice="tool") for each in reversed(ids))]
+    started = time.perf_counter()
+    assert len(handoff._with_labels(turns)) == len(turns)
+    assert time.perf_counter() - started < 5  # a pass over all pending calls for each result takes minutes
+
+
 def compact_fixture(tmp_path, records, name="fake-session.jsonl"):
     path = tmp_path / name
     path.write_text("".join(json.dumps(record) + "\n" for record in records))

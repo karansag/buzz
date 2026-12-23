@@ -43,7 +43,7 @@ import json
 import logging
 import os
 import re
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 import secrets
 import shlex
 import uuid
@@ -149,6 +149,8 @@ class Turn:
     ts: float | None = field(default=None, compare=False)  # when the harness logged it, if known
     # Some characters of the text could not be read; U+FFFD stands for each.
     repaired: bool = field(default=False, compare=False)
+    # What _with_labels put into the text: (start, length) of each, in order.
+    labels: tuple[tuple[int, int], ...] = ()
 
     def __post_init__(self) -> None:
         # Half a surrogate pair, which JSON can hold and a file cannot, or a
@@ -1276,13 +1278,19 @@ def _seeded_turns(text: str) -> list[Turn] | None:
     for row in rows:
         if not (isinstance(row, dict) and row.get("role") in ("user", "assistant")
                 and isinstance(row.get("text"), str) and isinstance(row.get("summary", False), bool)
-                and row.get("voice", "") in ("", *_DROP_RANK)):
+                and row.get("voice", "") in ("", *_DROP_RANK)
+                and _are_ids(calls := row.get("calls", [])) and _are_ids(results := row.get("results", []))):
             return None
-        turns.append(Turn(row["role"], row["text"], row.get("summary", False), voice=row.get("voice", "")))
+        turns.append(Turn(row["role"], row["text"], row.get("summary", False), tuple(calls), tuple(results),
+                          voice=row.get("voice", "")))
     if turns and waiting:
         # The prompt goes, but not what it said: see _review.
         turns.append(_WAITING)
     return turns or None
+
+
+def _are_ids(value) -> bool:
+    return isinstance(value, list) and all(isinstance(each, str) for each in value)
 
 
 def _session_note(session: Path) -> Path:
@@ -1296,13 +1304,21 @@ def _digest(turn: Turn) -> str:
     return hashlib.sha256(f"{turn.role}\n{turn.text.strip()}".encode("utf-8", "replace")).hexdigest()
 
 
+def _linked_digest(turn: Turn) -> str:
+    """The turn as it was before _with_labels, with its call ids."""
+    turn = _without_labels(turn)
+    return hashlib.sha256(json.dumps([turn.role, turn.text.strip(), turn.call_ids, turn.result_ids]).encode()).hexdigest()
+
+
 def _write_session_note(item: Switch, turns: list[Turn]) -> None:
     """One line about the session, then one about its turns."""
     note = _session_note(item.session_path)
     _refuse_link(handoff_dir(), note.parent)
     _prune_session_notes(note.parent)
     about = {"session": str(item.session_path.resolve()), "waiting": bool(item.review_note), "turns": len(turns)}
-    rows = [{"digest": _digest(turn), "voice": _voice(turn), "summary": turn.summary} for turn in turns]
+    rows = [{"digest": _digest(turn), "voice": _voice(turn), "summary": turn.summary,
+             "calls": turn.call_ids, "results": turn.result_ids, "labels": turn.labels,
+             "linked": _linked_digest(turn)} for turn in turns]
     _create(handoff_dir(), note, f"{json.dumps(about)}\n{json.dumps(rows)}\n", item.written)
 
 
@@ -1340,7 +1356,10 @@ def _read_session_note(session: Path) -> tuple[bool, dict[str, deque]] | None:
         if not isinstance(rows, list) or not rows or len(rows) != about["turns"]:
             raise ValueError("turns")
         for row in rows:
-            if row["voice"] not in _DROP_RANK or not isinstance(row["summary"], bool):
+            if row["voice"] not in _DROP_RANK or not isinstance(row["summary"], bool) \
+                    or not _are_ids(row.setdefault("calls", [])) or not _are_ids(row.setdefault("results", [])) \
+                    or not all(isinstance(each, int) and each >= 0 for start, size in row.setdefault("labels", [])
+                               for each in (start, size)):
                 raise ValueError("turn")
             written.setdefault(row["digest"], deque()).append(row)
         if not isinstance(waiting, bool):
@@ -1355,13 +1374,14 @@ def _read_session_note(session: Path) -> tuple[bool, dict[str, deque]] | None:
 def _restore_handoff(turns: list[Turn], session: Path) -> list[Turn]:
     """Put back what a switch knew about the turns it wrote into this session.
 
-    The harness stores them as plain messages: a tool note looks typed, and a
-    summary looks like any message. Each turn whose words are exactly those
-    written gets its voice and its summary mark back. A summary comes first,
-    so fit keeps it; the handoff note before it is dropped. If the session
-    was told to wait, that is said again after the turns written, so only an
-    owner message that came later ends the wait. Without a readable note, a
-    session that may have been told to wait still waits.
+    The harness stores them as plain messages: a tool note looks typed and
+    names no call, and a summary looks like any message. Each turn whose words
+    are exactly those written gets its voice, its summary mark and its call
+    ids back. A summary comes first, so fit keeps it; the handoff note before
+    it is dropped. If the session was told to wait, that is said again after
+    the turns written, so only an owner message that came later ends the wait.
+    Without a readable note, a session that may have been told to wait still
+    waits.
     """
     notices = [index for index, turn in enumerate(turns) if _voice(turn) == "notice"]
     try:
@@ -1387,7 +1407,13 @@ def _restore_handoff(turns: list[Turn], session: Path) -> list[Turn]:
     for turn in turns:
         if rows := written.get(_digest(turn)):
             row = rows.popleft()
-            turn = replace(turn, voice=row["voice"], summary=bool(row["summary"]))
+            turn = replace(turn, voice=row["voice"], summary=row["summary"], call_ids=tuple(row["calls"]),
+                           result_ids=tuple(row["results"]), labels=tuple(map(tuple, row["labels"])))
+            if ("linked" in row or turn.call_ids or turn.result_ids or turn.labels) \
+                    and row.get("linked") != _linked_digest(turn):
+                # A damaged note (one from before call ids has none of these): it must not take words away or link a result to another call.
+                return [*turns, _WAITING]
+            turn = _without_labels(turn)
             if turn.summary and all(_is_notice(before) for before in out):
                 out = []
             end = len(out) + 1
@@ -1581,6 +1607,76 @@ def _tool_units(turns: list[Turn]) -> list[frozenset[int]]:
         groups.setdefault(find(index), []).append(index)
     frozen = {root: frozenset(members) for root, members in groups.items()}
     return [frozen[find(index)] for index in range(len(turns))]
+
+
+_CALLED, _RESULT = "[called ", "[tool result]"
+
+
+def _notes(turn: Turn) -> list[tuple[str, int]] | None:
+    """Each call id of the turn, with the place in its text where the tool
+    note of that call takes a label. None when the notes cannot be told apart:
+    output can look like one."""
+    found = []
+    for head, ids in ((_CALLED, turn.call_ids), (_RESULT, turn.result_ids)):
+        places = [match.end() for match in re.finditer(rf"^{re.escape(head)}", turn.text, re.MULTILINE)] if ids else []
+        if len(places) != len(ids):
+            return None
+        found += zip(ids, places)
+    return sorted(found, key=lambda note: note[1])
+
+
+def _with_labels(turns: list[Turn]) -> list[Turn]:
+    """The turns as they are written. Tool notes come in order, so a reader
+    takes the first result for that of the first call since the last message.
+    Where that is wrong (parallel calls, one without a result, a message in
+    between), a number marks a call and its result. `labels` says where."""
+    called: set[str] = set()
+    shown: set[str] = set()
+    pending: OrderedDict[str, None] = OrderedDict()
+    hidden: OrderedDict[str, None] = OrderedDict()  # those of `pending` that are not in `shown`
+    unclear: set[str] = set()
+    notes = [_notes(turn) for turn in turns]
+    for turn, places in zip(turns, notes):
+        if places is None:
+            unclear.update(turn.call_ids, turn.result_ids)
+        for cid in turn.call_ids:
+            called.add(cid)
+            pending[cid] = hidden[cid] = None
+        for cid in turn.result_ids:
+            if cid not in pending:
+                shown.update({cid} & called)
+                continue
+            if next(iter(pending)) != cid:
+                shown.update(hidden)
+                hidden.clear()
+            del pending[cid]
+            hidden.pop(cid, None)
+        if turn.role == "user" and _voice(turn) != "tool":
+            pending.clear()
+            hidden.clear()
+    numbers: dict[str, int] = {}
+    out = []
+    for turn, places in zip(turns, notes):
+        text, labels, at, added = [], [], 0, 0
+        for cid, place in places or ():
+            if cid not in shown or cid in unclear:
+                continue
+            number = numbers.setdefault(cid, len(numbers) + 1)
+            label = f"(#{number}) " if turn.text.startswith(_CALLED, place - len(_CALLED)) else f" (#{number})"
+            labels.append((place + added, len(label)))
+            added += len(label)
+            text += turn.text[at:place], label
+            at = place
+        out.append(replace(turn, text="".join([*text, turn.text[at:]]), labels=tuple(labels)) if labels else turn)
+    return out
+
+
+def _without_labels(turn: Turn) -> Turn:
+    """Take out what _with_labels put in, by its place: output can look like a label."""
+    text = turn.text
+    for start, size in reversed(turn.labels):
+        text = text[:start] + text[start + size:]
+    return replace(turn, text=text, labels=())
 
 
 def always_kept(turns: list[Turn], units: list[frozenset[int]] | None = None) -> set[int]:
@@ -1858,9 +1954,10 @@ def part_path(stem: Path, index: int, count: int) -> Path:
 
 
 def _saved_turns(turns: list[Turn]) -> str:
-    """The turns file of a handoff: one JSON line for each turn."""
-    return "".join(json.dumps({"role": t.role, "text": t.text, "summary": t.summary, "voice": _voice(t)},
-                              ensure_ascii=False) + "\n" for t in turns)
+    """The turns file of a handoff: one JSON line for each turn. In ASCII: a
+    call id can hold half a surrogate pair, which no other form of it keeps."""
+    return "".join(json.dumps({"role": t.role, "text": t.text, "summary": t.summary, "voice": _voice(t),
+                               "calls": t.call_ids, "results": t.result_ids}) + "\n" for t in turns)
 
 
 def _seed_marker(stem: Path, saved: str) -> str:
@@ -1926,7 +2023,7 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
     preamble, so a summary stays first for the next switch); returns the
     index."""
     item.session_path = item.session_path or handoff_path(item.handle, _stamp(_now()))
-    bodies = _lay_out(item, [preamble_turn, *turns])
+    bodies = _lay_out(item, [preamble_turn, *_with_labels(turns)])
     stem = item.session_path
     pages = seed_index(item)
     files = [*zip(item.parts, bodies), *((index_path(stem, page), body) for page, body in enumerate(pages, 1)),
@@ -2040,7 +2137,8 @@ def preamble(switch: Switch) -> Turn:
     return Turn("user", (
         f"{_NOTICE} This conversation continues as the agent {switch.handle}, moved{from_note} to "
         f"{switch.to} with `buzz switch`. The turns below are its earlier conversation, in order; "
-        f"tool calls and their results are summarised as bracketed notes.{dropped} {then}"
+        f"tool calls and their results are summarised as bracketed notes; a number such as (#3) marks "
+        f"a call and its result.{dropped} {then}"
     ))
 
 
@@ -2213,7 +2311,7 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                 item.route = "seed"
                 item.session_path = handoff_path(item.handle, _stamp(_now()))
                 item.marker = _seed_marker(item.session_path, _saved_turns(kept))
-                _lay_out(item, [preamble(item), *kept])
+                _lay_out(item, [preamble(item), *_with_labels(kept)])
                 item.command = seed_command(item, model)
             else:
                 if to == "codex":
@@ -2300,6 +2398,22 @@ def _file_digest(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _written_size(turns: list[Turn]) -> int:
+    return sum(len(turn.text) for turn in _with_labels(turns))
+
+
+def _fit_written(turns: list[Turn], max_chars: int) -> tuple[list[Turn], int, int]:
+    """fit() with room for what _with_labels adds; also returns the size with it."""
+    room = 0
+    while True:
+        kept, dropped = fit(turns, max_chars - room)
+        chars = _written_size(kept)
+        labels = chars - sum(len(turn.text) for turn in kept)
+        if chars <= max_chars or labels <= room:
+            return kept, dropped, chars
+        room = labels
+
+
 def _carry(item: Switch) -> list[Turn]:
     """Read the source and trim it to the budget. Returns the turns that
     travel, and records on `item` what they are and what was lost. Raises
@@ -2310,10 +2424,9 @@ def _carry(item: Switch) -> list[Turn]:
         turns = read_turns(item.from_flavor, item.source_path, intake)
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError(f"its {item.from_flavor} transcript has records in a form Buzz does not know") from error
-    kept, item.dropped = fit(turns, item.max_chars)
+    kept, item.dropped, item.chars = _fit_written(turns, item.max_chars)
     item.kept, item.progress = kept, _progress(turns)
     item.turns, item.unreadable, item.unclear = len(kept), intake.unreadable, intake.unclear
-    item.chars = sum(len(turn.text) for turn in kept)
     item.clipped = sum(turn.cut and _voice(turn) != "tool" for turn in kept)
     item.images = sum(turn.images for turn in kept)
     item.review_note = _review(item, turns, kept)
@@ -2429,12 +2542,13 @@ def write(item: Switch) -> Path:
     turns = item.kept
     if item.to == "codex" and (reason := _resolve_codex(item)):
         raise ValueError(reason)
-    with_preamble = [preamble(item), *turns]
-    item.chars = sum(len(turn.text) for turn in with_preamble)
+    first = preamble(item)
+    item.chars = len(first.text) + _written_size(turns)
     if item.route == "seed":
-        return _write_seed(item, with_preamble[0], turns)
+        return _write_seed(item, first, turns)
+    turns = _with_labels(turns)
     item.session_path = write_session(
-        item.to, with_preamble, cwd=item.cwd, model=item.model,
+        item.to, [first, *turns], cwd=item.cwd, model=item.model,
         session_id=item.session_id, provider=item.provider, written=item.written,
     )
     _write_session_note(item, turns)
