@@ -346,6 +346,12 @@ class Executor:
                 a["pane"], a["tmux_server"], occupant.Expected(**a["expected"]))
             return (protocol.result(op_id, "failed", refused.reason, forceable=refused.forceable) if refused
                     else protocol.result(op_id, "ok"))
+        if kind == "check_typed":
+            try:
+                keys = self.local.check_typed(a["pane"], a.get("flavor"), a.get("session"), a["messages"], a["used"])
+            except nodes.Unavailable as e:
+                return protocol.result(op_id, "failed", str(e))
+            return protocol.result(op_id, "ok", keys=keys)
         if kind == "kill":
             r = self.local.kill(op_id, a["pane"], a.get("tmux_server"))
             return protocol.result(op_id, r.status, r.error)

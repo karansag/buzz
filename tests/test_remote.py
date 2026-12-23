@@ -47,7 +47,7 @@ def in_thread(fn):
         except Exception as e:  # noqa: BLE001 - surfaced by the test
             out["error"] = e
 
-    t = threading.Thread(target=run)
+    t = threading.Thread(target=run, daemon=True)
     t.start()
     return t, out
 

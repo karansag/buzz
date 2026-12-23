@@ -1004,8 +1004,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 if not hub.same_agent(current, row) or current["registered_at"] != row["registered_at"]:
                     return skipped("its registration changed while planning; try again")
                 # Nothing new is typed while the transcript is read.
-                if gap := transitions.history_gap(hub.conn, current):
+                if gap := transitions.history_gap(hub.conn, current, node):
                     return skipped(gap)
+                # Another machine can take seconds to answer.
+                after = db.get_recipient(hub.conn, user_id)
+                if not hub.same_agent(after, current) or after["registered_at"] != current["registered_at"]:
+                    return skipped("its registration changed while its messages were checked; try again")
                 # Recorded before the respawn: from here on the agent's messages
                 # wait for the new harness to register from this pane.
                 spec = harnesses.get(row.get("flavor"))
@@ -1335,7 +1339,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 raise HTTPException(status_code=409, detail={
                     "error": f"{other}; nothing was switched. Look at the new plan, then switch again",
                     "changed": True, "plan": item.describe()})
-            if not req.dry_run and (gap := transitions.history_gap(hub.conn, row)):
+            if not req.dry_run and (gap := transitions.history_gap(hub.conn, row, node)):
                 raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
             if req.dry_run:
                 return {"ok": True, "applied": False, "plan": item.describe()}, None

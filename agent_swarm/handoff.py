@@ -304,6 +304,11 @@ def pi_session_dir(cwd: str, agent_dir: Path | None = None) -> Path:
     return root / "sessions" / safe
 
 
+class Unreadable(ValueError):
+    """A transcript that must not or cannot be read. Its words are Buzz's own
+    and quote nothing from the file, so they may leave the machine."""
+
+
 # A session id as the harnesses write them, and nothing a path or a pattern reads.
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 
@@ -322,7 +327,7 @@ def _refuse_link(root: Path, path: Path) -> None:
 def find_source(flavor: str, agent_id: str | None) -> Path | None:
     """The transcript a running agent's harness wrote, by its session id.
 
-    Raises ValueError when there is one that must not be read: a link, a file
+    Raises Unreadable when there is one that must not be read: a link, a file
     that does not name the session inside, or one of several with this id.
     """
     if flavor not in FLAVORS or not agent_id or not _SESSION_ID.fullmatch(agent_id):
@@ -341,12 +346,12 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
                    "pi": f"**/*_{agent_id}.jsonl"}[flavor]
         found = [path for path in root.glob(pattern) if path.is_file()]
     if any(_through_link(harnesses.home(flavor), path) for path in found):
-        raise ValueError(f"the {flavor} transcript for session {agent_id} is behind a symbolic link")
+        raise Unreadable(f"the {flavor} transcript for session {agent_id} is behind a symbolic link")
     named = [path for path in found if _names_session(flavor, path, agent_id)]
     if len(named) > 1:
-        raise ValueError(f"there are {len(named)} {flavor} transcripts for session {agent_id}")
+        raise Unreadable(f"there are {len(named)} {flavor} transcripts for session {agent_id}")
     if found and not named:
-        raise ValueError(f"the {flavor} transcript for session {agent_id} does not name that session inside")
+        raise Unreadable(f"the {flavor} transcript for session {agent_id} does not name that session inside")
     return named[0] if named else None
 
 
@@ -359,7 +364,7 @@ def _names_session(flavor: str, path: Path, agent_id: str) -> bool:
     return True
 
 
-class _OtherSession(ValueError):
+class _OtherSession(Unreadable):
     """The file is not of the session it was read for."""
 
 
@@ -781,9 +786,9 @@ class Intake:
         self.chars += chars
         self.records += 1
         if self.chars > MAX_READ_CHARS:
-            raise ValueError(f"its transcript holds over {MAX_READ_CHARS:,} characters of conversation")
+            raise Unreadable(f"its transcript holds over {MAX_READ_CHARS:,} characters of conversation")
         if self.records > MAX_READ_RECORDS:
-            raise ValueError(f"its transcript holds over {MAX_READ_RECORDS:,} records of conversation")
+            raise Unreadable(f"its transcript holds over {MAX_READ_RECORDS:,} records of conversation")
 
     def release(self, turn: Turn) -> None:
         self.chars -= len(turn.text)
@@ -818,7 +823,7 @@ def _lines(path: Path, intake: Intake | None):
     with path.open("r", encoding="utf-8", errors="surrogateescape") as handle:
         while line := handle.readline(MAX_LINE_CHARS + 1):
             if len(line) > MAX_LINE_CHARS:
-                raise ValueError(f"its transcript has a line over {MAX_LINE_CHARS:,} characters")
+                raise Unreadable(f"its transcript has a line over {MAX_LINE_CHARS:,} characters")
             if not line.strip():
                 continue
             try:
@@ -1473,7 +1478,7 @@ def received_turns(flavor: str, path: Path, session: str) -> list[Turn]:
     taken back or compacted since. This is evidence of what reached the
     agent, not the conversation (read_turns)."""
     if flavor not in _CONVERT:
-        raise ValueError(f"cannot read {flavor} transcripts")
+        raise Unreadable(f"cannot read {flavor} transcripts")
     intake = Intake((flavor, session))
     turns = []
     delivered = set()

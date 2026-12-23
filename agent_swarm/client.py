@@ -722,7 +722,7 @@ def cmd_restart(args: argparse.Namespace) -> int:
         try:
             response = hub_request(
                 "POST", f"/agents/{quote(handle, safe='')}/restart",
-                json={"force": args.force, "dry_run": not args.apply}, timeout=60, ok=ANY_STATUS,
+                json={"force": args.force, "dry_run": not args.apply}, timeout=120, ok=ANY_STATUS,
             )
             result = response.json()
         except (HubError, ValueError) as exc:

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, harnesses, input_guard, occupant, protocol, rex, tmux
+from . import activity, config, handoff, harnesses, input_guard, occupant, protocol, rex, tmux, transcript_check
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -29,6 +29,7 @@ log = logging.getLogger("agent_swarm.nodes")
 # the verify-and-retry wait, so it gets the longest.
 DELIVER_TTL = 30.0
 COMMAND_TTL = 15.0
+CHECK_TYPED_TTL = 25.0  # reads a whole transcript
 
 
 @dataclass(frozen=True)
@@ -209,6 +210,12 @@ class Node(Protocol):
                 expected: occupant.Expected) -> Result:
         """Replace the pane's process, only while it is the `expected`
         agent's harness; "failed" means nothing was killed."""
+        ...
+    def check_typed(self, pane: str, flavor: str | None, session: str | None, messages: list[dict],
+                    used: list[str]) -> list[str]:
+        """Look for messages typed into `pane` in the session's transcript on
+        this machine (transcript_check.turn_keys). Raises Unavailable with the
+        reason when that cannot be done."""
         ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
@@ -430,6 +437,13 @@ class LocalNode:
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
+
+    def check_typed(self, pane: str, flavor: str | None, session: str | None, messages: list[dict],
+                    used: list[str]) -> list[str]:
+        try:
+            return transcript_check.turn_keys(flavor, session, messages, used)
+        except handoff.Unreadable as e:
+            raise Unavailable(str(e)) from e
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         if stale := _stale_server(tmux_server, pane):
@@ -833,6 +847,24 @@ class RemoteNode:
         r = self._call("respawn", COMMAND_TTL, op_id=op_id, pane=pane,
                        tmux_server=tmux_server, cwd=cwd, command=command, expected=expected.to_wire())
         return Result(r.get("status", "unknown"), r.get("error"))
+
+    def check_typed(self, pane: str, flavor: str | None, session: str | None, messages: list[dict],
+                    used: list[str]) -> list[str]:
+        if "check_typed" not in self.features:
+            raise Unavailable(f"node {self.name} runs an older Buzz that cannot look for them in the agent's "
+                              f"transcript; update Buzz on {self.name}")
+        # The pane only orders this after what is being typed there.
+        r = self._call("check_typed", CHECK_TYPED_TTL, pane=pane, flavor=flavor, session=session,
+                       messages=messages, used=used)
+        if r.get("status") != "ok":
+            why = r.get("error") or "it did not say why"
+            raise Unavailable(f"node {self.name}: {why}" if r.get("status") == "failed" else why)
+        keys = (r.get("data") or {}).get("keys")
+        if (not isinstance(keys, list) or len(keys) > len(messages)
+                or not all(isinstance(key, str) and key for key in keys)
+                or len({*keys, *used}) != len(keys) + len(used)):
+            raise Unavailable(f"node {self.name} gave an answer the hub cannot use")
+        return keys
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         r = self._call("kill", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server)

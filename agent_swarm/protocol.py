@@ -25,7 +25,7 @@ PROTOCOL = 1
 MUTATING = frozenset({
     "deliver", "spawn", "respawn", "kill", "send_key", "tag_pane", "rename_window", "grow_pane", "restore_layout",
 })
-READ_ONLY = frozenset({"capture", "resolve", "check_respawn"})
+READ_ONLY = frozenset({"capture", "resolve", "check_respawn", "check_typed"})
 KINDS = MUTATING | READ_ONLY
 
 # How long a node's silence lasts before the hub considers it gone, as a
@@ -53,7 +53,9 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #                 or resume gives the launched harness (AGENT_SWARM_LAUNCH).
 #   respawn_check: respawn takes what the hub expects in the pane and kills
 #                  only that process (occupant); check_respawn asks first.
-FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check")
+#   check_typed: looks for typed messages in a session's transcript and answers
+#                with a key per message found, never with transcript text.
+FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed")
 
 
 def hello(

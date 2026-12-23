@@ -455,7 +455,14 @@ def turn(text, ts=None):
     return handoff.Turn("user", text, ts=ts if ts is not None else time.time() + 1)
 
 
-def test_a_transition_waits_until_each_typed_message_has_its_own_turn(client):
+def gap_with(monkeypatch, hub, row, turns):
+    """The check, with these turns in the agent's transcript on the hub's machine."""
+    monkeypatch.setattr(handoff, "find_source", lambda flavor, session: "transcript")
+    monkeypatch.setattr(handoff, "received_turns", lambda flavor, path, session: turns)
+    return transitions.history_gap(hub.conn, row, hub.fleet.local)
+
+
+def test_a_transition_waits_until_each_typed_message_has_its_own_turn(client, monkeypatch):
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     register(client, "0:0.0", name="otter", flavor="claude", agent_id="sess-otter")
@@ -469,17 +476,17 @@ def test_a_transition_waits_until_each_typed_message_has_its_own_turn(client):
     assert typed(client, first) == typed(client, second)
     row = db.get_recipient(hub.conn, user)
     one = [turn(typed(client, first))]
-    gap = transitions.history_gap(hub.conn, row, one)
+    gap = gap_with(monkeypatch, hub, row, one)
     assert gap and f"message {second['message_id']}" in gap
     # The one that matched is remembered with its turn: checking again with
     # the same transcript does not let the other one use that turn.
     assert db.get_message(hub.conn, first["message_id"])["in_history"] == 1
-    gap = transitions.history_gap(hub.conn, row, one)
+    gap = gap_with(monkeypatch, hub, row, one)
     assert gap and f"message {second['message_id']}" in gap
     assert db.get_message(hub.conn, second["message_id"])["history_wait"] == 1
     # The owner can settle it.
     assert client.post(f"/api/messages/{second['message_id']}/seen").status_code == 200
-    assert transitions.history_gap(hub.conn, row, one) is None
+    assert gap_with(monkeypatch, hub, row, one) is None
 
 
 @pytest.mark.parametrize("case, text", [
@@ -487,38 +494,38 @@ def test_a_transition_waits_until_each_typed_message_has_its_own_turn(client):
     ("quoted inside another turn", "he wrote: [agent-msg from owner] stop"),
     ("from another sender", "[agent-msg from otter] stop"),
 ])
-def test_only_a_turn_that_is_exactly_the_message_counts(client, case, text):
+def test_only_a_turn_that_is_exactly_the_message_counts(client, monkeypatch, case, text):
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     send(client, user, "stop")
     row = db.get_recipient(hub.conn, user)
-    assert transitions.history_gap(hub.conn, row, [turn(text)]), case
+    assert gap_with(monkeypatch, hub, row, [turn(text)]), case
 
 
-def test_a_turn_logged_before_the_message_was_typed_is_not_it(client):
+def test_a_turn_logged_before_the_message_was_typed_is_not_it(client, monkeypatch):
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     send(client, user, "stop")
     row = db.get_recipient(hub.conn, user)
-    assert transitions.history_gap(hub.conn, row, [turn("[agent-msg from owner] stop", ts=time.time() - 3600)])
+    assert gap_with(monkeypatch, hub, row, [turn("[agent-msg from owner] stop", ts=time.time() - 3600)])
 
 
-def test_claude_s_paste_wrapper_and_a_clipped_turn_still_match(client):
+def test_claude_s_paste_wrapper_and_a_clipped_turn_still_match(client, monkeypatch):
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     long, short = send(client, user, "a long one " * 20), send(client, user, "wrapped")
     row = db.get_recipient(hub.conn, user)
     long_turn = typed(client, long)[:60] + "…[clipped 165 chars]"
     wrapped = f'<pasted_content id="7">\n{typed(client, short)}\n</pasted_content id="7">'
-    assert transitions.history_gap(hub.conn, row, [turn(long_turn), turn(wrapped)]) is None
+    assert gap_with(monkeypatch, hub, row, [turn(long_turn), turn(wrapped)]) is None
 
 
-def test_registering_again_does_not_hide_a_message_missing_from_the_transcript(client):
+def test_registering_again_does_not_hide_a_message_missing_from_the_transcript(client, monkeypatch):
     user = register(client, "0:1.0", flavor="claude", agent_id="sess-1")
     hub = hub_of(client)
     body = send(client, user, "keep me")
     register(client, "0:1.0", name=user, flavor="claude", agent_id="sess-1")
-    gap = transitions.history_gap(hub.conn, db.get_recipient(hub.conn, user), [])
+    gap = gap_with(monkeypatch, hub, db.get_recipient(hub.conn, user), [])
     assert gap and f"message {body['message_id']}" in gap
 
 
@@ -575,7 +582,7 @@ def test_a_message_whose_turn_was_taken_back_did_reach_the_agent(client, monkeyp
         {"type": "user", "uuid": uid, "parentUuid": parent, "timestamp": time.time() + 1, "message": {"content": text}}) + "\n"
         for uid, parent, text in [("a", None, "base"), ("b", "a", typed(client, body)), ("c", "a", "try Y")]))
     assert [t.text for t in handoff.read_turns("claude", path)] == ["base", "try Y"]
-    assert transitions.history_gap(hub.conn, db.get_recipient(hub.conn, user)) is None
+    assert transitions.history_gap(hub.conn, db.get_recipient(hub.conn, user), hub.fleet.local) is None
 
 
 @pytest.mark.parametrize("transcript, why", [
