@@ -1325,6 +1325,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if not cwd:
                 place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
                 cwd = place[2]["cwd"] if place else None
+            # Before the plan reads the transcript: what is found now is in the
+            # plan too. Found after it, a message could count as seen and be
+            # missing from the new session.
+            gap = None if req.dry_run else transitions.history_gap(hub.conn, row, node)
             item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
                                 max_chars=req.max_chars, force=req.force, rewrite=req.rewrite,
                                 over_window=req.over_window)
@@ -1339,7 +1343,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 raise HTTPException(status_code=409, detail={
                     "error": f"{other}; nothing was switched. Look at the new plan, then switch again",
                     "changed": True, "plan": item.describe()})
-            if not req.dry_run and (gap := transitions.history_gap(hub.conn, row, node)):
+            if gap:
                 raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
             if req.dry_run:
                 return {"ok": True, "applied": False, "plan": item.describe()}, None

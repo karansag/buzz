@@ -130,6 +130,31 @@ def test_a_switch_without_a_plan_is_refused(seen, fingerprint, why):
 
 
 @pytest.mark.parametrize("force", [False, True])
+def test_a_message_taken_in_while_the_plan_is_made_is_not_left_behind(seen, monkeypatch, force):
+    """#1137: with force, the message came after the plan had read the
+    transcript and before the check did. The check found it, so it counted as
+    seen, and the new session did not have it."""
+    body = seen.send()
+    words = seen.hub.conn.execute("SELECT typed_text FROM messages WHERE id=?", (body["message_id"],)).fetchone()[0]
+    fingerprint, real = seen.preview(force=force), handoff.plan
+
+    def plan(*a, **k):
+        item = real(*a, **k)
+        with seen.source.open("a") as f:
+            f.write(turn(words))
+        return item
+
+    monkeypatch.setattr(handoff, "plan", plan)
+    r = seen.ask(force=force, fingerprint=fingerprint)
+    assert r.status_code == 409 and f"message {body['message_id']} is not in" in r.json()["detail"]["error"], r.text
+    assert seen.respawned == [] and seen.written() == []
+    # It is in the transcript now, so the next switch carries it.
+    monkeypatch.setattr(handoff, "plan", real)
+    r = seen.ask(force=force, fingerprint=seen.preview(force=force))
+    assert r.status_code == 200 and json.dumps(words)[1:-1] in seen.written()[0].read_text(), r.text
+
+
+@pytest.mark.parametrize("force", [False, True])
 def test_what_changes_while_the_switch_is_prepared(seen, monkeypatch, force):
     """trogon: the source was replaced between plan and write, and the new
     content was written without a word. Now what was checked is written."""
