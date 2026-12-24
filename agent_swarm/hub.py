@@ -1778,6 +1778,8 @@ class Hub:
         ways_back = db.held.ways_back(self.conn)
         for r in recipients:
             r["pane_alive"] = r["alive"]
+            node = self.node_of(r)
+            r["no_switch"] = f"{r['node']} is not connected" if node is None else node.no_handoff()
             r["switched_from"] = (ways_back.get(r["user_id"]) or {}).get("flavor")
             r["since_switch"] = db.held.taken_in_since_switch(self.conn, r["user_id"]) if r["switched_from"] else 0
             r["summaries"] = summaries.get(r["user_id"], [])

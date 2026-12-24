@@ -236,8 +236,8 @@ def test_a_restart_is_not_reported(crew, monkeypatch, ok):
 def test_a_harness_switch_is_not_reported(crew, monkeypatch):
     from agent_swarm import handoff
 
-    plan = SimpleNamespace(skip=None, route="seed", session_path="/handoffs/otter-1", session_id=None, fingerprint="a",
-                           describe=lambda: {"fingerprint": "a"})
+    plan = SimpleNamespace(skip=None, route="seed", pane="%2", session_path="/handoffs/otter-1", session_id=None, fingerprint="a",
+                           describe=lambda: {"fingerprint": "a", "skip": None, "route": "seed", "session_id": None})
     monkeypatch.setattr(nodes.LocalNode, "respawn", lambda *a: nodes.Result("ok"))
     monkeypatch.setattr(handoff, "plan", lambda *a, **k: plan)
 

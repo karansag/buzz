@@ -311,7 +311,7 @@ def resolve(pane: str, cwd: str) -> Launch:
         raise Unresolved("Codex did not start there, so its version and model provider are unknown")
     home = about.get("codexHome")
     if not isinstance(home, str) or Path(home).resolve() != harnesses.home("codex").resolve():
-        raise Unresolved("Codex uses another CODEX_HOME there than the hub does")
+        raise Unresolved("Codex uses another CODEX_HOME there than Buzz does")
     settings = (answer.get("result") or {}).get("config")
     provider = settings.get("model_provider") if isinstance(settings, dict) else None
     if not isinstance(settings, dict) or "model_provider" not in settings or not isinstance(provider, (str, type(None))):

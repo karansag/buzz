@@ -160,16 +160,20 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
     agent.node = "karans-mbp";
     await page.reload();
     await trigger.waitFor();
+    assert.equal(await trigger.isDisabled(), false);
+    agent.no_switch = "node karans-mbp runs an older Buzz that cannot switch harnesses; update Buzz on karans-mbp";
+    await page.reload();
+    await trigger.waitFor();
     assert.equal(await trigger.isDisabled(), true);
-    assert.match(await trigger.getAttribute("title"), /agents on karans-mbp/);
+    assert.match(await trigger.getAttribute("title"), /update Buzz on karans-mbp/);
     // The reason shows as text beside the button, and the button looks off.
     const why = page.locator(".agent-action-why");
-    assert.match(await why.textContent(), /Not yet for agents on karans-mbp: switching runs on the hub's machine \(karans-linux\)/);
+    assert.match(await why.textContent(), /node karans-mbp runs an older Buzz that cannot switch harnesses; update Buzz on karans-mbp\./);
     assert.equal(await trigger.getAttribute("aria-describedby"), await why.getAttribute("id"));
     const look = await trigger.evaluate(e => { const c = getComputedStyle(e); return [Number(c.opacity), c.cursor]; });
     assert.ok(look[0] < 0.6, `opacity ${look[0]}`);
     assert.equal(look[1], "not-allowed");
-    agent.node = "karans-linux";
+    agent.no_switch = null;
     agent.pane_alive = false;
     await page.reload();
     await trigger.waitFor();

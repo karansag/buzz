@@ -39,7 +39,7 @@ from pathlib import Path
 
 import httpx
 
-from . import attachments, config, harnesses, nodes, occupant, protocol, restore, tmux
+from . import attachments, config, handoff, harnesses, nodes, occupant, protocol, restore, tmux
 
 log = logging.getLogger("agent_swarm.node")
 
@@ -237,8 +237,11 @@ class Executor:
         local: nodes.LocalNode,
         store: OpStore,
         attachment_path: Callable[[str, float], Path] | None = None,
+        recipients: Callable[[], list[dict]] = list,
     ):
         self.local = local
+        self.recipients = recipients  # the hub's registrations
+        self._switches: dict[str, handoff.Switch] = {}  # pane -> the switch planned there and not launched
         self.store = store
         self.attachment_path = attachment_path
         self._locks: dict[str, threading.Lock] = {}
@@ -352,6 +355,8 @@ class Executor:
             except nodes.Unavailable as e:
                 return protocol.result(op_id, "failed", str(e))
             return protocol.result(op_id, "ok", keys=keys)
+        if kind.startswith("handoff_"):
+            return self._handoff(op_id, kind, a)
         if kind == "kill":
             r = self.local.kill(op_id, a["pane"], a.get("tmux_server"))
             return protocol.result(op_id, r.status, r.error)
@@ -387,6 +392,65 @@ class Executor:
                 pane=resolved.pane, label=resolved.label, tmux_server=resolved.tmux_server,
             )
         raise AssertionError(kind)
+
+    def _handoff(self, op_id: str, kind: str, a: dict) -> dict:
+        """A harness switch (handoff), in the steps the hub needs: it checks
+        the agent again between them. The hub names an agent and a plan,
+        never a file: the paths and the launch command come from this machine."""
+        pane = a["pane"]
+        if kind == "handoff_plan":
+            agent, expected = a["agent"], occupant.Expected(**a["expected"])
+            if why := self._not_ours(pane, agent, expected):
+                return protocol.result(op_id, "failed", f"{why}; its transcript was not read")
+            planned = self.local.handoff_plan(agent, a["options"], expected, dry_run=a["dry_run"],
+                                              fingerprint=a.get("fingerprint"))
+            if planned.wrong:
+                return protocol.result(op_id, "failed", planned.wrong)
+            if not a["dry_run"]:
+                if earlier := self._switches.pop(pane, None):
+                    handoff.discard(earlier)  # the hub went away before it was launched
+                if not planned.plan["skip"] and not planned.changed:
+                    self._switches[pane] = planned.item
+            return protocol.result(op_id, "ok", plan=planned.plan, process=planned.process, changed=planned.changed)
+        item = self._switches.get(pane)
+        if item is None or item.session_id != a["plan_id"]:
+            if kind == "handoff_discard":
+                return protocol.result(op_id, "ok")
+            return protocol.result(op_id, "failed", "it no longer has the plan; nothing was switched, try again")
+        if kind == "handoff_write":
+            if why := handoff.prepare(item, force=bool(a.get("force"))):
+                return protocol.result(op_id, "failed", why)
+            return protocol.result(op_id, "ok", plan=item.describe())
+        if kind == "handoff_discard":
+            handoff.discard(self._switches.pop(pane))
+            return protocol.result(op_id, "ok")
+        assert kind == "handoff_launch"
+        try:
+            r = self.local.respawn(op_id, pane, a["tmux_server"], item.cwd,
+                                   config.with_launch_token(item.command, a["token"]), occupant.Expected(**a["expected"]))
+        except BaseException:
+            del self._switches[pane]  # it may run: its files stay
+            raise
+        if r.status != "failed":
+            del self._switches[pane]
+        return protocol.result(op_id, r.status, r.error)
+
+    def _not_ours(self, pane: str, agent: dict, expected: occupant.Expected) -> str | None:
+        """Why `agent` is not one that is registered on this machine and runs
+        in `pane` now, or None."""
+        name = agent.get("user_id")
+        row = next((r for r in self.recipients() if r.get("user_id") == name), None)
+        same = ("node", "tmux_pane", "tmux_server", "flavor", "agent_id")
+        if row is None or agent.get("node") != self.local.name or agent.get("tmux_pane") != pane \
+                or any(row.get(k) != agent.get(k) for k in same) \
+                or (expected.flavor, expected.agent_id) != (agent.get("flavor"), agent.get("agent_id")):
+            return f"{name} is not registered on this machine with that pane and session"
+        snapshot = self.local.snapshot()
+        if not agent.get("tmux_server") or snapshot.epoch(pane) != agent["tmux_server"] or pane not in snapshot.live:
+            return f"{name} no longer runs in its pane"
+        if snapshot.cwd(pane) is None or snapshot.cwd(pane) != agent.get("cwd"):
+            return f"the folder of {name}'s pane is not the one the hub knows; try again in a moment"
+        return occupant.find(pane, expected)[1]
 
 
 class _Session:
@@ -645,5 +709,7 @@ def _run() -> None:
 
     maintenance()
     local = nodes.LocalNode(settings.node, attachments_root=cache.root)
-    daemon = Daemon(settings, Executor(local, store, cache.path_for), maintenance=maintenance)
+    executor = Executor(local, store, cache.path_for)
+    daemon = Daemon(settings, executor, maintenance=maintenance)
+    executor.recipients = daemon.recipients
     asyncio.run(daemon.run_forever())

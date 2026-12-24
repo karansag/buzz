@@ -12,7 +12,8 @@ hub never needs to reach a node's address, and the node never listens.
                   command   do something; carries an op id and a ttl
 
 Commands with side effects (deliver, spawn, respawn, kill, send_key, tag_pane,
-rename_window, grow_pane, restore_layout) are idempotent by op id on the node: a command the hub
+rename_window, grow_pane, restore_layout, handoff_write, handoff_launch,
+handoff_discard) are idempotent by op id on the node: a command the hub
 resends after a reconnect gets the earlier result back rather than running
 twice. The ttl is in seconds from when the node receives the command, not
 an absolute time, so the two clocks never have to agree.
@@ -24,8 +25,9 @@ PROTOCOL = 1
 
 MUTATING = frozenset({
     "deliver", "spawn", "respawn", "kill", "send_key", "tag_pane", "rename_window", "grow_pane", "restore_layout",
+    "handoff_write", "handoff_launch", "handoff_discard",
 })
-READ_ONLY = frozenset({"capture", "resolve", "check_respawn", "check_typed"})
+READ_ONLY = frozenset({"capture", "resolve", "check_respawn", "check_typed", "handoff_plan"})
 KINDS = MUTATING | READ_ONLY
 
 # How long a node's silence lasts before the hub considers it gone, as a
@@ -55,7 +57,10 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #                  only that process (occupant); check_respawn asks first.
 #   check_typed: looks for typed messages in a session's transcript and answers
 #                with a key per message found, never with transcript text.
-FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed")
+#   handoff: plans a harness switch from the agent's transcript, writes the
+#            new session and launches it (handoff_plan, handoff_write,
+#            handoff_launch, handoff_discard).
+FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed", "handoff")
 
 
 def hello(

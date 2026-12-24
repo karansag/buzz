@@ -30,6 +30,7 @@ log = logging.getLogger("agent_swarm.nodes")
 DELIVER_TTL = 30.0
 COMMAND_TTL = 15.0
 CHECK_TYPED_TTL = 25.0  # reads a whole transcript
+HANDOFF_TTL = 90.0  # the same, and may ask the machine's login shell and Codex (codex_launch)
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,25 @@ class Resolved:
     pane: str
     label: str
     tmux_server: str | None
+
+
+# What a plan needs to know of an agent, from its registration (`status`: its activity).
+HANDOFF_AGENT = ("user_id", "node", "tmux_pane", "tmux_server", "flavor", "agent_id", "lineage", "effort", "cwd")
+
+
+@dataclass
+class Planned:
+    """A harness switch as the agent's node planned it."""
+
+    plan: dict  # handoff.Switch.describe()
+    process: str | None  # the harness process (Occupant.key) in the pane, from before the transcript was read
+    wrong: str | None  # why that is not known to be the agent's
+    changed: str | None  # why this is not the plan the caller saw (handoff.changed_since)
+    item: handoff.Switch | None = None  # only on the machine that made it
+
+
+# Replaces the pane's process, given the launch's token.
+Launcher = Callable[[str], Result]
 
 
 @dataclass(frozen=True)
@@ -216,6 +236,23 @@ class Node(Protocol):
         """Look for messages typed into `pane` in the session's transcript on
         this machine (transcript_check.turn_keys). Raises Unavailable with the
         reason when that cannot be done."""
+        ...
+    def no_handoff(self) -> str | None:
+        """Why agents here cannot switch harness, or None."""
+        ...
+    def handoff_plan(self, agent: dict, options: dict, expected: occupant.Expected, *, dry_run: bool,
+                     fingerprint: str | None) -> Planned:
+        """Plan a harness switch from the agent's transcript on this machine;
+        nothing is written. `agent` has HANDOFF_AGENT and `status`, `options`
+        are those of handoff.plan. Without `dry_run` the plan is kept for
+        handoff_apply. Raises Unavailable with the reason."""
+        ...
+    def handoff_apply(self, planned: Planned, tmux_server: str, expected: occupant.Expected,
+                      replace: Callable[[Launcher], Result], *, force: bool) -> tuple[str, str | None]:
+        """Write the planned session on this machine, then call `replace`
+        with what launches it. `replace` may refuse with a failed Result; the
+        files are removed again whenever nothing was launched. Returns the
+        status and why, as handoff.apply."""
         ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
@@ -444,6 +481,27 @@ class LocalNode:
             return transcript_check.turn_keys(flavor, session, messages, used)
         except handoff.Unreadable as e:
             raise Unavailable(str(e)) from e
+
+    def no_handoff(self) -> str | None:
+        return None
+
+    def handoff_plan(self, agent: dict, options: dict, expected: occupant.Expected, *, dry_run: bool,
+                     fingerprint: str | None) -> Planned:
+        # The process this switch may kill, noted before the transcript is read.
+        process, wrong = occupant.find(agent["tmux_pane"], expected)
+        item = handoff.plan({**agent, "activity": {"status": agent.get("status")}}, **options)
+        changed = None
+        if not dry_run and not item.skip:
+            changed = handoff.changed_since(item, fingerprint, force=options["force"])
+        return Planned(item.describe(), process, wrong, changed, item)
+
+    def handoff_apply(self, planned: Planned, tmux_server: str, expected: occupant.Expected,
+                      replace: Callable[[Launcher], Result], *, force: bool) -> tuple[str, str | None]:
+        item = planned.item
+        done = handoff.apply(item, lambda cwd, command: replace(lambda token: self.respawn(
+            new_op_id(), item.pane, tmux_server, cwd, config.with_launch_token(command, token), expected)), force=force)
+        planned.plan = item.describe()  # what was written is known now
+        return done
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         if stale := _stale_server(tmux_server, pane):
@@ -865,6 +923,53 @@ class RemoteNode:
                 or len({*keys, *used}) != len(keys) + len(used)):
             raise Unavailable(f"node {self.name} gave an answer the hub cannot use")
         return keys
+
+    def no_handoff(self) -> str | None:
+        if "handoff" in self.features:
+            return None
+        return f"node {self.name} runs an older Buzz that cannot switch harnesses; update Buzz on {self.name}"
+
+    def handoff_plan(self, agent: dict, options: dict, expected: occupant.Expected, *, dry_run: bool,
+                     fingerprint: str | None) -> Planned:
+        if why := self.no_handoff():
+            raise Unavailable(why)
+        r = self._call("handoff_plan", HANDOFF_TTL, pane=agent["tmux_pane"],
+                       agent={k: agent.get(k) for k in (*HANDOFF_AGENT, "status")}, options=options,
+                       expected=expected.to_wire(), dry_run=dry_run, fingerprint=fingerprint)
+        if r.get("status") != "ok":
+            why = r.get("error") or "it did not say why"
+            raise Unavailable(f"node {self.name}: {why}" if r.get("status") == "failed" else why)
+        data = r.get("data") or {}
+        plan = data.get("plan")
+        if not isinstance(plan, dict) or not {"skip", "route", "session_id", "fingerprint"} <= set(plan) \
+                or not data.get("process"):
+            raise Unavailable(f"node {self.name} gave an answer the hub cannot use")
+        return Planned(plan, data["process"], None, data.get("changed"))
+
+    def handoff_apply(self, planned: Planned, tmux_server: str, expected: occupant.Expected,
+                      replace: Callable[[Launcher], Result], *, force: bool) -> tuple[str, str | None]:
+        # The node keeps the plan, with the launch command, which can hold keys.
+        plan = planned.plan
+        pane, plan_id = plan["pane"], plan["session_id"]
+        r = self._call("handoff_write", HANDOFF_TTL, pane=pane, plan_id=plan_id, force=force)
+        if r.get("status") == "ok":
+            planned.plan = (r.get("data") or {}).get("plan") or plan
+
+            def launch(token: str) -> Result:
+                r = self._call("handoff_launch", COMMAND_TTL, pane=pane, plan_id=plan_id, tmux_server=tmux_server,
+                               token=token, expected=expected.to_wire())
+                return Result(r.get("status", "unknown"), r.get("error"))
+
+            done = handoff.outcome(replace(launch), plan["handle"], plan["to"])
+        else:
+            done = "failed", f"node {self.name} did not write the {plan['to']} session: {r.get('error')}"
+        if done[0] == "failed":
+            # Nothing was launched, so nothing reads the files.
+            left = self._call("handoff_discard", COMMAND_TTL, pane=pane, plan_id=plan_id)
+            if left.get("status") != "ok":
+                log.warning("%s did not say that it removed the files of a switch that did not happen: %s",
+                            self.name, left.get("error"))
+        return done
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         r = self._call("kill", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server)

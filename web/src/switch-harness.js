@@ -147,7 +147,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   </${Dialog}>`;
 }
 
-export function SwitchHarnessButton({ r, hub, refresh }) {
+export function SwitchHarnessButton({ r, refresh }) {
   // Which dialog is open, or 0. A dialog's close event comes a moment after it
   // closed, so a click in between opens the next one, and the event of the
   // earlier dialog leaves that one open.
@@ -156,9 +156,7 @@ export function SwitchHarnessButton({ r, hub, refresh }) {
   const [result, setResult] = useState("");
   // Why the button is off, said beside it: a disabled button's tooltip never
   // shows on touch screens and is easy to miss with a mouse.
-  const reason = !hub ? "The hub machine is unknown."
-    : r.node !== hub ? `Not yet for agents on ${r.node}: switching runs on the hub's machine (${hub}).`
-    : !r.pane_alive ? "The agent is not running." : "";
+  const reason = r.no_switch ? `${r.no_switch}.` : !r.pane_alive ? "The agent is not running." : "";
   const why = `switch-why-${r.user_id}`;
 
   return html`

@@ -354,9 +354,6 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         source = db.held.ways_back(hub.conn).get(user_id)
         if source is None:
             raise HTTPException(status_code=409, detail={"error": f"{user_id} has no failed switch to go back from"})
-        if hub.node_of(recipient) is not hub.fleet.local:
-            raise HTTPException(status_code=409, detail={
-                "error": f"{user_id} runs on {recipient['node']}; only an agent on the hub's machine can go back"})
         holder = db.lookup_user_by_agent_id(hub.conn, source["agent_id"])
         if holder not in (None, user_id):
             raise HTTPException(status_code=409, detail={
@@ -1246,10 +1243,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
         Reads the source harness's transcript, writes a new resumable session in
         the target's format, respawns the pane and launches the target harness
-        on that session. The source transcript is only read. Experimental: the
-        hub does this for agents on its own machine, where the pane and the
-        transcripts are. The owner, the agent's queen or the swarm supervisor
-        may switch it, and an agent may switch itself.
+        on that session. The source transcript is only read. The agent's node
+        does all of this on its own machine. The owner, the agent's queen or
+        the swarm supervisor may switch it, and an agent may switch itself.
 
         `status` says how far it came: "switched" (it registered),
         "registering" or "blocked" at a prompt (200, with a warning), or
@@ -1262,7 +1258,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         status, why = await _await_launch(token, node, row)
         if status == "waiting":
             status, why = await anyio.to_thread.run_sync(_still_starting, token, node, row, req.to)
-        done = {"ok": True, "applied": True, "status": "switched", "plan": item.describe()}
+        done = {"ok": True, "applied": True, "status": "switched", "plan": item.plan}
         if status == "registered":
             return done
         if status != "superseded":
@@ -1272,7 +1268,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return {**done, "status": status, "warning": why}
         raise HTTPException(status_code=502, detail={
             "error": f"{user_id} was switched to {req.to}, but {why}" if status != "superseded" else why,
-            "status": status, "plan": item.describe()})
+            "status": status, "plan": item.plan})
 
     def _still_starting(token: str, node: nodes.Node, row: dict, flavor: str) -> tuple[str, str | None]:
         """A launched harness that has not registered in time: does it run?
@@ -1302,10 +1298,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         node = hub.node_of(row)
         if node is None:
             raise HTTPException(status_code=409, detail={"error": f"node {row['node']} is not connected"})
-        if node is not hub.fleet.local:
-            raise HTTPException(status_code=409, detail={
-                "error": f"{user_id} runs on {node.name}; switching needs the pane and the harness "
-                         f"transcripts, which are on that machine. Run it there."})
+        if why := node.no_handoff():
+            raise HTTPException(status_code=409, detail={"error": why})
         snap = hub.try_snapshot(node)
         if snap is None:
             raise HTTPException(status_code=409, detail={"error": f"{node.name} cannot be observed right now"})
@@ -1315,43 +1309,48 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         # The fence goes up before the transcript is read: from here on new
         # messages are held for the new harness, and nothing is typed.
         with hub.transition(user_id), hub.ending(user_id):
-            # The process this switch may kill, noted before the transcript is read.
-            planned, wrong = occupant.read(row["tmux_pane"], row["flavor"])
-            if planned is not None:
-                wrong = occupant.unregistered(planned, _expected(row, req.force))
             # Messages the agent sends after this one mean it is still at work.
             mark = db.newest_message_id(hub.conn)
             cwd = row.get("cwd")
-            if not cwd:
+            if not cwd and node is hub.fleet.local:
                 place = restore.saved_place(restore.SNAPSHOT_DIR, row.get("agent_id") or "")
                 cwd = place[2]["cwd"] if place else None
             # Before the plan reads the transcript: what is found now is in the
             # plan too. Found after it, a message could count as seen and be
             # missing from the new session.
             gap = None if req.dry_run else transitions.history_gap(hub.conn, row, node)
-            item = handoff.plan({**row, "cwd": cwd, "activity": hub.registry.get(user_id)}, req.to, req.model,
-                                max_chars=req.max_chars, force=req.force, rewrite=req.rewrite,
-                                over_window=req.over_window)
-            if item.skip and wrong is None:
-                raise HTTPException(status_code=409, detail={"error": item.skip, "plan": item.describe()})
-            if wrong is None and (refused := node.check_respawn(
-                    row["tmux_pane"], row["tmux_server"], _expected(row, req.force, planned.key))):
+            status = (hub.registry.get(user_id) or {}).get("status")
+            try:
+                item = node.handoff_plan(
+                    {**row, "cwd": cwd, "status": status},
+                    {"to": req.to, "model": req.model, "max_chars": req.max_chars, "force": req.force,
+                     "rewrite": req.rewrite, "over_window": req.over_window},
+                    _expected(row, req.force), dry_run=req.dry_run, fingerprint=req.fingerprint)
+            except nodes.Unavailable as error:
+                raise HTTPException(status_code=409, detail={"error": str(error)}) from error
+            wrong, expected = item.wrong, _expected(row, req.force, item.process)
+            if item.plan["skip"] and wrong is None:
+                raise HTTPException(status_code=409, detail={"error": item.plan["skip"], "plan": item.plan})
+            if wrong is None and (refused := node.check_respawn(row["tmux_pane"], row["tmux_server"], expected)):
                 wrong = refused.reason
             if wrong:
-                raise HTTPException(status_code=409, detail={"error": wrong, "plan": item.describe()})
-            if not req.dry_run and (other := handoff.changed_since(item, req.fingerprint, force=req.force)):
+                raise HTTPException(status_code=409, detail={"error": wrong, "plan": item.plan})
+            if item.changed:
                 raise HTTPException(status_code=409, detail={
-                    "error": f"{other}; nothing was switched. Look at the new plan, then switch again",
-                    "changed": True, "plan": item.describe()})
+                    "error": f"{item.changed}; nothing was switched. Look at the new plan, then switch again",
+                    "changed": True, "plan": item.plan})
             if gap:
-                raise HTTPException(status_code=409, detail={"error": gap, "plan": item.describe()})
+                raise HTTPException(status_code=409, detail={"error": gap, "plan": item.plan})
             if req.dry_run:
-                return {"ok": True, "applied": False, "plan": item.describe()}, None
+                return {"ok": True, "applied": False, "plan": item.plan}, None
 
             launched: list[db.held.Launch] = []
             recorded: list[bool] = []
 
-            def respawn(cwd: str, command: str) -> nodes.Result:
+            # The session its harness will register with; agy makes its own.
+            session = None if item.plan["route"] == "seed" else item.plan["session_id"]
+
+            def replace(launch: nodes.Launcher) -> nodes.Result:
                 # Reading and writing a long transcript takes seconds; check the
                 # agent again right before its pane is replaced.
                 if reason := _switch_changed(user_id, row, mark, req.force):
@@ -1363,7 +1362,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 started = db.held.begin_switch(
                     hub.conn, row, node=row["node"], tmux_pane=row["tmux_pane"],
                     tmux_server=row.get("tmux_server"), flavor=req.to,
-                    expected_session=None if item.route == "seed" else item.session_id,
+                    expected_session=session,
                 )
                 if started is None:
                     return nodes.Result("failed", f"{user_id}'s registration changed while the switch was prepared; "
@@ -1375,24 +1374,22 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     # (a key press) reads the old flavor for the new pane.
                     try:
                         recorded.append(db.held.record_switch(
-                            hub.conn, started.token, row, req.to, None if item.route == "seed" else item.session_id,
-                            req.model, harnesses.submit_key_for_flavor(req.to)))
+                            hub.conn, started.token, row, req.to, session, req.model,
+                            harnesses.submit_key_for_flavor(req.to)))
                     except Exception as error:
                         log.exception("the switch of %s to %s was not recorded", user_id, req.to)
                         raise HTTPException(status_code=500, detail={
                             "error": f"{req.to} was launched for {user_id}, but the hub could not record it: {error}. "
                                      f"Its messages are held until {req.to} registers",
-                            "status": "unknown", "plan": item.describe()}) from error
+                            "status": "unknown", "plan": item.plan}) from error
 
-                return _launch(started, lambda: node.respawn(
-                    nodes.new_op_id(), row["tmux_pane"], snap.epoch(row["tmux_pane"]), cwd,
-                    db.held.launch_command(command, started), _expected(row, req.force, planned.key)), record)
+                return _launch(started, lambda: launch(started.token), record)
 
-            status, why = handoff.apply(item, respawn, force=req.force)
+            status, why = node.handoff_apply(item, snap.epoch(row["tmux_pane"]), expected, replace, force=req.force)
             if status == "ok":
                 hub.registry.pop(user_id, None)
         if status != "ok":
-            raise HTTPException(status_code=502, detail={"error": why, "status": status, "plan": item.describe()})
+            raise HTTPException(status_code=502, detail={"error": why, "status": status, "plan": item.plan})
         hub.refresh_watch(node.name)
         hub.audit_supervisor(role, actor, row, f"switched {user_id} to {req.to}"
                              + (f" ({req.model})" if req.model else ""))
@@ -1400,7 +1397,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=502, detail={
                 "error": f"{req.to} was launched, but {user_id}'s registration changed meanwhile and does not name it. "
                          f"Its messages are held until {req.to} registers",
-                "status": "unknown", "plan": item.describe()})
+                "status": "unknown", "plan": item.plan})
         return None, (row, node, item, launched[0].token)
 
     def _switch_changed(user_id: str, row: dict, mark: int, force: bool) -> str | None:

@@ -218,7 +218,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
             ${status === "needs_attention" && detail ? html`<span class="attn">${detail}</span>` : ""}${r.activity?.error ? html`<span class="agent-error">! ${r.activity.error}</span>` : ""}
           </span>
         </div>
-        <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find(node => node.local)?.name} refresh=${refresh} />
+        <${AgentControls} key=${user} r=${r} refresh=${refresh} />
         ${r.instructions && html`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>

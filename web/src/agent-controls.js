@@ -31,7 +31,7 @@ function CopyPaneCommand({ command, paneLabel }) {
 
 const AGENT_MORE_KEY = "agent-swarm:agent-controls-open";
 
-export function AgentControls({ r, hub, refresh }) {
+export function AgentControls({ r, refresh }) {
   const [more, setMore] = useState(() => readJSON(AGENT_MORE_KEY, false) === true);
   const paneExists = r.pane_alive || (r.offline_reason || "").includes("bare shell");
   const command = paneExists && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
@@ -50,7 +50,7 @@ export function AgentControls({ r, hub, refresh }) {
       <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
         <span class="agent-control-label" aria-hidden="true">Agent</span>
         <${RestartAgentButton} r=${r} refresh=${refresh} />
-        <${SwitchHarnessButton} r=${r} hub=${hub} refresh=${refresh} />
+        <${SwitchHarnessButton} r=${r} refresh=${refresh} />
         <${StopAgentButton} r=${r} refresh=${refresh} />
       </div>
       <${InterruptAgent} r=${r} />

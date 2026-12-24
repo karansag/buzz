@@ -115,6 +115,13 @@ def read(pane: str, flavor: str | None) -> tuple[Occupant | None, str | None]:
     return Occupant(pid, *start, tuple(argv) if exact else ()), None
 
 
+def find(pane: str, expected: Expected) -> tuple[str | None, str | None]:
+    """(the key of the harness process in front in `pane`, why it is not known
+    to be the expected agent's)."""
+    now, why = read(pane, expected.flavor)
+    return (None, why) if now is None else (now.key, unregistered(now, expected))
+
+
 def launch_ended(pane: str, token: str) -> bool:
     """Whether a respawned pane has gone back to a plain shell. Until its
     launch ends the pane's own process is `shell ... -c <launch>`, with the

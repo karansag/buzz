@@ -14681,11 +14681,11 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     </div>
   </${Dialog}>`;
 }
-function SwitchHarnessButton({ r, hub, refresh }) {
+function SwitchHarnessButton({ r, refresh }) {
 	const [open, setOpen] = d(0);
 	const opened = A(0);
 	const [result, setResult] = d("");
-	const reason = !hub ? "The hub machine is unknown." : r.node !== hub ? `Not yet for agents on ${r.node}: switching runs on the hub's machine (${hub}).` : !r.pane_alive ? "The agent is not running." : "";
+	const reason = r.no_switch ? `${r.no_switch}.` : !r.pane_alive ? "The agent is not running." : "";
 	const why = `switch-why-${r.user_id}`;
 	return m$1`
     <button type="button" class="mini" disabled=${!!reason} title=${reason || null}
@@ -15156,7 +15156,7 @@ function CopyPaneCommand({ command, paneLabel }) {
 	return m$1`<button type="button" class="mini" title=${`Copy "${command}". Paste it at tmux's command prompt (prefix, then :) to go to ${paneLabel}.`} onClick=${copy}>${copied ? "copied" : "copy pane"}</button>`;
 }
 var AGENT_MORE_KEY = "agent-swarm:agent-controls-open";
-function AgentControls({ r, hub, refresh }) {
+function AgentControls({ r, refresh }) {
 	const [more, setMore] = d(() => readJSON(AGENT_MORE_KEY, false) === true);
 	const command = (r.pane_alive || (r.offline_reason || "").includes("bare shell")) && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
 	const toggle = () => {
@@ -15174,7 +15174,7 @@ function AgentControls({ r, hub, refresh }) {
       <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
         <span class="agent-control-label" aria-hidden="true">Agent</span>
         <${RestartAgentButton} r=${r} refresh=${refresh} />
-        <${SwitchHarnessButton} r=${r} hub=${hub} refresh=${refresh} />
+        <${SwitchHarnessButton} r=${r} refresh=${refresh} />
         <${StopAgentButton} r=${r} refresh=${refresh} />
       </div>
       <${InterruptAgent} r=${r} />
@@ -19670,7 +19670,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
             ${status === "needs_attention" && detail ? m$1`<span class="attn">${detail}</span>` : ""}${r.activity?.error ? m$1`<span class="agent-error">! ${r.activity.error}</span>` : ""}
           </span>
         </div>
-        <${AgentControls} key=${user} r=${r} hub=${state.nodes?.find((node) => node.local)?.name} refresh=${refresh} />
+        <${AgentControls} key=${user} r=${r} refresh=${refresh} />
         ${r.instructions && m$1`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>

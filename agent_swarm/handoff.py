@@ -2680,7 +2680,7 @@ def write(item: Switch) -> Path:
     return item.session_path
 
 
-def _discard(item: Switch) -> None:
+def discard(item: Switch) -> None:
     """Remove the files write() made for a switch that launched nothing. A
     file that was changed or replaced since stays."""
     while item.written:
@@ -2697,10 +2697,44 @@ def _discard(item: Switch) -> None:
             log.warning("could not remove %s after a switch that did not happen: %s", path, error)
 
 
+def prepare(item: Switch, *, force: bool = False) -> str | None:
+    """Write the session; returns why nothing can be launched, or None. Then
+    no file is left. Refused when the source file changed since the plan read
+    it, because what came later would be lost; `force` accepts that."""
+    if item.skip:
+        return item.skip
+    if not item.command:
+        return f"no launch command for {item.to}"
+    if not item.pane:
+        return "no pane to switch"
+    try:
+        write(item)
+        # The command to launch must be the one whose provider was looked up.
+        if item.codex and item.codex.command != item.configured:
+            raise ValueError("the Codex command changed since the plan")
+        if not force and _file_digest(item.source_path) != item.source_digest:
+            discard(item)
+            return (f"{item.handle}'s conversation changed while the switch was prepared; "
+                    "nothing was switched, try again")
+    except (OSError, ValueError) as error:
+        discard(item)
+        return f"could not write the {item.to} session: {error}"
+    return None
+
+
+def outcome(result, handle: str, to: str) -> tuple[str, str | None]:
+    """What a respawn's Result means for the switch."""
+    if result.status == "failed":
+        return "failed", f"the pane was not respawned: {result.error}"
+    if not result.ok:
+        return "unknown", (f"it is not known whether the pane was respawned: {result.error}. {handle}'s messages "
+                           f"are held until {to} registers")
+    return "ok", None
+
+
 def apply(item: Switch, respawn, *, force: bool = False) -> tuple[str, str | None]:
-    """Write the session and respawn the pane with the target harness in it.
-    Refused when the source file changed since the plan read it, because what
-    came later would be lost; `force` accepts that.
+    """Write the session (prepare) and respawn the pane with the target
+    harness in it.
 
     `respawn(cwd, command)` replaces the pane's process through the agent's
     node and returns its Result, so the node's checks (same tmux server, pane
@@ -2712,29 +2746,9 @@ def apply(item: Switch, respawn, *, force: bool = False) -> tuple[str, str | Non
     then: otherwise a harness may be reading them. The caller records the new session id and flavor and
     waits for the harness; this only touches the pane and the files.
     """
-    if item.skip:
-        return "failed", item.skip
-    if not item.command:
-        return "failed", f"no launch command for {item.to}"
-    if not item.pane:
-        return "failed", "no pane to switch"
-    try:
-        write(item)
-        # The command to launch must be the one whose provider was looked up.
-        if item.codex and item.codex.command != item.configured:
-            raise ValueError("the Codex command changed since the plan")
-        if not force and _file_digest(item.source_path) != item.source_digest:
-            _discard(item)
-            return "failed", (f"{item.handle}'s conversation changed while the switch was prepared; "
-                              "nothing was switched, try again")
-    except (OSError, ValueError) as error:
-        _discard(item)
-        return "failed", f"could not write the {item.to} session: {error}"
+    if why := prepare(item, force=force):
+        return "failed", why
     result = respawn(item.cwd, item.command)
     if result.status == "failed":
-        _discard(item)
-        return "failed", f"the pane was not respawned: {result.error}"
-    if not result.ok:
-        return "unknown", (f"it is not known whether the pane was respawned: {result.error}. {item.handle}'s messages "
-                           f"are held until {item.to} registers")
-    return "ok", None
+        discard(item)
+    return outcome(result, item.handle, item.to)

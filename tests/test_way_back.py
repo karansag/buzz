@@ -349,12 +349,6 @@ def test_a_restore_of_the_old_session_points_to_the_way_back(failed):
     assert go_back(failed) == (200, None)
 
 
-def test_only_an_agent_on_the_hubs_machine_can_go_back(failed, monkeypatch):
-    monkeypatch.setattr(failed.hub, "node_of", lambda row: SimpleNamespace(name="mac"))
-    status, why = go_back(failed)
-    assert status == 409 and "only an agent on the hub's machine" in why
-
-
 def test_the_dashboard_knows_the_way_back_but_not_the_token(failed):
     def listed():
         return next(r for r in failed.hub.recipients_with_activity() if r["user_id"] == failed.user)
