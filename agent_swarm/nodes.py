@@ -77,8 +77,8 @@ class Planned:
     item: handoff.Switch | None = None  # only on the machine that made it
 
 
-# Replaces the pane's process, given the launch's token.
-Launcher = Callable[[str], Result]
+# Replaces the pane's process, given the launch's token and what must be in the pane at that moment.
+Launcher = Callable[[str, occupant.Expected], Result]
 
 
 @dataclass(frozen=True)
@@ -247,8 +247,8 @@ class Node(Protocol):
         are those of handoff.plan. Without `dry_run` the plan is kept for
         handoff_apply. Raises Unavailable with the reason."""
         ...
-    def handoff_apply(self, planned: Planned, tmux_server: str, expected: occupant.Expected,
-                      replace: Callable[[Launcher], Result], *, force: bool) -> tuple[str, str | None]:
+    def handoff_apply(self, planned: Planned, tmux_server: str, replace: Callable[[Launcher], Result], *,
+                      force: bool) -> tuple[str, str | None]:
         """Write the planned session on this machine, then call `replace`
         with what launches it. `replace` may refuse with a failed Result; the
         files are removed again whenever nothing was launched. Returns the
@@ -495,10 +495,10 @@ class LocalNode:
             changed = handoff.changed_since(item, fingerprint, force=options["force"])
         return Planned(item.describe(), process, wrong, changed, item)
 
-    def handoff_apply(self, planned: Planned, tmux_server: str, expected: occupant.Expected,
-                      replace: Callable[[Launcher], Result], *, force: bool) -> tuple[str, str | None]:
+    def handoff_apply(self, planned: Planned, tmux_server: str, replace: Callable[[Launcher], Result], *,
+                      force: bool) -> tuple[str, str | None]:
         item = planned.item
-        done = handoff.apply(item, lambda cwd, command: replace(lambda token: self.respawn(
+        done = handoff.apply(item, lambda cwd, command: replace(lambda token, expected: self.respawn(
             new_op_id(), item.pane, tmux_server, cwd, config.with_launch_token(command, token), expected)), force=force)
         planned.plan = item.describe()  # what was written is known now
         return done
@@ -925,7 +925,7 @@ class RemoteNode:
         return keys
 
     def no_handoff(self) -> str | None:
-        if "handoff" in self.features:
+        if {"handoff", "hub_commands"} <= self.features:
             return None
         return f"node {self.name} runs an older Buzz that cannot switch harnesses; update Buzz on {self.name}"
 
@@ -935,7 +935,8 @@ class RemoteNode:
             raise Unavailable(why)
         r = self._call("handoff_plan", HANDOFF_TTL, pane=agent["tmux_pane"],
                        agent={k: agent.get(k) for k in (*HANDOFF_AGENT, "status")}, options=options,
-                       expected=expected.to_wire(), dry_run=dry_run, fingerprint=fingerprint)
+                       expected=expected.to_wire(), dry_run=dry_run, fingerprint=fingerprint,
+                       commands={options["to"]: config.harness_command(options["to"])})
         if r.get("status") != "ok":
             why = r.get("error") or "it did not say why"
             raise Unavailable(f"node {self.name}: {why}" if r.get("status") == "failed" else why)
@@ -946,8 +947,8 @@ class RemoteNode:
             raise Unavailable(f"node {self.name} gave an answer the hub cannot use")
         return Planned(plan, data["process"], None, data.get("changed"))
 
-    def handoff_apply(self, planned: Planned, tmux_server: str, expected: occupant.Expected,
-                      replace: Callable[[Launcher], Result], *, force: bool) -> tuple[str, str | None]:
+    def handoff_apply(self, planned: Planned, tmux_server: str, replace: Callable[[Launcher], Result], *,
+                      force: bool) -> tuple[str, str | None]:
         # The node keeps the plan, with the launch command, which can hold keys.
         plan = planned.plan
         pane, plan_id = plan["pane"], plan["session_id"]
@@ -955,7 +956,7 @@ class RemoteNode:
         if r.get("status") == "ok":
             planned.plan = (r.get("data") or {}).get("plan") or plan
 
-            def launch(token: str) -> Result:
+            def launch(token: str, expected: occupant.Expected) -> Result:
                 r = self._call("handoff_launch", COMMAND_TTL, pane=pane, plan_id=plan_id, tmux_server=tmux_server,
                                token=token, expected=expected.to_wire())
                 return Result(r.get("status", "unknown"), r.get("error"))

@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agent_swarm import db, handoff, node, nodes, occupant, protocol, tmux
+from agent_swarm import codex_launch, config, db, handoff, node, nodes, occupant, protocol, restore, tmux
 from tests.test_remote import connect, in_thread, remote_hub  # noqa: F401 - a fixture
 
 SESSION = "fake-session-1"
@@ -48,6 +48,7 @@ class Mac:
             for name, folder in (("CLAUDE_CONFIG_DIR", "claude"), ("PI_CODING_AGENT_DIR", "pi"),
                                  ("AGENT_SWARM_HANDOFF_DIR", "handoffs")):
                 here.setenv(name, str(self.root / folder))
+            here.setenv("AGENT_SWARM_PI_COMMAND", "NODE_KEY=node-secret pi")  # its own setting
             here.setattr(tmux, "server_id", lambda: SERVER)
             here.setattr(tmux, "pane_table", self.table)
             here.setattr(tmux, "respawn_pane", self.respawned)
@@ -151,11 +152,41 @@ def test_no_transcript_text_and_no_command_with_keys_leaves_the_node(far, monkey
     monkeypatch.setenv("AGENT_SWARM_PI_COMMAND", "API_KEY=private-key pi")
     assert far.switch().status_code == 200
     said = json.dumps(far.mac.replies)
-    assert "private-key" in far.mac.launched[0]
-    assert "private-key" not in said and SECRET not in said
+    assert "API_KEY=private-key pi" in far.mac.launched[0]
+    assert "private-key" not in said and "node-secret" not in said and SECRET not in said
     # Nor does the hub name a file: only the agent's folder, which the node compares with its pane's.
     sent = json.dumps([{k: v for k, v in f["args"].items() if k != "agent"} for f in far.mac.asked])
-    assert str(far.mac.root) not in sent and "private-key" not in sent
+    assert str(far.mac.root) not in sent
+
+
+@pytest.mark.parametrize("command", [None, "HUB=1 pi --mine"])
+def test_a_switch_and_a_later_restart_start_the_same_command(far, monkeypatch, command):
+    """The switch used the node's setting, the restart the hub's."""
+    if command:
+        monkeypatch.setenv("AGENT_SWARM_PI_COMMAND", command)
+    assert far.switch().status_code == 200
+    restarted = restore.resume_launch(far.row).command
+    assert f"&& {restarted} " in far.mac.launched[0] and restarted.startswith(command or "pi ")
+    assert "node-secret" not in far.mac.launched[0]
+
+
+def test_codex_is_looked_up_with_the_hub_s_command_each_time(far, monkeypatch):
+    monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --search")
+    seen = []
+
+    def resolve(pane, cwd):
+        seen.append(config.harness_command("codex"))
+        return codex_launch.Launch((0, 177, 4), "openai", seen[-1])
+
+    monkeypatch.setattr(codex_launch, "resolve", resolve)
+    plan = far.ask(dry_run=True, to="codex").json()["plan"]
+    asked = far.mac.asked[0]
+    keep = {**asked, "op_id": "p2", "args": {**asked["args"], "dry_run": False, "fingerprint": plan["fingerprint"]}}
+    monkeypatch.setenv("AGENT_SWARM_CODEX_COMMAND", "codex --another")  # what the node itself would say
+    kept = far.mac.run(keep)["data"]["plan"]["session_id"]
+    r = far.mac.run(protocol.command("w1", "handoff_write", 5, pane="%1", plan_id=kept, force=True))
+    assert r["status"] == "ok", r
+    assert seen == ["codex --search"] * 3 and config.harness_command("codex") == "codex --another"
 
 
 def test_the_same_write_again_makes_nothing_new(far):
@@ -223,6 +254,19 @@ def test_a_conversation_that_went_on_needs_a_new_plan(far):
     assert far.mac.files() == before and "handoff_write" not in far.mac.kinds()
 
 
+def test_the_launch_compares_the_screen_the_hub_knows_by_then(far):
+    """A long write takes a while: the screen of the plan is old by then."""
+    hub = far.app.state.hub
+
+    def meanwhile(frame):
+        hub.registry["puffin"] = {"status": "idle", "hash": f"during {frame['kind']}"}
+
+    hub.registry["puffin"] = {"status": "idle", "hash": "first"}
+    far.mac.before = meanwhile
+    assert far.switch(force=False).status_code == 200
+    assert far.mac.asked[-1]["args"]["expected"]["idle_hash"] == "during handoff_write"
+
+
 @pytest.mark.parametrize("where", ["the hub refuses", "the node refuses", "the write is not answered", "the plan is gone"])
 def test_the_files_go_when_nothing_was_launched(far, monkeypatch, where):
     before = far.mac.files()
@@ -272,7 +316,8 @@ def test_files_of_a_switch_the_hub_left_are_removed_by_the_next_plan(far):
     assert far.mac.files() == before
 
 
-@pytest.mark.parametrize("far", [tuple(f for f in protocol.FEATURES if f != "handoff")], indirect=True)
+@pytest.mark.parametrize("far", [tuple(f for f in protocol.FEATURES if f != gone) for gone in ("handoff", "hub_commands")],
+                         indirect=True)
 def test_an_older_node_is_not_asked_and_the_reason_says_to_update_it(far):
     r = far.ask(dry_run=True)
     assert r.status_code == 409 and "update Buzz on macbook" in r.json()["detail"]["error"]

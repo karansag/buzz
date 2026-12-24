@@ -17,6 +17,8 @@ import shlex
 import socket
 import tempfile
 import tomllib
+from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,12 +50,28 @@ def _file() -> dict:
         return {}
 
 
+_hub_commands: ContextVar[dict[str, str | None] | None] = ContextVar("hub_commands", default=None)
+
+
+@contextlib.contextmanager
+def hub_commands(commands: dict[str, str | None]) -> Iterator[None]:
+    """Within this, in this thread, harness_command answers from `commands`:
+    the hub's settings, which every launch by the hub uses on any machine."""
+    before = _hub_commands.set(commands)
+    try:
+        yield
+    finally:
+        _hub_commands.reset(before)
+
+
 def harness_command(flavor: str) -> str | None:
     """An owner-configured shell command, before model/resume arguments.
 
     Blank overrides fall back to the file, then to the built-in command.
     Read on demand so editing the file affects the next launch.
     """
+    if (commands := _hub_commands.get()) is not None:
+        return commands.get(flavor)
     value = os.environ.get(f"AGENT_SWARM_{flavor.upper()}_COMMAND", "").strip()
     if value:
         return value

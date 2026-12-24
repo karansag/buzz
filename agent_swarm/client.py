@@ -1373,7 +1373,8 @@ def cmd_switch(args: argparse.Namespace) -> int:
         return 2
 
     def request(h: str, **over):
-        return hub_request("POST", f"/agents/{quote(h, safe='')}/switch", json={**payload, **over}, timeout=120,
+        # Another machine may take 90 s to plan and 90 s to write (nodes.HANDOFF_TTL).
+        return hub_request("POST", f"/agents/{quote(h, safe='')}/switch", json={**payload, **over}, timeout=300,
                            ok=ANY_STATUS)
 
     failed = 0

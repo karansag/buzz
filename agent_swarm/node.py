@@ -241,7 +241,8 @@ class Executor:
     ):
         self.local = local
         self.recipients = recipients  # the hub's registrations
-        self._switches: dict[str, handoff.Switch] = {}  # pane -> the switch planned there and not launched
+        # pane -> the switch planned there and not launched, and the hub's launch commands for it
+        self._switches: dict[str, tuple[handoff.Switch, dict]] = {}
         self.store = store
         self.attachment_path = attachment_path
         self._locks: dict[str, threading.Lock] = {}
@@ -396,33 +397,38 @@ class Executor:
     def _handoff(self, op_id: str, kind: str, a: dict) -> dict:
         """A harness switch (handoff), in the steps the hub needs: it checks
         the agent again between them. The hub names an agent and a plan,
-        never a file: the paths and the launch command come from this machine."""
+        never a file: the paths come from this machine. The harness starts with
+        the command configured on the hub, as in a restart. It can hold keys,
+        so answers have only its redacted form."""
         pane = a["pane"]
         if kind == "handoff_plan":
             agent, expected = a["agent"], occupant.Expected(**a["expected"])
             if why := self._not_ours(pane, agent, expected):
                 return protocol.result(op_id, "failed", f"{why}; its transcript was not read")
-            planned = self.local.handoff_plan(agent, a["options"], expected, dry_run=a["dry_run"],
-                                              fingerprint=a.get("fingerprint"))
+            with config.hub_commands(a["commands"]):
+                planned = self.local.handoff_plan(agent, a["options"], expected, dry_run=a["dry_run"],
+                                                  fingerprint=a.get("fingerprint"))
             if planned.wrong:
                 return protocol.result(op_id, "failed", planned.wrong)
             if not a["dry_run"]:
                 if earlier := self._switches.pop(pane, None):
-                    handoff.discard(earlier)  # the hub went away before it was launched
+                    handoff.discard(earlier[0])  # the hub went away before it was launched
                 if not planned.plan["skip"] and not planned.changed:
-                    self._switches[pane] = planned.item
+                    self._switches[pane] = planned.item, a["commands"]
             return protocol.result(op_id, "ok", plan=planned.plan, process=planned.process, changed=planned.changed)
-        item = self._switches.get(pane)
+        item, commands = self._switches.get(pane) or (None, {})
         if item is None or item.session_id != a["plan_id"]:
             if kind == "handoff_discard":
                 return protocol.result(op_id, "ok")
             return protocol.result(op_id, "failed", "it no longer has the plan; nothing was switched, try again")
         if kind == "handoff_write":
-            if why := handoff.prepare(item, force=bool(a.get("force"))):
+            with config.hub_commands(commands):  # Codex is looked up again
+                why = handoff.prepare(item, force=bool(a.get("force")))
+            if why:
                 return protocol.result(op_id, "failed", why)
             return protocol.result(op_id, "ok", plan=item.describe())
         if kind == "handoff_discard":
-            handoff.discard(self._switches.pop(pane))
+            handoff.discard(self._switches.pop(pane)[0])
             return protocol.result(op_id, "ok")
         assert kind == "handoff_launch"
         try:

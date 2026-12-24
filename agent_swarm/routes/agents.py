@@ -1328,10 +1328,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     _expected(row, req.force), dry_run=req.dry_run, fingerprint=req.fingerprint)
             except nodes.Unavailable as error:
                 raise HTTPException(status_code=409, detail={"error": str(error)}) from error
-            wrong, expected = item.wrong, _expected(row, req.force, item.process)
+            wrong = item.wrong
             if item.plan["skip"] and wrong is None:
                 raise HTTPException(status_code=409, detail={"error": item.plan["skip"], "plan": item.plan})
-            if wrong is None and (refused := node.check_respawn(row["tmux_pane"], row["tmux_server"], expected)):
+            if wrong is None and (refused := node.check_respawn(
+                    row["tmux_pane"], row["tmux_server"], _expected(row, req.force, item.process))):
                 wrong = refused.reason
             if wrong:
                 raise HTTPException(status_code=409, detail={"error": wrong, "plan": item.plan})
@@ -1383,9 +1384,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                                      f"Its messages are held until {req.to} registers",
                             "status": "unknown", "plan": item.plan}) from error
 
-                return _launch(started, lambda: launch(started.token), record)
+                return _launch(started, lambda: launch(
+                    started.token, _expected(row, req.force, item.process)), record)
 
-            status, why = node.handoff_apply(item, snap.epoch(row["tmux_pane"]), expected, replace, force=req.force)
+            status, why = node.handoff_apply(item, snap.epoch(row["tmux_pane"]), replace, force=req.force)
             if status == "ok":
                 hub.registry.pop(user_id, None)
         if status != "ok":

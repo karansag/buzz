@@ -60,7 +60,10 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #   handoff: plans a harness switch from the agent's transcript, writes the
 #            new session and launches it (handoff_plan, handoff_write,
 #            handoff_launch, handoff_discard).
-FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed", "handoff")
+#   hub_commands: a switch starts the harness with the hub's configured command,
+#                 like a restart, and not with the node's own.
+FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed", "handoff",
+            "hub_commands")
 
 
 def hello(
