@@ -6,7 +6,7 @@ import { useConversationSearch, ConversationSearchBar } from "./conversation-sea
 import { ModelLabel } from "./model-label.js";
 import { useKeptLines } from "./kept-lines.js";
 import { html } from "htm/preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { STATE, agentStatus, Bee, MachineBadge, rel, mergeLines, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
 import { BoardLink } from "./board.js";
 import { historyHash } from "./history.js";
@@ -31,9 +31,8 @@ function Doing({ user, summaries, total = summaries.length, now }) {
   const key = `${total}|${summaries.map(s => `${s.ts} ${s.source}`).join(",")}`;
   const kept = useKeptLines(user, key, open && total > summaries.length);
   if (summaries.length === 0) {
-    return html`<div class="doing-box empty-doing">No status yet. Agents post one with
-      <code>buzz status "working on …"</code>; Claude Code and Codex pane titles
-      show up here too.</div>`;
+    return html`<div class="doing-box empty-doing" title="Claude Code and Codex pane titles show up here too.">No status yet.
+      Agents post one with <code>buzz status "working on …"</code></div>`;
   }
   // Older lines fetched before the newest poll may miss lines between the
   // two: show them only once a fetch has caught up with the poll.
@@ -42,15 +41,17 @@ function Doing({ user, summaries, total = summaries.length, now }) {
   const past = lines.filter(s => s !== cur).slice(0, 19);
   const earlier = Math.min(19, Math.max(past.length, total - (cur ? 1 : 0)));
   const line = (s) => html`<span class="src" title=${SUMMARY_SOURCE[s.source] || s.source}>${s.source === "owner" ? "📌" : s.source === "agent" ? "✎" : "▭"}</span>`;
-  return html`<div class="doing-box">
-    ${cur && html`<div class="now">${line(cur)} ${cur.text} <span class="age">· ${rel(cur.ts, now)}</span></div>`}
-    ${earlier > 0 && html`<details class="status-history" onToggle=${e => setOpen(e.currentTarget.open)}><summary>${earlier} earlier ${earlier === 1 ? "update" : "updates"}</summary><ol class="past">
+  const newest = cur && html`<span class="now">${line(cur)} ${cur.text}</span> <span class="age">· ${rel(cur.ts, now)}</span>`;
+  if (!earlier) return html`<div class="doing-box">${newest}</div>`;
+  return html`<details class="doing-box status-history" onToggle=${e => setOpen(e.currentTarget.open)}>
+    <summary title=${open ? "Hide the earlier updates" : "Show the whole status and the earlier updates"}>${newest}<span class="earlier">${earlier}<span class="earlier-word"> earlier</span></span></summary>
+    <ol class="past">
       ${past.map(s => html`<li>${line(s)} ${s.source === "owner" ? (s.text ? `you noted: ${s.text}` : "you cleared your note") : s.text} <span class="age">· ${rel(s.ts, now)}</span></li>`)}
       ${past.length < earlier && (kept.failed
         ? html`<li class="loading-older" role="status">Could not load older updates. <button type="button" class="h-more" onClick=${kept.retry}>try again</button></li>`
         : html`<li class="loading-older" role="status">Loading older updates…</li>`)}
-    </ol></details>`}
-  </div>`;
+    </ol>
+  </details>`;
 }
 
 // Alt+[ / Alt+] step through the agent's team, from anywhere on the page,
@@ -89,7 +90,13 @@ export function useTeammateKeys(members) {
 }
 
 function TeamStrip({ crew, user, unreadFor }) {
-  return html`<nav class="team-strip" aria-label=${`Team ${crew.team.name}`}>
+  const strip = useRef(null);
+  // The strip is one row: bring this agent into it, and never move the page.
+  useLayoutEffect(() => {
+    const here = strip.current.querySelector(".here");
+    if (here) strip.current.scrollLeft = here.offsetLeft - strip.current.offsetLeft - (strip.current.clientWidth - here.offsetWidth) / 2;
+  }, [user]);
+  return html`<nav ref=${strip} class="team-strip" aria-label=${`Team ${crew.team.name}`}>
     <span class="team-strip-name">${crew.team.name}</span>
     <${BoardLink} team=${crew.team} />
     ${crew.members.map(m => {
@@ -97,11 +104,10 @@ function TeamStrip({ crew, user, unreadFor }) {
       const here = m.user_id === user;
       return html`<a key=${m.user_id} href=${agentHash(m.user_id)}
         class=${`team-mate ${here ? "here" : ""}`} aria-current=${here ? "page" : null}
-        title=${`${m.user_id} · ${st.word}`}>
+        title=${`${m.user_id} · ${st.word}\nAlt+[ / Alt+] go through the team`}>
         <${TeamMate} r=${m} team=${crew.team} unread=${unreadFor(m.user_id)} />
       </a>`;
     })}
-    ${crew.members.length > 1 && html`<span class="team-strip-hint">Alt+[ / Alt+]</span>`}
   </nav>`;
 }
 
@@ -126,6 +132,8 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
     // is what stops a second request, so it is not a dependency.
   }, [messageId, jumpId, history.loaded, look.id, look.status]);
   const crew = useMemo(() => teammates(state.recipients, state.teams, user), [state.recipients, state.teams, user]);
+  const [terminal, setTerminal] = useState(false);
+  const terminalButton = useRef(null);
   // Walkie-talkie mode before the first message, when there is no thread yet.
   const voice = useVoiceStatus();
   const walkieMode = useWalkieMode(user);
@@ -191,9 +199,9 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       newTask=${pairKey(a, b) === ownerThread ? newTask : null}
       working=${pairKey(a, b) === ownerThread && status === "working"} />`;
   };
-  return html`<div>
+  return html`<div class="agent-page">
     <div class="focus-top">
-      <button type="button" class="focus-back" onClick=${() => { location.hash = "#/"; }}>← back to overview</button>
+      <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => { location.hash = "#/"; }}>←<span class="focus-back-word"> back to overview</span></button>
       ${newTask && html`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
         aria-label=${`Create task for ${user}`} title="New task (Alt+T)" onClick=${newTask}>+ task</button>`}
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
@@ -212,23 +220,24 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
             <span class="meta-item">pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}</span>
           </span>
           <span class="meta-group">
-            <span class="meta-item">joined ${rel(r.registered_at, state.now)}</span>
+            <span class="meta-item joined">joined ${rel(r.registered_at, state.now)}</span>
             ${ctx && html`<span class="meta-item"><span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span></span>`}
             <span class="meta-item"><span style=${`color:${st.color}`}>${st.word}</span></span>
             ${status === "needs_attention" && detail ? html`<span class="attn">${detail}</span>` : ""}${r.activity?.error ? html`<span class="agent-error">! ${r.activity.error}</span>` : ""}
           </span>
         </div>
-        <${AgentControls} key=${user} r=${r} refresh=${refresh} />
+        <${AgentControls} key=${user} r=${r} refresh=${refresh}
+          terminal=${terminal} toggleTerminal=${() => setTerminal(on => !on)} terminalButton=${terminalButton} />
         ${r.instructions && html`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>
-    <h2>status updates</h2>
+    <h2 class="sr-only">status updates</h2>
     <${Doing} key=${user} user=${user} summaries=${r.summaries || []} total=${r.summary_total} now=${state.now} />
-    <${OwnerNote} key=${user} agent=${r} refresh=${refresh} />
-    <${Scope} key=${user} user=${user} />`}
-    <h2>conversations ${hasOwnerThread && html`<span class="count">· 1</span>`}</h2>
+    ${r.owner_note && html`<${OwnerNote} key=${user} agent=${r} refresh=${refresh} />`}
+    <${Scope} key=${user} user=${user} open=${terminal} setOpen=${setTerminal} button=${terminalButton} />`}
+    <h2 class="sr-only">conversations</h2>
     ${history.error && html`<p role="status">${history.error}</p>`}
-    ${!history.loaded && !history.error && html`<p role="status">Loading conversation history…</p>`}
+    ${!hasOwnerThread && !history.loaded && !history.error && html`<p role="status">Loading conversation history…</p>`}
     ${messageId && look.id === messageId && look.status === "loading" && html`<p role="status">Loading the linked message…</p>`}
     ${messageId && look.id === messageId && look.status === "missing" && html`<p class="jump-missing" role="status">
       Message #${messageId} is not part of this conversation.</p>`}

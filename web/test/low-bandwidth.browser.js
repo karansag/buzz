@@ -111,7 +111,7 @@ for (const low of [false, true]) {
     const peeks = counting(page, /^\/api\/peek\//);
     try {
       await page.goto(base + '#/agent/stoat');
-      await page.locator('.scope summary').click();
+      await page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true }).click();
       await page.locator('.scope pre', { hasText: 'Reviewing mobile layouts' }).waitFor();
       await page.waitForTimeout(3000);
       if (!low) {

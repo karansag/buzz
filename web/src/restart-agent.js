@@ -72,11 +72,10 @@ function RestartDialog({ user, initial, onClose }) {
   </${Dialog}>`;
 }
 
-export function RestartAgentButton({ r, refresh }) {
+export function RestartAgentButton({ r, refresh, report }) {
   const inFlight = useRef(false);
   const [busy, setBusy] = useState("");
   const [review, setReview] = useState(null);
-  const [message, setMessage] = useState("");
   const user = r.user_id;
 
   const preview = async event => {
@@ -84,13 +83,13 @@ export function RestartAgentButton({ r, refresh }) {
     event.currentTarget.focus();
     inFlight.current = true;
     setBusy("checking…");
-    setMessage("");
+    report("");
     try {
       const result = await restartRequest(user, false, true);
       if (hasPlan(result) || canForce(result)) setReview(result);
-      else setMessage(`Could not plan restart: ${result.reason || "the hub did not return a plan"}.`);
+      else report(`Could not plan restart: ${result.reason || "the hub did not return a plan"}.`);
     } catch {
-      setMessage("Could not get a restart plan. Try again.");
+      report("Could not get a restart plan. Try again.");
     } finally {
       inFlight.current = false;
       setBusy("");
@@ -105,18 +104,18 @@ export function RestartAgentButton({ r, refresh }) {
     try {
       const result = await restartRequest(user, force, false);
       if (result.ok === true && result.status === "restarted") {
-        setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
+        report(`Restarted on ${result.node} in pane ${result.pane}.`, true);
       } else if (result.ok === true && result.status === "registering") {
-        setMessage(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
+        report(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
       } else if (result.status === "skipped") {
-        setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
+        report(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
       } else if (["unknown", "superseded"].includes(result.status) || !result.reason) {
-        setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
+        report(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
       } else {
-        setMessage(`Could not restart agent: ${result.reason}`);
+        report(`Could not restart agent: ${result.reason}`);
       }
     } catch {
-      setMessage("Restart not confirmed. Check the agent's status before retrying.");
+      report("Restart not confirmed. Check the agent's status before retrying.");
     } finally {
       inFlight.current = false;
       setBusy("");
@@ -125,7 +124,6 @@ export function RestartAgentButton({ r, refresh }) {
   };
 
   return html`<button type="button" class="mini restart-agent" disabled=${!r.pane_alive}
-      aria-disabled=${busy || review ? "true" : null} onClick=${preview}>${busy || "restart agent"}</button>
-    ${message && html`<span class="agent-action-result" role="status">${message}</span>`}
+      aria-disabled=${busy || review ? "true" : null} aria-label=${busy ? null : "restart agent"} onClick=${preview}>${busy || "restart"}</button>
     ${review && html`<${RestartDialog} user=${user} initial=${review} onClose=${confirm} />`}`;
 }

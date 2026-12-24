@@ -98,7 +98,7 @@ for (const [platform, modifier] of [['MacIntel', 'Meta'], ['Linux x86_64', 'Cont
 
       // From another agent's page it moves to the supervisor's.
       await page.goto(base + '#/agent/hedgehog');
-      await page.locator('.scope').waitFor();
+      await page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true }).waitFor();
       await page.keyboard.press(`${modifier}+Shift+s`);
       await page.waitForFunction(() => location.hash === '#/agent/stoat');
       await page.locator('.scope.full').waitFor();

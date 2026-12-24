@@ -147,13 +147,12 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
   </${Dialog}>`;
 }
 
-export function SwitchHarnessButton({ r, refresh }) {
+export function SwitchHarnessButton({ r, refresh, report }) {
   // Which dialog is open, or 0. A dialog's close event comes a moment after it
   // closed, so a click in between opens the next one, and the event of the
   // earlier dialog leaves that one open.
   const [open, setOpen] = useState(0);
   const opened = useRef(0);
-  const [result, setResult] = useState("");
   // Why the button is off, said beside it: a disabled button's tooltip never
   // shows on touch screens and is easy to miss with a mouse.
   const reason = r.no_switch ? `${r.no_switch}.` : !r.pane_alive ? "The agent is not running." : "";
@@ -163,15 +162,14 @@ export function SwitchHarnessButton({ r, refresh }) {
     <button type="button" class="mini" disabled=${!!reason} title=${reason || null}
       aria-describedby=${reason ? why : null} onClick=${event => {
       event.currentTarget.focus();
-      setResult("");
+      report("");
       setOpen(opened.current += 1);
     }}>switch harness</button>
     ${reason && html`<span class="agent-action-why" id=${why}>${reason}</span>`}
-    ${result && html`<span class="agent-action-result" role="status">${result}</span>`}
     ${open > 0 && html`<${SwitchHarnessDialog} key=${open} r=${r} reason=${reason}
         onClose=${() => setOpen(now => now === open ? 0 : now)}
         onApplied=${(to, warning) => {
-          setResult(warning ? `now ${to} · ${warning}` : `now ${to}`);
+          report(warning ? `now ${to} · ${warning}` : `now ${to}`, !warning);
           refresh();
         }} />`}
   `;

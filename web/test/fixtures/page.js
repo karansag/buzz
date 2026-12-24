@@ -36,7 +36,8 @@ export async function fit(page) {
       stage: stage.scrollWidth, stageWidth: stage.clientWidth,
       overflow: [...document.querySelectorAll('.stage *')].filter(e => {
         const r = e.getBoundingClientRect();
-        return r.width && r.right > width + 1 && !e.closest('.sr-only');
+        // The team strip scrolls sideways inside itself.
+        return r.width && r.right > width + 1 && !e.closest('.sr-only') && !e.parentElement.closest('.team-strip');
       }).map(e => e.className),
       small: [...document.querySelectorAll('button, select, nav.views a, .bee-tile')].filter(e => {
         const r = e.getBoundingClientRect();

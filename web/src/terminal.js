@@ -66,8 +66,11 @@ function useFit(preRef, pinned, { user, open, full, data }) {
   }, [user, open, full, !data?.error]);
 }
 
-export function Scope({ user }) {
-  const [open, setOpen] = useState(false);
+export const TERMINAL_SHORTCUT = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
+
+// The terminal panel. Closed, it takes no room: `button` (a ref) is the button
+// on the page that opens it, and gets the focus back when the panel closes.
+export function Scope({ user, open, setOpen, button }) {
   // Full: the terminal fills the window, for the supervisor shortcut
   // (full-terminal.js) or the bar's expand button. Escape returns it.
   const [full, setFull] = useState(false);
@@ -77,7 +80,6 @@ export function Scope({ user }) {
   // Opened by the shortcut: to be scrolled into view again once the first
   // capture has given the panel its height.
   const reveal = useRef(false);
-  const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
   const showFull = (next) => {
     const scope = scopeRef.current;
     if (!scope) return;
@@ -112,7 +114,7 @@ export function Scope({ user }) {
       if (e.repeat) return;
       const scope = scopeRef.current;
       const next = !scope.open;
-      if (!next && scope.contains(document.activeElement)) scope.querySelector("summary")?.focus();
+      if (!next && scope.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
       scope.open = next;
       setOpen(next);
       if (!next) setFull(false);
@@ -161,13 +163,18 @@ export function Scope({ user }) {
     pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
   };
   const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
-  return html`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef}
-    onToggle=${e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) setFull(false); }}>
-    <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
-      <span class="t">terminal</span><kbd>${shortcut}</kbd>
+  return html`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef} open=${open}
+    onToggle=${e => {
+      const now = e.currentTarget.open;
+      setOpen(now);
+      if (now) return;
+      setFull(false);
+      if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+    }}>
+    <summary class="bar" title=${`Hide the terminal (${TERMINAL_SHORTCUT})`}>
+      <span class="t">terminal</span><kbd>${TERMINAL_SHORTCUT}</kbd>
       <span class="pane">${data ? data.pane_label : ""}</span>
-      <span class="state">${!open ? "show terminal"
-        : low ? html`snapshot<span class="long"> · low data</span>` : html`live<span class="long"> capture</span> · 2s`}</span>
+      <span class="state">${low ? html`snapshot<span class="long"> · low data</span>` : html`live<span class="long"> capture</span> · 2s`}</span>
       ${open && low && html`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
         title="Take a new snapshot of the terminal" onClick=${e => { e.preventDefault(); e.stopPropagation(); refresh(); }}>↻<span class="long"> refresh</span></button>`}
       <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
@@ -192,25 +199,24 @@ export const typeInto = (user, body) => api(terminalUrl(user), { json: body });
 // Send the harness's control keys (r.control_keys, from the hub's harness
 // table) without a submit/Enter. Two quick Ctrl+C presses exit every
 // harness, so hold that button for two seconds after each send.
-export function InterruptAgent({ r }) {
+export function InterruptAgent({ r, report }) {
   const [busy, setBusy] = useState(false);
   const [cooling, setCooling] = useState(false);
-  const [message, setMessage] = useState("");
   const flight = useRef(false);
   const cooldown = useRef({ until: 0, timer: null });
   useEffect(() => () => clearTimeout(cooldown.current.timer), []);
   const keys = r.control_keys || [];
-  if (!keys.length) return null;
+  if (!keys.length || !r.pane_alive) return null;
   const press = async (key, label) => {
     if (!r.pane_alive || flight.current || (key === "C-c" && Date.now() < cooldown.current.until)) return;
     flight.current = true;
     setBusy(true);
-    setMessage("");
+    report("");
     if (key === "C-c") setCooling(true);
     const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
-    setMessage(result.ok ? `${label} sent.`
+    report(result.ok ? `${label} sent.`
       : result.error === null ? `${label} not confirmed. Check the terminal before trying again.`
-        : `Could not send ${label}: ${result.error}`);
+        : `Could not send ${label}: ${result.error}`, result.ok);
     if (key === "C-c") {
       cooldown.current.until = Date.now() + 2000;
       clearTimeout(cooldown.current.timer);
@@ -219,17 +225,16 @@ export function InterruptAgent({ r }) {
     flight.current = false;
     setBusy(false);
   };
-  return html`<span class="agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
+  return html`<div class="agent-control-group agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
     <span class="agent-control-label" aria-hidden="true">Keys</span>
-    ${keys.map(({ key, label, title }) => {
+    <div class="agent-control-buttons">${keys.map(({ key, label, title }) => {
       const wait = key === "C-c" && cooling;
-      return html`<button key=${key} type="button" class="mini" disabled=${busy || !r.pane_alive || wait}
+      return html`<button key=${key} type="button" class="mini" disabled=${busy || wait}
         aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
         title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
         onClick=${() => press(key, label)}>${label}</button>`;
-    })}
-    ${message && html`<span role="status">${message}</span>`}
-  </span>`;
+    })}</div>
+  </div>`;
 }
 
 // Types straight into the agent's pane, as if at its keyboard: `/fast`,

@@ -8,6 +8,8 @@ import { openMocked, answer, fit } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
+// The page has finished sliding in.
+const settled = page => page.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity));
 const setup = (width, height, touch = true) => openMocked(browser, width, height, touch);
 
 test('agent page: sections have headings; status history starts folded', async () => {
@@ -21,7 +23,7 @@ test('agent page: sections have headings; status history starts folded', async (
     assert.ok(await page.locator('.doing-box .now').isVisible());
     const past = page.locator('.status-history .past');
     assert.equal(await past.isVisible(), false);
-    assert.equal(await page.locator('.status-history > summary').innerText(), '1 earlier update');
+    assert.equal(await page.locator('.status-history .earlier').innerText(), '1 earlier');
     await page.locator('.status-history > summary').click();
     assert.equal(await past.isVisible(), true);
     assert.equal(await page.locator('details.task-compose-fold').count(), 0);
@@ -100,7 +102,7 @@ test('offline agents show per team and can be retired, there or from their page'
     // A stopped agent's own page offers retire instead of stop.
     await page.goto(base + '#/agent/stopped-agent');
     await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
-    await page.locator('.fhead button.retire', { hasText: 'retire agent' }).click();
+    await page.locator('.fhead').getByRole('button', { name: 'retire agent', exact: true }).click();
     await answer(page);
     await page.getByRole('heading', { name: 'stopped-agent (retired Nov 22)' }).waitFor();
     assert.equal(await page.locator('.stage .composer').count(), 0);
@@ -122,7 +124,6 @@ test('after a failed switch the page offers the harness from before it', async (
   });
   try {
     await page.goto(base + '#/agent/stopped-agent');
-    await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
     await page.locator('.fhead').getByRole('button', { name: 'resume agent', exact: true }).waitFor();
     const back = page.locator('.fhead').getByRole('button', { name: 'go back to claude', exact: true });
     await back.click();
@@ -134,8 +135,7 @@ test('after a failed switch the page offers the harness from before it', async (
     await page.getByText("Could not resume: pi still runs in stopped-agent's pane", { exact: true }).waitFor();
     await back.click();
     await answer(page);
-    await page.locator('.fhead .stop-agent').waitFor();
-    assert.equal(await back.count(), 0);
+    await back.waitFor({ state: 'detached' });
     assert.deepEqual(asked, [{ source: true, apply: true }, { source: true, apply: true }]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -151,14 +151,15 @@ test('a stopped agent can be resumed from its page', async () => {
   });
   try {
     await page.goto(base + '#/agent/stopped-agent');
-    await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
     const resume = page.locator('.fhead').getByRole('button', { name: 'resume agent', exact: true });
     await resume.click();
     await page.getByText('Could not resume: the hub does not know which folder stopped-agent ran in', { exact: true }).waitFor();
     await resume.click();
-    // Running again: the page offers stop, not resume.
+    // Running again: the page says where, and offers stop, not resume.
+    await page.getByText('Resuming in agents:7.0 (/home/k/agents).', { exact: true }).waitFor();
+    await resume.waitFor({ state: 'detached' });
+    await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
     await page.locator('.fhead .stop-agent').waitFor();
-    assert.equal(await resume.count(), 0);
     assert.equal(asked.length, 2);
     assert.match(asked[0], /\/agents\/stopped-agent\/resume$/);
     assert.deepEqual(errors, []);
@@ -181,7 +182,7 @@ test('detail stop confirms, handles failure, retries, and keeps history on the p
     await stop.click();
     await answer(page, 'cancel');
     assert.equal(calls, 0);
-    assert.equal(await page.evaluate(() => document.activeElement?.textContent.trim()), 'stop agent');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'stop agent');
     await stop.click();
     assert.match(await answer(page), /stoat on karans-linux/);
     await page.getByText('Stop not confirmed. Check the agent\'s status before retrying.', { exact: true }).waitFor();
@@ -264,7 +265,7 @@ test('the terminal view shows pane colors and chat colors code, diffs and Markdo
     content: 'Patch:\n```\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-old\n+new\n```\n```python\ndef f(): pass\n```\n\nRun `buzz tasks` **now**:\n\n- one\n\n| a | b |\n|---|---|\n| 1 | 2 |' });
   try {
     await page.goto(base + '#/agent/stoat');
-    await page.locator('.scope summary').click();
+    await page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true }).click();
     const pre = page.locator('.scope pre');
     await pre.getByText('red', { exact: true }).waitFor();
     const color = text => pre.locator('.rows > span', { hasText: text }).evaluate(e => {
@@ -363,29 +364,27 @@ for (const width of [390, 1500]) {
       await ctrlC.waitFor();
       assert.equal(await page.locator('details.scope').getAttribute('open'),null);
       await ctrlC.click();
-      await group.getByRole('status').filter({hasText:'Ctrl+C sent.'}).waitFor();
+      await page.locator('.agent-controls').getByRole('status').filter({hasText:'Ctrl+C sent.'}).waitFor();
       assert.equal(await ctrlC.isDisabled(),true);
       // Even a synthetic extra click cannot bypass the synchronous guard.
       await ctrlC.evaluate(b=>b.dispatchEvent(new MouseEvent('click',{bubbles:true})));
       assert.deepEqual(sent,[{key:'C-c'}]);
       await ctrlB.click();
-      await group.getByRole('status').filter({hasText:'Ctrl+B sent.'}).waitFor();
+      await page.locator('.agent-controls').getByRole('status').filter({hasText:'Ctrl+B sent.'}).waitFor();
       assert.deepEqual(sent,[{key:'C-c'},{key:'C-b'}]);
       await page.waitForFunction(()=>!document.querySelector('.agent-interrupt button').disabled);
       outcome='unknown';
       await ctrlC.click();
-      await group.getByRole('status').filter({hasText:'not confirmed'}).waitFor();
+      await page.locator('.agent-controls').getByRole('status').filter({hasText:'not confirmed'}).waitFor();
       assert.equal(sent.length,3);
       outcome='failed';
       await ctrlB.click();
-      await group.getByRole('status').filter({hasText:'recipient offline'}).waitFor();
+      await page.locator('.agent-controls').getByRole('status').filter({hasText:'recipient offline'}).waitFor();
       assert.equal(await ctrlB.isEnabled(),true);
       assert.equal(await page.locator('details.scope').getAttribute('open'),null);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
       state.recipients.find(r=>r.user_id==='stoat').pane_alive=false;
-      await page.waitForFunction(()=>[...document.querySelectorAll('.agent-interrupt button')].every(b=>b.disabled));
-      assert.equal(await ctrlC.isDisabled(),true);
-      assert.equal(await ctrlB.isDisabled(),true);
+      await group.waitFor({state:'detached'}); // a stopped agent takes no keys
       assert.deepEqual(errors,[]);
     } finally {await page.close();}
   });
@@ -412,9 +411,9 @@ test('key buttons follow the harness: labels, tooltips, chords, and none when th
     const altM = group.getByRole('button', { name: 'Send Alt+M to stoat', exact: true });
     assert.equal(await altM.getAttribute('title'), 'Alt+M: Send the queued message now instead of after the turn');
     await altM.click();
-    await group.getByRole('status').filter({ hasText: 'Alt+M sent.' }).waitFor();
+    await page.locator('.agent-controls').getByRole('status').filter({ hasText: 'Alt+M sent.' }).waitFor();
     await group.getByRole('button', { name: 'Send Ctrl+X Ctrl+S to stoat', exact: true }).click();
-    await group.getByRole('status').filter({ hasText: 'Ctrl+X Ctrl+S sent.' }).waitFor();
+    await page.locator('.agent-controls').getByRole('status').filter({ hasText: 'Ctrl+X Ctrl+S sent.' }).waitFor();
     assert.deepEqual(sent, [{ key: 'M-m' }, { key: 'C-x C-s' }]);
     stoat.control_keys = [];
     await group.waitFor({ state: 'detached' });
@@ -434,6 +433,7 @@ test('owner notes edit on the agent detail page, persist beside live status, and
   try {
     await page.goto(base+'#/agent/stoat');
     const note = page.locator('.stage .owner-note');
+    await page.locator('.agent-more').click();
     await note.waitFor();
     assert.equal(await note.count(),1);
     assert.equal(await page.locator('#agent-sidebar .owner-note').count(),0);
@@ -442,6 +442,7 @@ test('owner notes edit on the agent detail page, persist beside live status, and
     await note.getByRole('button', {name:'save note'}).click();
     await note.getByText('📌 you: rhizome integration plan').waitFor();
     assert.match(await page.locator('.doing-box .now').textContent(), /Reviewing mobile/);
+    await page.keyboard.press('Escape'); // the panel lies over the status on a phone
     await page.locator('.status-history summary').click();
     await page.getByText('you noted: rhizome integration plan').waitFor();
     await note.getByRole('button', {name:'Edit owner note for stoat'}).click();
@@ -457,6 +458,8 @@ test('owner notes edit on the agent detail page, persist beside live status, and
     await note.getByText('📌 you: review design').waitFor();
     await note.getByRole('button', {name:'Edit owner note for stoat'}).click();
     await note.getByRole('button', {name:'clear note'}).click();
+    await note.waitFor({state:'hidden'});
+    await page.locator('.agent-more').click();
     await note.getByRole('button', {name:'Add owner note for stoat'}).waitFor();
     assert.equal(state.recipients[0].owner_note,null);
     await page.goto(base+'#/');
@@ -485,7 +488,7 @@ for (const platform of ['MacIntel','Linux x86_64']) {
       await input.fill('/model');
       await input.press(`${modifier}+Shift+y`);
       await page.waitForFunction(() => !document.querySelector('.scope').open);
-      assert.equal(await scope.locator('summary').evaluate(e => e === document.activeElement),true);
+      assert.equal(await page.evaluate(() => document.activeElement.textContent),'terminal▾');
       await page.keyboard.press(`${modifier}+Shift+y`);
       assert.equal(await input.inputValue(),'/model');
       // Bare typing, wrong modifiers, and key repeat never toggle it.
@@ -499,7 +502,7 @@ for (const platform of ['MacIntel','Linux x86_64']) {
       await page.keyboard.press('Escape');
       await page.keyboard.press(`${modifier}+Shift+y`);
       await page.waitForFunction(() => !document.querySelector('.scope').open);
-      await scope.locator('summary').click();
+      await page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true }).click();
       await page.keyboard.press(`${modifier}+Shift+y`);
       await page.waitForFunction(() => !document.querySelector('.scope').open);
       assert.deepEqual(errors,[]);
@@ -872,27 +875,17 @@ for (const width of [390, 1280]) {
       await page.goto(base + '#/agent/stoat');
       const controls = page.locator('.agent-controls');
       const more = controls.getByRole('button', { name: 'more', exact: true });
-      const less = controls.getByRole('button', { name: 'less', exact: true });
       const restart = controls.getByRole('button', { name: 'restart agent', exact: true });
       const stop = controls.getByRole('button', { name: 'stop agent', exact: true });
       await more.waitFor();
-      assert.deepEqual(await controls.getByRole('button').allTextContents(), ['copy pane', 'compact', 'more']);
+      assert.deepEqual(await controls.getByRole('button').allTextContents(), ['copy pane', 'compact', 'terminal▾', 'more▾']);
       assert.equal(await more.getAttribute('aria-expanded'), 'false');
       assert.equal(await restart.count(), 0);
       await more.focus();
       await page.keyboard.press('Enter');
-      assert.equal(await less.getAttribute('aria-expanded'), 'true');
+      assert.equal(await more.getAttribute('aria-expanded'), 'true');
       assert.equal(await restart.isVisible(), true);
       assert.equal(await stop.isVisible(), true);
-      assert.equal(await controls.locator('code').textContent(), 'switch-client -t %100');
-      await page.reload();
-      await less.waitFor();
-      assert.equal(await restart.isVisible(), true);
-      await less.click();
-      await page.reload();
-      await more.waitFor();
-      assert.equal(await restart.count(), 0);
-      await more.click();
 
       const dialog = page.getByRole('dialog', { name: 'Restart stoat' });
       const apply = dialog.getByRole('button', { name: 'restart', exact: true });
@@ -951,3 +944,189 @@ for (const width of [390, 1280]) {
     } finally { await page.close(); }
   });
 }
+
+test('"more" starts closed on a reload and on every visit, and a page update leaves it open', async () => {
+  const { page, state, errors } = await setup(1280, 900, false);
+  try {
+    // What an older page saved is not read.
+    await page.addInitScript(() => localStorage.setItem('agent-swarm:agent-controls-open', 'true'));
+    await page.goto(base + '#/agent/stoat');
+    const more = page.locator('.agent-controls').getByRole('button', { name: 'more', exact: true });
+    const open = () => more.getAttribute('aria-expanded');
+    await more.waitFor();
+    assert.equal(await open(), 'false');
+    await more.click();
+    // An update of the page, seen in the agent's own row.
+    state.recipients.find(r => r.user_id === 'stoat').pane_label = 'moved:3.1';
+    await page.locator('.fhead').getByText('moved:3.1').waitFor();
+    assert.equal(await open(), 'true');
+    assert.equal(await page.locator('.agent-more-controls').isVisible(), true);
+    for (const leave of [() => page.reload(),
+      async () => { await page.goto(base + '#/'); await more.waitFor({ state: 'detached' }); await page.goto(base + '#/agent/stoat'); },
+      () => page.evaluate(() => { location.hash = '#/agent/ferret'; })]) {
+      if (await open() === 'false') await more.click();
+      await leave();
+      await page.waitForFunction(() => document.querySelector('.agent-more')?.getAttribute('aria-expanded') === 'false');
+      assert.equal(await page.locator('.agent-more-controls').isVisible(), false);
+    }
+    assert.equal(await page.locator('.fhead .nm').innerText().then(t => t.startsWith('ferret')), true);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+for (const width of [390, 1280]) {
+  test(`the panel lines up, and a result moves nothing and goes away; an error stays: ${width}px`, async () => {
+    const { page, state, errors } = await setup(width, 844, width < 500);
+    state.recipients.find(r => r.user_id === 'stoat').control_keys = [['Escape', 'Esc'], ['C-c', 'Ctrl+C'], ['M-m', 'Alt+M'], ['C-b', 'Ctrl+B']]
+      .map(([key, label]) => ({ key, label, title: label }));
+    let refuse = false;
+    await page.route('**/agents/stoat/terminal', r => refuse ? r.fulfill({ status: 409, json: { detail: { error: 'recipient offline' } } }) : r.fulfill({ json: { ok: true } }));
+    try {
+      await page.clock.install();
+      await page.goto(base + '#/agent/stoat');
+      const controls = page.locator('.agent-controls'), status = controls.getByRole('status');
+      const more = controls.getByRole('button', { name: 'more', exact: true });
+      await more.click();
+      const boxes = () => page.locator('.thread, .agent-more-controls, .agent-more-controls button').evaluateAll(all =>
+        all.map(e => { const b = e.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); }));
+      await settled(page);
+      const before = await boxes(), buttons = before.slice(1, -1);
+      assert.equal(buttons.length, 9); // restart, switch · four keys · note · stop, retire
+      assert.equal(new Set(buttons.map(b => b[3])).size, 1, 'one height');
+      assert.equal(new Set(buttons.map(b => b[1])).size, 4, 'four rows');
+      assert.equal(new Set([0, 2, 6, 7].map(i => buttons[i][0])).size, 1, 'one left edge');
+      if (width < 500) assert.ok(buttons.every(b => b[2] >= 44 && b[3] >= 44), JSON.stringify(buttons));
+      const press = controls.getByRole('button', { name: 'Send Alt+M to stoat', exact: true });
+      await press.click();
+      await status.filter({ hasText: 'Alt+M sent.' }).waitFor();
+      assert.deepEqual(await boxes(), before);
+      await page.clock.runFor(6000);
+      assert.equal(await status.textContent(), '');
+      refuse = true;
+      await press.click();
+      await status.filter({ hasText: 'Could not send Alt+M: recipient offline' }).waitFor();
+      await page.clock.runFor(20000);
+      assert.match(await status.textContent(), /recipient offline/);
+      // Closing the panel keeps the error in sight.
+      await more.click();
+      assert.equal(await status.isVisible(), true);
+      assert.match(await status.textContent(), /recipient offline/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+for (const [width, height, limit] of [[1280, 800, 300], [1440, 1000, 300], [390, 844, 620]]) {
+  test(`the chat starts high on the page, also under a long status and a big team: ${width}x${height}`, async () => {
+    const { page, state, errors } = await setup(width, height, width < 500);
+    state.supervisor = { user_id: 'ferret', objective: '', since: state.now, cursor: 0 };
+    const stoat = state.recipients.find(r => r.user_id === 'stoat');
+    stoat.summaries.unshift({ source: 'agent', ts: state.now, text: 'a long status that goes on and on '.repeat(12) });
+    for (let i = 0; i < 14; i++) state.recipients.push({ ...stoat, user_id: `teammate-number-${i}` });
+    const box = s => page.locator(s).first().boundingBox();
+    try {
+      await page.goto(base + '#/agent/stoat');
+      await page.locator('.thread .composer textarea').waitFor();
+      await settled(page);
+      const top = (await box('.thread')).y;
+      assert.ok(top <= limit, `the chat starts at ${top}px`);
+      if (width < 500) await fit(page);
+      else assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      // This agent shows in the team's one row.
+      const here = await box('.team-mate.here'), strip = await box('.team-strip');
+      assert.ok(here.x >= strip.x - 1 && here.x + here.width <= strip.x + strip.width + 1, JSON.stringify({ here, strip }));
+      if (width > 500) {
+        const inWindow = async () => { const c = await box('.thread .composer'); return c.y + c.height; };
+        assert.ok(await inWindow() <= height && await inWindow() > height - 40, `the reply box ends at ${await inWindow()}`);
+        // A new window size fits again; a height the viewer dragged stays.
+        await page.setViewportSize({ width, height: height + 150 });
+        await page.waitForFunction(h => document.querySelector('.thread .composer').getBoundingClientRect().bottom > h, height);
+        assert.ok(await inWindow() <= height + 150);
+        const handle = page.getByRole('separator', { name: 'Resize conversation history' });
+        await handle.focus();
+        await page.keyboard.press('ArrowUp');
+        const dragged = (await box('.msgs')).height;
+        await page.setViewportSize({ width, height });
+        await page.waitForTimeout(100);
+        assert.equal((await box('.msgs')).height, dragged);
+      }
+      // The whole status shows when its line is opened.
+      const now = page.locator('.doing-box .now');
+      const low = (await now.boundingBox()).height;
+      await page.locator('.status-history summary').click();
+      assert.ok((await now.boundingBox()).height > low * 1.5);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+test('the "more" panel lies over the page and closes on its button, Escape or a press outside, and only then', async () => {
+  const { page, state, errors } = await setup(1280, 800, false);
+  state.recipients.find(r => r.user_id === 'stoat').control_keys = [{ key: 'Escape', label: 'Esc', title: 'Interrupt' }];
+  const sent = [];
+  await page.route('**/agents/stoat/terminal', r => { sent.push(r.request().postDataJSON().key); return r.fulfill({ json: { ok: true } }); });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const more = page.locator('.agent-more'), panel = page.locator('.agent-more-controls');
+    const draft = page.locator('.thread .composer textarea');
+    await draft.fill('a draft');
+    await settled(page);
+    const chat = async () => JSON.stringify(await page.locator('.thread').boundingBox());
+    const before = await chat();
+    await more.click();
+    assert.equal(await panel.isVisible(), true);
+    assert.equal(await chat(), before);
+    const esc = panel.getByRole('button', { name: 'Send Esc to stoat' });
+    for (let i = 1; i <= 3; i++) { await esc.click(); await page.waitForFunction(() => document.querySelector('.agent-note').textContent === 'Esc sent.'); }
+    assert.equal(await panel.isVisible(), true);
+    // A question asked from the panel: its Escape and its buttons leave the panel open.
+    for (const answerIt of [() => page.keyboard.press('Escape'), () => page.locator('.page-dialog').getByRole('button', { name: 'cancel' }).click()]) {
+      await panel.getByRole('button', { name: 'stop agent' }).click();
+      await page.locator('.page-dialog').waitFor();
+      await answerIt();
+      await page.locator('.page-dialog').waitFor({ state: 'detached' });
+      assert.equal(await panel.isVisible(), true);
+    }
+    await page.keyboard.press('Escape');
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await page.evaluate(() => document.activeElement.classList.contains('agent-more')), true);
+    // The agents panel, which Escape also closes, is still there.
+    assert.equal(await page.locator('#agent-sidebar.is-open').count(), 1);
+    await more.click(); await more.click();
+    assert.equal(await panel.isVisible(), false);
+    await more.click();
+    await draft.click();
+    assert.equal(await panel.isVisible(), false);
+    // In focus mode, which covers the panel, Escape leaves focus mode first.
+    await more.click();
+    await page.keyboard.press('Control+Shift+KeyL');
+    await page.locator('.thread.focused').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.thread.focused').waitFor({ state: 'detached' });
+    assert.equal(await panel.isVisible(), true);
+    await page.keyboard.press('Escape');
+    assert.equal(await panel.isVisible(), false);
+    assert.equal(await draft.inputValue(), 'a draft');
+    assert.equal(sent.length, 3);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+test('the terminal button opens the panel, and closing it gives the button the focus back', async () => {
+  const { page, errors } = await setup(1280, 900, false);
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const button = page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true });
+    await button.waitFor();
+    const scope = page.locator('.scope');
+    assert.equal(await scope.isVisible(), false);
+    for (const close of [() => button.click(), () => scope.locator('summary').click()]) {
+      await button.click();
+      await scope.locator('pre', { hasText: 'Reviewing mobile layouts' }).waitFor();
+      assert.equal(await button.getAttribute('aria-expanded'), 'true');
+      await close();
+      await scope.waitFor({ state: 'hidden' });
+      await page.waitForFunction(() => document.activeElement.textContent === 'terminal▾');
+      assert.equal(await button.getAttribute('aria-expanded'), 'false');
+    }
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

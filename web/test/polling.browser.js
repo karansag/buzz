@@ -70,6 +70,7 @@ for (const stale of ['success', 'error']) {
       // At least one more periodic tick occurs while request 2 is held.
       await page.waitForTimeout(2200);
       assert.equal(calls,2);
+      await page.locator('.agent-more').click();
       await page.locator('.stage').getByRole('button',{name:'Add owner note for stoat'}).click();
       await page.locator('.stage .owner-note textarea').fill('refresh after mutation');
       await page.locator('.stage .owner-note').getByRole('button',{name:'save note'}).click();
@@ -128,6 +129,7 @@ test('a refresh queued at poll completion gets its own fresh snapshot', async ()
   try {
     await page.goto(base+'#/agent/stoat');
     await page.locator('.doing-box .now').filter({hasText:'snapshot 1'}).waitFor();
+    await page.locator('.agent-more').click();
     await page.locator('.stage').getByRole('button',{name:'Add owner note for stoat'}).click();
     await page.locator('.stage .owner-note textarea').fill('saved note');
     await page.locator('.stage .owner-note').getByRole('button',{name:'save note'}).click();

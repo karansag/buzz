@@ -22,7 +22,7 @@ async function terminal(width, height, text, { touch = width < 1000 } = {}) {
   const pane = { text };
   await page.route("**/api/peek/**", r => r.fulfill({ json: { pane_label: "agents:0.0", error: null, text: pane.text } }));
   await page.goto(base + "#/agent/stoat");
-  await page.locator(".scope summary").click();
+  await page.locator(".agent-controls").getByRole("button", { name: "terminal", exact: true }).click();
   await page.locator(".scope pre", { hasText: "Checked the sample" }).waitFor();
   return { ...opened, pane };
 }
@@ -112,7 +112,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     });
     try {
       await page.goto(base + "#/agent/stoat");
-      await page.locator(".scope summary").waitFor();
+      await page.locator(".agent-controls").getByRole("button", { name: "terminal", exact: true }).waitFor();
       await page.keyboard.press("Control+Shift+Y");
       await page.locator(".scope pre", { hasText: "Checked the sample" }).waitFor();
       await page.waitForFunction(() => {
@@ -136,7 +136,7 @@ test("the last row stays in sight when the size changes without a new capture", 
   });
   try {
     await page.goto(base + "#/agent/stoat");
-    await page.locator(".scope summary").click();
+    await page.locator(".agent-controls").getByRole("button", { name: "terminal", exact: true }).click();
     await page.locator(".scope pre", { hasText: "Checked the sample" }).waitFor();
     const steps = {
       "at first": async () => {},

@@ -569,14 +569,17 @@ test('an owner chat scrolled up offers a jump to the newest message, counting ne
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('chat history is tall by default: about two thirds of the window, at least 340px', async () => {
-  for (const [w, h, want] of [[1500, 900, 585], [1500, 500, 340], [1500, 1600, 900]]) {
+test('chat history fills the window down to the reply box; a low window keeps at least 340px', async () => {
+  for (const [w, h] of [[1500, 900], [1500, 1600], [1500, 500]]) {
     const { page, errors } = await setup(w, h, false);
     try {
       await page.goto(base + '#/agent/stoat');
-      const box = page.locator('.thread .msgs').first();
-      await box.waitFor();
-      assert.equal(Math.round(await box.evaluate(e => e.getBoundingClientRect().height)), want);
+      await page.locator('.thread .composer textarea').waitFor();
+      await page.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running' || a.effect.getTiming().iterations === Infinity));
+      const { history, end } = await page.evaluate(() => ({ history: document.querySelector('.thread .msgs').offsetHeight,
+        end: document.querySelector('.thread .composer').getBoundingClientRect().bottom + scrollY }));
+      if (h === 500) assert.equal(history, 340);
+      else assert.ok(end <= h && end > h - 20 && history > h / 2, JSON.stringify({ h, history, end }));
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   }

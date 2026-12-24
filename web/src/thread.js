@@ -32,6 +32,7 @@ const savedFocus = (agent) => readJSON(THREAD_FOCUS_KEY, {})[agent];
 const saveFocus = (agent, on) => writeJSON(THREAD_FOCUS_KEY, { ...readJSON(THREAD_FOCUS_KEY, {}), [agent]: on });
 // How long a scroll anchor is held across the reflows that follow a layout
 // change in focus mode (a phone's viewport sizing, a font swapping in).
+const FIT_MIN = 240, FIT_EDGE = 10; // the fitted history: its least height, and the room under the chat
 const FOCUS_HOLD_MS = 500;
 
 // Chat convention: the sender whose side you are on sits on the right. In a
@@ -166,6 +167,30 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       return next;
     });
   };
+  // On the agent's page the history is as tall as the window allows with the
+  // reply box still on screen. Measured when the chat opens and when the window
+  // changes, never when something above it opens, so it does not jump. Where
+  // that leaves too little (a phone), the stylesheet's height stays.
+  // Before the effects that scroll: they need the final height.
+  useLayoutEffect(() => {
+    if (!recipient || !page || focused || !expanded) return;
+    const el = threadRef.current;
+    let width = 0;
+    const fit = () => {
+      // A phone's keyboard changes only the height: leave the history alone.
+      if (width === innerWidth && matchMedia("(pointer: coarse)").matches) return;
+      width = innerWidth;
+      // offsetTop, not the drawn box: the page is still sliding in.
+      let top = 0;
+      for (let e = el; e; e = e.offsetParent) top += e.offsetTop;
+      const room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
+      if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
+      else el.style.removeProperty("--history-fit");
+    };
+    fit();
+    addEventListener("resize", fit);
+    return () => removeEventListener("resize", fit);
+  }, [recipient, page, focused, expanded]);
   const savedScroll = useRef(0);
   const returning = useRef(returnState?.scroll);
   const checkNewOnReturn = useRef(returnState?.scroll ?? null);

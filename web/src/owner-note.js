@@ -21,9 +21,9 @@ export function OwnerNote({ agent, refresh }) {
       <div class="owner-note-actions"><button type="submit" disabled=${busy}>save note</button>
         <button type="button" disabled=${busy} onClick=${() => { setEditing(false); setError(""); }}>cancel</button>
         ${agent.owner_note && html`<button type="button" disabled=${busy} onClick=${() => save("")}>clear note</button>`}</div>
-    </form>` : html`<button type="button" class="owner-note-edit" aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
+    </form>` : html`<button type="button" class=${agent.owner_note ? "owner-note-edit" : "mini"} aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
       onClick=${() => { setText(agent.owner_note || ""); setError(""); setEditing(true); }}>
-      ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "+ your note"}</button>`}
+      ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "add a note"}</button>`}
     ${error && html`<span role="alert">${error}</span>`}
   </div>`;
 }

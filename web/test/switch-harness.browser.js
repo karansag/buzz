@@ -159,10 +159,12 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
     const agent = state.recipients.find(row => row.user_id === "stoat");
     agent.node = "karans-mbp";
     await page.reload();
+    await controls.getByRole("button", { name: "more", exact: true }).click();
     await trigger.waitFor();
     assert.equal(await trigger.isDisabled(), false);
     agent.no_switch = "node karans-mbp runs an older Buzz that cannot switch harnesses; update Buzz on karans-mbp";
     await page.reload();
+    await controls.getByRole("button", { name: "more", exact: true }).click();
     await trigger.waitFor();
     assert.equal(await trigger.isDisabled(), true);
     assert.match(await trigger.getAttribute("title"), /update Buzz on karans-mbp/);
@@ -176,6 +178,7 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
     agent.no_switch = null;
     agent.pane_alive = false;
     await page.reload();
+    await controls.getByRole("button", { name: "more", exact: true }).click();
     await trigger.waitFor();
     assert.equal(await trigger.isDisabled(), true);
     assert.equal(await trigger.getAttribute("title"), "The agent is not running.");

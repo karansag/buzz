@@ -14202,13 +14202,13 @@ function OwnerNote({ agent, refresh }) {
 		setError("");
 	}}>cancel</button>
         ${agent.owner_note && m$1`<button type="button" disabled=${busy} onClick=${() => save("")}>clear note</button>`}</div>
-    </form>` : m$1`<button type="button" class="owner-note-edit" aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
+    </form>` : m$1`<button type="button" class=${agent.owner_note ? "owner-note-edit" : "mini"} aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
       onClick=${() => {
 		setText(agent.owner_note || "");
 		setError("");
 		setEditing(true);
 	}}>
-      ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "+ your note"}</button>`}
+      ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "add a note"}</button>`}
     ${error && m$1`<span role="alert">${error}</span>`}
   </div>`;
 }
@@ -14598,24 +14598,23 @@ function RestartDialog({ user, initial, onClose }) {
     </form>
   </${Dialog}>`;
 }
-function RestartAgentButton({ r, refresh }) {
+function RestartAgentButton({ r, refresh, report }) {
 	const inFlight = A(false);
 	const [busy, setBusy] = d("");
 	const [review, setReview] = d(null);
-	const [message, setMessage] = d("");
 	const user = r.user_id;
 	const preview = async (event) => {
 		if (!r.pane_alive || inFlight.current || review) return;
 		event.currentTarget.focus();
 		inFlight.current = true;
 		setBusy("checking…");
-		setMessage("");
+		report("");
 		try {
 			const result = await restartRequest(user, false, true);
 			if (hasPlan(result) || canForce(result)) setReview(result);
-			else setMessage(`Could not plan restart: ${result.reason || "the hub did not return a plan"}.`);
+			else report(`Could not plan restart: ${result.reason || "the hub did not return a plan"}.`);
 		} catch {
-			setMessage("Could not get a restart plan. Try again.");
+			report("Could not get a restart plan. Try again.");
 		} finally {
 			inFlight.current = false;
 			setBusy("");
@@ -14628,13 +14627,13 @@ function RestartAgentButton({ r, refresh }) {
 		setBusy("restarting…");
 		try {
 			const result = await restartRequest(user, force, false);
-			if (result.ok === true && result.status === "restarted") setMessage(`Restarted on ${result.node} in pane ${result.pane}.`);
-			else if (result.ok === true && result.status === "registering") setMessage(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
-			else if (result.status === "skipped") setMessage(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
-			else if (["unknown", "superseded"].includes(result.status) || !result.reason) setMessage(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
-			else setMessage(`Could not restart agent: ${result.reason}`);
+			if (result.ok === true && result.status === "restarted") report(`Restarted on ${result.node} in pane ${result.pane}.`, true);
+			else if (result.ok === true && result.status === "registering") report(`Restarted on ${result.node} in pane ${result.pane}: ${result.reason}.`);
+			else if (result.status === "skipped") report(`Restart skipped: ${result.reason || "the agent is no longer eligible"}.`);
+			else if (["unknown", "superseded"].includes(result.status) || !result.reason) report(`Restart not confirmed. ${result.reason || "Check the agent's status before retrying."}`);
+			else report(`Could not restart agent: ${result.reason}`);
 		} catch {
-			setMessage("Restart not confirmed. Check the agent's status before retrying.");
+			report("Restart not confirmed. Check the agent's status before retrying.");
 		} finally {
 			inFlight.current = false;
 			setBusy("");
@@ -14642,8 +14641,7 @@ function RestartAgentButton({ r, refresh }) {
 		}
 	};
 	return m$1`<button type="button" class="mini restart-agent" disabled=${!r.pane_alive}
-      aria-disabled=${busy || review ? "true" : null} onClick=${preview}>${busy || "restart agent"}</button>
-    ${message && m$1`<span class="agent-action-result" role="status">${message}</span>`}
+      aria-disabled=${busy || review ? "true" : null} aria-label=${busy ? null : "restart agent"} onClick=${preview}>${busy || "restart"}</button>
     ${review && m$1`<${RestartDialog} user=${user} initial=${review} onClose=${confirm} />`}`;
 }
 //#endregion
@@ -14810,25 +14808,23 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
     </div>
   </${Dialog}>`;
 }
-function SwitchHarnessButton({ r, refresh }) {
+function SwitchHarnessButton({ r, refresh, report }) {
 	const [open, setOpen] = d(0);
 	const opened = A(0);
-	const [result, setResult] = d("");
 	const reason = r.no_switch ? `${r.no_switch}.` : !r.pane_alive ? "The agent is not running." : "";
 	const why = `switch-why-${r.user_id}`;
 	return m$1`
     <button type="button" class="mini" disabled=${!!reason} title=${reason || null}
       aria-describedby=${reason ? why : null} onClick=${(event) => {
 		event.currentTarget.focus();
-		setResult("");
+		report("");
 		setOpen(opened.current += 1);
 	}}>switch harness</button>
     ${reason && m$1`<span class="agent-action-why" id=${why}>${reason}</span>`}
-    ${result && m$1`<span class="agent-action-result" role="status">${result}</span>`}
     ${open > 0 && m$1`<${SwitchHarnessDialog} key=${open} r=${r} reason=${reason}
         onClose=${() => setOpen((now) => now === open ? 0 : now)}
         onApplied=${(to, warning) => {
-		setResult(warning ? `now ${to} · ${warning}` : `now ${to}`);
+		report(warning ? `now ${to} · ${warning}` : `now ${to}`, !warning);
 		refresh();
 	}} />`}
   `;
@@ -15053,14 +15049,13 @@ function useFit(preRef, pinned, { user, open, full, data }) {
 		!data?.error
 	]);
 }
-function Scope({ user }) {
-	const [open, setOpen] = d(false);
+var TERMINAL_SHORTCUT = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
+function Scope({ user, open, setOpen, button }) {
 	const [full, setFull] = d(false);
 	const fullRef = A(false);
 	fullRef.current = full;
 	const scopeRef = A(null);
 	const reveal = A(false);
-	const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
 	const showFull = (next) => {
 		const scope = scopeRef.current;
 		if (!scope) return;
@@ -15091,7 +15086,7 @@ function Scope({ user }) {
 			if (e.repeat) return;
 			const scope = scopeRef.current;
 			const next = !scope.open;
-			if (!next && scope.contains(document.activeElement)) scope.querySelector("summary")?.focus();
+			if (!next && scope.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
 			scope.open = next;
 			setOpen(next);
 			if (!next) setFull(false);
@@ -15150,15 +15145,18 @@ function Scope({ user }) {
 		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
 	};
 	const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
-	return m$1`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef}
+	return m$1`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef} open=${open}
     onToggle=${(e) => {
-		setOpen(e.currentTarget.open);
-		if (!e.currentTarget.open) setFull(false);
+		const now = e.currentTarget.open;
+		setOpen(now);
+		if (now) return;
+		setFull(false);
+		if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
 	}}>
-    <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
-      <span class="t">terminal</span><kbd>${shortcut}</kbd>
+    <summary class="bar" title=${`Hide the terminal (${TERMINAL_SHORTCUT})`}>
+      <span class="t">terminal</span><kbd>${TERMINAL_SHORTCUT}</kbd>
       <span class="pane">${data ? data.pane_label : ""}</span>
-      <span class="state">${!open ? "show terminal" : low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
+      <span class="state">${low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
       ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
         title="Take a new snapshot of the terminal" onClick=${(e) => {
 		e.preventDefault();
@@ -15187,10 +15185,9 @@ var TERMINAL_KEYS = [
 ];
 var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
 var typeInto = (user, body) => api(terminalUrl(user), { json: body });
-function InterruptAgent({ r }) {
+function InterruptAgent({ r, report }) {
 	const [busy, setBusy] = d(false);
 	const [cooling, setCooling] = d(false);
-	const [message, setMessage] = d("");
 	const flight = A(false);
 	const cooldown = A({
 		until: 0,
@@ -15198,15 +15195,15 @@ function InterruptAgent({ r }) {
 	});
 	h(() => () => clearTimeout(cooldown.current.timer), []);
 	const keys = r.control_keys || [];
-	if (!keys.length) return null;
+	if (!keys.length || !r.pane_alive) return null;
 	const press = async (key, label) => {
 		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
 		flight.current = true;
 		setBusy(true);
-		setMessage("");
+		report("");
 		if (key === "C-c") setCooling(true);
 		const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
-		setMessage(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`);
+		report(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`, result.ok);
 		if (key === "C-c") {
 			cooldown.current.until = Date.now() + 2e3;
 			clearTimeout(cooldown.current.timer);
@@ -15215,17 +15212,16 @@ function InterruptAgent({ r }) {
 		flight.current = false;
 		setBusy(false);
 	};
-	return m$1`<span class="agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
+	return m$1`<div class="agent-control-group agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
     <span class="agent-control-label" aria-hidden="true">Keys</span>
-    ${keys.map(({ key, label, title }) => {
+    <div class="agent-control-buttons">${keys.map(({ key, label, title }) => {
 		const wait = key === "C-c" && cooling;
-		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || !r.pane_alive || wait}
+		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || wait}
         aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
         title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
         onClick=${() => press(key, label)}>${label}</button>`;
-	})}
-    ${message && m$1`<span role="status">${message}</span>`}
-  </span>`;
+	})}</div>
+  </div>`;
 }
 function TerminalInput({ user, onSent }) {
 	const [text, setText] = d("");
@@ -15284,33 +15280,73 @@ function CopyPaneCommand({ command, paneLabel }) {
 	};
 	return m$1`<button type="button" class="mini" title=${`Copy "${command}". Paste it at tmux's command prompt (prefix, then :) to go to ${paneLabel}.`} onClick=${copy}>${copied ? "copied" : "copy pane"}</button>`;
 }
-var AGENT_MORE_KEY = "agent-swarm:agent-controls-open";
-function AgentControls({ r, refresh }) {
-	const [more, setMore] = d(() => readJSON(AGENT_MORE_KEY, false) === true);
+var NOTE_MS = 5e3;
+function AgentControls({ r, refresh, terminal, toggleTerminal, terminalButton }) {
+	const [more, setMore] = d(false);
+	const [note, setNote] = d(null);
+	const report = (text, ok = false) => setNote(text ? {
+		text,
+		ok
+	} : null);
+	h(() => {
+		if (!note?.ok) return;
+		const timer = setTimeout(() => setNote(null), NOTE_MS);
+		return () => clearTimeout(timer);
+	}, [note]);
+	const panel = A(null), moreButton = A(null);
+	_(() => {
+		if (!more) return;
+		const onKey = (e) => {
+			if (e.key !== "Escape" || e.isComposing || document.querySelector("dialog[open], .thread.focused, .scope.full")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (panel.current.contains(document.activeElement)) moreButton.current.focus({ preventScroll: true });
+			setMore(false);
+		};
+		const onPress = (e) => {
+			if (!panel.current.contains(e.target) && !moreButton.current.contains(e.target) && !e.target.closest?.("dialog")) setMore(false);
+		};
+		addEventListener("keydown", onKey, true);
+		addEventListener("pointerdown", onPress, true);
+		return () => {
+			removeEventListener("keydown", onKey, true);
+			removeEventListener("pointerdown", onPress, true);
+		};
+	}, [more]);
 	const command = (r.pane_alive || (r.offline_reason || "").includes("bare shell")) && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
-	const toggle = () => {
-		setMore(!more);
-		writeJSON(AGENT_MORE_KEY, !more);
-	};
+	const result = m$1`<span class=${`agent-note ${note && !note.ok ? "problem" : ""}`} role="status">${note?.text}</span>`;
 	return m$1`<div class="agent-controls">
     <div class="agent-primary-controls">
+      ${!r.pane_alive && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} report=${report} />`}
+      ${!r.pane_alive && r.switched_from && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} report=${report} source=${r.switched_from} />`}
       ${command && m$1`<${CopyPaneCommand} command=${command} paneLabel=${r.pane_label} />`}
       <${CompactButton} r=${r} />
-      <button type="button" class="mini" aria-expanded=${more} aria-controls="agent-more-controls"
-        onClick=${toggle}>${more ? "less" : "more"}</button>
-    </div>
-    <div id="agent-more-controls" class="agent-more-controls" hidden=${!more}>
-      <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
-        <span class="agent-control-label" aria-hidden="true">Agent</span>
-        <${RestartAgentButton} r=${r} refresh=${refresh} />
-        <${SwitchHarnessButton} r=${r} refresh=${refresh} />
-        <${StopAgentButton} r=${r} refresh=${refresh} />
+      <button type="button" ref=${terminalButton} class="mini agent-toggle" aria-expanded=${terminal}
+        title=${`${terminal ? "Hide" : "Show"} the terminal (${TERMINAL_SHORTCUT})`} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
+      <button type="button" ref=${moreButton} class="mini agent-toggle agent-more" aria-expanded=${more} aria-controls="agent-more-controls"
+        onClick=${() => setMore(!more)}>more<span class="agent-caret" aria-hidden="true">▾</span></button>
+      ${!more && result}
+      <div ref=${panel} id="agent-more-controls" class="agent-more-controls" hidden=${!more}>
+        <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
+          <span class="agent-control-label" aria-hidden="true">Agent</span>
+          <div class="agent-control-buttons">
+            <${RestartAgentButton} r=${r} refresh=${refresh} report=${report} />
+            <${SwitchHarnessButton} r=${r} refresh=${refresh} report=${report} />
+          </div>
+        </div>
+        <${InterruptAgent} r=${r} report=${report} />
+        ${!r.owner_note && m$1`<div class="agent-control-group">
+          <span class="agent-control-label" aria-hidden="true">Note</span>
+          <${OwnerNote} agent=${r} refresh=${refresh} />
+        </div>`}
+        <div class="agent-control-group agent-end" role="group" aria-label="End this agent">
+          <span class="agent-control-label" aria-hidden="true">End</span>
+          <div class="agent-control-buttons">
+            <${EndAgentButtons} r=${r} refresh=${refresh} report=${report} />
+            ${more && result}
+          </div>
+        </div>
       </div>
-      <${InterruptAgent} r=${r} />
-      ${command && m$1`<div class="agent-control-group">
-        <span class="agent-control-label">Pane</span>
-        <code class="agent-pane-command">${command}</code>
-      </div>`}
     </div>
   </div>`;
 }
@@ -15344,52 +15380,49 @@ async function retireOne(user, refresh) {
 	refresh();
 	if (res.body.reopened_tasks.length) await showNotice("Reopened and unassigned: " + res.body.reopened_tasks.map((t) => `#${t.id} ${t.title}`).join(", "));
 }
-function StopAgentButton({ r, refresh }) {
-	const [busy, setBusy] = d(false);
-	const [message, setMessage] = d("");
+function EndAgentButtons({ r, refresh, report }) {
+	const [busy, setBusy] = d("");
 	const stop = async () => {
 		if (busy || !await confirmDialog(stopAgentPrompt(r))) return;
-		setBusy(true);
-		setMessage("");
+		setBusy("stopping…");
+		report("");
 		const result = await stopRequest(r.user_id);
-		setMessage(!result.ok ? result.error : result.body.already_stopped ? "Already stopped." : "Agent stopped. Messages and tasks are kept.");
-		setBusy(false);
+		report(!result.ok ? result.error : result.body.already_stopped ? "Already stopped." : "Agent stopped. Messages and tasks are kept.", result.ok);
+		setBusy("");
 		refresh();
 	};
-	return m$1`<span class="agent-stop-control">
-    ${r.pane_alive ? m$1`<button type="button" class="mini stop-agent" disabled=${busy} onClick=${stop}>
-          ${busy ? "stopping…" : "stop agent"}</button>` : m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} />
-          ${r.switched_from && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} source=${r.switched_from} />`}`}
-    <button type="button" class="mini retire" disabled=${busy} onClick=${async () => {
-		setBusy(true);
+	const stopping = busy === "stopping…";
+	return m$1`${r.pane_alive && m$1`<button type="button" class="mini stop-agent" disabled=${!!busy}
+      aria-label=${stopping ? null : "stop agent"} onClick=${stop}>${stopping ? busy : "stop"}</button>`}
+    <button type="button" class="mini retire" disabled=${!!busy} aria-label="retire agent" onClick=${async () => {
+		setBusy("retiring");
 		try {
 			await retireOne(r.user_id, refresh);
 		} finally {
-			setBusy(false);
+			setBusy("");
 		}
-	}}>retire agent</button>
-    ${message && m$1`<span role="status"> ${message}</span>`}
-  </span>`;
+	}}>retire</button>`;
 }
-function ResumeAgentButton({ r, refresh, source }) {
+function ResumeAgentButton({ r, refresh, report, source }) {
 	const [busy, setBusy] = d(false);
-	const [message, setMessage] = d("");
 	const resume = async () => {
 		if (busy || source && !await confirmDialog(goBackPrompt(r))) return;
 		setBusy(true);
-		setMessage("");
+		report("");
 		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, source ? { json: {
 			source: true,
 			apply: true
 		} } : { method: "POST" });
-		if (!status) setMessage("Resume not confirmed. Check the agent's status before retrying.");
-		else if (ok && body) setMessage(body.launch === "ok" ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`);
-		else setMessage(`Could not resume: ${error}`);
+		if (!status) report("Resume not confirmed. Check the agent's status before retrying.");
+		else if (ok && body) {
+			const launched = body.launch === "ok";
+			report(launched ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`, launched);
+		} else report(`Could not resume: ${error}`);
 		setBusy(false);
 		refresh();
 	};
 	return m$1`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
-    ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>${message && m$1`<span role="status"> ${message}</span>`} `;
+    ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>`;
 }
 //#endregion
 //#region web/src/outcome.js
@@ -19173,6 +19206,8 @@ var saveFocus = (agent, on) => writeJSON(THREAD_FOCUS_KEY, {
 	...readJSON(THREAD_FOCUS_KEY, {}),
 	[agent]: on
 });
+var FIT_MIN = 240;
+var FIT_EDGE = 10;
 var FOCUS_HOLD_MS = 500;
 function sentByViewer(sender, a, b, page) {
 	if (a === "owner" || b === "owner") return sender === "owner";
@@ -19274,6 +19309,28 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 			return next;
 		});
 	};
+	_(() => {
+		if (!recipient || !page || focused || !expanded) return;
+		const el = threadRef.current;
+		let width = 0;
+		const fit = () => {
+			if (width === innerWidth && matchMedia("(pointer: coarse)").matches) return;
+			width = innerWidth;
+			let top = 0;
+			for (let e = el; e; e = e.offsetParent) top += e.offsetTop;
+			const room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
+			if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
+			else el.style.removeProperty("--history-fit");
+		};
+		fit();
+		addEventListener("resize", fit);
+		return () => removeEventListener("resize", fit);
+	}, [
+		recipient,
+		page,
+		focused,
+		expanded
+	]);
 	const savedScroll = A(0);
 	const returning = A(returnState?.scroll);
 	const checkNewOnReturn = A(returnState?.scroll ?? null);
@@ -19650,21 +19707,22 @@ function OutboxControls({ item }) {
 function Doing({ user, summaries, total = summaries.length, now }) {
 	const [open, setOpen] = d(false);
 	const kept = useKeptLines(user, `${total}|${summaries.map((s) => `${s.ts} ${s.source}`).join(",")}`, open && total > summaries.length);
-	if (summaries.length === 0) return m$1`<div class="doing-box empty-doing">No status yet. Agents post one with
-      <code>buzz status "working on …"</code>; Claude Code and Codex pane titles
-      show up here too.</div>`;
+	if (summaries.length === 0) return m$1`<div class="doing-box empty-doing" title="Claude Code and Codex pane titles show up here too.">No status yet.
+      Agents post one with <code>buzz status "working on …"</code></div>`;
 	const lines = kept.fresh ? mergeLines(summaries, kept.lines) : summaries;
 	const cur = lines.find((s) => s.source !== "owner");
 	const past = lines.filter((s) => s !== cur).slice(0, 19);
 	const earlier = Math.min(19, Math.max(past.length, total - (cur ? 1 : 0)));
 	const line = (s) => m$1`<span class="src" title=${SUMMARY_SOURCE[s.source] || s.source}>${s.source === "owner" ? "📌" : s.source === "agent" ? "✎" : "▭"}</span>`;
-	return m$1`<div class="doing-box">
-    ${cur && m$1`<div class="now">${line(cur)} ${cur.text} <span class="age">· ${rel(cur.ts, now)}</span></div>`}
-    ${earlier > 0 && m$1`<details class="status-history" onToggle=${(e) => setOpen(e.currentTarget.open)}><summary>${earlier} earlier ${earlier === 1 ? "update" : "updates"}</summary><ol class="past">
+	const newest = cur && m$1`<span class="now">${line(cur)} ${cur.text}</span> <span class="age">· ${rel(cur.ts, now)}</span>`;
+	if (!earlier) return m$1`<div class="doing-box">${newest}</div>`;
+	return m$1`<details class="doing-box status-history" onToggle=${(e) => setOpen(e.currentTarget.open)}>
+    <summary title=${open ? "Hide the earlier updates" : "Show the whole status and the earlier updates"}>${newest}<span class="earlier">${earlier}<span class="earlier-word"> earlier</span></span></summary>
+    <ol class="past">
       ${past.map((s) => m$1`<li>${line(s)} ${s.source === "owner" ? s.text ? `you noted: ${s.text}` : "you cleared your note" : s.text} <span class="age">· ${rel(s.ts, now)}</span></li>`)}
       ${past.length < earlier && (kept.failed ? m$1`<li class="loading-older" role="status">Could not load older updates. <button type="button" class="h-more" onClick=${kept.retry}>try again</button></li>` : m$1`<li class="loading-older" role="status">Loading older updates…</li>`)}
-    </ol></details>`}
-  </div>`;
+    </ol>
+  </details>`;
 }
 function useTeammateKeys(members) {
 	const current = A(null);
@@ -19690,7 +19748,12 @@ function useTeammateKeys(members) {
 	}, []);
 }
 function TeamStrip({ crew, user, unreadFor }) {
-	return m$1`<nav class="team-strip" aria-label=${`Team ${crew.team.name}`}>
+	const strip = A(null);
+	_(() => {
+		const here = strip.current.querySelector(".here");
+		if (here) strip.current.scrollLeft = here.offsetLeft - strip.current.offsetLeft - (strip.current.clientWidth - here.offsetWidth) / 2;
+	}, [user]);
+	return m$1`<nav ref=${strip} class="team-strip" aria-label=${`Team ${crew.team.name}`}>
     <span class="team-strip-name">${crew.team.name}</span>
     <${BoardLink} team=${crew.team} />
     ${crew.members.map((m) => {
@@ -19698,11 +19761,10 @@ function TeamStrip({ crew, user, unreadFor }) {
 		const here = m.user_id === user;
 		return m$1`<a key=${m.user_id} href=${agentHash(m.user_id)}
         class=${`team-mate ${here ? "here" : ""}`} aria-current=${here ? "page" : null}
-        title=${`${m.user_id} · ${st.word}`}>
+        title=${`${m.user_id} · ${st.word}\nAlt+[ / Alt+] go through the team`}>
         <${TeamMate} r=${m} team=${crew.team} unread=${unreadFor(m.user_id)} />
       </a>`;
 	})}
-    ${crew.members.length > 1 && m$1`<span class="team-strip-hint">Alt+[ / Alt+]</span>`}
   </nav>`;
 }
 function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, onCreateTask }) {
@@ -19728,6 +19790,8 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 		state.teams,
 		user
 	]);
+	const [terminal, setTerminal] = d(false);
+	const terminalButton = A(null);
 	const voice = useVoiceStatus();
 	const walkieMode = useWalkieMode(user);
 	h(() => {
@@ -19790,11 +19854,11 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
       newTask=${pairKey(a, b) === ownerThread ? newTask : null}
       working=${pairKey(a, b) === ownerThread && status === "working"} />`;
 	};
-	return m$1`<div>
+	return m$1`<div class="agent-page">
     <div class="focus-top">
-      <button type="button" class="focus-back" onClick=${() => {
+      <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => {
 		location.hash = "#/";
-	}}>← back to overview</button>
+	}}>←<span class="focus-back-word"> back to overview</span></button>
       ${newTask && m$1`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
         aria-label=${`Create task for ${user}`} title="New task (Alt+T)" onClick=${newTask}>+ task</button>`}
       ${crew && m$1`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
@@ -19813,23 +19877,24 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
             <span class="meta-item">pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}</span>
           </span>
           <span class="meta-group">
-            <span class="meta-item">joined ${rel(r.registered_at, state.now)}</span>
+            <span class="meta-item joined">joined ${rel(r.registered_at, state.now)}</span>
             ${ctx && m$1`<span class="meta-item"><span class=${`ctx-use ${ctx.level}`} title=${ctx.title}>${ctx.text}</span></span>`}
             <span class="meta-item"><span style=${`color:${st.color}`}>${st.word}</span></span>
             ${status === "needs_attention" && detail ? m$1`<span class="attn">${detail}</span>` : ""}${r.activity?.error ? m$1`<span class="agent-error">! ${r.activity.error}</span>` : ""}
           </span>
         </div>
-        <${AgentControls} key=${user} r=${r} refresh=${refresh} />
+        <${AgentControls} key=${user} r=${r} refresh=${refresh}
+          terminal=${terminal} toggleTerminal=${() => setTerminal((on) => !on)} terminalButton=${terminalButton} />
         ${r.instructions && m$1`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>
-    <h2>status updates</h2>
+    <h2 class="sr-only">status updates</h2>
     <${Doing} key=${user} user=${user} summaries=${r.summaries || []} total=${r.summary_total} now=${state.now} />
-    <${OwnerNote} key=${user} agent=${r} refresh=${refresh} />
-    <${Scope} key=${user} user=${user} />`}
-    <h2>conversations ${hasOwnerThread && m$1`<span class="count">· 1</span>`}</h2>
+    ${r.owner_note && m$1`<${OwnerNote} key=${user} agent=${r} refresh=${refresh} />`}
+    <${Scope} key=${user} user=${user} open=${terminal} setOpen=${setTerminal} button=${terminalButton} />`}
+    <h2 class="sr-only">conversations</h2>
     ${history.error && m$1`<p role="status">${history.error}</p>`}
-    ${!history.loaded && !history.error && m$1`<p role="status">Loading conversation history…</p>`}
+    ${!hasOwnerThread && !history.loaded && !history.error && m$1`<p role="status">Loading conversation history…</p>`}
     ${messageId && look.id === messageId && look.status === "loading" && m$1`<p role="status">Loading the linked message…</p>`}
     ${messageId && look.id === messageId && look.status === "missing" && m$1`<p class="jump-missing" role="status">
       Message #${messageId} is not part of this conversation.</p>`}
