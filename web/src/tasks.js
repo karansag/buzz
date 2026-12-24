@@ -100,7 +100,20 @@ function useDictation(setText) {
   const mic = useRef(null); // the MicButton's handle
   const [phase, setPhase] = useState("idle");
   const { cursor, insert } = useWordsAtCursor(field, setText);
-  return { field, mic, phase, setPhase, insert, onBlur: e => { cursor.current = e.target.selectionEnd; } };
+  // For the board's form, which takes the hold keys only with the focus in it.
+  // The mic button is switched off at times, which drops the focus it had, and
+  // not every browser focuses a clicked button. So a dictation that ends with
+  // the focus on nothing puts it in the field. Not on a touch screen: the
+  // keyboard would come up.
+  const refocus = () => {
+    const el = field.current;
+    if (!el || (document.activeElement && document.activeElement !== document.body)
+        || matchMedia("(pointer: coarse)").matches) return;
+    const at = cursor.current ?? el.value.length;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(at, at);
+  };
+  return { field, mic, phase, setPhase, insert, refocus, onBlur: e => { cursor.current = e.target.selectionEnd; } };
 }
 
 // How long a create waits for the hub's whole answer. The form is locked
@@ -189,12 +202,14 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
     submit();
   };
   const dictated = (mic, words, thenCreate) => {
-    if (!words.trim()) { micFailed("No speech heard."); return; }
+    if (!words.trim()) { micFailed(mic, "No speech heard."); return; }
+    if (!modal && !thenCreate) mic.refocus(); // before the words, so the cursor ends up after them
     mic.insert(mic === titleMic ? words.trim().replace(/\s+/g, " ") : words); // a title is one line
     setMicNote("");
     if (thenCreate) setPending("create");
   };
-  const micFailed = message => {
+  const micFailed = (mic, message) => {
+    if (!modal && !underway.current) mic.refocus();
     setMicNote(underway.current ? `${message.replace(/\.?$/, ".")} Task not created; draft kept.` : message);
     failed();
     setPending(null);
@@ -252,7 +267,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   const micButton = (mic, what) => voice?.stt && canRecord() && html`<${MicButton} status=${voice} what=${what} hold=${() => holdMic() === mic}
     disabled=${locked || (!!active && active !== mic)} handle=${mic.mic}
     onPhase=${phase => { mic.setPhase(phase); if (phase === "starting") setMicNote(""); }}
-    onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
+    onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${message => micFailed(mic, message)} />`;
   const form = html`<form ref=${formRef} class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && html`<div class="task-compose-heading">New task</div>`}
     <div class="task-field">

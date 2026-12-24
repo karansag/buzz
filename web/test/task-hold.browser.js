@@ -86,6 +86,8 @@ for (const where of ["popup", "board"]) for (const control of ["Task assignee", 
       const target = control === "Task assignee" ? form.getByRole("combobox") : form.getByRole("button", { name: control });
       const chosen = await form.getByRole("combobox").inputValue();
       for (const field of [title, details]) {
+        // The form switches its other mic back on a moment after the words are in.
+        await target.elementHandle().then(el => el.waitForElementState("enabled"));
         await target.focus();
         await press(); await recording(); await later(HELD_MS); await release();
         await has(field, "please land it");

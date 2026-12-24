@@ -575,3 +575,96 @@ test("no mic without speech to text, or in a browser that cannot record", async 
     } finally { await page.close(); }
   }
 });
+
+// The mic button loses the focus when it is switched off, so nothing on the
+// page has it when the words come. The board's form then takes the hold keys
+// only if the focus is put back into it.
+const focused = page => page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.tagName);
+const keysFrom = async page => {
+  await page.evaluate(() => {
+    window.__passed = 0;
+    addEventListener("keydown", e => { if (e.code === "KeyD" && !e.defaultPrevented) window.__passed++; });
+  });
+  return { hold: async () => { for (const key of ["Control", "Shift", "KeyD"]) await page.keyboard.down(key); },
+    letGo: async () => { for (const key of ["KeyD", "Shift", "Control"]) await page.keyboard.up(key); } };
+};
+for (const [name, field, other] of [[TITLE, "title", "details"], [DETAILS, "details", "title"]]) {
+  test(`the hold keys work on the board after the mic button was clicked: ${field}`, async () => {
+    const { page, errors, calls } = await setup();
+    try {
+      const form = await openForm(page, "board");
+      await form[other].fill("untouched");
+      await form[field].fill("Now please");
+      await form[field].evaluate(el => el.setSelectionRange(3, 3));
+      const keys = await keysFrom(page);
+      await form.button(name).click();
+      await form.button(STOP).click();
+      await page.waitForFunction(() => [...document.querySelectorAll(".task-composer input, .task-composer textarea")].some(e => e.value === "Now fix the login page please"));
+      // The cursor is after the words, so the next ones follow them.
+      await keys.hold();
+      await form.button(STOP).waitFor();
+      await later(400);
+      await keys.letGo();
+      await page.waitForFunction(() => [...document.querySelectorAll(".task-composer input, .task-composer textarea")].some(e => e.value === "Now fix the login page fix the login page please"));
+      assert.equal(await form[other].inputValue(), "untouched");
+      assert.equal(calls.transcribe, 2);
+      assert.equal(await page.evaluate(() => window.__passed), 0); // none reached the browser
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test("the hold keys work on the board after a dictation without speech", async () => {
+  const { page, errors, control } = await setup();
+  try {
+    control.transcribe = async () => ({ json: { text: "" } });
+    const { button } = await openForm(page, "board");
+    const keys = await keysFrom(page);
+    await button(TITLE).click();
+    await button(STOP).click();
+    await page.waitForFunction(() => document.querySelector(".task-composer").textContent.includes("No speech heard."));
+    assert.equal(await focused(page), "Task title");
+    await keys.hold();
+    await button(STOP).waitFor();
+    await keys.letGo();
+    assert.equal(await page.evaluate(() => window.__passed), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("in the popup a second hold after a click on the title's mic goes to the details", async () => {
+  const { page, errors } = await setup();
+  try {
+    const { button, title } = await openForm(page);
+    const keys = await keysFrom(page);
+    await button(TITLE).click();
+    await button(STOP).click();
+    await page.waitForFunction(() => document.querySelector("dialog .task-title").value === "fix the login page");
+    await button(TITLE).waitFor();
+    await keys.hold();
+    await button(STOP).waitFor();
+    await later(400);
+    await keys.letGo();
+    await page.waitForFunction(() => document.querySelector("dialog .task-composer textarea").value === "fix the login page");
+    assert.equal(await title.inputValue(), "fix the login page");
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test("a dictation takes the focus from nothing else, and brings up no phone keyboard", async () => {
+  for (const width of [1280, 390]) {
+    const { page, errors, control } = await setup(width);
+    try {
+      const { button, title } = await openForm(page, "board");
+      const held = holdTranscription(control);
+      await button(TITLE).click();
+      await button(STOP).click();
+      if (width === 1280) await page.locator(".task-composer select").first().focus();
+      held.answer({ json: { text: "fix the login page" } });
+      await page.waitForFunction(() => document.querySelector(".task-title").value === "fix the login page");
+      assert.equal(await focused(page), width === 1280 ? "Task assignee" : "BODY");
+      assert.equal(await title.inputValue(), "fix the login page");
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  }
+});

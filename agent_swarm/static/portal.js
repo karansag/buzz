@@ -17692,12 +17692,20 @@ function useDictation(setText) {
 	const mic = A(null);
 	const [phase, setPhase] = d("idle");
 	const { cursor, insert } = useWordsAtCursor(field, setText);
+	const refocus = () => {
+		const el = field.current;
+		if (!el || document.activeElement && document.activeElement !== document.body || matchMedia("(pointer: coarse)").matches) return;
+		const at = cursor.current ?? el.value.length;
+		el.focus({ preventScroll: true });
+		el.setSelectionRange(at, at);
+	};
 	return {
 		field,
 		mic,
 		phase,
 		setPhase,
 		insert,
+		refocus,
 		onBlur: (e) => {
 			cursor.current = e.target.selectionEnd;
 		}
@@ -17782,14 +17790,16 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 	};
 	const dictated = (mic, words, thenCreate) => {
 		if (!words.trim()) {
-			micFailed("No speech heard.");
+			micFailed(mic, "No speech heard.");
 			return;
 		}
+		if (!modal && !thenCreate) mic.refocus();
 		mic.insert(mic === titleMic ? words.trim().replace(/\s+/g, " ") : words);
 		setMicNote("");
 		if (thenCreate) setPending("create");
 	};
-	const micFailed = (message) => {
+	const micFailed = (mic, message) => {
+		if (!modal && !underway.current) mic.refocus();
 		setMicNote(underway.current ? `${message.replace(/\.?$/, ".")} Task not created; draft kept.` : message);
 		failed();
 		setPending(null);
@@ -17858,7 +17868,7 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		mic.setPhase(phase);
 		if (phase === "starting") setMicNote("");
 	}}
-    onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
+    onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${(message) => micFailed(mic, message)} />`;
 	const form = m$1`<form ref=${formRef} class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && m$1`<div class="task-compose-heading">New task</div>`}
     <div class="task-field">
