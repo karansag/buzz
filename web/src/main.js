@@ -10,6 +10,7 @@ import { Settings } from "./settings.js";
 import { startTheme } from "./theme.js";
 import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
+import { openLinksInSafari } from "./safari-links.js";
 import { IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
@@ -588,4 +589,5 @@ function App() {
 }
 
 startTheme();
+openLinksInSafari();
 render(html`<${App} />`, document.getElementById("app"));

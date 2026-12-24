@@ -11295,6 +11295,33 @@ function applyState(reply, last) {
 	return s;
 }
 //#endregion
+//#region web/src/safari-links.js
+var FALLBACK_MS = 1500;
+var fromHomeScreen = (nav) => nav.standalone === true && nav.maxTouchPoints > 0;
+function openLinksInSafari() {
+	if (!fromHomeScreen(navigator)) return;
+	addEventListener("click", (e) => {
+		const link = e.target.closest?.("a[href]");
+		if (e.defaultPrevented || !link || link.protocol !== "https:" || link.origin === location.origin) return;
+		e.preventDefault();
+		const { href } = link;
+		const settle = () => {
+			clearTimeout(timer);
+			removeEventListener("blur", settle);
+			removeEventListener("pagehide", settle);
+			document.removeEventListener("visibilitychange", settle);
+		};
+		addEventListener("blur", settle);
+		addEventListener("pagehide", settle);
+		document.addEventListener("visibilitychange", settle);
+		const timer = setTimeout(() => {
+			settle();
+			location.assign(href);
+		}, FALLBACK_MS);
+		location.assign(`x-safari-${href}`);
+	});
+}
+//#endregion
 //#region web/src/use-media.js
 var COMPACT_LAYOUT = "(max-width: 1000px), (max-width: 1200px) and (pointer: coarse)";
 function useMedia(query) {
@@ -20788,5 +20815,6 @@ function App() {
   </main>`;
 }
 startTheme();
+openLinksInSafari();
 R(m$1`<${App} />`, document.getElementById("app"));
 //#endregion
