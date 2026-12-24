@@ -267,7 +267,7 @@ test('the terminal view shows pane colors and chat colors code, diffs and Markdo
     await page.locator('.scope summary').click();
     const pre = page.locator('.scope pre');
     await pre.getByText('red', { exact: true }).waitFor();
-    const color = text => pre.locator('span', { hasText: text }).evaluate(e => {
+    const color = text => pre.locator('.rows > span', { hasText: text }).evaluate(e => {
       const s = getComputedStyle(e); return [s.color, s.fontWeight];
     });
     assert.deepEqual(await color('red'), ['rgb(224, 108, 85)', '400']);

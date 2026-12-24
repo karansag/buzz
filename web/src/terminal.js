@@ -7,6 +7,7 @@ import { api, controlRequest } from "./api.js";
 import { usePoll } from "./use-poll.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
 import { onFullTerminal, takeFullTerminal } from "./full-terminal.js";
+import { fitFont, fitRows } from "./terminal-fit.js";
 import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
 
 // The pane's text with its terminal colors, as text nodes: nothing from the
@@ -20,6 +21,51 @@ function terminalRuns(text) {
   });
 }
 
+const px = value => parseFloat(value) || 0;
+
+// Sizes the <pre> to the pane's rows (terminal-fit.js): the font through
+// --term-font and the height through --term-height, which the stylesheet caps.
+// The font only gets smaller while the terminal stays open and as wide, so
+// that text does not change size as rows come and go. While `pinned`, the last
+// row stays in sight.
+function useFit(preRef, pinned, { user, open, full, data }) {
+  const fit = useRef({});
+  const apply = () => {
+    const pre = preRef.current;
+    const text = pre?.firstElementChild;
+    if (!text || !pre.clientWidth) return;
+    const css = getComputedStyle(pre);
+    const last = fit.current;
+    const key = [user, full, pre.offsetWidth].join();
+    if (last.key !== key) {
+      pre.style.removeProperty("--term-font");
+      fit.current = { key, font: px(css.fontSize), rows: null };
+    }
+    const now = fit.current;
+    const box = text.getBoundingClientRect();
+    const font = fitFont({
+      width: box.width, font: px(css.fontSize), base: now.font,
+      room: pre.clientWidth - px(css.paddingLeft) - px(css.paddingRight),
+    });
+    if (font !== px(css.fontSize)) pre.style.setProperty("--term-font", `${font}px`);
+    now.font = font;
+    const line = px(css.lineHeight);
+    now.rows = fitRows(Math.round(text.getBoundingClientRect().height / line), now.rows);
+    const around = px(css.paddingTop) + px(css.paddingBottom) + pre.offsetHeight - pre.clientHeight;
+    pre.style.setProperty("--term-height", `${Math.ceil(now.rows * line + around)}px`);
+    if (pinned.current) pre.scrollTop = pre.scrollHeight;
+  };
+  useLayoutEffect(() => { if (!open) fit.current = {}; }, [open]);
+  useLayoutEffect(apply, [user, open, full, data]);
+  useEffect(() => {
+    const pre = preRef.current;
+    if (!pre || !open) return;
+    const watch = new ResizeObserver(apply);
+    watch.observe(pre);
+    return () => watch.disconnect();
+  }, [user, open, full, !data?.error]);
+}
+
 export function Scope({ user }) {
   const [open, setOpen] = useState(false);
   // Full: the terminal fills the window, for the supervisor shortcut
@@ -28,6 +74,9 @@ export function Scope({ user }) {
   const fullRef = useRef(false);
   fullRef.current = full;
   const scopeRef = useRef(null);
+  // Opened by the shortcut: to be scrolled into view again once the first
+  // capture has given the panel its height.
+  const reveal = useRef(false);
   const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
   const showFull = (next) => {
     const scope = scopeRef.current;
@@ -67,6 +116,7 @@ export function Scope({ user }) {
       scope.open = next;
       setOpen(next);
       if (!next) setFull(false);
+      reveal.current = next;
       if (next) scope.scrollIntoView({ block: "nearest" });
     };
     addEventListener("keydown", onKey, true);
@@ -100,9 +150,11 @@ export function Scope({ user }) {
     return () => controller.abort();
   }, [user, open, low, snapshot]);
   const refresh = () => setSnapshot(n => n + 1);
+  useFit(preRef, pinned, { user, open, full, data });
   useEffect(() => {
-    const pre = preRef.current;
-    if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
+    if (!data || !reveal.current) return;
+    reveal.current = false;
+    scopeRef.current.scrollIntoView({ block: "nearest" });
   }, [data]);
   const onScroll = (e) => {
     const el = e.target;
@@ -113,18 +165,19 @@ export function Scope({ user }) {
     onToggle=${e => { setOpen(e.currentTarget.open); if (!e.currentTarget.open) setFull(false); }}>
     <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
       <span class="t">terminal</span><kbd>${shortcut}</kbd>
-      <span>${data ? data.pane_label : ""}</span>
-      <span style="margin-left:auto">${!open ? "show terminal" : low ? "snapshot · low data" : "live capture · 2s"}</span>
+      <span class="pane">${data ? data.pane_label : ""}</span>
+      <span class="state">${!open ? "show terminal"
+        : low ? html`snapshot<span class="long"> · low data</span>` : html`live<span class="long"> capture</span> · 2s`}</span>
       ${open && low && html`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
-        title="Take a new snapshot of the terminal" onClick=${e => { e.preventDefault(); e.stopPropagation(); refresh(); }}>↻ refresh</button>`}
+        title="Take a new snapshot of the terminal" onClick=${e => { e.preventDefault(); e.stopPropagation(); refresh(); }}>↻<span class="long"> refresh</span></button>`}
       <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
         onClick=${e => { e.preventDefault(); e.stopPropagation(); showFull(!full); }}>${full ? "⤡ exit" : "⤢ full"}</button>
     </summary>
     ${data && data.error
       ? html`<div class="err">could not capture pane: ${data.error}</div>`
-      : html`<pre ref=${preRef} onScroll=${onScroll}>${data
+      : html`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data
           ? terminalRuns(data.text)
-          : "capturing pane…"}</pre>`}
+          : "capturing pane…"}</span></pre>`}
     <${TerminalInput} user=${user} onSent=${() => { if (low) setTimeout(refresh, 400); }} />
   </details>`;
 }
@@ -205,7 +258,7 @@ function TerminalInput({ user, onSent }) {
     <div class="compose-row">
       <span class="mark">$</span>
       <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
-        placeholder="type into the terminal, e.g. /fast or /model sonnet"
+        placeholder="e.g. /model sonnet"
         onInput=${e => setText(e.target.value)} />
       <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
     </div>

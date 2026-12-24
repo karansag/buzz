@@ -14699,6 +14699,20 @@ function SwitchHarnessButton({ r, hub, refresh }) {
   `;
 }
 //#endregion
+//#region web/src/terminal-fit.js
+var MIN_FONT = 9;
+var SPARE_ROWS = 2;
+var MAX_EMPTY_ROWS = 7;
+function fitFont({ width, font, room, base }) {
+	if (!room || width <= room) return Math.min(font, base);
+	const fits = Math.floor(room / width * font * 10 + 1e-6) / 10;
+	return Math.min(base, Math.max(MIN_FONT, fits));
+}
+function fitRows(rows, before) {
+	if (before !== null && rows <= before && before - rows <= MAX_EMPTY_ROWS) return before;
+	return rows + SPARE_ROWS;
+}
+//#endregion
 //#region web/src/ansi.js
 var BASIC = [
 	"#2b2419",
@@ -14845,12 +14859,72 @@ function terminalRuns(text) {
 		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
 	});
 }
+var px = (value) => parseFloat(value) || 0;
+function useFit(preRef, pinned, { user, open, full, data }) {
+	const fit = A({});
+	const apply = () => {
+		const pre = preRef.current;
+		const text = pre?.firstElementChild;
+		if (!text || !pre.clientWidth) return;
+		const css = getComputedStyle(pre);
+		const last = fit.current;
+		const key = [
+			user,
+			full,
+			pre.offsetWidth
+		].join();
+		if (last.key !== key) {
+			pre.style.removeProperty("--term-font");
+			fit.current = {
+				key,
+				font: px(css.fontSize),
+				rows: null
+			};
+		}
+		const now = fit.current;
+		const font = fitFont({
+			width: text.getBoundingClientRect().width,
+			font: px(css.fontSize),
+			base: now.font,
+			room: pre.clientWidth - px(css.paddingLeft) - px(css.paddingRight)
+		});
+		if (font !== px(css.fontSize)) pre.style.setProperty("--term-font", `${font}px`);
+		now.font = font;
+		const line = px(css.lineHeight);
+		now.rows = fitRows(Math.round(text.getBoundingClientRect().height / line), now.rows);
+		const around = px(css.paddingTop) + px(css.paddingBottom) + pre.offsetHeight - pre.clientHeight;
+		pre.style.setProperty("--term-height", `${Math.ceil(now.rows * line + around)}px`);
+		if (pinned.current) pre.scrollTop = pre.scrollHeight;
+	};
+	_(() => {
+		if (!open) fit.current = {};
+	}, [open]);
+	_(apply, [
+		user,
+		open,
+		full,
+		data
+	]);
+	h(() => {
+		const pre = preRef.current;
+		if (!pre || !open) return;
+		const watch = new ResizeObserver(apply);
+		watch.observe(pre);
+		return () => watch.disconnect();
+	}, [
+		user,
+		open,
+		full,
+		!data?.error
+	]);
+}
 function Scope({ user }) {
 	const [open, setOpen] = d(false);
 	const [full, setFull] = d(false);
 	const fullRef = A(false);
 	fullRef.current = full;
 	const scopeRef = A(null);
+	const reveal = A(false);
 	const shortcut = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
 	const showFull = (next) => {
 		const scope = scopeRef.current;
@@ -14886,6 +14960,7 @@ function Scope({ user }) {
 			scope.open = next;
 			setOpen(next);
 			if (!next) setFull(false);
+			reveal.current = next;
 			if (next) scope.scrollIntoView({ block: "nearest" });
 		};
 		addEventListener("keydown", onKey, true);
@@ -14924,9 +14999,16 @@ function Scope({ user }) {
 		snapshot
 	]);
 	const refresh = () => setSnapshot((n) => n + 1);
+	useFit(preRef, pinned, {
+		user,
+		open,
+		full,
+		data
+	});
 	h(() => {
-		const pre = preRef.current;
-		if (pre && pinned.current) pre.scrollTop = pre.scrollHeight;
+		if (!data || !reveal.current) return;
+		reveal.current = false;
+		scopeRef.current.scrollIntoView({ block: "nearest" });
 	}, [data]);
 	const onScroll = (e) => {
 		const el = e.target;
@@ -14940,14 +15022,14 @@ function Scope({ user }) {
 	}}>
     <summary class="bar" title=${`Toggle terminal (${shortcut})`}>
       <span class="t">terminal</span><kbd>${shortcut}</kbd>
-      <span>${data ? data.pane_label : ""}</span>
-      <span style="margin-left:auto">${!open ? "show terminal" : low ? "snapshot · low data" : "live capture · 2s"}</span>
+      <span class="pane">${data ? data.pane_label : ""}</span>
+      <span class="state">${!open ? "show terminal" : low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
       ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
         title="Take a new snapshot of the terminal" onClick=${(e) => {
 		e.preventDefault();
 		e.stopPropagation();
 		refresh();
-	}}>↻ refresh</button>`}
+	}}>↻<span class="long"> refresh</span></button>`}
       <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
         onClick=${(e) => {
 		e.preventDefault();
@@ -14955,7 +15037,7 @@ function Scope({ user }) {
 		showFull(!full);
 	}}>${full ? "⤡ exit" : "⤢ full"}</button>
     </summary>
-    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}>${data ? terminalRuns(data.text) : "capturing pane…"}</pre>`}
+    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data ? terminalRuns(data.text) : "capturing pane…"}</span></pre>`}
     <${TerminalInput} user=${user} onSent=${() => {
 		if (low) setTimeout(refresh, 400);
 	}} />
@@ -15039,7 +15121,7 @@ function TerminalInput({ user, onSent }) {
     <div class="compose-row">
       <span class="mark">$</span>
       <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
-        placeholder="type into the terminal, e.g. /fast or /model sonnet"
+        placeholder="e.g. /model sonnet"
         onInput=${(e) => setText(e.target.value)} />
       <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
     </div>
