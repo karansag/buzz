@@ -111,6 +111,7 @@ const CREATE_TIMEOUT_MS = 20_000;
 // `team` or for the agent `user`. Otherwise it sits inline on the board.
 export function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
   const dialog = useRef(null);
+  const formRef = useRef(null);
   const modal = !!onClose;
   // Reuses the plain agent key so drafts from the old inline form carry over.
   const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
@@ -239,11 +240,20 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
       refresh(); // not awaited: a slow poll must not keep the form locked
     } finally { clearTimeout(timer); underway.current = posting.current = false; setBusy(false); }
   };
-  const micButton = (mic, what) => voice?.stt && canRecord() && html`<${MicButton} status=${voice} what=${what}
+  // Which mic Cmd+Shift+D records with: the focused field's. With the focus on
+  // anything else, the title's while it is empty, then the details'. The board's
+  // form takes the keys only while it has the focus.
+  const holdMic = () => {
+    const focused = document.activeElement;
+    if (!modal && !formRef.current?.contains(focused)) return null;
+    return [titleMic, detailsMic].find(m => m.field.current === focused)
+      || (titleMic.field.current?.value.trim() ? detailsMic : titleMic);
+  };
+  const micButton = (mic, what) => voice?.stt && canRecord() && html`<${MicButton} status=${voice} what=${what} hold=${() => holdMic() === mic}
     disabled=${locked || (!!active && active !== mic)} handle=${mic.mic}
     onPhase=${phase => { mic.setPhase(phase); if (phase === "starting") setMicNote(""); }}
     onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
-  const form = html`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
+  const form = html`<form ref=${formRef} class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && html`<div class="task-compose-heading">New task</div>`}
     <div class="task-field">
       <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${e => pause.edit(setTitle)(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? undefined : attachments.onPaste} required=${active !== titleMic} />

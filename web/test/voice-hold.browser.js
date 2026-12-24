@@ -200,7 +200,7 @@ test("does nothing under the task form while its mic records", async () => {
   } finally { await page.close(); }
 });
 
-test("does nothing under an open task form whose mic is idle, over a focused conversation", async () => {
+test("an open task form over a focused conversation takes the keys, and the chat records nothing", async () => {
   const { page, errors, calls, box, press, mics } = await setup();
   try {
     await ready(page);
@@ -210,10 +210,13 @@ test("does nothing under an open task form whose mic is idle, over a focused con
     await page.getByRole("button", { name: "Create task for stoat", includeHidden: true }).first().evaluate(el => el.click());
     await page.locator("dialog.task-dialog[open]").waitFor();
     assert.equal(await page.locator(".thread.focused").count(), 1);
-    await press(); await later(HELD_MS); await page.keyboard.up("KeyD");
+    await press(); await page.locator(".task-dialog .mic.recording").waitFor();
+    assert.equal(await page.locator(".composer .mic.recording").count(), 0);
+    await later(HELD_MS); await page.keyboard.up("KeyD");
+    await page.waitForFunction(() => document.querySelector(".task-dialog .task-title").value === "please land it");
     await later(200);
-    assert.deepEqual(await mics(), { started: 0, closed: 0 });
-    assert.equal(calls.transcribe, 0);
+    assert.deepEqual(await mics(), { started: 1, closed: 1 });
+    assert.equal(calls.transcribe, 1);
     assert.equal(await box.inputValue(), "");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

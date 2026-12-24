@@ -542,7 +542,8 @@ function dropRepeats() {
 }
 
 // Hold Cmd+Shift+D (Ctrl+Shift+D elsewhere) to record, let go to stop. mic is a
-// ref to {start, stop, cancel, ready}: ready() says whether it can start, and
+// ref to {start, stop, cancel, meant, ready}: meant() says whether the keys are
+// for this mic (else they are left alone), ready() whether it can start, and
 // start() returns the recording that stop and cancel then act on.
 function useHoldToRecord(enabled, mic) {
   useLayoutEffect(() => {
@@ -556,7 +557,7 @@ function useHoldToRecord(enabled, mic) {
       else mic.current.stop(recording);
     };
     const down = e => {
-      if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing) return;
+      if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing || !mic.current.meant()) return;
       e.preventDefault(); // the browser's "bookmark all tabs"
       if (e.repeat || held || !mic.current.ready()) return;
       dropRepeats();
@@ -589,7 +590,8 @@ function useHoldToRecord(enabled, mic) {
 // it returns false when there is nothing to finish. cancelSend() unmarks it.
 // phase() is the phase at this moment; onPhase reports it only after a paint.
 // what: what the button dictates, for its accessible name.
-// hold: Cmd+Shift+D held down also records with this button.
+// hold: Cmd+Shift+D held down also records with this button. A function says at
+// each press whether the keys are for this button, where a form has two.
 export function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
   const [phase, showPhase] = useState("idle"); // idle | starting | recording | transcribing
   const now = useRef("idle"); // the same, up to date before the next render
@@ -741,11 +743,14 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
     && (now.current === "starting" || now.current === "recording");
   const cancelHold = recording => { if (holding(recording)) { discard(); setPhase("idle"); } };
   holdMic.current = {
+    meant: () => typeof hold !== "function" || hold(),
     ready() {
+      if (now.current !== "idle" || !button.current || button.current.disabled) return false;
+      // An open dialog covers the page, so only a button inside it can start.
+      const dialogs = [...document.querySelectorAll("dialog[open]")];
+      if (dialogs.length) return dialogs.every(d => d.contains(button.current));
       const focused = document.querySelector(".thread.focused");
-      return now.current === "idle" && !!button.current && !button.current.disabled
-        && !document.querySelector("dialog[open]") && (!focused || focused.contains(button.current))
-        && !document.documentElement.classList.contains("terminal-full");
+      return (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
     },
     start() { start(); return attempt.current; },
     stop(recording) {

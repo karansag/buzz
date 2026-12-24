@@ -16677,7 +16677,7 @@ function useHoldToRecord(enabled, mic) {
 			else mic.current.stop(recording);
 		};
 		const down = (e) => {
-			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing) return;
+			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing || !mic.current.meant()) return;
 			e.preventDefault();
 			if (e.repeat || held || !mic.current.ready()) return;
 			dropRepeats();
@@ -16910,9 +16910,13 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle, what = 
 		}
 	};
 	holdMic.current = {
+		meant: () => typeof hold !== "function" || hold(),
 		ready() {
+			if (now.current !== "idle" || !button.current || button.current.disabled) return false;
+			const dialogs = [...document.querySelectorAll("dialog[open]")];
+			if (dialogs.length) return dialogs.every((d) => d.contains(button.current));
 			const focused = document.querySelector(".thread.focused");
-			return now.current === "idle" && !!button.current && !button.current.disabled && !document.querySelector("dialog[open]") && (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
+			return (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
 		},
 		start() {
 			start();
@@ -17573,6 +17577,7 @@ function useDictation(setText) {
 var CREATE_TIMEOUT_MS = 2e4;
 function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
 	const dialog = A(null);
+	const formRef = A(null);
 	const modal = !!onClose;
 	const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
 	const [draft] = d(() => readJSON(draftKey) || {});
@@ -17713,14 +17718,19 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 			setBusy(false);
 		}
 	};
-	const micButton = (mic, what) => voice?.stt && canRecord() && m$1`<${MicButton} status=${voice} what=${what}
+	const holdMic = () => {
+		const focused = document.activeElement;
+		if (!modal && !formRef.current?.contains(focused)) return null;
+		return [titleMic, detailsMic].find((m) => m.field.current === focused) || (titleMic.field.current?.value.trim() ? detailsMic : titleMic);
+	};
+	const micButton = (mic, what) => voice?.stt && canRecord() && m$1`<${MicButton} status=${voice} what=${what} hold=${() => holdMic() === mic}
     disabled=${locked || !!active && active !== mic} handle=${mic.mic}
     onPhase=${(phase) => {
 		mic.setPhase(phase);
 		if (phase === "starting") setMicNote("");
 	}}
     onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${micFailed} />`;
-	const form = m$1`<form class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
+	const form = m$1`<form ref=${formRef} class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
     ${!modal && m$1`<div class="task-compose-heading">New task</div>`}
     <div class="task-field">
       <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${(e) => pause.edit(setTitle)(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste} required=${active !== titleMic} />
