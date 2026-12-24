@@ -1130,3 +1130,37 @@ test('the terminal button opens the panel, and closing it gives the button the f
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+test('the reply box stays in the window when the usage arrives late and the header grows', async () => {
+  const { page, errors } = await setup(1100, 900, false); // here the usage needs a row of its own
+  let answerUsage;
+  await page.route('**/api/usage-summary', async route => {
+    await new Promise(resolve => { answerUsage = resolve; });
+    await route.fulfill({ json: { stale: false, providers: ['Anthropic', 'OpenAI', 'Google'].map(label => ({ id: label, label, percent: 40 })) } });
+  });
+  const sizes = () => page.evaluate(() => ({
+    header: document.querySelector('header.top').offsetHeight,
+    history: document.querySelector('.thread .msgs').offsetHeight,
+    end: Math.round(document.querySelector('.thread .composer').getBoundingClientRect().bottom),
+  }));
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.locator('.thread .composer textarea').waitFor();
+    await settled(page);
+    const before = await sizes();
+    // The terminal, opened by the viewer, still takes nothing from the history.
+    const terminal = page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true });
+    await terminal.click();
+    await page.locator('.scope pre').waitFor();
+    answerUsage();
+    await page.locator('.usage-summary').waitFor();
+    await page.waitForFunction(h => document.querySelector('.thread .msgs').offsetHeight !== h, before.history);
+    await terminal.click();
+    await page.locator('.scope').waitFor({ state: 'hidden' });
+    const after = await sizes();
+    assert.ok(after.header > before.header, 'the usage makes the header taller');
+    assert.equal(after.history, before.history - (after.header - before.header));
+    assert.equal(after.end, before.end);
+    assert.ok(after.end <= 900, `the reply box ends at ${after.end}`);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

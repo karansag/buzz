@@ -19462,20 +19462,35 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	};
 	_(() => {
 		if (!recipient || !page || focused || !expanded) return;
-		const el = threadRef.current;
-		let width = 0;
+		const el = threadRef.current, header = document.querySelector("header.top");
+		let width = 0, room = 0, above = 0;
+		const set = () => {
+			if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
+			else el.style.removeProperty("--history-fit");
+		};
 		const fit = () => {
 			if (width === innerWidth && matchMedia("(pointer: coarse)").matches) return;
 			width = innerWidth;
 			let top = 0;
 			for (let e = el; e; e = e.offsetParent) top += e.offsetTop;
-			const room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
-			if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
-			else el.style.removeProperty("--history-fit");
+			above = header.offsetHeight;
+			room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
+			set();
 		};
 		fit();
 		addEventListener("resize", fit);
-		return () => removeEventListener("resize", fit);
+		const headerSize = new ResizeObserver(() => {
+			const grown = header.offsetHeight - above;
+			above += grown;
+			if (!grown || room < FIT_MIN) return;
+			room = Math.max(FIT_MIN, room - grown);
+			set();
+		});
+		headerSize.observe(header);
+		return () => {
+			removeEventListener("resize", fit);
+			headerSize.disconnect();
+		};
 	}, [
 		recipient,
 		page,
