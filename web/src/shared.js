@@ -141,6 +141,8 @@ export function MachineBadge({ node }) {
 }
 
 export const ERROR_RED = "#e5484d";
+// The bees look the same in every theme, but for darker wings on a light page (--bee-wing).
+export const BEE_DARK = "#16120c";
 
 // The same error as a mark beside a name, where the bee is too small to show one.
 export function ErrorMark({ error }) {
@@ -158,14 +160,14 @@ export function Bee({ node, flavor, size = "", working = false, error = null }) 
     ${working && html`<g class="bee-working-halo" style=${`--working:${WORKING_HALO.color}`}>
       <circle cx="27" cy="21" r="28" fill=${WORKING_HALO.fill} stroke=${WORKING_HALO.color} stroke-width="2.5" />
     </g>`}
-    <ellipse cx="23" cy="10" rx="11" ry="6" fill="#f0e6d2" opacity=".65" transform="rotate(25 23 10)" />
-    <ellipse cx="23" cy="32" rx="11" ry="6" fill="#f0e6d2" opacity=".65" transform="rotate(-25 23 32)" />
+    <ellipse cx="23" cy="10" rx="11" ry="6" fill="var(--bee-wing)" opacity=".65" transform="rotate(25 23 10)" />
+    <ellipse cx="23" cy="32" rx="11" ry="6" fill="var(--bee-wing)" opacity=".65" transform="rotate(-25 23 32)" />
     <ellipse cx="26" cy="21" rx="19" ry="10" fill=${machineColor(node)} />
-    <path d="M19 12v18M29 11v20" stroke="#16120c" stroke-width="7" />
+    <path d="M19 12v18M29 11v20" stroke=${BEE_DARK} stroke-width="7" />
     <path d="M19 12v18M29 11v20" stroke=${harness.color} stroke-width="4" />
-    <circle cx="44" cy="21" r="6" fill="#16120c" /><circle cx="46" cy="19" r="1.3" fill="#f0e6d2" />
+    <circle cx="44" cy="21" r="6" fill=${BEE_DARK} /><circle cx="46" cy="19" r="1.3" fill="#f0e6d2" />
     ${error && html`<g class="bee-error"><title>${error}</title>
-      <circle cx="46" cy="9" r="10" fill=${ERROR_RED} stroke="#16120c" stroke-width="2" />
+      <circle cx="46" cy="9" r="10" fill=${ERROR_RED} stroke=${BEE_DARK} stroke-width="2" />
       <text x="46" y="14.5" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">!</text>
     </g>`}
   </svg>`;

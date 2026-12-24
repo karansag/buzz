@@ -1,16 +1,18 @@
-// Low-bandwidth mode: the header switch, slower polls, images and the
+// Low-bandwidth mode: its switch in the settings, slower polls, images and the
 // terminal on tap. (Auto-read is in voice.browser.js.)
 // Run with `npm run test:browser` (see fixtures/browser.js).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { image, mock } from './fixtures/mobile-state.js';
-import { fit, openMocked } from './fixtures/page.js';
+import { fit, openMocked, lowData, setLowData } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
 const KEY = 'agent-swarm:low-bandwidth';
-const toggleOf = page => page.getByRole('button', { name: 'Low-bandwidth mode' });
+const settingsOf = page => page.getByRole('button', { name: /^settings/ });
+// Whether the header says that low data is on, once it is drawn.
+const shownOn = page => settingsOf(page).waitFor().then(() => lowData(page));
 const saveData = () => Object.defineProperty(navigator, 'connection', { configurable: true,
   value: { saveData: true, addEventListener() {}, removeEventListener() {} } });
 const turnOn = page => page.addInitScript(key => { if (!sessionStorage.getItem('set')) { sessionStorage.setItem('set', '1'); localStorage.setItem(key, '1'); } }, KEY);
@@ -26,19 +28,19 @@ test('off by default; on by default with Save-Data; the choice is kept across re
   await data.page.addInitScript(saveData);
   try {
     await plain.page.goto(base + '#/');
-    assert.equal(await toggleOf(plain.page).getAttribute('aria-pressed'), 'false');
+    assert.equal(await shownOn(plain.page), false);
     await data.page.goto(base + '#/');
-    assert.equal(await toggleOf(data.page).getAttribute('aria-pressed'), 'true');
+    assert.equal(await shownOn(data.page), true);
     // An explicit "off" beats Save-Data, and survives a reload.
-    await toggleOf(data.page).click();
-    assert.equal(await toggleOf(data.page).getAttribute('aria-pressed'), 'false');
+    await setLowData(data.page, false);
+    assert.equal(await shownOn(data.page), false);
     assert.equal(await data.page.evaluate(k => localStorage.getItem(k), KEY), '0');
     await data.page.reload();
-    assert.equal(await toggleOf(data.page).getAttribute('aria-pressed'), 'false');
+    assert.equal(await shownOn(data.page), false);
     // And "on" without Save-Data.
-    await toggleOf(plain.page).click();
+    await setLowData(plain.page, true);
     await plain.page.reload();
-    assert.equal(await toggleOf(plain.page).getAttribute('aria-pressed'), 'true');
+    assert.equal(await shownOn(plain.page), true);
     assert.deepEqual([...plain.errors, ...data.errors], []);
   } finally { await plain.page.close(); await data.page.close(); }
 });
@@ -51,8 +53,8 @@ test('another tab turning it on changes this one', async () => {
   try {
     await page.goto(base + '#/');
     await other.goto(base + '#/');
-    await toggleOf(other).click();
-    await page.waitForFunction(() => document.querySelector('header .low-bandwidth')?.getAttribute('aria-pressed') === 'true');
+    await setLowData(other, true);
+    await page.waitForFunction(() => document.querySelector('header .settings-button.on'));
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
@@ -132,15 +134,16 @@ for (const low of [false, true]) {
 }
 
 for (const [width, touch] of [[390, true], [1280, false]]) {
-  test(`the switch fits the header at ${width}px`, async () => {
+  test(`the settings button fits the header while low data is on at ${width}px`, async () => {
     const { page, errors } = await openMocked(browser, width, 844, touch);
+    await turnOn(page);
     try {
       await page.goto(base + '#/agent/stoat');
-      const toggle = toggleOf(page);
-      await toggle.waitFor();
+      await settingsOf(page).waitFor();
+      assert.match(await settingsOf(page).innerText(), /low data/);
       const boxes = await page.evaluate(() => {
         const box = e => { const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
-        const toggle = document.querySelector('header .low-bandwidth');
+        const toggle = document.querySelector('header .settings-button');
         const others = [...document.querySelectorAll('header.top .right > *')].filter(e => e !== toggle && e.getBoundingClientRect().width);
         return { toggle: box(toggle), others: others.map(e => [e.className, box(e)]), width: document.documentElement.clientWidth };
       });
@@ -173,19 +176,19 @@ test('the switch still works in this tab when storage is full', async () => {
   try {
     await page.goto(base + '#/agent/stoat');
     await page.locator('.thread .msg-images img').first().waitFor();
-    await toggleOf(page).click();
-    assert.equal(await toggleOf(page).getAttribute('aria-pressed'), 'true');
+    await setLowData(page, true);
+    assert.equal(await shownOn(page), true);
     assert.equal(await page.evaluate(k => localStorage.getItem(k), KEY), null);
     await page.locator('.image-deferred').first().waitFor();
-    await toggleOf(page).click();
-    assert.equal(await toggleOf(page).getAttribute('aria-pressed'), 'false');
-    await toggleOf(page).click();
+    await setLowData(page, false);
+    assert.equal(await shownOn(page), false);
+    await setLowData(page, true);
     // Another tab that could save its choice wins.
     await page.evaluate(k => {
       window.__realSet(k, '0');
       dispatchEvent(new StorageEvent('storage', { key: k, newValue: '0' }));
     }, KEY);
-    await page.waitForFunction(() => document.querySelector('header .low-bandwidth').getAttribute('aria-pressed') === 'false');
+    await page.waitForFunction(() => !document.querySelector('header .settings-button.on'));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

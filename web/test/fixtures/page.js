@@ -89,3 +89,12 @@ export async function newTabAddress(page, open) {
   await tab.close();
   return address;
 }
+
+// Low data is switched in the settings dialog; the header's button says when it is on.
+export const lowData = page => page.locator('header .settings-button.on').count().then(n => n === 1);
+export async function setLowData(page, on) {
+  await page.getByRole('button', { name: /^settings/ }).click();
+  await page.getByRole('checkbox', { name: 'Use less data' }).setChecked(on);
+  await page.getByRole('button', { name: 'done', exact: true }).click();
+  await page.locator('dialog.settings').waitFor({ state: 'detached' });
+}

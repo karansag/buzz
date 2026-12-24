@@ -6,7 +6,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { api } from "./api.js";
 import { usePoll } from "./use-poll.js";
 import { noteHubClock } from "./hub-clock.js";
-import { LowBandwidthToggle, pollMs, useLowBandwidth } from "./low-bandwidth.js";
+import { Settings } from "./settings.js";
+import { startTheme } from "./theme.js";
+import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
 import { IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList } from "./machines.js";
@@ -74,22 +76,6 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
 // A page saved to the iOS home screen opens without Safari's address bar,
 // so it has no reload button and no pull-to-refresh. It gets its own.
 const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-
-function EnableNotifications() {
-  const [permission, setPermission] = useState(globalThis.Notification?.permission);
-  const [error, setError] = useState("");
-  const [asking, setAsking] = useState(false);
-  if (globalThis.__TAURI__ || !globalThis.Notification || permission === "granted") return null;
-  return html`<span class="notify-control"><button type="button" class="enable-notifications" disabled=${asking || permission === "denied"}
-    title=${permission === "denied" ? "Allow notifications in your browser's site settings" : "Notify you when Buzz is in the background"}
-    onClick=${async () => {
-      setAsking(true);
-      try { setPermission(await Notification.requestPermission()); setError(""); }
-      catch { setError("Could not enable notifications"); }
-      finally { setAsking(false); }
-    }}>${permission === "denied" ? "notifications blocked" : "enable notifications"}</button>
-    ${error && html`<span role="status">${error}</span>`}</span>`;
-}
 
 const ROSTER_OPEN_KEY = "swarm-roster-open";
 const LAST_AGENT_KEY = "swarm-last-agent";
@@ -544,9 +530,8 @@ function App() {
     </button>`}
     <div class="right">
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
-      <${EnableNotifications} />
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
-      <${LowBandwidthToggle} />
+      <${Settings} />
       <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
@@ -602,4 +587,5 @@ function App() {
   </main>`;
 }
 
+startTheme();
 render(html`<${App} />`, document.getElementById("app"));

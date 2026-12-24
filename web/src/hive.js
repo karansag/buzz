@@ -8,12 +8,13 @@ import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
-import { Bee, ERROR_RED, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, stopAgentPrompt } from "./shared.js";
+import { BEE_DARK, Bee, STATE, WORKING_HALO, agentShown, agentStatus, focusHash, harnessChoices, harnessStyle, hue, TASK_DRAG_TYPE, stopAgentPrompt } from "./shared.js";
 import { assignTask, setAgentTeam, stopRequest, taskTarget } from "./api.js";
 
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 
 import { machineColor, machineName } from "./machines.js";
+import { COLORS, asText, fade, onTheme } from "./theme.js";
 import { Crown, queenSuffix, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 
@@ -248,8 +249,8 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke();
     };
     const token = (task, x, y) => {
-      hex(x, y, 8, "rgba(242,169,59,.15)", "#b97f27");
-      ctx.fillStyle = "#f2a93b"; ctx.font = "8px ui-monospace, monospace";
+      hex(x, y, 8, fade(COLORS.accent, .15), COLORS.accentDim);
+      ctx.fillStyle = COLORS.accent; ctx.font = "8px ui-monospace, monospace";
       ctx.textAlign = "center"; ctx.textBaseline = "middle";
       ctx.fillText(`#${task.id}`, x, y + .5);
     };
@@ -358,16 +359,16 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         });
       // The state lists only recent done tasks; the count covers all of them.
       const done = (data.task_counts?.done ?? doneIds.size) - unshipped.size;
-      hex(doneX - 7, 34, 11, "rgba(143,191,111,.07)", "#567546");
-      hex(doneX, 28, 14, "rgba(143,191,111,.15)", "#8fbf6f");
-      ctx.fillStyle = "#8fbf6f"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+      hex(doneX - 7, 34, 11, fade(COLORS.ok, .07), COLORS.okDim);
+      hex(doneX, 28, 14, fade(COLORS.ok, .15), COLORS.ok);
+      ctx.fillStyle = COLORS.ok; ctx.textAlign = "right"; ctx.textBaseline = "middle";
       ctx.fillText(`shipped · ${done}`, doneX - 24, 28);
 
       // Teams: teammates cluster together on the flight ellipse; each team
       // gets a labeled outline that is also a drop target for bees and tasks.
       const teamsList = data.teams || [];
       const teamById = new Map(teamsList.map(t => [t.id, t]));
-      const teamColor = (name, alpha) => `hsl(${hue(name)} 45% 62% / ${alpha})`;
+      const teamColor = (name, alpha) => `hsl(${hue(name)} 45% ${COLORS.teamLight} / ${alpha})`;
       const grouped = [...running].sort((a, b) =>
         (a.team_id && teamById.has(a.team_id) ? a.team_id : 1e9) -
         (b.team_id && teamById.has(b.team_id) ? b.team_id : 1e9));
@@ -466,7 +467,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       const cellX = 38, cellY = 34;
       taskCellsRef.current = [];
       if (dragTaskRef.current === null && !dragBeeRef.current && dragBoxRef.current === null) {
-        ctx.fillStyle = "#a89878"; ctx.font = "10px ui-monospace, monospace";
+        ctx.fillStyle = COLORS.textDim; ctx.font = "10px ui-monospace, monospace";
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillText(`task comb · ${waitingCount} waiting · ${carriedCount} carried`, center.x, 17);
       }
@@ -488,7 +489,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       });
       // dependency edges, drawn under the cells they connect
       const cellById = new Map(taskCellsRef.current.map(c => [c.task.id, c]));
-      ctx.save(); ctx.strokeStyle = "rgba(242,169,59,.3)"; ctx.lineWidth = 1;
+      ctx.save(); ctx.strokeStyle = fade(COLORS.accent, .3); ctx.lineWidth = 1;
       for (const cell of taskCellsRef.current)
         for (const dep of cell.task.depends_on || []) {
           const from = cellById.get(dep);
@@ -503,22 +504,22 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         ctx.save();
         if (blocked) ctx.setLineDash([3, 3]);
         hex(x, y, TASK_CELL_RADIUS,
-          stranded ? "rgba(224,108,85,.10)" : team ? teamColor(team.name, .12) : "rgba(242,169,59,.12)",
-          stranded ? "#e06c55" : team ? teamColor(team.name, .8) : "#b97f27");
+          stranded ? fade(COLORS.alert, .10) : team ? teamColor(team.name, .12) : fade(COLORS.accent, .12),
+          stranded ? COLORS.alert : team ? teamColor(team.name, .8) : COLORS.accentDim);
         ctx.restore();
-        ctx.fillStyle = stranded ? "#e06c55" : "#f2a93b";
+        ctx.fillStyle = stranded ? COLORS.alert : COLORS.accent;
         ctx.font = "9px ui-monospace, monospace"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillText(`#${task.id}`, x, y + .5);
         if (lifted) ctx.globalAlpha = 1;
       }
       if (waitingCount > visible.length) {
-        ctx.fillStyle = "#a89878"; ctx.font = "9px ui-monospace, monospace";
+        ctx.fillStyle = COLORS.textDim; ctx.font = "9px ui-monospace, monospace";
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
         ctx.fillText(`+${waitingCount - visible.length} more`, center.x, 202);
       }
 
-      hex(ownerNode.x, ownerNode.y, 8, "rgba(242,169,59,.09)", "#b97f27");
-      ctx.fillStyle = "#f2a93b"; ctx.font = "9px ui-monospace, monospace";
+      hex(ownerNode.x, ownerNode.y, 8, fade(COLORS.accent, .09), COLORS.accentDim);
+      ctx.fillStyle = COLORS.accent; ctx.font = "9px ui-monospace, monospace";
       ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
       ctx.fillText("owner", ownerNode.x, 253);
 
@@ -589,7 +590,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
             return { x: center.x + rx * c / k, y: 128 + rx * .62 * s * c / k };
           };
           ctx.save();
-          ctx.strokeStyle = `rgba(242,169,59,${.28 * mix})`; ctx.setLineDash([2, 5]);
+          ctx.strokeStyle = fade(COLORS.accent, .28 * mix); ctx.setLineDash([2, 5]);
           ctx.beginPath();
           for (let k = 0; k <= 96; k++) {
             const p = loop(k / 96 * Math.PI * 2);
@@ -636,16 +637,16 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const flap = still ? 0 : Math.sin(now / 1000 * (dancing ? 60 : busy ? 44 : 30)) * .35;
         // Local +x is forward, so the wings tilt their outer ends back over the
         // abdomen (up-and-back for the top wing, down-and-back for the bottom).
-        ctx.fillStyle = "rgba(240,230,210,.5)";
+        ctx.fillStyle = fade(COLORS.wing, .5);
         ctx.beginPath(); ctx.ellipse(-2, -7, 6, 3, .45 + flap, 0, Math.PI * 2); ctx.fill();
         ctx.beginPath(); ctx.ellipse(-2, 7, 6, 3, -.45 - flap, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = machineColor(r.node);
         ctx.beginPath(); ctx.ellipse(0, 0, 12, 6, 0, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = "#16120c";
+        ctx.fillStyle = BEE_DARK;
         ctx.fillRect(-5, -6, 4.5, 12); ctx.fillRect(1, -6, 4.5, 12);
         ctx.fillStyle = harness.color;
         ctx.fillRect(-4, -6, 2.5, 12); ctx.fillRect(2, -6, 2.5, 12);
-        ctx.fillStyle = "#16120c"; ctx.beginPath(); ctx.arc(11, 0, 3.5, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = BEE_DARK; ctx.beginPath(); ctx.arc(11, 0, 3.5, 0, Math.PI * 2); ctx.fill();
         ctx.restore();
         if (picked) token(picked, x, y + 16);
         if (bee.cargo) token(bee.cargo, x + (picked ? -16 : 0), y + 16);
@@ -654,7 +655,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
           token(task, x + Math.cos(a) * 25, y + Math.sin(a) * 22);
         });
         if (extras.length > 4) {
-          ctx.fillStyle = "#a89878"; ctx.font = "8px ui-monospace, monospace";
+          ctx.fillStyle = COLORS.textDim; ctx.font = "8px ui-monospace, monospace";
           ctx.textAlign = "center"; ctx.textBaseline = "middle";
           ctx.fillText(`+${extras.length - 4}`, x + 29, y + 12);
         }
@@ -669,23 +670,23 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const nameW = ctx.measureText(shortName).width;
         const labelLeft = x - (markW + markGap + nameW) / 2;
         ctx.textAlign = "left";
-        ctx.fillStyle = harness.color;
+        ctx.fillStyle = asText(harness.color);
         ctx.fillText(harness.mark, labelLeft, labelY);
-        ctx.fillStyle = "#a89878";
+        ctx.fillStyle = COLORS.textDim;
         ctx.fillText(shortName, labelLeft + markW + markGap, labelY);
         ctx.textAlign = "center";
         ctx.font = "8px ui-monospace, monospace";
-        ctx.fillStyle = machineColor(r.node);
+        ctx.fillStyle = asText(machineColor(r.node));
         ctx.fillText(machineName(r.node), x, labelY + 11);
         const error = r.activity?.error;
         const attention = error || (r.activity && r.activity.status === "needs_attention");
         if (attention) {
-          ctx.fillStyle = error ? ERROR_RED : "#f2a93b"; ctx.font = `bold ${error ? 17 : 13}px ui-monospace, monospace`;
+          ctx.fillStyle = error ? COLORS.error : COLORS.attention; ctx.font = `bold ${error ? 17 : 13}px ui-monospace, monospace`;
           ctx.textBaseline = "alphabetic"; ctx.fillText("!", x, y - 14);
         }
         const myTeam = (r.team_id && teamById.get(r.team_id)) || null;
         if (myTeam && myTeam.queen === name) {
-          ctx.fillStyle = "#f2a93b"; ctx.font = "bold 13px ui-monospace, monospace";
+          ctx.fillStyle = COLORS.accent; ctx.font = "bold 13px ui-monospace, monospace";
           ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
           ctx.fillText("♛", x, y - (attention ? 27 : 15));
         }
@@ -700,7 +701,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       if (dragBee && dragPointRef.current) {
         const p = dragPointRef.current;
         const draggedRecipient = grouped.find(r => r.user_id === dragBeeRef.current);
-        ctx.save(); ctx.strokeStyle = "rgba(240,230,210,.3)"; ctx.setLineDash([3, 4]);
+        ctx.save(); ctx.strokeStyle = fade(COLORS.text, .3); ctx.setLineDash([3, 4]);
         ctx.beginPath(); ctx.moveTo(dragBee.x, dragBee.y); ctx.lineTo(p.x, p.y); ctx.stroke();
         ctx.restore();
         ctx.save(); ctx.globalAlpha = .85;
@@ -715,13 +716,13 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const labelW = ctx.measureText(label).width + 14;
         const lx = Math.max(5, Math.min(width - labelW - 5, ax - labelW / 2));
         const ly = Math.max(5, ay);
-        ctx.fillStyle = "#241c11"; ctx.beginPath(); ctx.roundRect(lx, ly, labelW, 21, 6); ctx.fill();
-        ctx.strokeStyle = "#f2a93b"; ctx.stroke();
-        ctx.fillStyle = "#f0e6d2"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.fillStyle = COLORS.panel; ctx.beginPath(); ctx.roundRect(lx, ly, labelW, 21, 6); ctx.fill();
+        ctx.strokeStyle = COLORS.accent; ctx.stroke();
+        ctx.fillStyle = COLORS.text; ctx.textAlign = "left"; ctx.textBaseline = "middle";
         ctx.fillText(label, lx + 7, ly + 11);
       };
       const banner = (text) => {
-        ctx.fillStyle = "#f2a93b"; ctx.font = "11px ui-monospace, monospace";
+        ctx.fillStyle = COLORS.accent; ctx.font = "11px ui-monospace, monospace";
         ctx.textAlign = "center"; ctx.textBaseline = "alphabetic";
         ctx.fillText(text, width / 2, 18);
       };
@@ -732,8 +733,8 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         banner(dragBeeRef.current ? `release to stop ${dragBeeRef.current}` : `release to trash task #${dragTaskRef.current}`);
       } else if (dragTaskRef.current && dropTarget) {
         ctx.save();
-        ctx.strokeStyle = "#f2a93b"; ctx.lineWidth = 2;
-        ctx.shadowColor = "rgba(242,169,59,.8)"; ctx.shadowBlur = 13;
+        ctx.strokeStyle = COLORS.accent; ctx.lineWidth = 2;
+        ctx.shadowColor = fade(COLORS.accent, .8); ctx.shadowBlur = 13;
         ctx.beginPath(); ctx.arc(dropTarget.x, dropTarget.y, 24, 0, Math.PI * 2); ctx.stroke();
         ctx.restore();
         dropLabel(`assign #${dragTaskRef.current} to ${dropTargetRef.current}`,
@@ -770,7 +771,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const c = { x: (s.a.x + s.b.x) / 2, y: (s.a.y + s.b.y) / 2 - 40 };
         for (let i = 9; i >= 0; i--) {
           const p = point(s.a, s.b, c, Math.max(0, u - i * .025));
-          ctx.fillStyle = `rgba(242,169,59,${(10-i) / 13})`;
+          ctx.fillStyle = fade(COLORS.accent, (10-i) / 13);
           ctx.beginPath(); ctx.arc(p.x, p.y, i ? 1.2 : 2.5, 0, Math.PI * 2); ctx.fill();
         }
       }
@@ -802,9 +803,9 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const w = ctx.measureText(label).width + 12;
         const tx = Math.max(4, Math.min(width - w - 4, hovered.x - w / 2));
         const ty = Math.max(4, hovered.y - 31);
-        ctx.fillStyle = "#241c11"; ctx.beginPath(); ctx.roundRect(tx, ty, w, 19, 5); ctx.fill();
-        ctx.strokeStyle = "#3a2d1a"; ctx.stroke();
-        ctx.fillStyle = "#f0e6d2"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.fillStyle = COLORS.panel; ctx.beginPath(); ctx.roundRect(tx, ty, w, 19, 5); ctx.fill();
+        ctx.strokeStyle = COLORS.line; ctx.stroke();
+        ctx.fillStyle = COLORS.text; ctx.textAlign = "left"; ctx.textBaseline = "middle";
         ctx.fillText(label, tx + 6, ty + 10);
       }
       const taskCell = taskHoverRef.current;
@@ -820,9 +821,9 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
         const w = Math.min(width - 16, ctx.measureText(label).width + 12);
         const tx = Math.max(8, Math.min(width - w - 8, taskCell.x - w / 2));
         const ty = Math.min(232, taskCell.y + 25);
-        ctx.fillStyle = "#241c11"; ctx.beginPath(); ctx.roundRect(tx, ty, w, 19, 5); ctx.fill();
-        ctx.strokeStyle = taskCell.stranded ? "#e06c55" : "#b97f27"; ctx.stroke();
-        ctx.fillStyle = "#f0e6d2"; ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.fillStyle = COLORS.panel; ctx.beginPath(); ctx.roundRect(tx, ty, w, 19, 5); ctx.fill();
+        ctx.strokeStyle = taskCell.stranded ? COLORS.alert : COLORS.accentDim; ctx.stroke();
+        ctx.fillStyle = COLORS.text; ctx.textAlign = "left"; ctx.textBaseline = "middle";
         ctx.fillText(label, tx + 6, ty + 10, w - 12);
       }
     };
@@ -1112,6 +1113,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
     window.addEventListener("dragstart", dragStart);
     window.addEventListener("drop", clearDrop);
     window.addEventListener("dragend", clearDrop);
+    const offTheme = onTheme(() => { if (reduced) draw(performance.now(), true); });
     const resize = new ResizeObserver(() => { if (reduced) draw(performance.now(), true); });
     resize.observe(canvas);
     if (reduced) draw(performance.now(), true);
@@ -1123,7 +1125,7 @@ export function HiveView({ state, refresh, machine, harness = null, setHarness =
       frame = requestAnimationFrame(tick);
     }
     return () => {
-      resize.disconnect();
+      resize.disconnect(); offTheme();
       cancelAnimationFrame(frame); drawRef.current = null; delete window.__hive;
       canvas.removeEventListener("mousemove", move); canvas.removeEventListener("mouseleave", leave);
       canvas.removeEventListener("click", click);

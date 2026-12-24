@@ -165,8 +165,10 @@ for (const width of [390, 1500]) {
       assert.deepEqual((await page.locator('.thread .tag').allInnerTexts()).filter(t => /^0/.test(t.trim())), []);
       assert.equal(await page.evaluate(() => window.notificationRequests), 0);
       assert.equal(await page.evaluate(() => window.notices.length), 0);
+      await page.getByRole('button', {name: 'settings', exact: true}).click();
       await page.getByRole('button', {name: 'enable notifications', exact: true}).click();
       await page.getByRole('button', {name: 'enable notifications', exact: true}).waitFor({state:'detached'});
+      await page.getByRole('button', {name: 'done', exact: true}).click();
       assert.equal(await page.evaluate(() => window.notificationRequests), 1);
       await page.goto(`${base}#/chats`);
       await page.locator('.chat-line .notification-mark').waitFor();

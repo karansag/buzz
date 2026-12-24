@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Buzz</title>
   <meta name="theme-color" content="#16120c">
+  <script>
+    // Before the first paint, so that no other colour shows. The same list is in theme.js.
+    try {
+      const bars = { blue: "#0d1520", graphite: "#141415", "solarized-dark": "#002b36", "solarized-light": "#fdf6e3" };
+      const theme = localStorage.getItem("agent-swarm:theme");
+      if (Object.hasOwn(bars, theme)) {
+        document.documentElement.dataset.theme = theme;
+        document.querySelector('meta[name="theme-color"]').content = bars[theme];
+      }
+    } catch { /* storage is blocked: Honey */ }
+  </script>
   <meta name="apple-mobile-web-app-title" content="Buzz">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">

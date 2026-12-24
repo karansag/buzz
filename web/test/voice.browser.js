@@ -6,7 +6,7 @@ import { preview } from "vite";
 import { chromium } from "playwright";
 import { fixture, image, mock, now } from "./fixtures/mobile-state.js";
 import { TWICE } from "./fixtures/press-twice.js";
-import { settled } from "./fixtures/page.js";
+import { settled, setLowData } from "./fixtures/page.js";
 import { stubs } from "./fixtures/voice-stubs.js";
 
 let browser, server, base;
@@ -910,7 +910,7 @@ test("low-bandwidth mode pauses auto-read but keeps the choice and the speaker b
     await page.waitForFunction(() => window.__plays.length > 0);
     assert.deepEqual(calls.speak.map(c => c.text), ["While paused."]);
     // Off again: auto-read resumes with the next message, without the backlog.
-    await page.getByRole("button", { name: "Low-bandwidth mode" }).click();
+    await setLowData(page, false);
     await page.waitForFunction(() => !document.querySelector(".auto-read.paused"));
     assert.equal(await toggle.innerText(), "🔊");
     await page.waitForTimeout(300); // sent a moment after resuming
@@ -939,7 +939,7 @@ test("turning low-bandwidth mode off does not read what arrived while it was on"
     // Sent while paused, and not yet polled (polls are 10 s apart).
     state.messages.push({ id: 30, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Sent while paused.", status: "delivered", attachments: [] });
     await page.waitForTimeout(200);
-    await page.getByRole("button", { name: "Low-bandwidth mode" }).click();
+    await setLowData(page, false);
     // The poll right after turning it off brings it in: shown, not read.
     await page.waitForFunction(() => document.querySelector('[data-message-id="30"]'), null, { timeout: 5000 });
     await page.waitForTimeout(800);
@@ -969,13 +969,13 @@ for (const slowFirst of [false, true]) {
     });
     try {
       await page.goto(base + "#/");
-      await page.getByRole("button", { name: "Low-bandwidth mode" }).waitFor();
+      await page.locator("header .settings-button.on").waitFor();
       await page.waitForTimeout(2000); // the state shown is now 2 s old
       await page.evaluate(() => { location.hash = "#/agent/stoat"; });
       await page.getByRole("button", { name: "Read new messages aloud" }).waitFor();
       state.messages.push({ id: 40, sender: "stoat", recipient: "owner", ts: Date.now() / 1000, content: "Just before.", status: "delivered", attachments: [] });
       await page.waitForTimeout(350);
-      await page.getByRole("button", { name: "Low-bandwidth mode" }).click();
+      await setLowData(page, false);
       const resumed = Date.now();
       await page.waitForFunction(() => document.querySelector('[data-message-id="40"]'), null, { timeout: 5000 });
       // Sent 800 ms after resuming, stamped with the hub's real time.

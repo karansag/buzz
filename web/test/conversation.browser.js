@@ -672,8 +672,8 @@ for (const width of [390, 1280]) {
       await assertFeedback('sample.txt not added: fixture upload rejected', 'error', '--alert');
       await composer.getByRole('textbox', { name: 'Message stoat as owner' }).fill('Check receipt.');
       await composer.getByRole('button', { name: 'send', exact: true }).click();
-      await assertFeedback('will be tried again', 'warning', '--honey');
-      await assertFeedback('delivered', 'sent', '--moss');
+      await assertFeedback('will be tried again', 'warning', '--accent');
+      await assertFeedback('delivered', 'sent', '--ok');
       assert.equal(attempts, 2);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }

@@ -520,7 +520,7 @@ function D(n, t) {
 }
 //#endregion
 //#region web/src/machines.js
-var COLORS = [
+var COLORS$1 = [
 	"#80bfff",
 	"#c4a0f5",
 	"#91a4ee",
@@ -534,7 +534,7 @@ var machineName = (name) => name || "Unknown machine";
 function machineColor(name) {
 	let hash = 2166136261;
 	for (const c of machineName(name)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
-	return COLORS[(hash >>> 0) % COLORS.length];
+	return COLORS$1[(hash >>> 0) % COLORS$1.length];
 }
 function machineList(nodes = [], recipients = []) {
 	const all = new Map(nodes.map((n) => [machineName(n.name), {
@@ -803,7 +803,7 @@ function Avatar({ name, size }) {
 function MachineBadge({ node }) {
 	return m$1`<span class="machine-badge" style=${`--machine:${machineColor(node)}`} title=${`Machine: ${machineName(node)}`}><span class="machine-mark" aria-hidden="true"></span>${machineName(node)}</span>`;
 }
-var ERROR_RED = "#e5484d";
+var BEE_DARK = "#16120c";
 function ErrorMark({ error }) {
 	return error ? m$1`<span class="agent-error-mark" title=${error} aria-label=${`error: ${error}`}>!</span>` : null;
 }
@@ -814,14 +814,14 @@ function Bee({ node, flavor, size = "", working = false, error = null }) {
     ${working && m$1`<g class="bee-working-halo" style=${`--working:${WORKING_HALO.color}`}>
       <circle cx="27" cy="21" r="28" fill=${WORKING_HALO.fill} stroke=${WORKING_HALO.color} stroke-width="2.5" />
     </g>`}
-    <ellipse cx="23" cy="10" rx="11" ry="6" fill="#f0e6d2" opacity=".65" transform="rotate(25 23 10)" />
-    <ellipse cx="23" cy="32" rx="11" ry="6" fill="#f0e6d2" opacity=".65" transform="rotate(-25 23 32)" />
+    <ellipse cx="23" cy="10" rx="11" ry="6" fill="var(--bee-wing)" opacity=".65" transform="rotate(25 23 10)" />
+    <ellipse cx="23" cy="32" rx="11" ry="6" fill="var(--bee-wing)" opacity=".65" transform="rotate(-25 23 32)" />
     <ellipse cx="26" cy="21" rx="19" ry="10" fill=${machineColor(node)} />
-    <path d="M19 12v18M29 11v20" stroke="#16120c" stroke-width="7" />
+    <path d="M19 12v18M29 11v20" stroke=${BEE_DARK} stroke-width="7" />
     <path d="M19 12v18M29 11v20" stroke=${harness.color} stroke-width="4" />
-    <circle cx="44" cy="21" r="6" fill="#16120c" /><circle cx="46" cy="19" r="1.3" fill="#f0e6d2" />
+    <circle cx="44" cy="21" r="6" fill=${BEE_DARK} /><circle cx="46" cy="19" r="1.3" fill="#f0e6d2" />
     ${error && m$1`<g class="bee-error"><title>${error}</title>
-      <circle cx="46" cy="9" r="10" fill=${"#e5484d"} stroke="#16120c" stroke-width="2" />
+      <circle cx="46" cy="9" r="10" fill=${"#e5484d"} stroke=${"#16120c"} stroke-width="2" />
       <text x="46" y="14.5" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">!</text>
     </g>`}
   </svg>`;
@@ -10281,22 +10281,22 @@ function highlightBoardMentions(markup, members) {
 //#region web/src/low-bandwidth.js
 var LOW_BANDWIDTH_KEY = "agent-swarm:low-bandwidth";
 var LOW_POLL_MS = 1e4;
-var events$1 = new EventTarget();
-var unsaved$1 = null;
+var events$2 = new EventTarget();
+var unsaved$2 = null;
 function lowBandwidthFrom(stored, saveData) {
 	if (stored === "1") return true;
 	if (stored === "0") return false;
 	return saveData === true;
 }
-var isLowBandwidth = () => unsaved$1 ?? lowBandwidthFrom(readStored("agent-swarm:low-bandwidth"), globalThis.navigator?.connection?.saveData);
+var isLowBandwidth = () => unsaved$2 ?? lowBandwidthFrom(readStored("agent-swarm:low-bandwidth"), globalThis.navigator?.connection?.saveData);
 function setLowBandwidth(on) {
 	try {
 		localStorage.setItem(LOW_BANDWIDTH_KEY, on ? "1" : "0");
-		unsaved$1 = null;
+		unsaved$2 = null;
 	} catch {
-		unsaved$1 = on;
+		unsaved$2 = on;
 	}
-	events$1.dispatchEvent(new Event("change"));
+	events$2.dispatchEvent(new Event("change"));
 }
 var pollMs = (low) => low ? LOW_POLL_MS : POLL_MS$1;
 function useLowBandwidth() {
@@ -10305,17 +10305,17 @@ function useLowBandwidth() {
 		const update = () => setLow(isLowBandwidth());
 		const stored = (e) => {
 			if (e.key === "agent-swarm:low-bandwidth" || e.key === null) {
-				unsaved$1 = null;
+				unsaved$2 = null;
 				update();
 			}
 		};
 		const connection = globalThis.navigator?.connection;
-		events$1.addEventListener("change", update);
+		events$2.addEventListener("change", update);
 		addEventListener("storage", stored);
 		connection?.addEventListener?.("change", update);
 		update();
 		return () => {
-			events$1.removeEventListener("change", update);
+			events$2.removeEventListener("change", update);
 			removeEventListener("storage", stored);
 			connection?.removeEventListener?.("change", update);
 		};
@@ -10323,9 +10323,8 @@ function useLowBandwidth() {
 	return low;
 }
 function LowBandwidthToggle() {
-	const low = useLowBandwidth();
-	return m$1`<button type="button" class=${`low-bandwidth ${low ? "on" : ""}`} aria-pressed=${low}
-    aria-label="Low-bandwidth mode" title=${low ? "Low-bandwidth mode is on: polls every 10 s, images and the terminal load on tap, no auto-read. Tap to turn off." : "Turn on low-bandwidth mode: poll every 10 s, load images and the terminal on tap, pause auto-read."} onClick=${() => setLowBandwidth(!low)}>low data</button>`;
+	return m$1`<label class="low-bandwidth"><input type="checkbox" checked=${useLowBandwidth()}
+    onChange=${(e) => setLowBandwidth(e.target.checked)} /> Use less data</label>`;
 }
 //#endregion
 //#region web/src/attachments.js
@@ -11098,6 +11097,154 @@ function hubAheadAtMost() {
 	return Math.min(...recent.map((s) => s.ahead));
 }
 //#endregion
+//#region web/src/theme.js
+var THEME_KEY = "agent-swarm:theme";
+var THEMES = [
+	{
+		key: "honey",
+		label: "Honey",
+		bar: "#16120c"
+	},
+	{
+		key: "blue",
+		label: "Blue",
+		bar: "#0d1520"
+	},
+	{
+		key: "graphite",
+		label: "Graphite",
+		bar: "#141415"
+	},
+	{
+		key: "solarized-dark",
+		label: "Solarized dark",
+		bar: "#002b36"
+	},
+	{
+		key: "solarized-light",
+		label: "Solarized light",
+		bar: "#fdf6e3"
+	}
+];
+var themeFrom = (stored) => THEMES.find((t) => t.key === stored) || THEMES[0];
+var events$1 = new EventTarget();
+var unsaved$1 = null;
+var current = () => themeFrom(unsaved$1 ?? readStored("agent-swarm:theme"));
+var COLORS = {};
+var CANVAS = {
+	accent: "accent",
+	accentDim: "accent-dim",
+	ok: "ok",
+	okDim: "ok-dim",
+	alert: "alert",
+	attention: "state-attention",
+	text: "text",
+	textDim: "text-dim",
+	panel: "panel",
+	line: "line",
+	wing: "bee-wing",
+	error: "error",
+	teamLight: "team-light"
+};
+var tint = 0;
+var channels = (color) => [
+	1,
+	3,
+	5
+].map((i) => parseInt(color.slice(i, i + 2), 16));
+var fade = (color, alpha) => `rgb(${channels(color).join(" ")} / ${alpha})`;
+function asText(color) {
+	const text = channels(COLORS.text);
+	return `rgb(${channels(color).map((c, i) => Math.round(c + (text[i] - c) * tint)).join(" ")})`;
+}
+function apply$1() {
+	const { key, bar } = current();
+	document.documentElement.dataset.theme = key;
+	document.querySelector("meta[name=\"theme-color\"]").content = bar;
+	const css = getComputedStyle(document.documentElement);
+	for (const [name, variable] of Object.entries(CANVAS)) COLORS[name] = css.getPropertyValue(`--${variable}`).trim();
+	tint = parseFloat(css.getPropertyValue("--tint")) / 100;
+	events$1.dispatchEvent(new Event("change"));
+}
+function startTheme() {
+	apply$1();
+	addEventListener("storage", (e) => {
+		if (e.key === "agent-swarm:theme" || e.key === null) {
+			unsaved$1 = null;
+			apply$1();
+		}
+	});
+}
+function setTheme(key) {
+	try {
+		localStorage.setItem(THEME_KEY, key);
+		unsaved$1 = null;
+	} catch {
+		unsaved$1 = key;
+	}
+	apply$1();
+}
+function onTheme(listener) {
+	events$1.addEventListener("change", listener);
+	return () => events$1.removeEventListener("change", listener);
+}
+function useTheme() {
+	const [key, setKey] = d(() => current().key);
+	h(() => onTheme(() => setKey(current().key)), []);
+	return key;
+}
+//#endregion
+//#region web/src/settings.js
+function Notifications() {
+	const [permission, setPermission] = d(globalThis.Notification?.permission);
+	const [error, setError] = d("");
+	const [asking, setAsking] = d(false);
+	if (globalThis.__TAURI__) return m$1`<span>The app shows them.</span>`;
+	if (!globalThis.Notification) return m$1`<span>This browser cannot show them here.</span>`;
+	if (permission === "granted") return m$1`<span>On, while Buzz is in the background.</span>`;
+	if (permission === "denied") return m$1`<span>Blocked. Allow them in your browser's site settings.</span>`;
+	return m$1`<span><button type="button" class="mini" disabled=${asking}
+    title="Notify you when Buzz is in the background"
+    onClick=${async () => {
+		setAsking(true);
+		try {
+			setPermission(await Notification.requestPermission());
+			setError("");
+		} catch {
+			setError("Could not enable notifications");
+		} finally {
+			setAsking(false);
+		}
+	}}>enable notifications</button>${error && m$1` <span role="status">${error}</span>`}</span>`;
+}
+function SettingsDialog({ onClose }) {
+	const dialog = A(null);
+	const theme = useTheme();
+	return m$1`<${Dialog} dialogRef=${dialog} className="settings" labelledBy="settings-title" closeOnBackdrop=${true} onClose=${onClose}>
+    <h2 id="settings-title">Settings</h2>
+    <fieldset class="settings-themes">
+      <legend>Theme</legend>
+      ${THEMES.map((t) => m$1`<label key=${t.key} class=${theme === t.key ? "on" : ""}>
+        <input type="radio" name="theme" value=${t.key} checked=${theme === t.key} autofocus=${theme === t.key}
+          onChange=${() => setTheme(t.key)} />
+        <span class="settings-sample" data-theme=${t.key} aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>${t.label}</span></label>`)}
+    </fieldset>
+    <div class="settings-row"><h3>Low data</h3><${LowBandwidthToggle} />
+      <p>Checks for news every 10 s, loads images and the terminal when you tap them, and does not read aloud by itself.</p></div>
+    <div class="settings-row"><h3>Notifications</h3><${Notifications} /></div>
+    <p class="settings-note">Kept in this browser.</p>
+    <div class="page-dialog-actions"><button type="button" class="act" onClick=${() => dialog.current.close()}>done</button></div>
+  </${Dialog}>`;
+}
+function Settings() {
+	const [open, setOpen] = d(false);
+	const low = useLowBandwidth();
+	return m$1`<button type="button" class=${`settings-button ${low ? "on" : ""}`} aria-haspopup="dialog"
+      title="Theme, low data, notifications" onClick=${() => setOpen(true)}>settings${low && m$1`<span> · low data</span>`}</button>
+    ${open && m$1`<${SettingsDialog} onClose=${() => setOpen(false)} />`}`;
+}
+//#endregion
 //#region web/src/state-delta.js
 var UNKNOWN_ACTIVITY = Object.freeze({
 	status: "unknown",
@@ -11571,8 +11718,8 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			ctx.stroke();
 		};
 		const token = (task, x, y) => {
-			hex(x, y, 8, "rgba(242,169,59,.15)", "#b97f27");
-			ctx.fillStyle = "#f2a93b";
+			hex(x, y, 8, fade(COLORS.accent, .15), COLORS.accentDim);
+			ctx.fillStyle = COLORS.accent;
 			ctx.font = "8px ui-monospace, monospace";
 			ctx.textAlign = "center";
 			ctx.textBaseline = "middle";
@@ -11718,15 +11865,15 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				if (out && e.kind === "ship" && doneIds.has(e.id)) unshipped.add(e.id);
 			});
 			const done = (data.task_counts?.done ?? doneIds.size) - unshipped.size;
-			hex(doneX - 7, 34, 11, "rgba(143,191,111,.07)", "#567546");
-			hex(doneX, 28, 14, "rgba(143,191,111,.15)", "#8fbf6f");
-			ctx.fillStyle = "#8fbf6f";
+			hex(doneX - 7, 34, 11, fade(COLORS.ok, .07), COLORS.okDim);
+			hex(doneX, 28, 14, fade(COLORS.ok, .15), COLORS.ok);
+			ctx.fillStyle = COLORS.ok;
 			ctx.textAlign = "right";
 			ctx.textBaseline = "middle";
 			ctx.fillText(`shipped · ${done}`, doneX - 24, 28);
 			const teamsList = data.teams || [];
 			const teamById = new Map(teamsList.map((t) => [t.id, t]));
-			const teamColor = (name, alpha) => `hsl(${hue(name)} 45% 62% / ${alpha})`;
+			const teamColor = (name, alpha) => `hsl(${hue(name)} 45% ${COLORS.teamLight} / ${alpha})`;
 			const grouped = [...running].sort((a, b) => (a.team_id && teamById.has(a.team_id) ? a.team_id : 1e9) - (b.team_id && teamById.has(b.team_id) ? b.team_id : 1e9));
 			const positioned = new Set([...teamPos.keys()].filter((id) => teamById.has(id)));
 			const posOf = (id) => {
@@ -11851,7 +11998,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			const cellX = 38, cellY = 34;
 			taskCellsRef.current = [];
 			if (dragTaskRef.current === null && !dragBeeRef.current && dragBoxRef.current === null) {
-				ctx.fillStyle = "#a89878";
+				ctx.fillStyle = COLORS.textDim;
 				ctx.font = "10px ui-monospace, monospace";
 				ctx.textAlign = "center";
 				ctx.textBaseline = "middle";
@@ -11882,7 +12029,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			});
 			const cellById = new Map(taskCellsRef.current.map((c) => [c.task.id, c]));
 			ctx.save();
-			ctx.strokeStyle = "rgba(242,169,59,.3)";
+			ctx.strokeStyle = fade(COLORS.accent, .3);
 			ctx.lineWidth = 1;
 			for (const cell of taskCellsRef.current) for (const dep of cell.task.depends_on || []) {
 				const from = cellById.get(dep);
@@ -11899,9 +12046,9 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				if (lifted) ctx.globalAlpha = .3;
 				ctx.save();
 				if (blocked) ctx.setLineDash([3, 3]);
-				hex(x, y, TASK_CELL_RADIUS, stranded ? "rgba(224,108,85,.10)" : team ? teamColor(team.name, .12) : "rgba(242,169,59,.12)", stranded ? "#e06c55" : team ? teamColor(team.name, .8) : "#b97f27");
+				hex(x, y, TASK_CELL_RADIUS, stranded ? fade(COLORS.alert, .1) : team ? teamColor(team.name, .12) : fade(COLORS.accent, .12), stranded ? COLORS.alert : team ? teamColor(team.name, .8) : COLORS.accentDim);
 				ctx.restore();
-				ctx.fillStyle = stranded ? "#e06c55" : "#f2a93b";
+				ctx.fillStyle = stranded ? COLORS.alert : COLORS.accent;
 				ctx.font = "9px ui-monospace, monospace";
 				ctx.textAlign = "center";
 				ctx.textBaseline = "middle";
@@ -11909,14 +12056,14 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				if (lifted) ctx.globalAlpha = 1;
 			}
 			if (waitingCount > visible.length) {
-				ctx.fillStyle = "#a89878";
+				ctx.fillStyle = COLORS.textDim;
 				ctx.font = "9px ui-monospace, monospace";
 				ctx.textAlign = "center";
 				ctx.textBaseline = "middle";
 				ctx.fillText(`+${waitingCount - visible.length} more`, center.x, 202);
 			}
-			hex(ownerNode.x, ownerNode.y, 8, "rgba(242,169,59,.09)", "#b97f27");
-			ctx.fillStyle = "#f2a93b";
+			hex(ownerNode.x, ownerNode.y, 8, fade(COLORS.accent, .09), COLORS.accentDim);
+			ctx.fillStyle = COLORS.accent;
 			ctx.font = "9px ui-monospace, monospace";
 			ctx.textAlign = "center";
 			ctx.textBaseline = "alphabetic";
@@ -12010,7 +12157,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 						};
 					};
 					ctx.save();
-					ctx.strokeStyle = `rgba(242,169,59,${.28 * mix})`;
+					ctx.strokeStyle = fade(COLORS.accent, .28 * mix);
 					ctx.setLineDash([2, 5]);
 					ctx.beginPath();
 					for (let k = 0; k <= 96; k++) {
@@ -12071,7 +12218,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 					ctx.restore();
 				}
 				const flap = still ? 0 : Math.sin(now / 1e3 * (dancing ? 60 : busy ? 44 : 30)) * .35;
-				ctx.fillStyle = "rgba(240,230,210,.5)";
+				ctx.fillStyle = fade(COLORS.wing, .5);
 				ctx.beginPath();
 				ctx.ellipse(-2, -7, 6, 3, .45 + flap, 0, Math.PI * 2);
 				ctx.fill();
@@ -12082,13 +12229,13 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				ctx.beginPath();
 				ctx.ellipse(0, 0, 12, 6, 0, 0, Math.PI * 2);
 				ctx.fill();
-				ctx.fillStyle = "#16120c";
+				ctx.fillStyle = BEE_DARK;
 				ctx.fillRect(-5, -6, 4.5, 12);
 				ctx.fillRect(1, -6, 4.5, 12);
 				ctx.fillStyle = harness.color;
 				ctx.fillRect(-4, -6, 2.5, 12);
 				ctx.fillRect(2, -6, 2.5, 12);
-				ctx.fillStyle = "#16120c";
+				ctx.fillStyle = BEE_DARK;
 				ctx.beginPath();
 				ctx.arc(11, 0, 3.5, 0, Math.PI * 2);
 				ctx.fill();
@@ -12100,7 +12247,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 					token(task, x + Math.cos(a) * 25, y + Math.sin(a) * 22);
 				});
 				if (extras.length > 4) {
-					ctx.fillStyle = "#a89878";
+					ctx.fillStyle = COLORS.textDim;
 					ctx.font = "8px ui-monospace, monospace";
 					ctx.textAlign = "center";
 					ctx.textBaseline = "middle";
@@ -12115,25 +12262,25 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				const nameW = ctx.measureText(shortName).width;
 				const labelLeft = x - (markW + markGap + nameW) / 2;
 				ctx.textAlign = "left";
-				ctx.fillStyle = harness.color;
+				ctx.fillStyle = asText(harness.color);
 				ctx.fillText(harness.mark, labelLeft, labelY);
-				ctx.fillStyle = "#a89878";
+				ctx.fillStyle = COLORS.textDim;
 				ctx.fillText(shortName, labelLeft + markW + markGap, labelY);
 				ctx.textAlign = "center";
 				ctx.font = "8px ui-monospace, monospace";
-				ctx.fillStyle = machineColor(r.node);
+				ctx.fillStyle = asText(machineColor(r.node));
 				ctx.fillText(machineName(r.node), x, labelY + 11);
 				const error = r.activity?.error;
 				const attention = error || r.activity && r.activity.status === "needs_attention";
 				if (attention) {
-					ctx.fillStyle = error ? ERROR_RED : "#f2a93b";
+					ctx.fillStyle = error ? COLORS.error : COLORS.attention;
 					ctx.font = `bold ${error ? 17 : 13}px ui-monospace, monospace`;
 					ctx.textBaseline = "alphabetic";
 					ctx.fillText("!", x, y - 14);
 				}
 				const myTeam = r.team_id && teamById.get(r.team_id) || null;
 				if (myTeam && myTeam.queen === name) {
-					ctx.fillStyle = "#f2a93b";
+					ctx.fillStyle = COLORS.accent;
 					ctx.font = "bold 13px ui-monospace, monospace";
 					ctx.textAlign = "center";
 					ctx.textBaseline = "alphabetic";
@@ -12150,7 +12297,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				const p = dragPointRef.current;
 				const draggedRecipient = grouped.find((r) => r.user_id === dragBeeRef.current);
 				ctx.save();
-				ctx.strokeStyle = "rgba(240,230,210,.3)";
+				ctx.strokeStyle = fade(COLORS.text, .3);
 				ctx.setLineDash([3, 4]);
 				ctx.beginPath();
 				ctx.moveTo(dragBee.x, dragBee.y);
@@ -12173,19 +12320,19 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				const labelW = ctx.measureText(label).width + 14;
 				const lx = Math.max(5, Math.min(width - labelW - 5, ax - labelW / 2));
 				const ly = Math.max(5, ay);
-				ctx.fillStyle = "#241c11";
+				ctx.fillStyle = COLORS.panel;
 				ctx.beginPath();
 				ctx.roundRect(lx, ly, labelW, 21, 6);
 				ctx.fill();
-				ctx.strokeStyle = "#f2a93b";
+				ctx.strokeStyle = COLORS.accent;
 				ctx.stroke();
-				ctx.fillStyle = "#f0e6d2";
+				ctx.fillStyle = COLORS.text;
 				ctx.textAlign = "left";
 				ctx.textBaseline = "middle";
 				ctx.fillText(label, lx + 7, ly + 11);
 			};
 			const banner = (text) => {
-				ctx.fillStyle = "#f2a93b";
+				ctx.fillStyle = COLORS.accent;
 				ctx.font = "11px ui-monospace, monospace";
 				ctx.textAlign = "center";
 				ctx.textBaseline = "alphabetic";
@@ -12196,9 +12343,9 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 			if ((dragTaskRef.current || dragBeeRef.current) && trashZone.classList.contains("over")) banner(dragBeeRef.current ? `release to stop ${dragBeeRef.current}` : `release to trash task #${dragTaskRef.current}`);
 			else if (dragTaskRef.current && dropTarget) {
 				ctx.save();
-				ctx.strokeStyle = "#f2a93b";
+				ctx.strokeStyle = COLORS.accent;
 				ctx.lineWidth = 2;
-				ctx.shadowColor = "rgba(242,169,59,.8)";
+				ctx.shadowColor = fade(COLORS.accent, .8);
 				ctx.shadowBlur = 13;
 				ctx.beginPath();
 				ctx.arc(dropTarget.x, dropTarget.y, 24, 0, Math.PI * 2);
@@ -12235,7 +12382,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				};
 				for (let i = 9; i >= 0; i--) {
 					const p = point(s.a, s.b, c, Math.max(0, u - i * .025));
-					ctx.fillStyle = `rgba(242,169,59,${(10 - i) / 13})`;
+					ctx.fillStyle = fade(COLORS.accent, (10 - i) / 13);
 					ctx.beginPath();
 					ctx.arc(p.x, p.y, i ? 1.2 : 2.5, 0, Math.PI * 2);
 					ctx.fill();
@@ -12273,13 +12420,13 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				const w = ctx.measureText(label).width + 12;
 				const tx = Math.max(4, Math.min(width - w - 4, hovered.x - w / 2));
 				const ty = Math.max(4, hovered.y - 31);
-				ctx.fillStyle = "#241c11";
+				ctx.fillStyle = COLORS.panel;
 				ctx.beginPath();
 				ctx.roundRect(tx, ty, w, 19, 5);
 				ctx.fill();
-				ctx.strokeStyle = "#3a2d1a";
+				ctx.strokeStyle = COLORS.line;
 				ctx.stroke();
-				ctx.fillStyle = "#f0e6d2";
+				ctx.fillStyle = COLORS.text;
 				ctx.textAlign = "left";
 				ctx.textBaseline = "middle";
 				ctx.fillText(label, tx + 6, ty + 10);
@@ -12294,13 +12441,13 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 				const w = Math.min(width - 16, ctx.measureText(label).width + 12);
 				const tx = Math.max(8, Math.min(width - w - 8, taskCell.x - w / 2));
 				const ty = Math.min(232, taskCell.y + 25);
-				ctx.fillStyle = "#241c11";
+				ctx.fillStyle = COLORS.panel;
 				ctx.beginPath();
 				ctx.roundRect(tx, ty, w, 19, 5);
 				ctx.fill();
-				ctx.strokeStyle = taskCell.stranded ? "#e06c55" : "#b97f27";
+				ctx.strokeStyle = taskCell.stranded ? COLORS.alert : COLORS.accentDim;
 				ctx.stroke();
-				ctx.fillStyle = "#f0e6d2";
+				ctx.fillStyle = COLORS.text;
 				ctx.textAlign = "left";
 				ctx.textBaseline = "middle";
 				ctx.fillText(label, tx + 6, ty + 10, w - 12);
@@ -12629,6 +12776,9 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 		window.addEventListener("dragstart", dragStart);
 		window.addEventListener("drop", clearDrop);
 		window.addEventListener("dragend", clearDrop);
+		const offTheme = onTheme(() => {
+			if (reduced) draw(performance.now(), true);
+		});
 		const resize = new ResizeObserver(() => {
 			if (reduced) draw(performance.now(), true);
 		});
@@ -12646,6 +12796,7 @@ function HiveView({ state, refresh, machine, harness = null, setHarness = () => 
 		}
 		return () => {
 			resize.disconnect();
+			offTheme();
 			cancelAnimationFrame(frame);
 			drawRef.current = null;
 			delete window.__hive;
@@ -20139,26 +20290,6 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
   </div>`;
 }
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
-function EnableNotifications() {
-	const [permission, setPermission] = d(globalThis.Notification?.permission);
-	const [error, setError] = d("");
-	const [asking, setAsking] = d(false);
-	if (globalThis.__TAURI__ || !globalThis.Notification || permission === "granted") return null;
-	return m$1`<span class="notify-control"><button type="button" class="enable-notifications" disabled=${asking || permission === "denied"}
-    title=${permission === "denied" ? "Allow notifications in your browser's site settings" : "Notify you when Buzz is in the background"}
-    onClick=${async () => {
-		setAsking(true);
-		try {
-			setPermission(await Notification.requestPermission());
-			setError("");
-		} catch {
-			setError("Could not enable notifications");
-		} finally {
-			setAsking(false);
-		}
-	}}>${permission === "denied" ? "notifications blocked" : "enable notifications"}</button>
-    ${error && m$1`<span role="status">${error}</span>`}</span>`;
-}
 var ROSTER_OPEN_KEY = "swarm-roster-open";
 var LAST_AGENT_KEY = "swarm-last-agent";
 var reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.core?.invoke });
@@ -20600,9 +20731,8 @@ function App() {
     </button>`}
     <div class="right">
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
-      <${EnableNotifications} />
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
-      <${LowBandwidthToggle} />
+      <${Settings} />
       <${Clock} />
       ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
@@ -20642,5 +20772,6 @@ function App() {
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
   </main>`;
 }
+startTheme();
 R(m$1`<${App} />`, document.getElementById("app"));
 //#endregion

@@ -58,9 +58,6 @@ export function useLowBandwidth() {
 
 export function LowBandwidthToggle() {
   const low = useLowBandwidth();
-  const title = low
-    ? "Low-bandwidth mode is on: polls every 10 s, images and the terminal load on tap, no auto-read. Tap to turn off."
-    : "Turn on low-bandwidth mode: poll every 10 s, load images and the terminal on tap, pause auto-read.";
-  return html`<button type="button" class=${`low-bandwidth ${low ? "on" : ""}`} aria-pressed=${low}
-    aria-label="Low-bandwidth mode" title=${title} onClick=${() => setLowBandwidth(!low)}>low data</button>`;
+  return html`<label class="low-bandwidth"><input type="checkbox" checked=${low}
+    onChange=${e => setLowBandwidth(e.target.checked)} /> Use less data</label>`;
 }
