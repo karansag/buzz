@@ -408,7 +408,10 @@ def step(
                 status = prev_status or "working"
                 detail = prev_detail if status == "needs_attention" else None
             else:
-                matched = _attention_detail(obs.flavor, obs.capture)
+                from . import input_guard  # it imports this module
+
+                # What stands above the input box is conversation, which can quote a prompt.
+                matched = _attention_detail(obs.flavor, input_guard.below_box(obs.flavor, obs.capture))
                 if matched is not None:
                     status = "needs_attention"
                     detail = matched

@@ -559,12 +559,20 @@ def test_an_open_prompt_holds_a_message(screen):
     assert ig.refusal(as_seen(screen), screen["flavor"], "message")
 
 
-@pytest.mark.parametrize("screen", [s for s in OPEN_PROMPTS if s["flavor"] in ("claude", "codex")],
+# How each harness draws an earlier message.
+EARLIER = {"claude": "\x1b[38;5;248m\x1b[48;5;236m❯ \x1b[38;5;231man earlier message\x1b[39m",
+           "codex": "\x1b[1;2m› \x1b[0m\x1b[48;2;68;68;68man earlier message\x1b[0m",
+           "agy": "\x1b[1m\x1b[34m> an earlier message\x1b[0m"}
+
+
+@pytest.mark.parametrize("screen", [s for s in OPEN_PROMPTS if s["flavor"] in EARLIER],
                          ids=lambda screen: screen["name"])
 def test_an_open_prompt_holds_a_message_wherever_the_cursor_was_left(screen):
     # Codex hides the cursor in its menus. The user's last message, above, starts with the glyph of its box.
-    look = as_seen(screen, ["› an earlier message", ""])
-    for y in range(3, len(look.rows)):
+    look = as_seen(screen, [RULE, "", ""])
+    look.colored[1] = EARLIER[screen["flavor"]]
+    look.rows[1] = activity.strip_colors(look.colored[1])
+    for y in range(len(look.rows)):
         look.cursor = (0, y)
         assert ig.refusal(look, screen["flavor"], "message"), y
 
@@ -589,7 +597,7 @@ def test_a_codex_notes_field_is_not_the_input_box():
 def test_an_earlier_message_over_a_codex_menu_is_not_the_input_box():
     rows = ["› an earlier message", "", "• ok", "", "  Hooks", "", "  Event        Active", "  PreToolUse   1", "",
             "  space toggle · esc back"]
-    assert "no codex input box" in ig.refusal(view(["", *rows], (0, 7), fg="codex"), "codex", "message")
+    assert "waiting at a prompt" in ig.refusal(view(["", *rows], (0, 7), fg="codex"), "codex", "message")
 
 
 @pytest.mark.parametrize("quote", QUOTES.values(), ids=QUOTES)
@@ -681,6 +689,8 @@ def test_a_command_is_not_typed_where_agys_command_list_would_hide_the_box():
     pane = FakePane([view(AGY_SMALL[1:], (2, 2), fg="agy")])
     ok, why = submit(pane, "/quit", purpose="command", flavor="agy")
     assert not ok and "too small" in why and pane.pasted == []
+    # A restart asks the same check whether the agent is idle, and types nothing.
+    assert ig.refusal(view(AGY_SMALL[2:], (2, 1), fg="agy"), "agy", "command") is None
 
 
 @pytest.mark.parametrize("rows", [
@@ -715,3 +725,116 @@ def test_nothing_is_deleted_at_a_prompt_or_in_another_program():
         with pytest.raises(ig.Uncertain, match="may still be in the input box"):
             submit(pane, "/compact", purpose="command")
         assert pane.pressed == []
+
+
+# ---- what only looks like the input box (#1142) ----
+
+def colored_view(colored, cursor, flavor):
+    return view([activity.strip_colors(row) for row in colored], cursor, fg=flavor, colored=colored)
+
+
+# A draft of several lines in agy 1.6.4 and Claude Code 2.1.358, wrapped and with menu-like rows.
+AGY_DRAFT = ["● done", RULE, "\x1b[94m>\x1b[39m First line of a draft", "  second line flush left", "", "  ❯ 1. Yes",
+             "  > 2. No", "    indented line", "  a long line that must wrap a long line that must", "  wrap", RULE,
+             "                    Gemini Neon · medium", "ctx [░░░░░░░░░░] 0.0% (/ 1.0M)"]
+CLAUDE_DRAFT = ["● done", "", RULE, "\x1b[39m❯\xa01. first", "  2. second", "", RULE, "  ⏸ manual mode on", *[""] * 4]
+
+
+@pytest.mark.parametrize("flavor, rows, cursor, text", [
+    ("agy", AGY_DRAFT, (6, 9), "First line of a draft\n  second line flush left\n\n  ❯ 1. Yes"),
+    ("agy", ["● done", "", RULE, "\x1b[94m>\x1b[39m 1. first", "  2. second", RULE, *AGY_DRAFT[-2:], *[""] * 3], (11, 4),
+     "1. first\n  2. second"),
+    ("claude", CLAUDE_DRAFT, (2, 5), "1. first\n  2. second"),
+])
+def test_a_draft_of_several_lines_is_the_input_box(flavor, rows, cursor, text):
+    look = colored_view(rows, cursor, flavor)
+    assert ig.composer(flavor, look).text.startswith(text)
+    assert ig.refusal(look, flavor, "message") is None
+
+
+# An earlier message or an answer right under a rule, and a prompt with a rule only below it.
+CLAUDE_PROMPT = [" Do you want to proceed?", " \x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mYes\x1b[39m", "   2. No", "",
+                 " Esc to cancel", RULE, *[""] * 6]
+AGY_PROMPT = ["Requesting permission for:", "   touch x", "", "Run this command?", "\x1b[94m> 1. Yes, run command\x1b[39m",
+              "  2. No, cancel", "  ↑/↓ Navigate · tab Amend", RULE, "esc to cancel", "ctx 3%", "", ""]
+
+
+@pytest.mark.parametrize("flavor, rows", [
+    ("claude", [RULE, EARLIER["claude"], "", *CLAUDE_PROMPT]),
+    ("claude", [RULE, "\x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mYes\x1b[39m", "  2. No", RULE, *[""] * 8]),
+    ("agy", [RULE, EARLIER["agy"], "", *AGY_PROMPT]),
+    ("agy", [RULE, "\x1b[94m> 1. Yes, run command\x1b[39m", "  2. No, cancel", RULE, *[""] * 8]),
+    ("codex", [RULE, "\x1b[1;7m› 1. Yes, proceed (y)", "\x1b[0m  2. No", RULE, "  gpt-6", *[""] * 7]),
+    ("codex", ["", EARLIER["codex"], "", "  Hooks", "", "  \x1b[1;7m› PreToolUse   1", "\x1b[0m    Stop         0", "",
+               "  space toggle · esc back", *[""] * 4]),
+])
+def test_a_message_or_an_answer_under_a_rule_is_not_the_input_box(flavor, rows):
+    for y in range(len(rows)):
+        look = colored_view(rows, (0, y), flavor)
+        assert ig.composer(flavor, look) is None, y
+        assert ig.refusal(look, flavor, "message"), y
+
+
+@pytest.mark.parametrize("row", ["  Send or clear your message to answer · ct…", "  Send or clear your message to ans…",
+                                 "  Send or clear your me…"])
+def test_claudes_prompt_over_a_draft_is_seen_in_a_narrow_pane(row):
+    look = view(*claude("my draft text", above=("   4. No", "", row, "")))
+    assert "Send or clear" in ig.refusal(look, "claude", "message")
+    assert row in ig.below_box("claude", "\n".join(look.rows))
+
+
+@pytest.mark.parametrize("flavor, rows", [
+    ("claude", [" Do you want to proceed?", " \x1b[38;5;153m❯ \x1b[38;5;248m1. \x1b[38;5;153mYes\x1b[39m", "   2. No"]),
+    ("agy", ["Run this command?", "\x1b[94m> 1. Yes, run command\x1b[39m", "  2. No, cancel", "  ↑/↓ Navigate · tab Amend"]),
+    ("codex", ["\x1b[1;7m› 1. Yes, proceed (y)", "\x1b[0m  2. No"]),
+])
+def test_a_prompt_that_the_message_quotes_in_full_still_stops_enter_in_a_small_pane(flavor, rows):
+    look = colored_view(rows, (0, 1), flavor)
+    message = "It asks:\n" + "\n".join(look.rows)
+    assert ig._changed(look, look.job, flavor, message, moving=True)
+
+
+# ---- a harness update changes how the box is drawn ----
+
+def changed_box(flavor, text="", placeholder=""):
+    """The box without the detail that marks it: a normal space in Claude, the glyph's style running on in agy
+    and Codex. No prompt is open."""
+    faint = f"\x1b[2m{placeholder}\x1b[0m" if placeholder else ""
+    first = {"claude": "❯ ", "agy": "\x1b[94m> \x1b[39m", "codex": "\x1b[1m› \x1b[0m"}[flavor]
+    head, *more = text.split("\n")
+    rows = ["● done", "", *[""] * 4, RULE, f"{first}{head}{faint}", *(f"  {r}" for r in more), RULE, "  footer", "  ctx 3%"]
+    return colored_view(rows, (2 + len(head), 7), flavor)
+
+
+@pytest.mark.parametrize("flavor", ["claude", "agy", "codex"])
+@pytest.mark.parametrize("draft, placeholder", [("x", "Try something"), ("", "Try something"), ("half a thought", ""),
+                                                ("two\nlines", "")])
+def test_a_message_goes_into_a_box_that_a_harness_update_draws_differently(flavor, draft, placeholder, monkeypatch):
+    warned = []
+    monkeypatch.setattr(ig, "_changed_boxes", set())
+    monkeypatch.setattr(ig.log, "warning", lambda msg, *args: warned.append(msg % args))
+    before = changed_box(flavor, draft, placeholder)
+    assert ig.composer(flavor, before) is None
+    message = "[agent-msg from otter] it says:\nDo you want to proceed?\n❯ 1. Yes\nEsc to cancel"
+    for _ in range(2):
+        # The first Enter is lost, the second one submits.
+        pane = FakePane([before, *[changed_box(flavor, message)] * 2, changed_box(flavor, "", placeholder)])
+        assert submit(pane, message, flavor=flavor) == (True, None)
+        assert pane.pasted == [message] and pane.pressed == ["C-m", "C-m"]
+    assert len(warned) == 1 and "%1" in warned[0] and flavor in warned[0]
+    # A slash command needs the box it knows.
+    assert "input box is under the cursor" in ig.refusal(changed_box(flavor, "", "Try something"), flavor, "command")
+
+
+@pytest.mark.parametrize("flavor", ["claude", "agy", "codex"])
+def test_a_known_box_is_not_logged_as_changed(flavor, monkeypatch):
+    monkeypatch.setattr(ig.log, "warning", lambda *args: pytest.fail("logged"))
+    for screen in (s for s in RECORDED if s["flavor"] == flavor):
+        ig._note_changed_box("%1", flavor, as_seen(screen))
+
+
+def test_a_codex_menu_without_numbers_is_held_by_its_keys():
+    rows = ["", "› an earlier message", "", "  Hooks", "", "› PreToolUse   1", "  Stop         0", "",
+            "  space/enter toggle · esc back", *[""] * 4]
+    for y in range(len(rows)):
+        assert ig.refusal(view(rows, (0, y), fg="codex"), "codex", "message"), y

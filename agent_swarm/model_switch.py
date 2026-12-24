@@ -970,7 +970,11 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
             return model
         except SwitchFailed as e:
             if not isinstance(e, NotTyped) or time.monotonic() >= deadline:
-                raise SwitchFailed(f"agy has quit, and Buzz could not start it again: {e}", pane.screen()) from e
+                try:
+                    shown = pane.screen()
+                except (SwitchFailed, nodes.Unavailable):
+                    shown = None
+                raise SwitchFailed(f"agy has quit, and Buzz could not start it again: {e}", shown) from e
         sleep(POLL)
 
 

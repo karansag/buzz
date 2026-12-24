@@ -25,6 +25,7 @@ Purposes:
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import subprocess
@@ -34,6 +35,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import activity, harnesses
+
+log = logging.getLogger(__name__)
 
 PURPOSES = ("message", "command", "composer_text", "submit_text", "dialog", "shell_command", "owner")
 _COMPOSER_PURPOSES = ("message", "command", "composer_text")
@@ -93,7 +96,12 @@ _AGY_COMMAND_LIST = re.compile(r"^\s*↑/↓ Navigate · enter Select(?: · tab\
 _AGY_COMMAND_ROWS = 7
 # Claude keeps its input box under an open prompt while the box holds a draft.
 # This is then the last row above the box; the prompt takes the keys once the box is empty.
-_CLAUDE_PROMPT_OVER_DRAFT = re.compile(r"(?i)^\s*send or clear your message to answer\b")
+# A narrow pane cuts it with "…".
+_CLAUDE_PROMPT_OVER_DRAFT = re.compile(r"(?i)^\s*send or clear (?:your message to answer\b|[\w ]*…\s*$)")
+# The last row of Codex's menus without numbers (hooks, skills, experimental features).
+_CODEX_MENU_KEYS = re.compile(r"(?:· |\bor )esc (?:to )?(?:go )?(?:back|cancel|close)\s*$")
+# The key hint of agy's own panels (/model, /settings, /resume, ...), drawn under its old, empty input box.
+_AGY_PANEL = re.compile(r"^Keyboard: ")
 
 
 # A turn in progress, on the row above the input box that shows its progress:
@@ -152,6 +160,22 @@ def _solid(view: View, y: int) -> str:
     return view.rows[y]
 
 
+def _starts_box(flavor: str, view: View, y: int) -> bool:
+    """Whether row y is the first row of the input box, not an earlier
+    message or the selected row of a menu, which start with the same glyph.
+
+    Claude puts a no-break space after the glyph in its box only. In agy's
+    and Codex's box the glyph has a style of its own, which ends before the
+    space after it; without colors, any row with the glyph counts."""
+    glyph, row = _GLYPHS[flavor], view.rows[y]
+    if not row.startswith(glyph):
+        return False
+    if flavor == "claude":
+        return row[1:2] == _NBSP or not row[1:].strip()
+    colored = view.colored[y] if y < len(view.colored) else ""
+    return flavor not in ("agy", "codex") or not re.match(rf"(?:\x1b\[[0-9;:]*m)+{glyph} ", colored)
+
+
 def _pi_menu(view: View, top: int, bottom: int) -> bool:
     """Whether a menu or prompt of Pi, not its input box, is between two rules.
 
@@ -165,8 +189,10 @@ def _pi_menu(view: View, top: int, bottom: int) -> bool:
                for m in re.finditer(r"\x1b\[([0-9;:]*)m", row) for code, *_ in activity.styles(m.group(1)))
 
 
-def composer(flavor: str | None, view: View) -> Composer | None:
+def composer(flavor: str | None, view: View, *, strict: bool = True) -> Composer | None:
     """The input box holding the cursor, or None when none is recognised.
+    Not `strict`: also one drawn with other details, as after a harness
+    update (_message_box).
 
     Claude Code, agy and hermes draw the box between two rules, its first
     row starting with their prompt glyph; hermes's sits under its status bar. Pi draws it between two rules with no
@@ -210,7 +236,10 @@ def composer(flavor: str | None, view: View) -> Composer | None:
             glyph = _GLYPHS[flavor]
             # The glyph is checked on the plain row: Claude Code greys it
             # during a turn, which reads as faint in the colored row.
-            if not rows[top + 1].startswith(glyph):
+            if not (_starts_box(flavor, view, top + 1) if strict else rows[top + 1].startswith(glyph)):
+                return None
+            # agy indents every further row of a draft.
+            if strict and flavor == "agy" and any(r.strip() and not r.startswith("  ") for r in rows[top + 2:bottom]):
                 return None
             first = body[0].replace(_NBSP, " ")
             body[0] = first[len(glyph):] if first.startswith(glyph) else first
@@ -219,7 +248,7 @@ def composer(flavor: str | None, view: View) -> Composer | None:
     if flavor == "codex":
         glyph = _GLYPHS["codex"]
         start = next((i for i in range(y, max(-1, y - 40), -1) if rows[i].startswith(glyph)), None)
-        if start is None or start == 0:
+        if start is None or start == 0 or (strict and not _starts_box(flavor, view, start)):
             return None
         if _is_rule(rows[start - 1]):
             # Newer Codex: the box sits between two rules.
@@ -250,6 +279,28 @@ def composer(flavor: str | None, view: View) -> Composer | None:
     return None
 
 
+def _message_box(flavor: str | None, view: View) -> Composer | None:
+    """The input box for a message, which only an open prompt may hold.
+
+    The details that tell the box from an earlier message or a menu's row can
+    change with any harness update. Where they match nothing, a row with the
+    harness's glyph in the box's place is enough: _blocking then looks for a
+    prompt on the whole screen, not only under the box."""
+    return composer(flavor, view) or composer(flavor, view, strict=False)
+
+
+# Panes whose box only the looser rule found, each logged once per run of its program.
+_changed_boxes: set[tuple[str, str]] = set()
+
+
+def _note_changed_box(pane: str, flavor: str | None, view: View) -> None:
+    if (pane, view.job) in _changed_boxes or composer(flavor, view) or not composer(flavor, view, strict=False):
+        return
+    _changed_boxes.add((pane, view.job))
+    log.warning("pane %s: %s draws its input box in a way Buzz does not know; messages still go in, but the "
+                "input check needs an update (input_guard._starts_box)", pane, flavor)
+
+
 def below_box(flavor: str | None, screen: str) -> str:
     """The part of a plain screen where an open prompt can be: under the
     lowest input box, or all of it when there is none. For a caller that does
@@ -257,8 +308,14 @@ def below_box(flavor: str | None, screen: str) -> str:
     rows = screen.split("\n")
     for y in reversed(range(len(rows))):
         if box := composer(flavor, View("", "", [], rows, rows, (0, y))):
-            return "\n".join(rows[box.rows[1] + 1:])
+            return screen if _prompt_over_draft(flavor, rows, box) else "\n".join(rows[box.rows[1] + 1:])
     return screen
+
+
+def _prompt_over_draft(flavor: str | None, rows: list[str], box: Composer) -> str | None:
+    """The row that says a prompt is open above Claude's box, or None."""
+    above = next((r for r in reversed(rows[:box.rows[0] - 1]) if r.strip()), "")
+    return above if (flavor or "").lower() == "claude" and _CLAUDE_PROMPT_OVER_DRAFT.match(above) else None
 
 
 def _working_box(flavor: str, view: View) -> int | None:
@@ -287,10 +344,8 @@ def _blocking(flavor: str | None, view: View) -> str | None:
     box = composer(flavor, view)
     last = box.rows[1] if box else _working_box(flavor, view)
     rows = view.rows if last is None else view.rows[last + 1:]
-    if box and flavor == "claude":
-        above = next((r for r in reversed(view.rows[:box.rows[0] - 1]) if r.strip()), "")
-        if _CLAUDE_PROMPT_OVER_DRAFT.match(above):
-            return f"waiting at a prompt ({above.strip()[:60]})"
+    if box and (above := _prompt_over_draft(flavor, view.rows, box)):
+        return f"waiting at a prompt ({above.strip()[:60]})"
     screen = "\n".join(rows)
     if found := (activity.trust_prompt(screen) or activity.downgrade_prompt(screen) or activity.update_prompt(screen)):
         return f"waiting at {found}"
@@ -298,6 +353,10 @@ def _blocking(flavor: str | None, view: View) -> str | None:
     if box and flavor == "codex":
         # A question form has a field for notes that can read as the box; its keys are listed under it.
         markers = [*markers, _ANSWER_HINT]
+    if extra := {"agy": _AGY_PANEL, "codex": _CODEX_MENU_KEYS}.get(flavor):
+        markers = [*markers, extra]
+    if not box and flavor == "claude":
+        markers = [*markers, _CLAUDE_PROMPT_OVER_DRAFT]
     for line in rows:
         if any(p.search(line) for p in markers):
             return f"waiting at a prompt ({line.strip()[:60]})"
@@ -325,22 +384,32 @@ def _cut_prompt(flavor: str | None, view: View) -> str | None:
     return "a dialog is open" if _dialog_open(flavor, view.rows) else None
 
 
-def _without_paste(view: View, text: str) -> View:
-    """A small pane's view without the rows that show `text`, just pasted.
+def _without_paste(flavor: str | None, view: View, text: str) -> View:
+    """The view without the rows that show `text`, just pasted: for a small
+    pane, or a box that only the looser rule finds.
 
     Only whole blocks of rows are left out (up to a blank row, a rule or the
     screen's edge): in a prompt that quotes the message, or shares a row with
-    it, some row is not from the message."""
-    if len(view.rows) >= SMALL_PANE_ROWS:
+    it, some row is not from the message. Claude, agy and Codex also draw a
+    message with its first row at their glyph and the others indented by two
+    columns, which a prompt that the message quotes in full does not match."""
+    if len(view.rows) >= SMALL_PANE_ROWS and _message_box(flavor, view) is None:
         return view
-    pasted = " ".join(text.split())
+    pasted, flavor = " ".join(text.split()), (flavor or "").lower()
+
+    def drawn_as_message(y: int) -> bool:
+        row = view.rows[y]
+        if flavor not in ("claude", "agy", "codex") or row.startswith("  "):
+            return True
+        return row.startswith(_GLYPHS[flavor]) and (_starts_box(flavor, view, y) or not _MENU_ROW.match(row))
+
     rows, block = list(view.rows), []
     for y in range(len(rows) + 1):
         if y < len(rows) and rows[y].strip() and not _is_rule(rows[y]):
             block.append(y)
             continue
         shown = [" ".join(re.sub(r"^\s*[❯›>]\s", "", view.rows[i].replace(_NBSP, " ")).split()) for i in block]
-        if all(row in pasted for row in shown):
+        if all(row in pasted for row in shown) and all(map(drawn_as_message, block)):
             for i in block:
                 rows[i] = ""
         block = []
@@ -426,7 +495,7 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
         return None if _dialog_open(flavor, view.rows) else "no dialog Buzz opened is on screen"
     if blocked := _blocking(flavor, view):
         return blocked
-    box = composer(flavor, view)
+    box = _message_box(flavor, view) if purpose == "message" else composer(flavor, view)
     # Working, Pi's box has this row for its top edge.
     shown = view.rows[box.rows[0]:] if box else view.rows
     if (flavor or "").lower() == "pi" and (busy := next((r for r in shown if _PI_BUSY.match(r)), None)):
@@ -440,8 +509,6 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
         # Neither a small pane nor text already in the box holds a message:
         # it is typed after that text and sent with it.
         return None
-    if purpose == "command" and (flavor or "").lower() == "agy" and len(view.rows) < _AGY_COMMAND_ROWS:
-        return f"pane too small for agy's command list ({len(view.rows)} rows, needs {_AGY_COMMAND_ROWS}); enlarge it"
     if box is None:
         if len(view.rows) < SMALL_PANE_ROWS:
             return f"pane too small to see the input box ({len(view.rows)} rows); enlarge it"
@@ -540,6 +607,12 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
         return False, f"cannot read the pane: {err}"
     if why := refusal(view, flavor, purpose, expect_argv=expect_argv):
         return False, why
+    # Only where a command is typed: a restart asks refusal() for an idle screen, and types nothing.
+    if purpose == "command" and (flavor or "").lower() == "agy" and len(view.rows) < _AGY_COMMAND_ROWS:
+        return False, (f"pane too small for agy's command list ({len(view.rows)} rows, needs {_AGY_COMMAND_ROWS}); "
+                       "enlarge it")
+    if purpose == "message":
+        _note_changed_box(pane, flavor, view)
     job = view.job
     # A final newline would stay in the box as an empty last line (Claude,
     # Codex, Pi) and count toward Pi's collapse limit.
@@ -638,7 +711,7 @@ def _changed(view: View, job: str, flavor: str | None, text: str, *, moving: boo
     if not _is_harness(flavor, view.foreground, view.argv):
         return f"{view.foreground or 'nothing'} came to the front"
     if composer(flavor, view) is None:
-        view = _without_paste(view, text)
+        view = _without_paste(flavor, view, text)
     return _blocking(flavor, view) or _cut_prompt(flavor, view)
 
 
@@ -656,7 +729,7 @@ def _watch(backend: Backend, pane: str, job: str, flavor: str | None, text: str)
             continue  # still redrawing
         if why := _changed(view, job, flavor, text, moving=True):
             return why
-        box = composer(flavor, view)
+        box = _message_box(flavor, view)
         if box is not None and not box.text:
             return None
         if late:

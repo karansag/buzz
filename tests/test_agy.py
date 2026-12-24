@@ -213,6 +213,12 @@ def test_the_resume_waits_for_the_shell_prompt_but_is_never_typed_twice(catalog,
     else:
         with pytest.raises(ms.SwitchFailed, match="agy has quit, and Buzz could not start it again"):
             ms.switch(_pane(fake), "argon", sleep=lambda _: None)
+        # Also when the pane cannot be read any more.
+        fake, seen = FakeAgy(), []
+        monkeypatch.setattr(fake, "deliver", deliver)
+        monkeypatch.setattr(fake, "capture", lambda *a, **kw: (None, "gone") if seen else FakeAgy.capture(fake, *a, **kw))
+        with pytest.raises(ms.SwitchFailed, match="agy has quit, and Buzz could not start it again"):
+            ms.switch(_pane(fake), "argon", sleep=lambda _: None)
     assert len(seen) == tries
 
 

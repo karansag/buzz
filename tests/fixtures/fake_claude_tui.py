@@ -87,7 +87,7 @@ class Screen:
     def render(self) -> None:
         width, height = self.size()
         if self.mode == "prompt":
-            lines = self.transcript + ["", "─" * width, f"❯ {self.typed}", "─" * width]
+            lines = self.transcript + ["", "─" * width, f"❯\xa0{self.typed}", "─" * width]
             if self.status:
                 lines.append(f"  /home/x  [{self.model} | ctx:1%]")
             shown = lines[-height:]
@@ -97,7 +97,7 @@ class Screen:
         out = "\x1b[2J\x1b[H" + "\r\n".join(line[:width] for line in shown)
         if self.mode == "prompt":
             # The cursor sits in the input box, after what was typed.
-            row = max(i for i, line in enumerate(shown) if line.startswith("❯ "))
+            row = max(i for i, line in enumerate(shown) if line.startswith("❯\xa0"))
             out += f"\x1b[{row + 1};{min(width, 3 + len(self.typed))}H"
         sys.stdout.write(out)
         sys.stdout.flush()

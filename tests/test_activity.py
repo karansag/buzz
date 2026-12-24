@@ -333,3 +333,17 @@ def test_a_downgrade_prompt_shows_as_needing_attention():
     assert registry["genet"]["status"] == "needs_attention"
     assert registry["genet"]["detail"] == (
         "waiting at Codex's Luna Reserve recovery prompt: answer it in the pane")
+
+
+def test_a_prompt_quoted_above_the_input_box_needs_no_attention():
+    rule = "─" * 60
+    quote = "● It asked:\n  Do you want to proceed?\n❯ 1. Yes\n  Esc to cancel\n"
+    box = f"{rule}\n❯\xa0{{}}\n{rule}\n  ⏸ manual mode on\n"
+    # Claude draws this row over its box when a real prompt waits for the draft to go.
+    waiting = "  Send or clear your message to answer · ctrl+s to stash\n\n"
+    for screen, status in ((quote + "\n" + box.format(""), "idle"),
+                           (quote + "\n" + waiting + box.format("my draft"), "needs_attention")):
+        reg = {}
+        run(reg, [obs(capture=screen)], now=0)
+        run(reg, [obs(capture=screen)], now=3 * INTERVAL)
+        assert reg["otter"]["status"] == status
