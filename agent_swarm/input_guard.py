@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
@@ -82,6 +82,11 @@ _MENU_ROW = re.compile(r"^\s*[❯›>▸»]\s*\d+[.)]\s")
 _NBSP = "\xa0"
 # Pi at work draws its spinner and "Working" into the rule above its box.
 _PI_BUSY = re.compile(r"^[─━]{2,}\s.*\bWorking\b.*[─━]{2,}\s*$")
+# The edge of Pi's box when part of a long draft is scrolled out of it.
+_PI_SCROLLED = re.compile(r"^─+ [↑↓] \d+ more ─*\s*$")
+# Claude keeps its input box under an open prompt while the box holds a draft.
+# This is then the last row above the box; the prompt takes the keys once the box is empty.
+_CLAUDE_PROMPT_OVER_DRAFT = re.compile(r"(?i)^\s*send or clear your message to answer\b")
 
 
 # A turn in progress, on the row above the input box that shows its progress:
@@ -140,12 +145,26 @@ def _solid(view: View, y: int) -> str:
     return view.rows[y]
 
 
+def _pi_menu(view: View, top: int, bottom: int) -> bool:
+    """Whether a menu or prompt of Pi, not its input box, is between two rules.
+
+    They start with a blank row or their selected row, and are drawn in
+    colors. Pi draws the text in its box without any."""
+    first = view.rows[top + 1]
+    if not _is_rule(view.rows[top]) or (first.strip() and not first.lstrip().startswith("→ ")):
+        return False
+    return any(code in (38, *range(31, 38), *range(90, 98))
+               for row in view.colored[top + 1:bottom]
+               for m in re.finditer(r"\x1b\[([0-9;:]*)m", row) for code, *_ in activity.styles(m.group(1)))
+
+
 def composer(flavor: str | None, view: View) -> Composer | None:
     """The input box holding the cursor, or None when none is recognised.
 
     Claude Code, agy and hermes draw the box between two rules, its first
     row starting with their prompt glyph; hermes's sits under its status bar. Pi draws it between two rules with no
-    glyph and hides the terminal cursor. Codex starts it with "›" and ends it
+    glyph and hides the terminal cursor; its menus and prompts take the box's
+    place between the same rules, and are not a box. Codex starts it with "›" and ends it
     at a blank row. Placeholder text (faint) is not part of what it holds.
     """
     rows = view.rows
@@ -156,8 +175,11 @@ def composer(flavor: str | None, view: View) -> Composer | None:
     if not 0 <= y < len(rows):
         return None
     if flavor in ("claude", "agy", "pi", "hermes"):
-        top = next((i for i in range(y - 1, max(-1, y - 40), -1) if _is_rule(rows[i])), None)
-        bottom = next((i for i in range(y + 1, min(len(rows), y + 40)) if _is_rule(rows[i])), None)
+        def edge(row: str) -> bool:
+            return _is_rule(row) or (flavor == "pi" and bool(_PI_SCROLLED.match(row)))
+
+        top = next((i for i in range(y - 1, max(-1, y - 40), -1) if edge(rows[i])), None)
+        bottom = next((i for i in range(y + 1, min(len(rows), y + 40)) if edge(rows[i])), None)
         if top is None or bottom is None or _is_rule(rows[y]):
             return None
         body = [_solid(view, i) for i in range(top + 1, bottom)]
@@ -170,7 +192,7 @@ def composer(flavor: str | None, view: View) -> Composer | None:
                 return None
         if flavor == "pi":
             # Pi's box sits right above its footer: the folder, then the usage line.
-            if bottom + 1 >= len(rows) or not rows[bottom + 1].strip():
+            if bottom + 1 >= len(rows) or not rows[bottom + 1].strip() or _pi_menu(view, top, bottom):
                 return None
             text = "\n".join(line.rstrip() for line in body)
         else:
@@ -194,7 +216,7 @@ def composer(flavor: str | None, view: View) -> Composer | None:
             if end is None or any(_is_rule(rows[i]) for i in range(start, y + 1)):
                 return None
             end -= 1
-        elif not rows[start - 1].strip():
+        elif not rows[start - 1].strip() and not _MENU_ROW.match(rows[start]):
             # Older Codex: a blank row above the box and one between it and
             # the footer, the block of rows at the bottom of the screen. Blank
             # rows inside a draft stay in the box.
@@ -207,7 +229,9 @@ def composer(flavor: str | None, view: View) -> Composer | None:
             end = footer - 2
         else:
             return None
-        if not start <= y <= end:
+        # Every further row of the box is blank or indented. Others are the
+        # conversation under an earlier message, which starts with "›" too.
+        if not start <= y <= end or any(rows[i].strip() and not rows[i].startswith("  ") for i in range(start + 1, end + 1)):
             return None
         body = [_solid(view, i) for i in range(start, end + 1)]
         body[0] = body[0][len(glyph):]
@@ -215,18 +239,56 @@ def composer(flavor: str | None, view: View) -> Composer | None:
     return None
 
 
-def _blocking(flavor: str | None, rows: list[str]) -> str | None:
-    """A prompt or menu on screen that a typed Enter would answer."""
+def below_box(flavor: str | None, screen: str) -> str:
+    """The part of a plain screen where an open prompt can be: under the
+    lowest input box, or all of it when there is none. For a caller that does
+    not know where the cursor is."""
+    rows = screen.split("\n")
+    for y in reversed(range(len(rows))):
+        if box := composer(flavor, View("", "", [], rows, rows, (0, y))):
+            return "\n".join(rows[box.rows[1] + 1:])
+    return screen
+
+
+def _working_box(flavor: str, view: View) -> int | None:
+    """The last row of the box of a Pi or hermes at work, which composer()
+    does not take for one: Pi's has its spinner in the top edge, hermes's
+    starts with another symbol than at a prompt of its own."""
+    rows, y = view.rows, view.cursor[1] if view.cursor else -1
+    if flavor == "pi":
+        top = next((i for i in reversed(range(len(rows))) if _PI_BUSY.match(rows[i])), None)
+    elif flavor == "hermes" and 0 < y < len(rows) and rows[y].startswith(_HERMES_STATUS) and _is_rule(rows[y - 1]):
+        top = y - 1
+    else:
+        return None
+    return None if top is None else next((i for i in range(top + 1, len(rows)) if _is_rule(rows[i])), None)
+
+
+def _blocking(flavor: str | None, view: View) -> str | None:
+    """A prompt or menu on screen that a typed Enter would answer.
+
+    An open prompt takes the place of the input box, so with the box on
+    screen only the rows under it count: the same words above it are quoted
+    in the conversation, and those inside it are the message. Claude alone
+    can show both, a prompt over a box that holds a draft.
+    """
+    flavor = (flavor or "generic").lower()
+    box = composer(flavor, view)
+    last = box.rows[1] if box else _working_box(flavor, view)
+    rows = view.rows if last is None else view.rows[last + 1:]
+    if box and flavor == "claude":
+        above = next((r for r in reversed(view.rows[:box.rows[0] - 1]) if r.strip()), "")
+        if _CLAUDE_PROMPT_OVER_DRAFT.match(above):
+            return f"waiting at a prompt ({above.strip()[:60]})"
     screen = "\n".join(rows)
-    if found := activity.trust_prompt(screen):
+    if found := (activity.trust_prompt(screen) or activity.downgrade_prompt(screen) or activity.update_prompt(screen)):
         return f"waiting at {found}"
-    if found := activity.downgrade_prompt(screen):
-        return f"waiting at {found}"
-    if found := activity.update_prompt(screen):
-        return f"waiting at {found}"
-    patterns = activity.ATTENTION_PATTERNS.get((flavor or "generic").lower(), activity.ATTENTION_PATTERNS["generic"])
+    markers = activity.ATTENTION_PATTERNS.get(flavor, activity.ATTENTION_PATTERNS["generic"])["markers"]
+    if box and flavor == "codex":
+        # A question form has a field for notes that can read as the box; its keys are listed under it.
+        markers = [*markers, _ANSWER_HINT]
     for line in rows:
-        if any(p.search(line) for p in patterns["markers"]):
+        if any(p.search(line) for p in markers):
             return f"waiting at a prompt ({line.strip()[:60]})"
     for line in rows:
         if _MENU_ROW.match(line):
@@ -250,6 +312,28 @@ def _cut_prompt(flavor: str | None, view: View) -> str | None:
         if any(part.search(row) for part in parts):
             return f"part of a prompt is open ({row.strip()[:60]})"
     return "a dialog is open" if _dialog_open(flavor, view.rows) else None
+
+
+def _without_paste(view: View, text: str) -> View:
+    """A small pane's view without the rows that show `text`, just pasted.
+
+    Only whole blocks of rows are left out (up to a blank row, a rule or the
+    screen's edge): in a prompt that quotes the message, or shares a row with
+    it, some row is not from the message."""
+    if len(view.rows) >= SMALL_PANE_ROWS:
+        return view
+    pasted = " ".join(text.split())
+    rows, block = list(view.rows), []
+    for y in range(len(rows) + 1):
+        if y < len(rows) and rows[y].strip() and not _is_rule(rows[y]):
+            block.append(y)
+            continue
+        shown = [" ".join(re.sub(r"^\s*[❯›>]\s", "", view.rows[i].replace(_NBSP, " ")).split()) for i in block]
+        if all(row in pasted for row in shown):
+            for i in block:
+                rows[i] = ""
+        block = []
+    return replace(view, rows=rows)
 
 
 def busy(view: View, flavor: str | None) -> str | None:
@@ -329,11 +413,13 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
                       or activity.update_prompt(screen)):
             return f"waiting at {prompt}"
         return None if _dialog_open(flavor, view.rows) else "no dialog Buzz opened is on screen"
-    if blocked := _blocking(flavor, view.rows):
+    if blocked := _blocking(flavor, view):
         return blocked
-    if (flavor or "").lower() == "pi" and (busy := next((r for r in view.rows if _PI_BUSY.match(r)), None)):
-        return f"pi is busy ({busy.strip(' ─━')}); it takes input when it is idle"
     box = composer(flavor, view)
+    # Working, Pi's box has this row for its top edge.
+    shown = view.rows[box.rows[0]:] if box else view.rows
+    if (flavor or "").lower() == "pi" and (busy := next((r for r in shown if _PI_BUSY.match(r)), None)):
+        return f"pi is busy ({busy.strip(' ─━')}); it takes input when it is idle"
     # hermes's menus show only in its box; a resumed session's first message
     # must wait until the harness has drawn one.
     small = len(view.rows) < SMALL_PANE_ROWS and flavor != "hermes" and not expect_argv
@@ -454,19 +540,19 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     after, err = steady_look(backend, pane)
     if after is None:
         raise Uncertain(f"pasted, then could not read the pane, so it was not submitted: {err}")
-    if why := _changed(after, job, flavor, moving=purpose == "message"):
+    if why := _changed(after, job, flavor, text, moving=purpose == "message"):
         raise Uncertain(f"pasted, then {why}, so it was not submitted")
     if purpose == "command" and not typed_command(flavor, after, text):
         raise Uncertain("pasted, but the input box does not show the text, so it was not submitted")
     backend.press(pane, submit_key)
     if not verify or purpose == "command":
         return True, None
-    outcome = _watch(backend, pane, job, flavor)
+    outcome = _watch(backend, pane, job, flavor, text)
     if outcome == "text":
         # The key was taken by something else (a paste still being read).
         # No prompt or menu is open, so one more press can only submit.
         backend.press(pane, submit_key)
-        outcome = _watch(backend, pane, job, flavor)
+        outcome = _watch(backend, pane, job, flavor, text)
     if outcome is None:
         return True, None
     if outcome == "text":
@@ -490,9 +576,9 @@ def steady_look(backend: Backend, pane: str) -> tuple[View | None, str | None]:
     return view, err
 
 
-def _changed(view: View, job: str, flavor: str | None, *, moving: bool = False) -> str | None:
+def _changed(view: View, job: str, flavor: str | None, text: str, *, moving: bool = False) -> str | None:
     """Why a press must not follow, or None. `moving`: a screen that keeps
-    changing (an agent at work) is no reason."""
+    changing (an agent at work) is no reason. `text`: what was pasted."""
     if view.job != job:
         return "the program in front changed"
     if not view.stable and not moving:
@@ -501,10 +587,12 @@ def _changed(view: View, job: str, flavor: str | None, *, moving: bool = False) 
         return "the pane is in copy mode"
     if not _is_harness(flavor, view.foreground, view.argv):
         return f"{view.foreground or 'nothing'} came to the front"
-    return _blocking(flavor, view.rows) or _cut_prompt(flavor, view)
+    if composer(flavor, view) is None:
+        view = _without_paste(view, text)
+    return _blocking(flavor, view) or _cut_prompt(flavor, view)
 
 
-def _watch(backend: Backend, pane: str, job: str, flavor: str | None) -> str | None:
+def _watch(backend: Backend, pane: str, job: str, flavor: str | None, text: str) -> str | None:
     """None once the message left the input box (or the pane is too small to
     show the box), "text" while the box still holds some, or what went wrong."""
     deadline = time.monotonic() + SUBMIT_VERIFY_DELAY
@@ -516,7 +604,7 @@ def _watch(backend: Backend, pane: str, job: str, flavor: str | None) -> str | N
         late = time.monotonic() >= deadline
         if view.job == job and not view.stable and not late:
             continue  # still redrawing
-        if why := _changed(view, job, flavor, moving=True):
+        if why := _changed(view, job, flavor, text, moving=True):
             return why
         box = composer(flavor, view)
         if box is not None and not box.text:

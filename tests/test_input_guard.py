@@ -45,8 +45,7 @@ def test_an_empty_claude_box_takes_a_message():
     ("text after the cursor", lambda: view(*claude("draft", x=2)), "already holds text"),
     ("multi-line draft", lambda: view([RULE, "❯\xa0", "second line", RULE, "  ? for shortcuts"], (2, 1)),
      "already holds text"),
-    ("approval menu", lambda: view(["Do you want to proceed?", "❯ 1. Yes", "  2. No", RULE, "❯\xa0", RULE],
-                                   (2, 4)), "❯ 1. Yes"),
+    ("approval menu", lambda: view(["Do you want to proceed?", "❯ 1. Yes", "  2. No"], (2, 1)), "❯ 1. Yes"),
     ("vim in front", lambda: view(*claude(), fg="vim"), "vim is in front"),
     ("bash in front", lambda: view(*claude(), fg="bash"), "bash is in front"),
     ("whitespace-only screen", lambda: view(["   ", "", "  "], (0, 0)), "blank"),
@@ -499,7 +498,7 @@ def test_no_enter_into_a_prompt_that_a_small_pane_cuts_off(flavor, prompt):
             ok, why = submit(pane, flavor=flavor)
             assert not ok and pane.pasted == [] and pane.pressed == [], (height, rows)
             # It may also open between the paste and the first or second Enter.
-            assert ig._changed(cut, cut.job, flavor, moving=True), (height, rows)
+            assert ig._changed(cut, cut.job, flavor, "hello", moving=True), (height, rows)
 
 
 def test_no_enter_into_a_cut_pi_picker():
@@ -517,3 +516,113 @@ def test_a_resumed_sessions_first_message_waits_for_its_input_box():
     argv = ["agy", "--conversation", "c1"]
     small = view(["", "loading", ""], (0, 2), fg="agy", argv=argv)
     assert "too small" in ig.refusal(small, "agy", "message", expect_argv=argv[1:])
+
+
+# ---- quoted prompts and open ones ----
+
+# Prompts and menus of the real harnesses (2026-12-23: Claude Code 2.1.358, Codex 0.177.4, agy 1.6.4, Pi 1.6.0,
+# hermes 0.13.0) as `tmux capture-pane -e` gave them. Rules and paths are shorter.
+OPEN_PROMPTS = json.loads(
+    (Path(__file__).parent / "fixtures" / "screens" / "open-prompts.json").read_text(encoding="utf-8"))
+QUOTES = {
+    "a cancel hint": ['  It said "Esc to cancel".'],
+    "an approval": ["  Do you want to proceed?", "❯ 1. Yes", "  2. No", "› 1. Yes, proceed (y)", "  Password:"],
+    "agy's approval": ["Requesting permission for:", "  ls", "  tab Amend"],
+    "a trust prompt": [" Trust this folder?", " ❯ No, exit", "   Yes, I trust this folder"],
+    "an update menu": ["Update available", "› 1. Update now", "enter continue"],
+    "a busy Pi": ["── ⠇ Working " + "─" * 40],
+}
+
+
+def as_seen(screen, above=()):
+    look = recorded(screen)
+    look.rows[:0] = look.colored[:0] = list(above)
+    look.cursor = (look.cursor[0], look.cursor[1] + len(above))
+    if screen["flavor"] == "hermes":
+        look.argv = HERMES_ARGV
+    return look
+
+
+@pytest.mark.parametrize("quote", QUOTES.values(), ids=QUOTES)
+@pytest.mark.parametrize("screen", RECORDED, ids=lambda screen: screen["name"])
+def test_a_prompt_quoted_above_the_input_box_holds_nothing(screen, quote):
+    look = as_seen(screen, [*quote, ""])
+    assert ig.refusal(look, screen["flavor"], "message") is None
+    assert ig._changed(look, look.job, screen["flavor"], "hello") is None
+    below = ig.below_box(screen["flavor"], "\n".join(look.rows))
+    assert not (activity.trust_prompt(below) or activity.update_prompt(below))
+
+
+@pytest.mark.parametrize("screen", OPEN_PROMPTS, ids=lambda screen: screen["name"])
+def test_an_open_prompt_holds_a_message(screen):
+    assert ig.refusal(as_seen(screen), screen["flavor"], "message")
+
+
+@pytest.mark.parametrize("screen", [s for s in OPEN_PROMPTS if s["flavor"] in ("claude", "codex")],
+                         ids=lambda screen: screen["name"])
+def test_an_open_prompt_holds_a_message_wherever_the_cursor_was_left(screen):
+    # Codex hides the cursor in its menus. The user's last message, above, starts with the glyph of its box.
+    look = as_seen(screen, ["› an earlier message", ""])
+    for y in range(3, len(look.rows)):
+        look.cursor = (0, y)
+        assert ig.refusal(look, screen["flavor"], "message"), y
+
+
+def test_claude_can_show_a_prompt_over_a_box_that_holds_a_draft():
+    screen = next(s for s in OPEN_PROMPTS if s["name"] == "claude, approval over a draft")
+    look = as_seen(screen)
+    assert ig.composer("claude", look).text == "my draft text"
+    assert "Send or clear your message" in ig.refusal(look, "claude", "message")
+    # Quoted, the row is not the last one above the box.
+    quoted = view(*claude(above=["  Send or clear your message to answer", "", "✻ Baked for 3s"]))
+    assert ig.refusal(quoted, "claude", "message") is None
+
+
+def test_a_codex_notes_field_is_not_the_input_box():
+    rows = ["› an earlier message", "", "  Question 1/1 (1 unanswered)", "  Choose an option.", "",
+            "  › 1. Option 1  First choice.", "", "  › Add notes", "", "",
+            "  tab or esc to clear notes | enter to submit answer"]
+    assert "waiting at a prompt" in ig.refusal(view(rows, (4, 7), fg="codex"), "codex", "message")
+
+
+def test_an_earlier_message_over_a_codex_menu_is_not_the_input_box():
+    rows = ["› an earlier message", "", "• ok", "", "  Hooks", "", "  Event        Active", "  PreToolUse   1", "",
+            "  space toggle · esc back"]
+    assert "no codex input box" in ig.refusal(view(["", *rows], (0, 7), fg="codex"), "codex", "message")
+
+
+@pytest.mark.parametrize("quote", QUOTES.values(), ids=QUOTES)
+def test_a_quoted_prompt_above_a_working_pi_or_hermes_is_not_open(quote):
+    pi = view([*quote, "", "── ⠇ Working " + "─" * 40, "", RULE, "/work", "↑1k ↓2k", *[""] * 6],
+              (0, len(quote) + 2), fg="pi")
+    assert ig._changed(pi, pi.job, "pi", "hello") is None
+    assert "pi is busy" in ig.refusal(pi, "pi", "message")
+    rows, (x, y) = hermes(status=" ⚕ hermes · ⏱ 4s", prompt="⚕ ❯ ")
+    look = view([*[""] * 6, *quote, *rows], (x, y + 6 + len(quote)), fg="python3", argv=HERMES_ARGV)
+    assert ig._changed(look, look.job, "hermes", "hello") is None
+    assert "no hermes input box" in ig.refusal(look, "hermes", "message")
+
+
+def test_a_draft_in_pi_that_starts_with_a_blank_line_or_is_scrolled_is_still_its_box():
+    def look(edge, first):
+        return view(["\x1b[31mhello", RULE, "", "text", edge, first, "more text", RULE, "/work", "↑1k ↓2k"], (0, 6), fg="pi")
+
+    assert ig.composer("pi", look(RULE, "")).text == "more text"
+    assert ig.composer("pi", look("─" * 20 + " ↑ 3 more " + "─" * 20, "→ next")).text == "→ next\nmore text"
+
+
+@pytest.mark.parametrize("message", ["Claude said: Esc to cancel", "press Enter to confirm\nTrust this folder?",
+                                     "it shows\n❯ 1. Yes\n  2. No"])
+def test_a_message_that_quotes_a_prompt_is_submitted_in_a_small_pane(message):
+    before = view(["● done", "", "─" * 56], (2, 2))
+    first, *rest = message.split("\n")
+    after = view(["● done", "─" * 56, f"❯\xa0{first}", *(f"  {r}" for r in rest)], (2, 3))
+    pane = FakePane([before, after])
+    assert submit(pane, message) == (True, None)
+    assert pane.pressed == ["C-m"]
+    # A prompt that opens meanwhile still stops Enter, also when the message quotes a row of it.
+    prompt = view(["Do you want to proceed?", "❯ 1. Yes", "  2. No, and say why", "Esc to cancel"], (0, 1))
+    pane = FakePane([before, prompt])
+    with pytest.raises(ig.Uncertain, match="waiting at a prompt"):
+        submit(pane, message)
+    assert pane.pressed == []

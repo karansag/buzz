@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, model_switch, nodes, occupant, rex, tmux, undelivered
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, model_switch, nodes, occupant, rex, tmux, undelivered
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -1757,6 +1757,8 @@ class Hub:
                     f"({type(e).__name__}: {e}).")
         if not screen:
             return f"cannot observe {recipient['user_id']}'s screen right now."
+        # What stands above the input box is conversation, which can quote a prompt.
+        screen = input_guard.below_box(recipient.get("flavor"), screen)
         if trust := activity.trust_prompt(screen):
             return (f"{recipient['user_id']} is waiting at {trust}. Answer it in its "
                     "pane first; a pasted message would answer it, and Claude's default there is No, exit.")

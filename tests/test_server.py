@@ -632,6 +632,15 @@ def test_a_message_is_never_pasted_into_a_codex_downgrade_prompt(client, monkeyp
     assert len(client._calls) == before
 
 
+def test_a_trust_prompt_quoted_in_the_conversation_holds_nothing(client, monkeypatch):
+    rule = "─" * 60
+    quote = " Trust this folder?\n ❯ No, exit\n   Yes, I trust this folder\n\n"
+    monkeypatch.setattr(tmux, "capture_pane",
+                        lambda pane, colors=False: (f"{quote}{rule}\n❯\xa0\n{rule}\n  ? for shortcuts\n", None))
+    user = register(client, "0:1.0", flavor="claude")
+    assert client.post("/owner/send", json={"recipient": user, "content": "hello"}).json()["ok"] is True
+
+
 def test_a_message_is_never_pasted_into_codex_update_prompt(client, monkeypatch):
     # "Update now" is selected: a pasted message's Enter would reinstall the global Codex.
     screen = (Path(__file__).parent / "fixtures" / "screens" / "codex-update-available.txt").read_text()
