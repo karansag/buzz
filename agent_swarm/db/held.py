@@ -193,6 +193,13 @@ def held_recipients(conn: sqlite3.Connection) -> list[str]:
         "SELECT DISTINCT recipient FROM messages INDEXED BY idx_messages_held WHERE status='held'")]
 
 
+def waiting(conn: sqlite3.Connection, recipient: str, sender: str, context: str) -> bool:
+    """Whether a message of this kind is still held for the agent."""
+    return conn.execute(
+        "SELECT 1 FROM messages WHERE recipient=? AND status='held' AND sender=? AND context=? LIMIT 1",
+        (recipient, sender, context)).fetchone() is not None
+
+
 def held_count(conn: sqlite3.Connection, recipient: str) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM messages WHERE recipient=? AND status='held'", (recipient,)).fetchone()[0]

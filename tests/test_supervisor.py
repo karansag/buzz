@@ -3,7 +3,7 @@ reads and the throttled nudge that tells it something changed."""
 
 import asyncio
 
-from agent_swarm import digest, hub, server
+from agent_swarm import db, digest, hub, server
 from tests.helpers import register
 
 
@@ -204,6 +204,29 @@ def test_nudge_is_throttled_and_only_about_other_peoples_traffic(client, monkeyp
     clock["t"] += 301
     asyncio.run(tick())
     assert "1 task change(s)" in _pasted(client, "0:0.0")[-1]
+
+
+def test_no_second_nudge_while_one_is_held(client, monkeypatch):
+    """84 of them once piled up in front of the owner's message."""
+    register(client, "0:0.0", "heron")
+    register(client, "0:1.0", "vole")
+    client.put("/supervisor", json={"user_id": "heron"})
+    the_hub = client.app.state.hub
+    clock = {"t": client.get("/supervisor").json()["supervisor"]["since"]}
+    monkeypatch.setattr(hub.time, "time", lambda: clock["t"])
+    held = db.record_message(the_hub.conn, "hub", "heron", "digest", "Since your last digest: 1 new",
+                             status="held")
+    cursor = client.get("/supervisor").json()["supervisor"]["cursor"]
+    client.post("/send", json={"tmux_pane": "0:1.0", "recipient": "owner", "content": "news"})
+    clock["t"] += 301
+    the_hub.nudge_supervisor(clock["t"], {"heron"})
+    count = lambda: the_hub.conn.execute("SELECT COUNT(*) FROM messages WHERE context='digest'").fetchone()[0]
+    assert count() == 1
+    assert client.get("/supervisor").json()["supervisor"]["cursor"] == cursor
+    # Once it went out, the next one covers what came in meanwhile.
+    db.held.cancel(the_hub.conn, held)
+    the_hub.nudge_supervisor(clock["t"], {"heron"})
+    assert count() == 2 and f"--after-message {cursor}`" in _pasted(client, "0:0.0")[-1]
 
 
 def test_no_nudge_when_disabled_or_supervisor_offline(client, monkeypatch):

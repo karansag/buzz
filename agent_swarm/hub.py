@@ -342,7 +342,7 @@ def protocol_brief(
 
 # Node result -> message status.
 MESSAGE_STATUS = {"ok": "delivered", "failed": "failed", "unknown": "unknown"}
-HELD_QUEUED = "held: waiting for the messages before it"
+HELD_QUEUED = "held: not typed yet"
 # How long a cancel waits for a message the hub is typing right now.
 CANCEL_WAIT_SECONDS = 10.0
 
@@ -451,7 +451,8 @@ class Hub:
         """One short message when enough time has passed and something changed.
 
         The cursor moves every interval, nudge or not, so a quiet spell is
-        never reported late, and an unknown delivery is never resent.
+        never reported late, and an unknown delivery is never resent. While
+        a nudge is still held, there is no other one.
         """
         sup = db.get_supervisor(self.conn)
         if not sup or self.supervisor_interval <= 0 or sup["user_id"] not in alive:
@@ -459,6 +460,8 @@ class Hub:
         last = sup.get("nudged_at") or sup["since"]
         if now - last < self.supervisor_interval:
             return
+        if db.held.waiting(self.conn, sup["user_id"], HUB, "digest"):
+            return  # it covers what is new since; a second one says nothing more
         msgs = db.fetch_messages_after(self.conn, sup["cursor"])
         counts = digest.changed(msgs, db.list_tasks(self.conn), last, sup["user_id"])
         newest = max([sup["cursor"], *(m["id"] for m in msgs)])
@@ -1581,6 +1584,8 @@ class Hub:
                     if ready.resume_token is not None:
                         db.held.give_back_resume_exception(self.conn, ready.resume_token)
                     db.held.hold_again(self.conn, row["id"], f"held: {err}")
+                    # The pane is the reason, so it is the reason for them all.
+                    db.held.note_reason(self.conn, user_id, f"held: {err}")
                     return
                 if status == "cancelled":
                     if ready.resume_token is not None:

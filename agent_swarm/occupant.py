@@ -213,7 +213,7 @@ def not_idle(pane: str, flavor: str | None, idle_hash: str | None) -> str | None
     if view is None:
         return f"its screen could not be read ({err})"
     # The input check lets a message into a working harness, which queues it.
-    if why := input_guard.busy(view, flavor) or input_guard.refusal(view, flavor, "message"):
+    if why := input_guard.busy(view, flavor) or input_guard.refusal(view, flavor, "command"):
         return why
     colored, err = tmux.capture_pane(pane, True)
     if colored is None:

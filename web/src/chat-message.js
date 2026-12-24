@@ -30,7 +30,7 @@ function waitingLabel(m) {
   return reason || "held";
 }
 // The hub's reason before its first try (HELD_QUEUED in hub.py).
-const FIRST_IN_QUEUE = "held: waiting for the messages before it";
+const FIRST_IN_QUEUE = "held: not typed yet";
 
 export function ChatMessage({
   m, now, messages, right, pinned, fresh, words = [], mentions,

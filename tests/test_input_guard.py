@@ -7,7 +7,6 @@ Codex, agy, Pi and hermes, each at rest, with a draft, busy and in a menu.
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -59,7 +58,7 @@ def test_an_empty_claude_box_takes_a_message():
      "trust"),
 ])
 def test_claude_refuses_anything_but_an_empty_ready_box(case, make, why):
-    assert why in (ig.refusal(make(), "claude", "message") or ""), case
+    assert why in (ig.refusal(make(), "claude", "command") or ""), case
 
 
 # Captured from a working Claude Code 2.1.355: during a turn it greys the glyph.
@@ -79,24 +78,17 @@ WORKING_CLAUDE = [
 def test_a_working_claude_takes_a_message_into_its_empty_box():
     above = [("● done", "● done")] * 6
     rows, colored = zip(*above, *WORKING_CLAUDE)
-    assert ig.refusal(view(rows, (2, 9), colored=colored), "claude", "message") is None
+    assert ig.refusal(view(rows, (2, 9), colored=colored), "claude", "command") is None
     # With a message queued for the turn's end, a faint hint fills the box.
     queued, hinted = list(rows), list(colored)
     queued[9] = "❯\xa0Press up to edit queued messages"
     hinted[9] = "\x1b[38;5;248m❯\xa0\x1b[2m\x1b[39mPress up to edit queued messages\x1b[0m"
-    assert ig.refusal(view(queued, (2, 9), colored=hinted), "claude", "message") is None
+    assert ig.refusal(view(queued, (2, 9), colored=hinted), "claude", "command") is None
     drafted = list(rows)
     drafted[9] = "❯\xa0half a thought"
     painted = list(colored)
     painted[9] = "\x1b[38;5;248m❯\xa0\x1b[39mhalf a thought"
-    assert ig.refusal(view(drafted, (16, 9), colored=painted), "claude", "message") == "its input box already holds text"
-
-
-def test_a_pane_too_short_to_show_the_input_box_says_to_enlarge_it():
-    # Captured from a 56x5 Claude Code pane: the box is drawn below the last row.
-    rows = ["", "", "✻ Baked for 3s · done 12:55 PM", "  new task? /clear to … · ✔ Update installed", "─" * 56]
-    assert ig.refusal(view(rows, (2, 4)), "claude", "message") == \
-        "pane too small to see the input box (5 rows); enlarge it"
+    assert ig.refusal(view(drafted, (16, 9), colored=painted), "claude", "command") == "its input box already holds text"
 
 
 def test_a_harness_with_no_rule_for_its_process_never_takes_input():
@@ -113,8 +105,8 @@ def test_codex_placeholder_is_empty_but_a_real_draft_is_not():
     faint = "\x1b[2mAsk Codex to do anything\x1b[0m"
     rows = ["• ready", "", "› Ask Codex to do anything", "", "  gpt-6 · 100% left"]
     colored = ["• ready", "", f"› {faint}", "", "  gpt-6 · 100% left"]
-    assert ig.refusal(view(rows, (2, 2), fg="codex", colored=colored), "codex", "message") is None
-    assert "already holds text" in ig.refusal(view(rows, (2, 2), fg="codex"), "codex", "message")
+    assert ig.refusal(view(rows, (2, 2), fg="codex", colored=colored), "codex", "command") is None
+    assert "already holds text" in ig.refusal(view(rows, (2, 2), fg="codex"), "codex", "command")
 
 
 CODEX_FAINT = "› \x1b[2mAsk Codex to do anything\x1b[0m"
@@ -134,9 +126,8 @@ def test_a_background_color_does_not_make_text_faint(bg):
         return view(rows, (2, 2), fg="codex", colored=["done", "", row, "", *rows[4:]])
 
     assert ig.composer("codex", look("PRIVATE DRAFT")).text == "PRIVATE DRAFT"
-    assert "already holds text" in ig.refusal(look("PRIVATE DRAFT"), "codex", "message")
-    assert ig.holds_pasted("codex", ig.composer("codex", look("hello")), "hello")
-    assert ig.refusal(look("Ask Codex to do anything", "\x1b[2m"), "codex", "message") is None
+    assert "already holds text" in ig.refusal(look("PRIVATE DRAFT"), "codex", "command")
+    assert ig.refusal(look("Ask Codex to do anything", "\x1b[2m"), "codex", "command") is None
 
 
 # The input box and footer of each harness as `tmux capture-pane -e` gave them
@@ -156,7 +147,7 @@ def recorded(screen, old="", new=""):
 def test_a_recorded_box_is_read_as_it_looks(screen):
     look = recorded(screen)
     assert ig.composer(screen["flavor"], look).text == screen["holds"]
-    refusal = ig.refusal(look, screen["flavor"], "message")
+    refusal = ig.refusal(look, screen["flavor"], "command")
     assert refusal == ("its input box already holds text" if screen["holds"] else None)
 
 
@@ -202,15 +193,7 @@ def test_codex_takes_a_message_in_either_layout(rules):
 @pytest.mark.parametrize("rules", [True, False], ids=["between rules (0.177)", "blank rows (older)"])
 def test_a_codex_draft_with_a_blank_line_is_not_empty(rules):
     rows, colored = codex(["› ", "", "  PRIVATE DRAFT"], rules=rules)
-    assert "already holds text" in ig.refusal(view(rows, (2, 2), fg="codex", colored=colored), "codex", "message")
-
-
-@pytest.mark.parametrize("rules", [True, False], ids=["between rules (0.177)", "blank rows (older)"])
-def test_a_codex_paste_with_a_blank_line_shows_whole_in_the_box(rules):
-    text = "Reply with buzz send.\n\nhello"
-    rows, colored = codex(["› Reply with buzz send.", "", "  hello"], rules=rules)
-    box = ig.composer("codex", view(rows, (7, 4), fg="codex", colored=colored))
-    assert box is not None and ig.holds_pasted("codex", box, text)
+    assert "already holds text" in ig.refusal(view(rows, (2, 2), fg="codex", colored=colored), "codex", "command")
 
 
 def test_a_busy_pi_is_refused_as_busy():
@@ -221,9 +204,9 @@ def test_a_busy_pi_is_refused_as_busy():
 
 def test_pi_box_sits_between_rules_above_its_footer():
     rows = ["hello", RULE, "", RULE, "/work/agents", "↑1k ↓2k"]
-    assert ig.refusal(view(rows, (0, 2), fg="pi"), "pi", "message") is None
+    assert ig.refusal(view(rows, (0, 2), fg="pi"), "pi", "command") is None
     rows[2] = "draft"
-    assert "already holds text" in ig.refusal(view(rows, (5, 2), fg="pi"), "pi", "message")
+    assert "already holds text" in ig.refusal(view(rows, (5, 2), fg="pi"), "pi", "command")
 
 
 HERMES_ARGV = ["/opt/hermes/venv/bin/python3", "/opt/hermes/bin/hermes", "--yolo"]
@@ -240,10 +223,9 @@ def test_hermes_runs_as_python_and_is_known_by_its_script():
     ("busy", {"status": " ⚕ hermes · ⏱ 4s", "prompt": "⚕ ❯ "}),
     ("selection menu", {"prompt": "? ❯ "}),
     ("approval", {"prompt": "⚠ ❯ "}),
-    ("draft", {"box": "hello draft"}),
     ("menu under the box", {"below": ("  /new  start over",)}),
 ])
-def test_hermes_refuses_busy_menus_and_drafts(case, kwargs):
+def test_hermes_refuses_busy_and_menus(case, kwargs):
     rows, cursor = hermes(**kwargs)
     assert ig.refusal(view(rows, cursor, fg="python3", argv=HERMES_ARGV), "hermes", "message"), case
 
@@ -348,55 +330,6 @@ REMINDER = ('[agent-msg from owner] Reply via `buzz send --to owner --message ".
             'dashboard.\n\nhello')
 
 
-def test_a_pane_too_small_for_the_whole_message_is_refused_before_the_paste():
-    # 56x5 Codex, as serval captured it: the box fits, the message does not.
-    rule = "─" * 56
-    tiny = view([rule, "› Ask Codex to do anything", rule, "  gpt-6 medium · ~/work", "  ? for shortcuts"], (2, 1),
-                fg="codex", colored=[rule, CODEX_FAINT, rule, "  gpt-6 medium · ~/work", "  ? for shortcuts"])
-    pane = FakePane([tiny])
-    ok, why = submit(pane, REMINDER, flavor="codex")
-    assert not ok and "pane too small to see the whole message (5 rows" in why
-    assert pane.pasted == []
-    # A pane with room takes it.
-    rows, colored = codex(["› Ask Codex to do anything"], rules=True)
-    roomy = view(["", "", "", "", *rows], (2, 6), fg="codex", colored=["", "", "", "", *colored])
-    pane = FakePane([roomy])
-    with pytest.raises(ig.Uncertain):  # the fake box never shows the paste
-        submit(pane, REMINDER, flavor="codex")
-    assert pane.pasted == [REMINDER]
-
-
-def _codex_screen(width, height):
-    """An idle Codex pane of this size, as tmux gives it: blank rows above the box."""
-    rule = "─" * width
-    rows = [rule, "› Ask Codex to do anything", rule, "  gpt-6 medium · ~/work", "  ? for shortcuts"]
-    colored = [rule, CODEX_FAINT, *rows[2:]]
-    pad = [""] * (height - len(rows))
-    v = view([*pad, *rows], (2, len(pad) + 1), fg="codex", colored=[*pad, *colored])
-    return replace(v, width=width)
-
-
-@pytest.mark.parametrize("width,height,count,fits", [(56, 15, 400, 200), (80, 24, 880, 880)])
-def test_wide_characters_count_two_cells_when_the_message_must_fit(width, height, count, fits):
-    """serval: 界 takes two cells, so the paste wraps twice as often."""
-    wide = f"{REMINDER}\n\n{'界' * count}"
-    pane = FakePane([_codex_screen(width, height)])
-    ok, why = submit(pane, wide, flavor="codex")
-    assert not ok and "pane too small to see the whole message" in why and pane.pasted == []
-    # One-cell characters wrap half as often: this many fit.
-    narrow = f"{REMINDER}\n\n{'x' * fits}"
-    pane = FakePane([_codex_screen(width, height)])
-    with pytest.raises(ig.Uncertain):  # the fake box never shows the paste
-        submit(pane, narrow, flavor="codex")
-    assert pane.pasted == [narrow]
-
-
-def test_cell_widths():
-    assert [ig.cell_width(c) for c in "a界\u0301\u200b"] == [1, 2, 0, 0]
-    # A wide character that does not fit at the end of a row starts the next one.
-    assert ig.wrapped_rows("a界", 2) == 2 and ig.wrapped_rows("界界", 4) == 1 and ig.wrapped_rows("e\u0301" * 4, 4) == 1
-
-
 def test_a_refused_screen_types_nothing():
     pane = FakePane([view(*claude(), fg="bash")])
     ok, why = submit(pane)
@@ -413,27 +346,18 @@ def test_a_trailing_newline_is_not_pasted():
     ("prompt after the paste", view(["Trust this folder?", " ❯ No, exit", "   Yes, I trust this folder"], (0, 1))),
     ("shell after the paste", view(*claude("hello"), fg="bash", job="2")),
     ("capture failed after the paste", "tmux timed out"),
-    ("only a prefix shows", view(*claude("hel"))),
-    ("other text shows", view(*claude("hello world"))),
 ])
-def test_after_a_paste_any_doubt_is_unknown_and_enter_is_not_pressed(case, after):
+def test_after_a_paste_enter_never_answers_a_prompt_or_a_shell(case, after):
     pane = FakePane([view(*claude()), after])
     with pytest.raises(ig.Uncertain):
         submit(pane)
     assert pane.pasted == ["hello"] and pane.pressed == [], case
 
 
-def test_a_second_enter_only_while_the_box_holds_exactly_our_text():
+def test_a_second_enter_while_the_box_still_holds_text():
     pane = FakePane([view(*claude()), view(*claude("hello")), view(*claude("hello")), view(*claude())])
     assert submit(pane) == (True, None)
     assert pane.pressed == ["C-m", "C-m"]
-
-
-def test_no_second_enter_when_the_box_holds_something_else():
-    pane = FakePane([view(*claude()), view(*claude("hello")), view(*claude("hello and more"))])
-    with pytest.raises(ig.Uncertain):
-        submit(pane)
-    assert pane.pressed == ["C-m"]
 
 
 def test_a_menu_after_enter_is_unknown_without_another_key():
@@ -444,60 +368,6 @@ def test_a_menu_after_enter_is_unknown_without_another_key():
     assert pane.pressed == ["C-m"]
 
 
-@pytest.mark.parametrize("flavor, shown, text", [
-    # Claude Code 2.1.354, 2.1.355 and 2.1.357: the count is that of the newlines.
-    ("claude", "[Pasted text #4]", "x" * 801),
-    ("claude", "[Pasted text #5 +1 line]", "x" * 900 + "\nb"),
-    ("claude", "[Pasted text #5 +2 lines]", "x" * 900 + "\nb\nc"),
-    ("claude", "[Pasted text #5 +3 lines]", "x" * 900 + "\nb\nc\nd"),
-    ("claude", "[Pasted text #3 +3 lines]", "a\nb\nc\nd"),
-    ("claude", "[Pasted text #3 +2 lines]", "a\nb\nc"),  # in a pane of 11 rows
-    ("codex", "[Pasted Content 5 chars]", "a\nb\nc"),
-    ("agy", "[Pasted text #1 +3 lines]", "a\nb\nc"),
-    ("pi", "[paste #2 12 chars]", "x" * 12),
-])
-def test_a_collapsed_paste_counts_when_its_size_matches(flavor, shown, text):
-    assert ig.holds_pasted(flavor, ig.Composer(shown, (0, 0)), text)
-
-
-# Measured on Claude Code 2.1.357, Codex 0.177.4, agy and Pi: Claude and Pi
-# count an emoji as 2 characters, Codex and agy as 1; é and 中 are 1 in all.
-@pytest.mark.parametrize("flavor, text, shown", [
-    ("claude", "😀" * 11 + "x" * 779, "[Pasted text #1]"),
-    ("claude", "😀" * 10 + "x" * 780, None),
-    ("claude", "中" * 20 + "x" * 770, None),
-    ("pi", "😀" * 11 + "x" * 979, "[paste #1 1001 chars]"),
-    ("pi", "😀" * 10 + "x" * 980, None),
-    ("pi", "é" * 20 + "x" * 990, "[paste #1 1010 chars]"),
-    ("codex", "😀" * 20 + "x" * 970, None),
-    ("codex", "😀" * 20 + "x" * 990, "[Pasted Content 1010 chars]"),
-    ("agy", "😀" * 20 + "x" * 970, None),
-    ("agy", "😀" * 20 + "x" * 990, "[Pasted text #1 1010 chars]"),
-])
-def test_an_emoji_counts_as_the_harness_counts_it(flavor, text, shown):
-    assert (ig._rows_for(flavor, text, 80) == 1) == (shown is not None)  # collapsed, so one row
-    if shown:
-        assert ig.holds_pasted(flavor, ig.Composer(shown, (0, 0)), text)
-    else:
-        for placeholder in ("[Pasted text #1]", f"[paste #1 {len(text)} chars]"):
-            assert not ig.holds_pasted(flavor, ig.Composer(placeholder, (0, 0)), text)
-
-
-@pytest.mark.parametrize("shown, text", [
-    ("[Pasted text #3 +5 lines]", "a\nb\nc\nd"),  # another size
-    ("[Pasted text #9]", "hello"),  # Claude shows a short text itself
-    ("[Pasted text #9 +1 line]", "x" * 900 + "\nb\nc"),
-    ("[Pasted text #9 +3 lines]", "x" * 900 + "\nb\nc"),
-    ("[Pasted text #9 +2 lines]", "x" * 900 + "\nb"),
-    ("[Pasted text #9 +1 line]", "x" * 900),
-    ("[Pasted text #9]", "x" * 900 + "\nb"),  # it would name the newlines
-    ("[Pasted text #9]", "x" * 900 + "\nb\nc"),
-    ("[Pasted text #9]", "x" * 900 + "\n\n\n"),
-])
-def test_a_claude_placeholder_that_does_not_fit_our_text_is_not_ours(shown, text):
-    assert not ig.holds_pasted("claude", ig.Composer(shown, (0, 0)), text)
-
-
 @pytest.mark.parametrize("shown, text", [("[Pasted text #1 +1 line]", "x" * 900 + "\nb"),
                                          ("[Pasted text #1 +2 lines]", "x" * 900 + "\nb\nc")])
 def test_a_long_message_with_a_line_break_is_submitted(shown, text):
@@ -506,27 +376,12 @@ def test_a_long_message_with_a_line_break_is_submitted(shown, text):
     assert pane.pressed == ["C-m"]
 
 
-def test_an_unrelated_placeholder_after_the_paste_gets_no_enter():
-    pane = FakePane([view(*claude()), view(*claude("[Pasted text #9]"))])
-    with pytest.raises(ig.Uncertain):
-        submit(pane)
-    assert pane.pressed == []
-
-
 def test_copy_mode_after_enter_is_unknown_and_gets_no_second_enter():
     rows, cursor = claude("hello")
     pane = FakePane([view(*claude()), view(rows, cursor), view(rows, cursor, in_mode=True),
                      view(rows, cursor, in_mode=True), view(*claude())])
     with pytest.raises(ig.Uncertain, match="copy mode"):
         submit(pane)
-    assert pane.pressed == ["C-m"]
-
-
-def test_a_placeholder_that_stays_after_enter_gets_no_second_enter():
-    text = "x" * 900
-    pane = FakePane([view(*claude()), view(*claude("[Pasted text #1]")), view(*claude("[Pasted text #1]"))])
-    with pytest.raises(ig.Uncertain):
-        submit(pane, text)
     assert pane.pressed == ["C-m"]
 
 
@@ -567,3 +422,98 @@ def test_a_turn_in_progress_shows_as_busy(flavor, rows, cursor):
 ])
 def test_an_idle_screen_is_not_busy(flavor, rows, cursor):
     assert ig.busy(view(rows, cursor, fg=flavor), flavor) is None
+
+
+# ---- a message is typed and submitted; only a prompt or another program holds it ----
+
+
+@pytest.mark.parametrize("before", ["half a thought", "[Pasted text #11 +2 lines]"])
+def test_text_already_in_the_box_never_holds_a_message(before):
+    pane = FakePane([view(*claude(before)), view(*claude(before + "hello")), view(*claude())])
+    assert submit(pane) == (True, None)
+    assert pane.pasted == ["hello"] and pane.pressed == ["C-m"]
+
+
+@pytest.mark.parametrize("flavor, rows, cursor", [
+    # armadillo's 56x7 agy pane and cormorant's 56x5 Claude pane, which draws its box below the last row.
+    ("agy", ["", "─" * 56, ">", "─" * 56, "  press esc again to rewind", "? for shortcuts", "ctx 37.6%"], (2, 2)),
+    ("claude", ["", "", "✻ Baked for 3s · done 12:55 PM", "  new task? /clear to …", "─" * 56], (2, 4)),
+])
+def test_a_small_pane_never_holds_a_message(flavor, rows, cursor):
+    pane = FakePane([view(rows, cursor, fg=flavor)])
+    long = REMINDER + "\n" + "x" * 3000
+    assert submit(pane, long, flavor=flavor) == (True, None)
+    assert pane.pasted == [long] and pane.pressed == ["C-m"]
+    # A slash command must still be seen in the box.
+    if flavor == "claude":
+        assert "too small" in ig.refusal(view(rows, cursor), "claude", "command")
+
+
+def test_a_prompt_in_a_small_pane_still_holds_a_message():
+    pane = FakePane([view(["Do you want to proceed?", "❯ 1. Yes", "  2. No"], (0, 1))])
+    ok, why = submit(pane)
+    assert not ok and "waiting at a prompt" in why
+    assert pane.pasted == [] and pane.pressed == []
+
+
+@pytest.mark.parametrize("shown", ["hel", "hello world", "[Pasted text #9]", "[A new kind of placeholder]"])
+def test_enter_follows_the_paste_however_the_box_shows_it(shown):
+    pane = FakePane([view(*claude()), view(*claude(shown)), view(*claude())])
+    assert submit(pane) == (True, None)
+    assert pane.pressed == ["C-m"]
+
+
+def test_text_that_stays_gets_two_enters_and_then_an_unknown_outcome():
+    pane = FakePane([view(*claude()), view(*claude("hello"))])
+    with pytest.raises(ig.Uncertain, match="did not clear"):
+        submit(pane)
+    assert pane.pressed == ["C-m", "C-m"]
+
+
+def test_a_command_that_does_not_show_is_not_submitted():
+    pane = FakePane([view(*claude()), view(*claude("something else"))])
+    with pytest.raises(ig.Uncertain, match="does not show"):
+        submit(pane, "/compact", purpose="command")
+    assert pane.pressed == []
+
+
+CUT_PROMPTS = [
+    ("claude", ["", " Trust this folder?", "", " /home/user", "", " Claude Code will read files here.", "",
+                " ❯ No, exit", "   Yes, I trust this folder", "", " enter to confirm · esc to cancel"]),
+    ("claude", [" Accessing workspace:", "", " /home/user", "", " Is this a project you trust?", "",
+                " ❯ No, exit", "   Yes, I trust this folder", "", " Enter to confirm · Esc to cancel"]),
+    ("agy", [" Do you trust the contents of this project?", "", " /home/user", "",
+             " > Yes, I trust this folder", "   No, exit", "", " enter to select"]),
+    ("codex", [" Update available · 0.177.4 → 0.177.9", "", " Release notes: https://example.com", "",
+               " › 1. Update now (runs `npm install`)", "   2. Skip", "   3. Skip until next version", "",
+               " enter continue · esc skip"]),
+]
+
+
+@pytest.mark.parametrize("flavor, prompt", CUT_PROMPTS)
+def test_no_enter_into_a_prompt_that_a_small_pane_cuts_off(flavor, prompt):
+    for height in range(3, 10):
+        for rows in (prompt[:height], prompt[-height:]):
+            cut = view(rows, (0, len(rows) - 1), fg=flavor)
+            pane = FakePane([cut])
+            ok, why = submit(pane, flavor=flavor)
+            assert not ok and pane.pasted == [] and pane.pressed == [], (height, rows)
+            # It may also open between the paste and the first or second Enter.
+            assert ig._changed(cut, cut.job, flavor, moving=True), (height, rows)
+
+
+def test_no_enter_into_a_cut_pi_picker():
+    for rows in (["→ model-a [local]", "  model-b [local]", "  (1/9)"], ["  model-x", "→ model-a [local]", ""]):
+        pane = FakePane([view(rows, (0, 2), fg="pi")])
+        assert submit(pane, flavor="pi")[0] is False and pane.pasted == []
+
+
+def test_an_agents_own_question_in_a_small_pane_holds_nothing():
+    rows = ["● All tests pass.", "  Do you want to land it?", "", "─" * 56]
+    assert ig.refusal(view(rows, (2, 3)), "claude", "message") is None
+
+
+def test_a_resumed_sessions_first_message_waits_for_its_input_box():
+    argv = ["agy", "--conversation", "c1"]
+    small = view(["", "loading", ""], (0, 2), fg="agy", argv=argv)
+    assert "too small" in ig.refusal(small, "agy", "message", expect_argv=argv[1:])

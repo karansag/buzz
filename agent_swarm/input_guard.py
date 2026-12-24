@@ -11,10 +11,11 @@ harness that exits to a shell (or a program like vim that takes over) while
 the screen is read is caught.
 
 Purposes:
-  message        a Buzz message: an empty input box, no menu or prompt.
-  command        a slash command typed and submitted (/model, /compact):
-                 as message; its caller checks the command's own result.
-  composer_text  text typed without submitting (Pi's /thinking): as message.
+  message        a Buzz message: the harness in front, no menu or prompt.
+                 Text already in the box is sent along; a small pane is fine.
+  command        a slash command typed and submitted (/model, /compact): an
+                 empty input box too; its caller checks the command's result.
+  composer_text  text typed without submitting (Pi's /thinking): as command.
   submit_text    Enter for text Buzz typed: the input box holds exactly it.
   dialog         a key inside a harness dialog Buzz opened (the model
                  picker, its confirmation, the effort slider, Pi's picker).
@@ -28,7 +29,6 @@ import os
 import re
 import subprocess
 import time
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -234,6 +234,24 @@ def _blocking(flavor: str | None, rows: list[str]) -> str | None:
     return None
 
 
+_ANSWER_HINT = re.compile(r"(?i)\benter (?:to )?(?:confirm|continue|select|submit)\b")
+
+
+def _cut_prompt(flavor: str | None, view: View) -> str | None:
+    """A prompt of which a small pane shows only a part, or None. Looked for
+    only where no input box shows: one part of it is enough then."""
+    if len(view.rows) >= SMALL_PANE_ROWS or composer(flavor, view) is not None:
+        return None
+    parts = [_ANSWER_HINT, activity.UPDATE_TITLE,
+             *(title for _, title, _ in (*activity.TRUST_PROMPTS, *activity.DOWNGRADE_PROMPTS))]
+    if (flavor or "").lower() == "pi":
+        parts.append(re.compile(r"^\s*→ "))
+    for row in view.rows:
+        if any(part.search(row) for part in parts):
+            return f"part of a prompt is open ({row.strip()[:60]})"
+    return "a dialog is open" if _dialog_open(flavor, view.rows) else None
+
+
 def busy(view: View, flavor: str | None) -> str | None:
     """Why the harness is in the middle of a turn, by its own markers on
     screen, or None. A screen can hold still during a turn."""
@@ -316,6 +334,15 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
     if (flavor or "").lower() == "pi" and (busy := next((r for r in view.rows if _PI_BUSY.match(r)), None)):
         return f"pi is busy ({busy.strip(' ─━')}); it takes input when it is idle"
     box = composer(flavor, view)
+    # hermes's menus show only in its box; a resumed session's first message
+    # must wait until the harness has drawn one.
+    small = len(view.rows) < SMALL_PANE_ROWS and flavor != "hermes" and not expect_argv
+    if cut := _cut_prompt(flavor, view):
+        return cut
+    if purpose == "message" and (box is not None or small):
+        # Neither a small pane nor text already in the box holds a message:
+        # it is typed after that text and sent with it.
+        return None
     if box is None:
         if len(view.rows) < SMALL_PANE_ROWS:
             return f"pane too small to see the input box ({len(view.rows)} rows); enlarge it"
@@ -352,56 +379,7 @@ def _contains(argv: list[str], tokens: list[str]) -> bool:
     return any(argv[i:i + n] == tokens for i in range(len(argv) - n + 1))
 
 
-# ---- proof that a paste landed in the box, and that it was submitted ----
-
-
-
-# Long pastes collapse into a placeholder, one form per harness (measured on
-# Claude Code 2.1, Codex, agy and Pi). Each names the paste's size:
-# "lines" its newlines (Claude) or its lines (agy, Pi), "chars" its characters.
-_PASTED = {
-    "claude": re.compile(r"\[Pasted text #\d+(?: \+(?P<newlines>\d+) lines?)?\]"),
-    "codex": re.compile(r"\[Pasted Content (?P<chars>\d+) chars\]"),
-    "agy": re.compile(r"\[Pasted text #\d+ (?:\+(?P<lines>\d+) lines|(?P<chars>\d+) chars)\]"),
-    "pi": re.compile(r"\[paste #\d+ (?:\+(?P<lines>\d+) lines|(?P<chars>\d+) chars)\]"),
-}
-
-
-# Claude collapses a longer text, however many lines it has.
-CLAUDE_INLINE_CHARS = 800
-
-
-def _length(flavor: str | None, text: str) -> int:
-    """The characters of `text` as the harness counts them: Claude and Pi run
-    on JavaScript, where an emoji is 2 (UTF-16 units)."""
-    return len(text.encode("utf-16-le", "surrogatepass")) // 2 if flavor in ("claude", "pi") else len(text)
-
-
-def holds_literal(box: Composer, text: str) -> bool:
-    """Whether the box shows `text` itself (wrapped), not a placeholder."""
-    return re.sub(r"\s+", "", box.text) == re.sub(r"\s+", "", text)
-
-
-def holds_pasted(flavor: str | None, box: Composer, text: str) -> bool:
-    """Whether the input box, empty before the paste, holds exactly `text`.
-
-    The box shows the text itself, wrapped, so it is compared with all
-    whitespace removed; or a placeholder that names the paste's size.
-    """
-    flavor = (flavor or "").lower()
-    shown = box.text.strip()
-    if (pattern := _PASTED.get(flavor)) and (m := pattern.fullmatch(shown)):
-        size = m.groupdict()
-        if "newlines" in size:
-            # Claude names every newline ("+1 line", "+2 lines"), so no
-            # count means a long text on one line.
-            if size["newlines"] is None:
-                return _length(flavor, text) > CLAUDE_INLINE_CHARS and "\n" not in text
-            return int(size["newlines"]) == text.count("\n")
-        if size.get("lines") is not None:
-            return int(size["lines"]) == len(text.split("\n"))
-        return int(size["chars"]) == _length(flavor, text)
-    return holds_literal(box, text)
+# ---- typing and submitting ----
 
 
 def typed_command(flavor: str | None, view: View, command: str) -> bool:
@@ -466,8 +444,6 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     # A final newline would stay in the box as an empty last line (Claude,
     # Codex, Pi) and count toward Pi's collapse limit.
     text = text.rstrip("\n")
-    if purpose == "message" and (why := _too_small_for(view, flavor, text)):
-        return False, why
     ok, err = backend.paste(pane, text)
     if not ok:
         return False, err
@@ -478,79 +454,24 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     after, err = steady_look(backend, pane)
     if after is None:
         raise Uncertain(f"pasted, then could not read the pane, so it was not submitted: {err}")
-    if why := _changed(after, job, flavor):
+    if why := _changed(after, job, flavor, moving=purpose == "message"):
         raise Uncertain(f"pasted, then {why}, so it was not submitted")
-    shown = typed_command(flavor, after, text) if purpose == "command" else (
-        (box := composer(flavor, after)) is not None and holds_pasted(flavor, box, text))
-    if not shown:
+    if purpose == "command" and not typed_command(flavor, after, text):
         raise Uncertain("pasted, but the input box does not show the text, so it was not submitted")
     backend.press(pane, submit_key)
     if not verify or purpose == "command":
         return True, None
-    outcome = _watch(backend, pane, job, flavor, text)
-    if outcome == "cleared":
-        return True, None
-    if outcome == "ours":
-        # The key was taken by something else (a paste still being read):
-        # the box still shows exactly our text itself, in no copy mode, and
-        # nothing else is open, so one more press can only submit it.
+    outcome = _watch(backend, pane, job, flavor)
+    if outcome == "text":
+        # The key was taken by something else (a paste still being read).
+        # No prompt or menu is open, so one more press can only submit.
         backend.press(pane, submit_key)
-        if _watch(backend, pane, job, flavor, text) == "cleared":
-            return True, None
+        outcome = _watch(backend, pane, job, flavor)
+    if outcome is None:
+        return True, None
+    if outcome == "text":
         raise Uncertain("pasted and submitted twice, but the input box did not clear")
     raise Uncertain(f"pasted and submitted, but {outcome}")
-
-
-# Past these sizes each harness shows a paste as one placeholder row
-# (measured; see _PASTED): (characters, newlines).
-_COLLAPSE = {"claude": (CLAUDE_INLINE_CHARS, 2), "codex": (1000, None), "agy": (1000, 14), "pi": (1000, 9)}
-
-
-def cell_width(ch: str) -> int:
-    """Terminal cells one character takes: 2 for East Asian wide and full
-    width, 0 for combining marks and other zero-width characters, else 1."""
-    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf") or ch == "\u200b":
-        return 0
-    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
-
-
-def wrapped_rows(line: str, width: int) -> int:
-    """Screen rows one line takes at `width` cells. A wide character that
-    does not fit at the end of a row moves whole to the next one."""
-    rows, col = 1, 0
-    for ch in line:
-        w = cell_width(ch)
-        if col + w > width:
-            rows, col = rows + 1, 0
-        col += w
-    return rows
-
-
-def _rows_for(flavor: str | None, text: str, width: int) -> int:
-    """How many rows the box needs to show `text` after a paste. Whether the
-    harness collapses the paste goes by its own limits (in characters and
-    newlines); the rows it would take go by terminal cells."""
-    flavor = (flavor or "").lower()
-    chars, newlines = _COLLAPSE.get(flavor, (None, None))
-    if (chars is not None and _length(flavor, text) > chars) or (newlines is not None and text.count("\n") > newlines):
-        return 1
-    usable = max(1, width - 2)  # the glyph or indent before each row
-    return sum(wrapped_rows(line, usable) for line in text.split("\n"))
-
-
-def _too_small_for(view: View, flavor: str | None, text: str) -> str | None:
-    """Why the pane cannot show the whole pasted text in its box, or None.
-    The box grows up the screen; the rows from its top down stay."""
-    box = composer(flavor, view)
-    if box is None:
-        return None
-    width = view.width or max((sum(cell_width(c) for c in r) for r in view.rows), default=80)
-    kept = len(view.rows) - box.rows[0] - (box.rows[1] - box.rows[0] + 1)  # rows below the box
-    need = 1 + _rows_for(flavor, text, width) + kept  # with the rule or row above the box
-    if need > len(view.rows):
-        return (f"pane too small to see the whole message ({len(view.rows)} rows, it needs {need}); "
-                "enlarge it")
-    return None
 
 
 # A look while the program redraws (the cursor moves between reads) is
@@ -569,42 +490,39 @@ def steady_look(backend: Backend, pane: str) -> tuple[View | None, str | None]:
     return view, err
 
 
-def _changed(view: View, job: str, flavor: str | None) -> str | None:
+def _changed(view: View, job: str, flavor: str | None, *, moving: bool = False) -> str | None:
+    """Why a press must not follow, or None. `moving`: a screen that keeps
+    changing (an agent at work) is no reason."""
     if view.job != job:
         return "the program in front changed"
-    if not view.stable:
+    if not view.stable and not moving:
         return "the screen kept changing"
     if view.in_mode:
         return "the pane is in copy mode"
     if not _is_harness(flavor, view.foreground, view.argv):
         return f"{view.foreground or 'nothing'} came to the front"
-    if blocked := _blocking(flavor, view.rows):
-        return blocked
-    return None
+    return _blocking(flavor, view.rows) or _cut_prompt(flavor, view)
 
 
-def _watch(backend: Backend, pane: str, job: str, flavor: str | None, text: str) -> str:
-    """'cleared', 'ours' (the box still holds exactly our text), or what went wrong."""
+def _watch(backend: Backend, pane: str, job: str, flavor: str | None) -> str | None:
+    """None once the message left the input box (or the pane is too small to
+    show the box), "text" while the box still holds some, or what went wrong."""
     deadline = time.monotonic() + SUBMIT_VERIFY_DELAY
-    last = "the input box did not clear"
     while True:
         time.sleep(POLL)
         view, err = backend.look(pane)
         if view is None:
             return f"the pane could not be read ({err})"
-        if view.job == job and not view.stable and time.monotonic() < deadline:
+        late = time.monotonic() >= deadline
+        if view.job == job and not view.stable and not late:
             continue  # still redrawing
-        if why := _changed(view, job, flavor):
+        if why := _changed(view, job, flavor, moving=True):
             return why
         box = composer(flavor, view)
         if box is not None and not box.text:
-            return "cleared"
-        if box is not None and holds_literal(box, text):
-            last = "ours"  # a placeholder alone never justifies another Enter
-        else:
-            last = "the input box holds other text"
-        if time.monotonic() >= deadline:
-            return last
+            return None
+        if late:
+            return "text" if box is not None else None
 
 
 def check_key(backend: Backend, pane: str, *, flavor: str | None, purpose: str, expect: str | None = None,

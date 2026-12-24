@@ -284,9 +284,9 @@ def test_deliver_refuses_a_block_whose_harness_has_exited(fake_rex):
     assert fake_rex.writes == [] and fake_rex.keys == []
 
 
-def test_deliver_refuses_a_draft_in_the_box(fake_rex):
+def test_a_command_is_refused_while_a_draft_is_in_the_box(fake_rex):
     fake_rex.box = "half a thought"
-    ok, err = rex.deliver(B1, "hello", purpose="message", flavor="claude")
+    ok, err = rex.deliver(B1, "/compact", purpose="command", flavor="claude")
     assert ok is False and "already holds text" in err and fake_rex.writes == []
 
 
@@ -298,7 +298,7 @@ def test_codex_between_rules_in_a_rex_block(fake_rex, box, refused):
     fake_rex.screen = ["line one", RULE, "› " + box, RULE, "  GPT-6.3 medium · ~/work", "  ? for shortcuts"]
     view, err = rex.look(B1)
     assert err is None and view.cursor == (2, 2)
-    why = input_guard.refusal(view, "codex", "message")
+    why = input_guard.refusal(view, "codex", "command")
     assert why == refused or (refused and refused in why), why
 
 

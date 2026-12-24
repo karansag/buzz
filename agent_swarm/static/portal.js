@@ -10517,7 +10517,7 @@ function waitingLabel(m) {
 	if (m.status === "pending" && (!reason || reason === FIRST_IN_QUEUE)) return "delivering…";
 	return reason || "held";
 }
-var FIRST_IN_QUEUE = "held: waiting for the messages before it";
+var FIRST_IN_QUEUE = "held: not typed yet";
 function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], mentions, historyId, onContextMenu, children }) {
 	const markup = m.content && highlightSearch(renderMarkdown(shellNewlines(m.content)), words);
 	return m$1`<div data-message-id=${historyId} tabindex=${historyId === void 0 ? null : "-1"}

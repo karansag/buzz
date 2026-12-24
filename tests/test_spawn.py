@@ -354,7 +354,7 @@ def test_the_input_check_reads_wrapped_rows_where_the_terminal_drew_them(scratch
             break
         time.sleep(0.1)
     assert view is not None and view.stable and len(view.rows) == 14
-    why = input_guard.refusal(view, "claude", "message")
+    why = input_guard.refusal(view, "claude", "command")
     if refused is None:
         assert why is None, (why, view.cursor, view.rows)
     else:
