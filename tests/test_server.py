@@ -321,6 +321,26 @@ def test_portal_page_served_at_root(client):
     )
 
 
+def test_the_math_bundle_and_its_fonts_are_served_and_packaged(client):
+    """KaTeX comes from the hub itself: every font its styles name is there."""
+    import re
+    import tomllib
+    from pathlib import Path
+
+    from agent_swarm.routes.dashboard import PORTAL_STATIC_PATH
+
+    assert client.get("/static/katex.js").headers["content-type"].startswith("text/javascript")
+    fonts = set(re.findall(r"url\(([^)]*)\)", client.get("/static/katex.css").text))
+    assert len(fonts) == 20
+    for font in fonts:
+        assert font.startswith("/static/fonts/")
+        assert client.get(font).content[:4] == b"wOF2"
+    package = tomllib.loads((Path(__file__).parent.parent / "pyproject.toml").read_text())
+    patterns = package["tool"]["setuptools"]["package-data"]["agent_swarm"]
+    packaged = {p for pattern in patterns for p in PORTAL_STATIC_PATH.parent.glob(pattern)}
+    assert {p for p in PORTAL_STATIC_PATH.rglob("*") if p.is_file()} <= packaged
+
+
 def test_portal_versions_assets_by_content_and_does_not_cache_html(client, tmp_path, monkeypatch):
     import re
     from agent_swarm.routes import dashboard

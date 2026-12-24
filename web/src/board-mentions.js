@@ -1,3 +1,5 @@
+import { outsideMath } from "./math.js";
+
 // Match the hub's mention boundaries and case-insensitive team membership.
 const MENTION = /(?<![A-Za-z0-9_@.-])(@[A-Za-z0-9][A-Za-z0-9-]{0,47})(?![A-Za-z0-9_-])/g;
 
@@ -12,11 +14,11 @@ export function highlightBoardMentions(markup, members) {
   if (!members?.size || !markup.includes("@")) return markup;
   const root = document.createElement("template");
   root.innerHTML = markup;
-  const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, outsideMath);
   const matches = [];
   while (walker.nextNode()) {
     const node = walker.currentNode;
-    if (!node.data.includes("@")) continue;
+    if (!node.data?.includes("@")) continue;
     const parts = mentionParts(node.data, members);
     if (parts.some(part => part.mention)) matches.push([node, parts]);
   }

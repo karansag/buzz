@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 
 import { showAgentMessage } from './agent-route.js';
 import { escapeRe } from './highlight.js';
+import { outsideMath } from './math.js';
 import { api } from './api.js';
 
 const PAGE_SIZE = 100;
@@ -123,9 +124,14 @@ export function highlightSearch(html, words) {
     .map(escapeRe).join('|'), 'giu');
   const root = document.createElement('div');
   root.innerHTML = html;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  // A formula is marked as a whole, by its source: a mark inside it would
+  // break its layout.
+  for (const math of root.querySelectorAll('.math')) {
+    math.classList.toggle('conversation-match', math.dataset.tex.search(expression) >= 0);
+  }
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, outsideMath);
   const nodes = [];
-  while (walker.nextNode()) nodes.push(walker.currentNode);
+  while (walker.nextNode()) if (walker.currentNode.nodeType === 3) nodes.push(walker.currentNode);
   for (const node of nodes) {
     const text = node.textContent;
     expression.lastIndex = 0;

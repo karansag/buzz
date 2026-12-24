@@ -1,6 +1,7 @@
 // What to say when a message is read aloud: its words, without the code,
 // tables, URLs, hashes and formatting that only make sense on screen.
 import { parseMarkdown } from "./markdown.js";
+import { speakMath } from "./math-speech.js";
 
 // A URL, without the punctuation that ends the sentence around it.
 const URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
@@ -91,6 +92,9 @@ function inlineText(children) {
     } else if (t.type === "text" || t.type === "code_inline") {
       const words = t.type === "text" ? t.content : codeWords(t.content);
       if (link) link.text += words; else out += words;
+    } else if (t.type === "math") {
+      const words = speakMath(t.content) ?? "a formula on screen";
+      if (link) link.text += words; else out += words;
     }
   }
   return out;
@@ -152,6 +156,12 @@ export function speechText(markdown, limit = SPEECH_LIMIT) {
   };
   for (const t of parseMarkdown(markdown)) {
     if (t.type === "fence" || t.type === "code_block") { codeBlocks++; continue; }
+    if (t.type === "math_block") {
+      nameCode();
+      parts.push(speakMath(t.content) ?? "There's a formula on screen");
+      closeSentence(parts);
+      continue;
+    }
     if (t.type === "table_open") { nameCode(); rows = 0; continue; }
     if (t.type === "table_close") {
       parts.push(`There's a table on screen with ${rows} ${rows === 1 ? "row" : "rows"}.`);

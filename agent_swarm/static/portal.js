@@ -1,3 +1,4 @@
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["static/katex.js","static/katex.css"])))=>i.map(i=>d[i]);
 //#region \0rolldown/runtime.js
 var __create = Object.create;
 var __defProp = Object.defineProperty;
@@ -2085,7 +2086,7 @@ var utils_exports = /* @__PURE__ */ __exportAll({
 	arrayReplaceAt: () => arrayReplaceAt,
 	asciiTrim: () => asciiTrim,
 	assign: () => assign$1,
-	escapeHtml: () => escapeHtml,
+	escapeHtml: () => escapeHtml$1,
 	escapeRE: () => escapeRE$1,
 	fromCodePoint: () => fromCodePoint,
 	has: () => has,
@@ -2179,7 +2180,7 @@ var HTML_REPLACEMENTS = {
 function replaceUnsafeChar(ch) {
 	return HTML_REPLACEMENTS[ch];
 }
-function escapeHtml(str) {
+function escapeHtml$1(str) {
 	if (HTML_ESCAPE_TEST_RE.test(str)) return str.replace(HTML_ESCAPE_REPLACE_RE, replaceUnsafeChar);
 	return str;
 }
@@ -2425,11 +2426,11 @@ var helpers_exports = /* @__PURE__ */ __exportAll({
 var default_rules = {};
 default_rules.code_inline = function(tokens, idx, options, env, slf) {
 	const token = tokens[idx];
-	return "<code" + slf.renderAttrs(token) + ">" + escapeHtml(token.content) + "</code>";
+	return "<code" + slf.renderAttrs(token) + ">" + escapeHtml$1(token.content) + "</code>";
 };
 default_rules.code_block = function(tokens, idx, options, env, slf) {
 	const token = tokens[idx];
-	return "<pre" + slf.renderAttrs(token) + "><code>" + escapeHtml(tokens[idx].content) + "</code></pre>\n";
+	return "<pre" + slf.renderAttrs(token) + "><code>" + escapeHtml$1(tokens[idx].content) + "</code></pre>\n";
 };
 default_rules.fence = function(tokens, idx, options, env, slf) {
 	const token = tokens[idx];
@@ -2442,8 +2443,8 @@ default_rules.fence = function(tokens, idx, options, env, slf) {
 		langAttrs = arr.slice(2).join("");
 	}
 	let highlighted;
-	if (options.highlight) highlighted = options.highlight(token.content, langName, langAttrs) || escapeHtml(token.content);
-	else highlighted = escapeHtml(token.content);
+	if (options.highlight) highlighted = options.highlight(token.content, langName, langAttrs) || escapeHtml$1(token.content);
+	else highlighted = escapeHtml$1(token.content);
 	if (highlighted.indexOf("<pre") === 0) return highlighted + "\n";
 	if (info) {
 		const i = token.attrIndex("class");
@@ -2470,7 +2471,7 @@ default_rules.softbreak = function(tokens, idx, options) {
 	return options.breaks ? options.xhtmlOut ? "<br />\n" : "<br>\n" : "\n";
 };
 default_rules.text = function(tokens, idx) {
-	return escapeHtml(tokens[idx].content);
+	return escapeHtml$1(tokens[idx].content);
 };
 default_rules.html_block = function(tokens, idx) {
 	return tokens[idx].content;
@@ -2523,7 +2524,7 @@ Renderer.prototype.renderAttrs = function renderAttrs(token) {
 	let i, l, result;
 	if (!token.attrs) return "";
 	result = "";
-	for (i = 0, l = token.attrs.length; i < l; i++) result += " " + escapeHtml(token.attrs[i][0]) + "=\"" + escapeHtml(token.attrs[i][1]) + "\"";
+	for (i = 0, l = token.attrs.length; i < l; i++) result += " " + escapeHtml$1(token.attrs[i][0]) + "=\"" + escapeHtml$1(token.attrs[i][1]) + "\"";
 	return result;
 };
 /**
@@ -9656,6 +9657,143 @@ function yaml(hljs) {
 	};
 }
 //#endregion
+//#region web/src/math.js
+var ENTITIES = {
+	"&": "&amp;",
+	"<": "&lt;",
+	">": "&gt;",
+	"\"": "&quot;"
+};
+var escapeHtml = (text) => text.replace(/[&<>"]/g, (c) => ENTITIES[c]);
+var MAX_TEX = 5e3;
+var OPTIONS = {
+	output: "htmlAndMathml",
+	throwOnError: true,
+	strict: "ignore",
+	maxSize: 20,
+	maxExpand: 500,
+	trust: ({ command }) => {
+		throw new Error(`${command} is not allowed`);
+	}
+};
+var katex = null;
+var wanted = false;
+var onWanted = () => {};
+function setKatex(library) {
+	katex = library;
+}
+function whenMathWanted(load) {
+	onWanted = load;
+	if (wanted) load();
+}
+function renderMath(tex, { display, source }) {
+	const plain = `<span class="tex${display ? " display" : ""}">${escapeHtml(source)}</span>`;
+	if (tex.length > MAX_TEX) return plain;
+	if (!katex) {
+		wanted = true;
+		onWanted();
+		return plain;
+	}
+	try {
+		const formula = katex.renderToString(tex, {
+			...OPTIONS,
+			displayMode: display
+		});
+		return `<span class="math${display ? " display" : ""}" data-tex="${escapeHtml(source)}">${formula}</span>`;
+	} catch {
+		return plain;
+	}
+}
+var outsideMath = (node) => node.nodeType === 1 && node.classList.contains("math") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+//#endregion
+//#region web/src/math-syntax.js
+var PAIRS = {
+	"$$": "$$",
+	"\\(": "\\)",
+	"\\[": "\\]"
+};
+var WORD = /[\p{L}\p{N}_]/u;
+var MATHY = /[\\^_={}<>+*]/;
+var WORDS$1 = /(?<![\p{L}\p{N}])\p{L}{2,}(?![\p{L}\p{N}])/gu;
+var wordCount = (text) => (text.match(WORDS$1) || []).length;
+function findClose(src, from, max, close) {
+	for (let i = from; i < max; i++) {
+		if (src.startsWith(close, i)) return i;
+		const c = src[i];
+		if (c === "`") return -1;
+		if (c === "\\") {
+			if (close !== "$" && close !== "$$" && (src[i + 1] === "(" || src[i + 1] === "[")) return -1;
+			i++;
+		}
+	}
+	return -1;
+}
+var strayBar = (tex) => (tex.match(/\|/g) || []).length % 2 === 1 && !MATHY.test(tex) && !/\(.*\|.*\)/s.test(tex);
+var notMath = (tex) => /"|^[?*]|^[\s.…|]*$/.test(tex) || strayBar(tex);
+function displayTex(text, open) {
+	const loose = open === "$$" && /^\s|\s$/.test(text);
+	if (notMath(text) || !MATHY.test(text) && wordCount(text) >= (loose ? 1 : 2)) return null;
+	return text.trim();
+}
+function looksLikeMath(tex, after) {
+	if (notMath(tex)) return false;
+	if (/^\d[\d.,]*[kKmMbB]?\s+(?:\p{L}{2,}|[-–—])/u.test(tex) && !MATHY.test(tex)) return false;
+	if (/^\{\w+\}|^\(/.test(tex) && /[{(]/.test(after)) return false;
+	if (/^[A-Z][A-Z0-9]*_[A-Z0-9_]{2,}/.test(tex)) return false;
+	if (/[=/:(]$/.test(tex)) return false;
+	return MATHY.test(tex) || wordCount(tex) < 2;
+}
+function mathAt(src, pos, max = src.length, start = 0) {
+	const before = pos > start ? src[pos - 1] : "";
+	const two = src.slice(pos, pos + 2);
+	const close = PAIRS[two];
+	if (close) {
+		if (two === "$$" && (src[pos + 2] === "$" || before === "$")) return null;
+		const end = findClose(src, pos + 2, max, close);
+		if (end < 0 || end + 2 > max) return null;
+		const tex = displayTex(src.slice(pos + 2, end), two);
+		return tex && {
+			tex,
+			end: end + 2,
+			display: two !== "\\("
+		};
+	}
+	if (src[pos] !== "$" || before === "$" || WORD.test(before)) return null;
+	if (!src[pos + 1] || /\s/.test(src[pos + 1])) return null;
+	const end = findClose(src, pos + 1, max, "$");
+	if (end < 0) return null;
+	const after = end + 1 < max ? src[end + 1] : "";
+	if (/\s/.test(src[end - 1]) || after === "$" || after && WORD.test(after)) return null;
+	const tex = src.slice(pos + 1, end);
+	return looksLikeMath(tex, after) ? {
+		tex,
+		end: end + 1,
+		display: false
+	} : null;
+}
+function hideBars(src, stand) {
+	if (!src.includes("|") || !/[$\\]/.test(src)) return src;
+	return src.split("\n").map((line) => {
+		if (!line.includes("|")) return line;
+		let out = "";
+		for (let i = 0; i < line.length;) {
+			if (line[i] === "`") {
+				const run = /^`+/.exec(line.slice(i))[0];
+				const end = line.indexOf(run, i + run.length);
+				const next = end < 0 ? i + run.length : end + run.length;
+				out += line.slice(i, next);
+				i = next;
+				continue;
+			}
+			const end = mathAt(line, i)?.end ?? i + (line[i] === "\\" ? 2 : 1);
+			const part = line.slice(i, end);
+			out += part.length > 2 ? part.replace(/(?<!\\)\|/g, stand) : part;
+			i = end;
+		}
+		return out;
+	}).join("\n");
+}
+//#endregion
 //#region web/src/markdown.js
 for (const [name, lang] of Object.entries({
 	bash,
@@ -9691,6 +9829,84 @@ md.linkify.set({
 	fuzzyEmail: false
 });
 md.disable("image");
+md.inline.ruler.before("escape", "math", (state, silent) => {
+	const { src, pos, posMax } = state;
+	if (src[pos] !== "$" && src[pos] !== "\\") return false;
+	const found = mathAt(src, pos, posMax);
+	let end = found?.end;
+	if (!found) {
+		end = pos;
+		while (end < posMax && src[end] === "$") end++;
+		if (end - pos < 2) return false;
+		if (!silent) state.pending += src.slice(pos, end);
+	} else if (!silent) {
+		const token = state.push("math", "", 0);
+		token.content = found.tex;
+		token.meta = {
+			display: found.display,
+			source: src.slice(pos, end)
+		};
+	}
+	state.pos = end;
+	return true;
+});
+md.block.ruler.before("fence", "math_block", (state, startLine, endLine, silent) => {
+	if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+	const lineAt = (n) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n]);
+	const first = lineAt(startLine);
+	const open = first.slice(0, 2);
+	if (open !== "$$" && open !== "\\[") return false;
+	const close = open === "$$" ? "$$" : "\\]";
+	const lines = [];
+	for (let n = startLine; n < endLine; n++) {
+		const line = n === startLine ? first.slice(2) : lineAt(n);
+		if (n > startLine && (!line.trim() || state.sCount[n] < state.blkIndent || line.startsWith("\\["))) return false;
+		if (line.includes("`")) return false;
+		const at = findClose(line, 0, line.length, close);
+		if (at < 0) {
+			lines.push(line);
+			continue;
+		}
+		const end = line.slice(at + 2).trim();
+		if (!/^[.,;:]?$/.test(end)) return false;
+		lines.push(line.slice(0, at));
+		const text = lines.join("\n");
+		const tex = displayTex(text, open);
+		if (!tex) return false;
+		if (silent) return true;
+		const token = state.push("math_block", "", 0);
+		token.content = tex + end;
+		token.meta = {
+			display: true,
+			source: open + text + close + end
+		};
+		token.map = [startLine, n + 1];
+		state.line = n + 1;
+		return true;
+	}
+	return false;
+}, { alt: [
+	"paragraph",
+	"reference",
+	"blockquote",
+	"list"
+] });
+var BAR = "";
+var tableRule = md.block.ruler.__rules__.find((rule) => rule.name === "table").fn;
+md.block.ruler.at("table", (state, startLine, endLine, silent) => {
+	const { src } = state;
+	if (src.includes(BAR)) return tableRule(state, startLine, endLine, silent);
+	state.env.hiddenBars ??= hideBars(src, BAR);
+	const from = state.tokens.length;
+	state.src = state.env.hiddenBars;
+	try {
+		return tableRule(state, startLine, endLine, silent);
+	} finally {
+		state.src = src;
+		for (const token of state.tokens.slice(from)) token.content = token.content.replaceAll(BAR, "|");
+	}
+}, { alt: ["paragraph", "reference"] });
+md.renderer.rules.math = md.renderer.rules.math_block = (tokens, i) => renderMath(tokens[i].content, tokens[i].meta);
 var renderLinkOpen = md.renderer.rules.link_open || ((tokens, i, options, env, self) => self.renderToken(tokens, i, options));
 md.renderer.rules.link_open = (tokens, i, options, env, self) => {
 	if (!tokens[i].meta?.task) {
@@ -9914,14 +10130,35 @@ function renderMarkdown(text) {
 	}
 	return out;
 }
+function setMathLibrary(katex) {
+	setKatex(katex);
+	cache$1.clear();
+}
 function parseMarkdown(text) {
 	return md.parse(text || "", {});
 }
 //#endregion
 //#region web/src/newlines.js
+var TEX_N = /^\\n(?:abla|atural|cong|e|earrow|eg|eq|ewline|exists|geq|gtr|i|leq|less|mid|obreak|olimits|onumber|ot|otin|parallel|prec|rightarrow|Rightarrow|leftarrow|Leftarrow|sim|subseteq|succ|supseteq|u|warrow)(?![A-Za-z])/;
+function breakLines(text) {
+	let out = "", mathEnd = 0, start = 0;
+	for (let i = 0; i < text.length;) {
+		if (i >= mathEnd) mathEnd = mathAt(text, i, text.length, start)?.end ?? 0;
+		if (text[i] !== "\\") {
+			out += text[i++];
+			continue;
+		}
+		if (text[i + 1] === "n" && !(i < mathEnd && TEX_N.test(text.slice(i, i + 16)))) {
+			out += "\n";
+			start = i + 2;
+		} else out += text.slice(i, i + 2);
+		i += 2;
+	}
+	return out;
+}
 function shellNewlines(text) {
 	if (!text || text.includes("\n") || !text.includes("\\n")) return text;
-	return text.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : part.replace(/(?<!\\)\\n/g, "\n")).join("");
+	return text.split(/(`[^`]*`)/).map((part, i) => i % 2 ? part : breakLines(part)).join("");
 }
 //#endregion
 //#region web/src/api.js
@@ -10017,11 +10254,11 @@ function highlightBoardMentions(markup, members) {
 	if (!members?.size || !markup.includes("@")) return markup;
 	const root = document.createElement("template");
 	root.innerHTML = markup;
-	const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_TEXT);
+	const walker = document.createTreeWalker(root.content, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, outsideMath);
 	const matches = [];
 	while (walker.nextNode()) {
 		const node = walker.currentNode;
-		if (!node.data.includes("@")) continue;
+		if (!node.data?.includes("@")) continue;
 		const parts = mentionParts(node.data, members);
 		if (parts.some((part) => part.mention)) matches.push([node, parts]);
 	}
@@ -10404,9 +10641,10 @@ function highlightSearch(html, words) {
 	const expression = new RegExp(words.slice().sort((a, b) => b.length - a.length).map(escapeRe$1).join("|"), "giu");
 	const root = document.createElement("div");
 	root.innerHTML = html;
-	const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+	for (const math of root.querySelectorAll(".math")) math.classList.toggle("conversation-match", math.dataset.tex.search(expression) >= 0);
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, outsideMath);
 	const nodes = [];
-	while (walker.nextNode()) nodes.push(walker.currentNode);
+	while (walker.nextNode()) if (walker.currentNode.nodeType === 3) nodes.push(walker.currentNode);
 	for (const node of nodes) {
 		const text = node.textContent;
 		expression.lastIndex = 0;
@@ -10436,10 +10674,10 @@ function replySnippet(message, limit = 100) {
 	const text = (message.content || "").replace(/\s+/g, " ").trim() || "(files)";
 	return text.length > limit ? `${text.slice(0, limit)}…` : text;
 }
-function selectedReplyQuote(messageBody, selection) {
+function selectedReplyQuote(messageBody, selection, textOf = String) {
 	if (!messageBody || selection?.rangeCount !== 1 || selection.isCollapsed) return "";
 	if (!messageBody.contains(selection.getRangeAt(0).commonAncestorContainer)) return "";
-	const chars = Array.from(selection.toString().trim().replace(/\s+/gu, " "));
+	const chars = Array.from(textOf(selection).trim().replace(/\s+/gu, " "));
 	return chars.length <= 300 ? chars.join("") : chars.slice(0, 299).join("").trimEnd() + "…";
 }
 //#endregion
@@ -15502,6 +15740,88 @@ function outboxMessage(item, isHead) {
 	};
 }
 //#endregion
+//#region web/src/math-speech.js
+var MAX_WORDS = 12;
+var WORDS = {
+	times: "times",
+	cdot: "times",
+	approx: "is about",
+	sim: "is about",
+	equiv: "is equivalent to",
+	propto: "is proportional to",
+	le: "is at most",
+	leq: "is at most",
+	ge: "is at least",
+	geq: "is at least",
+	lt: "is less than",
+	gt: "is more than",
+	ll: "is much less than",
+	gg: "is much more than",
+	ne: "is not equal to",
+	neq: "is not equal to",
+	pm: "plus or minus",
+	mid: "given",
+	in: "in",
+	to: "to",
+	rightarrow: "to",
+	infty: "infinity",
+	partial: "partial",
+	nabla: "nabla",
+	sum: "the sum of",
+	prod: "the product of",
+	int: "the integral of",
+	ell: "l",
+	ldots: "and so on",
+	dots: "and so on",
+	log: "log",
+	ln: "log",
+	exp: "exp",
+	max: "max",
+	min: "min",
+	sin: "sine",
+	cos: "cosine",
+	tan: "tangent",
+	varepsilon: "epsilon",
+	varphi: "phi",
+	vartheta: "theta"
+};
+var GREEK = new Set("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega".split(" "));
+var SIGNS = {
+	"=": "equals",
+	"<": "is less than",
+	">": "is more than",
+	"+": "plus",
+	"-": "minus",
+	"−": "minus",
+	"*": "times"
+};
+var GROUP = "\\{([^{}]*)\\}";
+var FONT = new RegExp(`\\\\(?:math(?:rm|bf|it|sf|tt|bb|cal|frak|scr)|text(?:rm|bf|it)?|operatorname|boldsymbol|bm|boxed)\\s*${GROUP}`, "g");
+var FRAC = new RegExp(`\\\\[dt]?frac\\s*${GROUP}\\s*${GROUP}`, "g");
+var SQRT = new RegExp(`\\\\sqrt\\s*${GROUP}`, "g");
+var POWER = new RegExp(`\\^\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|[\\w*]))`, "g");
+var INDEX = new RegExp(`_\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|\\w))`, "g");
+var power = (all, group, one) => {
+	const p = (group ?? one).trim();
+	return p === "2" ? " squared " : p === "3" ? " cubed " : p === "*" ? " star " : ` to the ${p} `;
+};
+function speakMath(tex) {
+	if (tex.length > 300 || /\\begin\b|\\\\|\\\||&/.test(tex)) return null;
+	let text = tex.replace(/\\(?:left|right|displaystyle|limits|[bB]igg?[lr]?)(?![a-zA-Z])|\\[,;:! ]|\\q?quad\b|~/g, " ");
+	for (let before = ""; before !== text;) {
+		before = text;
+		text = text.replace(FONT, " $1 ").replace(FRAC, " $1 over $2 ").replace(SQRT, " the square root of $1 ").replace(POWER, power).replace(INDEX, (all, group, one) => ` ${group ?? one} `);
+	}
+	let known = true;
+	text = text.replace(/[{}]/g, " ").replace(/\\%/g, " percent ").replace(/\\([a-zA-Z]+)/g, (all, name) => {
+		const word = WORDS[name] ?? (GREEK.has(name.toLowerCase()) ? name.toLowerCase() : null);
+		if (!word) known = false;
+		return ` ${word} `;
+	}).replace(/[=<>+\-−*]/g, (sign) => ` ${SIGNS[sign]} `).replace(/\s+/g, " ").replace(/([(\[]) | (?=[)\],.])/g, "$1").trim();
+	if (!known || /[\\^_|]/.test(text) || !text || text.split(" ").length > MAX_WORDS) return null;
+	return text;
+}
+//#endregion
 //#region web/src/speech-text.js
 var URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
 var EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/gu;
@@ -15634,6 +15954,10 @@ function inlineText(children) {
 		const words = t.type === "text" ? t.content : codeWords(t.content);
 		if (link) link.text += words;
 		else out += words;
+	} else if (t.type === "math") {
+		const words = speakMath(t.content) ?? "a formula on screen";
+		if (link) link.text += words;
+		else out += words;
 	}
 	return out;
 }
@@ -15682,6 +16006,12 @@ function speechText(markdown, limit = SPEECH_LIMIT) {
 	for (const t of parseMarkdown(markdown)) {
 		if (t.type === "fence" || t.type === "code_block") {
 			codeBlocks++;
+			continue;
+		}
+		if (t.type === "math_block") {
+			nameCode();
+			parts.push(speakMath(t.content) ?? "There's a formula on screen");
+			closeSentence(parts);
 			continue;
 		}
 		if (t.type === "table_open") {
@@ -18027,6 +18357,49 @@ function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, 
   </div>`;
 }
 //#endregion
+//#region web/src/math-copy.js
+function selectionWithTex(selection) {
+	if (!selection?.rangeCount || selection.isCollapsed) return null;
+	const range = selection.getRangeAt(0).cloneRange();
+	const formula = (node) => (node.nodeType === 1 ? node : node.parentElement)?.closest(".math");
+	const start = formula(range.startContainer), end = formula(range.endContainer);
+	if (start) range.setStartBefore(start);
+	if (end) range.setEndAfter(end);
+	const content = range.cloneContents();
+	const formulas = content.querySelectorAll(".math");
+	if (!formulas.length) return null;
+	for (const math of formulas) {
+		const source = document.createElement("span");
+		source.style.whiteSpace = "pre-wrap";
+		source.textContent = math.dataset.tex;
+		math.replaceWith(source);
+	}
+	const box = document.createElement("div");
+	box.append(content);
+	return box;
+}
+function shownText(box) {
+	box.style.cssText = "position:fixed;top:0;left:0;opacity:0;pointer-events:none";
+	document.body.append(box);
+	try {
+		return box.innerText;
+	} finally {
+		box.remove();
+	}
+}
+function selectionText(selection) {
+	const box = selectionWithTex(selection);
+	return box ? shownText(box) : String(selection ?? "");
+}
+function copyTex(event) {
+	if (event.defaultPrevented || event.target.closest?.("input, textarea")) return;
+	const box = selectionWithTex(getSelection());
+	if (!box) return;
+	event.clipboardData.setData("text/html", box.innerHTML);
+	event.clipboardData.setData("text/plain", shownText(box));
+	event.preventDefault();
+}
+//#endregion
 //#region web/src/scroll-follow.js
 function createBottomFollower() {
 	let pinned = true;
@@ -18606,7 +18979,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
 		e.stopPropagation();
-		const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection());
+		const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection(), selectionText);
 		setMenu({
 			m,
 			quote,
@@ -19333,6 +19706,92 @@ function IdleCompactPanel() {
   </details>`;
 }
 //#endregion
+//#region \0vite/preload-helper.js
+var scriptRel = "modulepreload";
+var assetsURL = function(dep) {
+	return "/" + dep;
+};
+var seen = {};
+var __vitePreload = function preload(baseModule, deps, importerUrl) {
+	let promise = Promise.resolve();
+	if (deps && deps.length > 0) {
+		const links = document.getElementsByTagName("link");
+		const cspNonceMeta = document.querySelector("meta[property=csp-nonce]");
+		const cspNonce = cspNonceMeta?.nonce || cspNonceMeta?.getAttribute("nonce");
+		function allSettled(promises) {
+			return Promise.all(promises.map((p) => Promise.resolve(p).then((value) => ({
+				status: "fulfilled",
+				value
+			}), (reason) => ({
+				status: "rejected",
+				reason
+			}))));
+		}
+		function importMetaResolve(specifier) {
+			if (import.meta.resolve) return import.meta.resolve(specifier);
+			return new URL(
+				specifier,
+				/** #__KEEP__ */
+				import.meta.url
+			).href;
+		}
+		promise = allSettled(deps.map((dep) => {
+			dep = assetsURL(dep, importerUrl);
+			dep = importMetaResolve(dep);
+			if (dep in seen) return;
+			seen[dep] = true;
+			const isCss = dep.endsWith(".css");
+			for (let i = links.length - 1; i >= 0; i--) {
+				const link = links[i];
+				if (link.href === dep && (!isCss || link.rel === "stylesheet")) return;
+			}
+			const link = document.createElement("link");
+			link.rel = isCss ? "stylesheet" : scriptRel;
+			if (!isCss) link.as = "script";
+			link.crossOrigin = "";
+			link.href = dep;
+			if (cspNonce) link.setAttribute("nonce", cspNonce);
+			document.head.appendChild(link);
+			if (isCss) return new Promise((res, rej) => {
+				link.addEventListener("load", res);
+				link.addEventListener("error", () => rej(/* @__PURE__ */ new Error(`Unable to preload CSS for ${dep}`)));
+			});
+		}));
+	}
+	function handlePreloadError(err) {
+		const e = new Event("vite:preloadError", { cancelable: true });
+		e.payload = err;
+		window.dispatchEvent(e);
+		if (!e.defaultPrevented) throw err;
+	}
+	return promise.then((res) => {
+		for (const item of res || []) {
+			if (item.status !== "rejected") continue;
+			handlePreloadError(item.reason);
+		}
+		return baseModule().catch(handlePreloadError);
+	});
+};
+//#endregion
+//#region web/src/math-load.js
+var RETRY_MS = 3e4;
+function loadMathWhenWanted(loaded) {
+	let nextTry = 0;
+	whenMathWanted(async () => {
+		if (Date.now() < nextTry) return;
+		nextTry = Infinity;
+		try {
+			setMathLibrary((await __vitePreload(async () => {
+				const { default: __vite_default__ } = await import("./katex.js");
+				return { default: __vite_default__ };
+			}, __vite__mapDeps([0,1]))).default);
+			loaded();
+		} catch {
+			nextTry = Date.now() + RETRY_MS;
+		}
+	});
+}
+//#endregion
 //#region web/src/main.js
 function MachineBar({ state, machine, selectMachine }) {
 	const machines = machineList(state.nodes, state.recipients);
@@ -19767,6 +20226,12 @@ function App() {
 		};
 	}, [state ? JSON.stringify(state.task_counts ?? {}) : null]);
 	setTaskIds(T(() => [...allTaskIds, ...(state?.tasks || []).map((t) => t.id)], [allTaskIds, state?.tasks]));
+	const [, redraw] = d(0);
+	h(() => {
+		loadMathWhenWanted(() => redraw((n) => n + 1));
+		document.addEventListener("copy", copyTex);
+		return () => document.removeEventListener("copy", copyTex);
+	}, []);
 	if (focusUser && seen.current.byAgent[focusUser] !== void 0) seen.current.byAgent[focusUser] = seen.current.maxId;
 	const unreadFor = (u) => {
 		if (!state || u === focusUser) return false;

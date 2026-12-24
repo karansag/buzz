@@ -1,5 +1,6 @@
 // One conversation thread between two parties, with focus mode, replies,
 // pins, and history loading.
+import { selectionText } from "./math-copy.js";
 import { selectedReplyQuote } from "./replies.js";
 import { ConversationSearchBar } from "./conversation-search.js";
 import { ChatMessage, isWaiting } from "./chat-message.js";
@@ -100,7 +101,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
     e.stopPropagation(); // the click that opens it must not close it
-    const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection());
+    const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection(), selectionText);
     setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 160) });
   };
   // A layout effect, so the listeners go as soon as the menu closes: a late

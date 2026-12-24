@@ -33,7 +33,7 @@ include = ["agent_swarm*"]
 exclude = ["skills*", "tests*", "docs*"]
 
 [tool.setuptools.package-data]
-agent_swarm = ["portal.html", "static/*.css", "static/*.js", "static/*.png", "static/*.svg", "static/*.webmanifest"]
+agent_swarm = ["portal.html", "static/*.css", "static/*.js", "static/*.png", "static/*.svg", "static/*.webmanifest", "static/fonts/*"]
 
 [project.scripts]
 buzz = "agent_swarm.client:main"

@@ -7,6 +7,9 @@ import json from "highlight.js/lib/languages/json";
 import python from "highlight.js/lib/languages/python";
 import yaml from "highlight.js/lib/languages/yaml";
 
+import { renderMath, setKatex } from "./math.js";
+import { displayTex, findClose, hideBars, mathAt } from "./math-syntax.js";
+
 // Only the languages agents' messages use. Each brings its own aliases
 // (sh/shell/zsh, py, yml, toml, patch).
 for (const [name, lang] of Object.entries({ bash, diff, ini, json, python, yaml })) {
@@ -45,6 +48,82 @@ md.linkify.set({ fuzzyLink: false, fuzzyEmail: false });
 // ![](url) would make the dashboard fetch whatever an agent points it at;
 // pasted images arrive as attachments instead.
 md.disable("image");
+
+// LaTeX math. In a line it goes before the escape rule, which would turn
+// "\\(" into "(". Code spans and links are taken whole by their own rules.
+md.inline.ruler.before("escape", "math", (state, silent) => {
+  const { src, pos, posMax } = state;
+  if (src[pos] !== "$" && src[pos] !== "\\") return false;
+  const found = mathAt(src, pos, posMax);
+  let end = found?.end;
+  if (!found) {
+    // "$$" that opens nothing is text as a whole: its second sign opens nothing either.
+    end = pos;
+    while (end < posMax && src[end] === "$") end++;
+    if (end - pos < 2) return false;
+    if (!silent) state.pending += src.slice(pos, end);
+  } else if (!silent) {
+    const token = state.push("math", "", 0);
+    token.content = found.tex;
+    token.meta = { display: found.display, source: src.slice(pos, end) };
+  }
+  state.pos = end;
+  return true;
+});
+
+// $$...$$ or \[...\] that starts a line and ends one. A block rule, so a
+// line in it that starts with "-", "+", "=" or "#" stays part of the formula.
+md.block.ruler.before("fence", "math_block", (state, startLine, endLine, silent) => {
+  if (state.sCount[startLine] - state.blkIndent >= 4) return false;
+  const lineAt = n => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n]);
+  const first = lineAt(startLine);
+  const open = first.slice(0, 2);
+  if (open !== "$$" && open !== "\\[") return false;
+  const close = open === "$$" ? "$$" : "\\]";
+  const lines = [];
+  for (let n = startLine; n < endLine; n++) {
+    const line = n === startLine ? first.slice(2) : lineAt(n);
+    if (n > startLine && (!line.trim() || state.sCount[n] < state.blkIndent || line.startsWith("\\["))) return false;
+    if (line.includes("`")) return false;
+    const at = findClose(line, 0, line.length, close);
+    if (at < 0) { lines.push(line); continue; }
+    const end = line.slice(at + 2).trim();
+    if (!/^[.,;:]?$/.test(end)) return false;
+    lines.push(line.slice(0, at));
+    const text = lines.join("\n");
+    const tex = displayTex(text, open);
+    if (!tex) return false;
+    if (silent) return true;
+    const token = state.push("math_block", "", 0);
+    token.content = tex + end;
+    token.meta = { display: true, source: open + text + close + end };
+    token.map = [startLine, n + 1];
+    state.line = n + 1;
+    return true;
+  }
+  return false;
+}, { alt: ["paragraph", "reference", "blockquote", "list"] });
+
+// The table rule splits a row at every "|", also inside a formula. It gets
+// the text with those bars hidden behind a character that is not in it.
+const BAR = "\uE000";
+const tableRule = md.block.ruler.__rules__.find(rule => rule.name === "table").fn;
+md.block.ruler.at("table", (state, startLine, endLine, silent) => {
+  const { src } = state;
+  if (src.includes(BAR)) return tableRule(state, startLine, endLine, silent);
+  state.env.hiddenBars ??= hideBars(src, BAR);
+  const from = state.tokens.length;
+  state.src = state.env.hiddenBars;
+  try {
+    return tableRule(state, startLine, endLine, silent);
+  } finally {
+    state.src = src;
+    for (const token of state.tokens.slice(from)) token.content = token.content.replaceAll(BAR, "|");
+  }
+}, { alt: ["paragraph", "reference"] });
+
+md.renderer.rules.math = md.renderer.rules.math_block = (tokens, i) =>
+  renderMath(tokens[i].content, tokens[i].meta);
 
 const renderLinkOpen = md.renderer.rules.link_open
   || ((tokens, i, options, env, self) => self.renderToken(tokens, i, options));
@@ -257,6 +336,12 @@ export function renderMarkdown(text) {
     cache.set(source, out);
   }
   return out;
+}
+
+// KaTeX has arrived: messages rendered before it show their math as source.
+export function setMathLibrary(katex) {
+  setKatex(katex);
+  cache.clear();
 }
 
 // The token stream for a message body, for readers that need its structure

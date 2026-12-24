@@ -32,6 +32,8 @@ import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { IdleCompactPanel } from "./idle-compact.js";
 import { setTaskIds } from "./markdown.js";
+import { copyTex } from "./math-copy.js";
+import { loadMathWhenWanted } from "./math-load.js";
 import { TaskRefDialog } from "./task-details.js";
 
 // The same machine key drives the hive and roster, including disconnected
@@ -488,6 +490,13 @@ function App() {
   const knownTaskIds = useMemo(() => [...allTaskIds, ...(state?.tasks || []).map(t => t.id)],
     [allTaskIds, state?.tasks]);
   setTaskIds(knownTaskIds);
+
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    loadMathWhenWanted(() => redraw(n => n + 1));
+    document.addEventListener("copy", copyTex);
+    return () => document.removeEventListener("copy", copyTex);
+  }, []);
 
   // messages involving the focused agent count as read
   if (focusUser && seen.current.byAgent[focusUser] !== undefined) {

@@ -19,7 +19,7 @@ async function setup(width) {
   });
   const posts = [
     row(1, "Older post"), row(3, "Unrelated post"),
-    row(7, "## Build report\n\n- Ask **@STOAT** and `@stoat`.\n- Ignore user@stoat, @outside and @stoat-old.\n\n| Job | State |\n| --- | --- |\n| Web | Green |", {
+    row(7, "## Build report\n\n- Ask **@STOAT** and `@stoat`.\n- Ignore user@stoat, @outside and @stoat-old.\n\n| Job | State |\n| --- | --- |\n| Web | $x_1$ |", {
       subject: "Release for @stoat",
     }),
     row(8, "Existing reply", { reply_to: 7 }),
@@ -179,6 +179,7 @@ for (const width of [390, 1280]) {
       const detail = page.getByRole("article", { name: "Post #7" });
       await detail.waitFor();
       assert.equal(await detail.locator(".msg .bubble .md table td").count(), 2);
+      await detail.locator(".msg .bubble .md td .katex").waitFor();
       assert.deepEqual(await detail.locator(".msg .board-mention").allTextContents(), ["@STOAT", "@stoat"]);
       assert.equal(await detail.locator("h2 .board-mention").textContent(), "@stoat");
       assert.equal(await detail.getByRole("link", { name: "Permalink to post #7" }).getAttribute("href"), "#/board?team=1&post=7");
