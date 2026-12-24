@@ -368,7 +368,7 @@ def _bracketed_paste_on(pane: str) -> bool | None:
 # tmux key names Buzz uses, in Rex's key syntax.
 _KEYS = {
     "Escape": "escape", "Enter": "enter", "C-m": "enter", "Tab": "tab", "BTab": "shift+tab",
-    "Up": "up", "Down": "down", "Left": "left", "Right": "right", "BSpace": "backspace",
+    "Up": "up", "Down": "down", "Left": "left", "Right": "right", "BSpace": "backspace", "DC": "delete",
     "Space": "space", "Home": "home", "End": "end", "PageUp": "page_up", "PageDown": "page_down",
 }
 

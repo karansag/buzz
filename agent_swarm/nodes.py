@@ -194,7 +194,7 @@ class Node(Protocol):
         expect_argv: list[str] | None = None,
     ) -> Result:
         """Type `text` and submit it, through the input check on the machine
-        that types (input_guard). "failed" means nothing was typed."""
+        that types (input_guard). "failed" means nothing typed is left in the pane."""
         ...
     def spawn(
         self, op_id: str, command: str | None, cwd: str | None = None, resume: bool = False, terminal: str = "tmux"

@@ -196,6 +196,49 @@ def test_switch_leaves_a_busy_or_unresumable_agent_alone(catalog):
     assert unknown.typed == []
 
 
+@pytest.mark.parametrize("status, tries", [("failed", 3), ("unknown", 1)])
+def test_the_resume_waits_for_the_shell_prompt_but_is_never_typed_twice(catalog, monkeypatch, status, tries):
+    fake, real, seen = FakeAgy(), FakeAgy.deliver, []
+
+    def deliver(op_id, pane, tmux_server, text, **kw):
+        if text != "/quit":
+            seen.append(text)
+            if len(seen) < 3:
+                return nodes.Result(status, "no shell prompt under the cursor")
+        return real(fake, op_id, pane, tmux_server, text, **kw)
+
+    monkeypatch.setattr(fake, "deliver", deliver)
+    if status == "failed":  # nothing was typed yet: the prompt was not drawn
+        assert ms.switch(_pane(fake), "argon", sleep=lambda _: None) == "gemini-4-argon-high"
+    else:
+        with pytest.raises(ms.SwitchFailed, match="agy has quit, and Buzz could not start it again"):
+            ms.switch(_pane(fake), "argon", sleep=lambda _: None)
+    assert len(seen) == tries
+
+
+# agy 1.6.4 at 56 columns with a subagent and a task at work: the footer leaves out their count.
+RUNNING = f"""  OK
+{"─" * 56}
+>
+{"─" * 56}
+  ● Agent(self: Sleep Runner)  Waiting for 1 b... · 1m1s
+  ● [10:01:33] sleep 400 running
+{"─" * 56}
+? for shortcuts                     Gemini 4 Neon · medium
+ctx [░░░░░░░░░░] 3.6% (14k / 1.0M)
+"""
+
+
+def test_switch_does_not_quit_an_agent_with_a_task_at_work(catalog, monkeypatch):
+    fake = FakeAgy()
+    monkeypatch.setattr(fake, "capture", lambda *a, **kw: (RUNNING, None))
+    with pytest.raises(ms.SwitchFailed, match="Sleep Runner.*wait until that is done"):
+        ms.switch(_pane(fake), "argon", sleep=lambda _: None)
+    assert fake.typed == []
+    # A reply's bullets, above the box, are not running.
+    assert ms.agy_running("● Ran (ls)\n" + "\n".join(["─" * 56, ">", "─" * 56, "? for shortcuts  Gemini 4 Neon · medium"])) is None
+
+
 def test_switch_to_the_current_model_does_not_restart(catalog):
     fake = FakeAgy("Gemini 4 Argon · medium")
     assert ms.switch(_pane(fake), "gemini-4-argon-medium", sleep=lambda _: None) == "gemini-4-argon-medium"

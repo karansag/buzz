@@ -311,6 +311,7 @@ class FakePane:
 
 @pytest.fixture(autouse=True)
 def fast(monkeypatch):
+    monkeypatch.setattr(ig, "TAKE_BACK_STEP", 0.02)
     monkeypatch.setattr(ig.time, "sleep", lambda s: None)
     monkeypatch.setattr(ig, "SUBMIT_VERIFY_DELAY", 0.0)
 
@@ -626,3 +627,91 @@ def test_a_message_that_quotes_a_prompt_is_submitted_in_a_small_pane(message):
     with pytest.raises(ig.Uncertain, match="waiting at a prompt"):
         submit(pane, message)
     assert pane.pressed == []
+
+
+# ---- a command in a small agy pane, and one that is taken back (#1146) ----
+
+# agy 1.6.4 at 56x7 with "/quit" typed: its command list pushes the rule above the input box off the screen.
+AGY_COMMAND_LIST = ["> /quit", "─" * 56, "> /exit (quit)  Exit the CLI", "",
+                    "  ↑/↓ Navigate · enter Select · tab Complete",
+                    "esc to cancel                       Gemini Neon · medium", "ctx [░░░░░░░░░░] 3.4% (13k / 1.0M)"]
+AGY_SMALL = ["  OK", "", "─" * 56, ">", "─" * 56, "? for shortcuts                     Gemini Neon · medium",
+             "ctx [░░░░░░░░░░] 3.4% (13k / 1.0M)"]
+
+
+class Typist(FakePane):
+    """A Claude pane whose input box shows what was typed and deleted. Its screen keeps moving for the first
+    looks after the paste, so Buzz does not submit. `also` is typed by someone else after that many deletions."""
+
+    def __init__(self, also=(99, "")):
+        super().__init__([])
+        self.also, self.text, self.moving = also, "", 0
+
+    def look(self, pane):
+        self.moving -= 1
+        return view(*claude(self.text), stable=self.moving < 0), None
+
+    def paste(self, pane, text):
+        self.text += text
+        self.moving = ig.STEADY_TRIES + 1
+        return super().paste(pane, text)
+
+    def press(self, pane, key):
+        super().press(pane, key)
+        if key == "DC":
+            self.text = self.text[1:]
+            if self.pressed.count("DC") == self.also[0]:
+                self.text = self.also[1] + self.text
+
+
+def test_a_command_is_submitted_in_a_small_agy_pane_with_its_command_list_open():
+    before, after = view(AGY_SMALL, (2, 3), fg="agy"), view(AGY_COMMAND_LIST, (7, 0), fg="agy")
+    pane = FakePane([before, after])
+    assert submit(pane, "/quit", purpose="command", flavor="agy") == (True, None)
+    assert pane.pasted == ["/quit"] and pane.pressed == ["C-m"]
+    # Left there, it is text in the box: a further command waits, a message does not.
+    assert "already holds text" in ig.refusal(after, "agy", "command")
+    assert ig.refusal(after, "agy", "message") is None
+    # 40 columns cut the list's hint.
+    narrow = [row[:40] for row in AGY_COMMAND_LIST]
+    assert ig.composer("agy", view(narrow, (7, 0), fg="agy")).text == "/quit"
+
+
+def test_a_command_is_not_typed_where_agys_command_list_would_hide_the_box():
+    pane = FakePane([view(AGY_SMALL[1:], (2, 2), fg="agy")])
+    ok, why = submit(pane, "/quit", purpose="command", flavor="agy")
+    assert not ok and "too small" in why and pane.pasted == []
+
+
+@pytest.mark.parametrize("rows", [
+    # Cut off at the top as well, but a prompt: no command list under it.
+    ["> 1. Yes, run command", "  2. No, cancel", "", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel"],
+    ["> Yes, I trust this folder", "  No, exit", "─" * 56, "  ↑/↓ Navigate · enter Confirm"],
+])
+def test_a_cut_agy_prompt_is_not_its_command_list(rows):
+    look = view(rows, (0, 0), fg="agy")
+    assert ig.composer("agy", look) is None
+    assert ig.refusal(look, "agy", "message")
+
+
+def test_a_command_that_is_not_submitted_is_removed_again():
+    pane = Typist()
+    ok, why = submit(pane, "/compact", purpose="command")
+    assert ok is False and "the screen kept changing" in why and "removed again" in why
+    assert pane.text == "" and pane.pressed == ["Home", *["DC"] * len("/compact")]
+
+
+def test_a_draft_typed_meanwhile_is_never_deleted():
+    pane = Typist(also=(3, "my words"))
+    with pytest.raises(ig.Uncertain, match="/compact was typed.*may still be in the input box"):
+        submit(pane, "/compact", purpose="command")
+    assert pane.pressed == ["Home", *["DC"] * 3] and pane.text == "my wordsmpact"
+
+
+def test_nothing_is_deleted_at_a_prompt_or_in_another_program():
+    prompt = view(["Do you want to proceed?", "❯ 1. Yes", "  2. No", *[""] * 9], (0, 1))
+    for after in (prompt, view(*claude("/compact"), job="2"), view(*claude("/compact"), in_mode=True)):
+        pane = FakePane([view(*claude()), after])
+        with pytest.raises(ig.Uncertain, match="may still be in the input box"):
+            submit(pane, "/compact", purpose="command")
+        assert pane.pressed == []

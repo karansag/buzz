@@ -113,9 +113,9 @@ def test_a_job_in_the_panel_or_a_narrow_pane_is_left_alone(pane):
     assert hub.idle_compactor.tick(time.time() + 55 * 60) is None
     assert hub.idle_compactor.seen["gnu"]["reason"] == "a task, job or subagent shows under agy's input box"
     out("kill-server")
-    hub, found = start("512k", width=70)
+    hub, found = start("512k", width=50)
     assert hub.idle_compactor.tick(time.time() + 55 * 60) is None
-    assert hub.idle_compactor.seen["gnu"]["reason"] == "pane is 70 columns, under 80"
+    assert hub.idle_compactor.seen["gnu"]["reason"] == "pane is 50 columns, under 56"
     assert "Conversation compacted" not in out("capture-pane", "-p", "-t", found)
 
 

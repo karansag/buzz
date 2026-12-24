@@ -1555,8 +1555,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             try:
                 changed = model_switch.change(pane, model, effort)
             except model_switch.SwitchRefused as e:
+                log.warning("%s could not change %s (model %s, effort %s): %s", actor, user_id, model, effort, e)
                 raise HTTPException(status_code=409, detail={"error": str(e)}) from e
             except model_switch.SwitchFailed as e:
+                log.warning("%s could not change %s (model %s, effort %s): %s", actor, user_id, model, effort, e)
                 tail = "\n".join((e.screen or "").rstrip().splitlines()[-12:])
                 detail = {"error": str(e), "screen": tail or None}
                 if e.model is not None:

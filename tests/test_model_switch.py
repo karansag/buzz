@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from agent_swarm.routes import agents as agents_routes
 from agent_swarm import model_switch as ms
 from agent_swarm import nodes, tmux
 from tests.helpers import register
@@ -729,6 +730,9 @@ def test_switch_refuses_unsupported_harnesses_dead_panes_and_reports_failures(cl
     assert client.post(f"/agents/{shell}/switch-model", json={"model": "opus"}).status_code == 409
     assert client.post("/agents/ghost/switch-model", json={"model": "opus"}).status_code == 404
 
+    warned = []
+    monkeypatch.setattr(agents_routes.log, "warning", lambda msg, *args: warned.append(msg % args))
+
     def broken(pane, wanted, effort=None, sleep=None):
         raise ms.SwitchFailed("timed out waiting for the /model picker", "line 1\nline 2")
 
@@ -737,6 +741,8 @@ def test_switch_refuses_unsupported_harnesses_dead_panes_and_reports_failures(cl
     r = client.post(f"/agents/{claude}/switch-model", json={"model": "opus"})
     assert r.status_code == 502
     assert r.json()["detail"] == {"error": "timed out waiting for the /model picker", "screen": "line 1\nline 2"}
+    # The hub's log says why, without the agent's screen.
+    assert len(warned) == 1 and claude in warned[0] and "/model picker" in warned[0] and "line 1" not in warned[0]
 
 
 def test_monitor_keeps_the_label_in_step_with_the_screen(client, monkeypatch):

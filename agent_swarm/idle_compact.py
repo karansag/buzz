@@ -19,7 +19,7 @@ Per harness:
 Each check (once a minute) covers the current queens and supervisor, and
 types into at most one pane. An agent is skipped, with the reason shown in
 the panel, unless all of these hold: it runs agy on this machine, 1.6.1 or
-newer; its pane is at least 80 columns; the monitor calls it idle, with no
+newer; its pane is at least 56 columns (under 80, agy 1.6.4 or newer); the monitor calls it idle, with no
 error; it has been idle long enough and had activity since the feature was
 turned on; this idle period was not tried yet; no message to it is pending
 or unknown; its input box is empty; nothing runs that the harness shows;
@@ -62,7 +62,13 @@ NOTES = {
 # The oldest agy the scratch tests ran. Older ones may lay out the screen
 # differently; newer ones must still match the layout read below.
 MIN_AGY = (1, 6, 1)
-MIN_COLUMNS = 80
+# The narrowest pane read. Under about 60 columns the footer leaves out its
+# counts, but the panel under the box still has a line for each task and
+# subagent (recorded with 1.6.4 at 56 columns), so older versions are not
+# read there.
+MIN_COLUMNS = 56
+NARROW_COLUMNS = 80
+NARROW_MIN_AGY = (1, 6, 4)
 CHECK_EVERY = 60.0
 # How long to look for the end of a compaction. agy took 7 s.
 CONFIRM_WAIT = 90.0
@@ -81,7 +87,8 @@ _AGY_IDLE_FOOTER = re.compile(
     % "|".join(harnesses.HARNESSES["agy"].efforts))
 _AGY_CTX = re.compile(r"^\s*ctx \[[█░]+\] [\d.]+% \((?:([\d.]+)([kKmM]?) )?/ [\d.]+[kKmM]?\)\s*$")
 _AGY_BUSY = re.compile(r"\b(?:tasks?|task\(s\)|jobs?|subagents?)\b|/tasks\b|/agents\b", re.I)
-_AGY_DONE = re.compile(r"\bConversation compacted\b")
+# agy prints both after a compaction. A pane of 7 rows shows only the second.
+_AGY_DONE = (re.compile(r"\bConversation compacted\b"), re.compile(r"^\s*\d+ steps? summarized\b"))
 _AGY_WORKING = re.compile(r"\besc to (?:cancel|interrupt)\b|\bCompacting conversation\b")
 
 
@@ -109,7 +116,7 @@ def _boxed(lines: list[str], at: int) -> bool:
 
 def read_agy(plain: str) -> Screen:
     lines = plain.splitlines()
-    screen = Screen(compactions=sum(bool(_AGY_DONE.search(ln)) for ln in lines))
+    screen = Screen(compactions=max(sum(bool(done.search(ln)) for ln in lines) for done in _AGY_DONE))
     prompts = [i for i, ln in enumerate(lines) if re.match(r"^>(?: |$)", ln)]
     if not prompts:
         screen.unclear = "cannot find agy's input box"
@@ -329,6 +336,9 @@ class IdleCompactor:
             raise Unready("agy version unknown")
         if version < MIN_AGY:
             raise Unready(f"agy {'.'.join(map(str, version))} is older than {'.'.join(map(str, MIN_AGY))}")
+        if width < NARROW_COLUMNS and version < NARROW_MIN_AGY:
+            raise Unready(f"pane is {width} columns; under {NARROW_COLUMNS} it needs agy "
+                          f"{'.'.join(map(str, NARROW_MIN_AGY))} or newer")
         look = self.look(r, node)
         if look.screen.unclear:
             raise Unready(look.screen.unclear)

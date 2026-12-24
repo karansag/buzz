@@ -43,6 +43,8 @@ SHELL_COMMANDS = frozenset({"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", 
 # How long the outcome of a submit is watched for.
 SUBMIT_VERIFY_DELAY = float(os.environ.get("AGENT_SWARM_SUBMIT_VERIFY_DELAY", "1.5"))
 POLL = 0.1
+# How long the input box may take to show a character of a command deleted.
+TAKE_BACK_STEP = 1.0
 # Under this many rows a harness may draw its input box below the screen.
 SMALL_PANE_ROWS = 10
 
@@ -84,6 +86,11 @@ _NBSP = "\xa0"
 _PI_BUSY = re.compile(r"^[─━]{2,}\s.*\bWorking\b.*[─━]{2,}\s*$")
 # The edge of Pi's box when part of a long draft is scrolled out of it.
 _PI_SCROLLED = re.compile(r"^─+ [↑↓] \d+ more ─*\s*$")
+# The key hint of agy's command list, open under its input box while that holds a slash command.
+# A narrow pane cuts it.
+_AGY_COMMAND_LIST = re.compile(r"^\s*↑/↓ Navigate · enter Select(?: · tab\b.*)?\s*$")
+# The rows agy needs to show the input box and that list with one command: under this, the box leaves the screen.
+_AGY_COMMAND_ROWS = 7
 # Claude keeps its input box under an open prompt while the box holds a draft.
 # This is then the last row above the box; the prompt takes the keys once the box is empty.
 _CLAUDE_PROMPT_OVER_DRAFT = re.compile(r"(?i)^\s*send or clear your message to answer\b")
@@ -180,6 +187,10 @@ def composer(flavor: str | None, view: View) -> Composer | None:
 
         top = next((i for i in range(y - 1, max(-1, y - 40), -1) if edge(rows[i])), None)
         bottom = next((i for i in range(y + 1, min(len(rows), y + 40)) if edge(rows[i])), None)
+        if (top is None and bottom is not None and flavor == "agy" and rows[0].startswith(_GLYPHS["agy"])
+                and any(row.startswith("> /") for row in rows[bottom + 1:bottom + 2])
+                and any(_AGY_COMMAND_LIST.match(row) for row in rows[bottom + 1:])):
+            top = -1  # the list pushed the upper rule off a small pane
         if top is None or bottom is None or _is_rule(rows[y]):
             return None
         body = [_solid(view, i) for i in range(top + 1, bottom)]
@@ -429,6 +440,8 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
         # Neither a small pane nor text already in the box holds a message:
         # it is typed after that text and sent with it.
         return None
+    if purpose == "command" and (flavor or "").lower() == "agy" and len(view.rows) < _AGY_COMMAND_ROWS:
+        return f"pane too small for agy's command list ({len(view.rows)} rows, needs {_AGY_COMMAND_ROWS}); enlarge it"
     if box is None:
         if len(view.rows) < SMALL_PANE_ROWS:
             return f"pane too small to see the input box ({len(view.rows)} rows); enlarge it"
@@ -515,7 +528,8 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
            verify: bool = True) -> tuple[bool, str | None]:
     """Paste `text` and press the submit key, only if the pane is ready.
 
-    Returns (False, why) when nothing was typed. Raises Uncertain once
+    Returns (False, why) when nothing was typed, or a command that could not
+    be submitted was removed from the input box again. Raises Uncertain once
     input may have landed and its outcome is not proven. Returns (True,
     None) when the submit is proven: for a message, the input box is empty
     and ready again with the same harness in front; for a command or a
@@ -540,10 +554,17 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     after, err = steady_look(backend, pane)
     if after is None:
         raise Uncertain(f"pasted, then could not read the pane, so it was not submitted: {err}")
-    if why := _changed(after, job, flavor, text, moving=purpose == "message"):
+    if purpose == "command":
+        why = _changed(after, job, flavor, text)
+        if why is None and not typed_command(flavor, after, text):
+            why = "the input box does not show exactly that"
+        if why:
+            if _take_back(backend, pane, job, flavor, text):
+                return False, f"{text} was typed, but {why}. It was not submitted, and was removed again"
+            raise Uncertain(f"{text} was typed, but {why}. It was not submitted, and may still be in the input box: "
+                            "check the pane")
+    elif why := _changed(after, job, flavor, text, moving=True):
         raise Uncertain(f"pasted, then {why}, so it was not submitted")
-    if purpose == "command" and not typed_command(flavor, after, text):
-        raise Uncertain("pasted, but the input box does not show the text, so it was not submitted")
     backend.press(pane, submit_key)
     if not verify or purpose == "command":
         return True, None
@@ -558,6 +579,35 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     if outcome == "text":
         raise Uncertain("pasted and submitted twice, but the input box did not clear")
     raise Uncertain(f"pasted and submitted, but {outcome}")
+
+
+def _take_back(backend: Backend, pane: str, job: str, flavor: str | None, command: str) -> bool:
+    """Delete `command`, typed but not submitted, from the input box; whether it is gone.
+
+    From its start, one character at a time, each only while the box holds
+    exactly what is left of it: text that someone else types meanwhile goes in
+    front of the cursor, so it is never deleted, and it stops this. Without
+    its "/" the harness also closes its command list, which can push the box
+    off a small pane."""
+    for key, gone in [("Home", 0), *(("DC", i) for i in range(len(command))), (None, len(command))]:
+        deadline = time.monotonic() + TAKE_BACK_STEP
+        while True:
+            view, _ = steady_look(backend, pane)
+            if (view is None or view.job != job or view.in_mode
+                    or not _is_harness(flavor, view.foreground, view.argv)):
+                return False
+            box = composer(flavor, view)
+            if view.stable and box is not None and box.text == command[gone:].strip():
+                break
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(POLL / 2)
+        if key:
+            try:
+                backend.press(pane, key)
+            except Uncertain:
+                return False
+    return True
 
 
 # A look while the program redraws (the cursor moves between reads) is

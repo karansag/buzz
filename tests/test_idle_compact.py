@@ -129,7 +129,9 @@ def test_other_reasons_to_skip(setup, monkeypatch):
     hub, panes, compactor, agent, later, settle = setup
     agent("gnu")
     for change, why in [
-        (lambda: monkeypatch.setattr(compactor, "width", lambda pane: 56), "pane is 56 columns, under 80"),
+        (lambda: monkeypatch.setattr(compactor, "width", lambda pane: 55), "pane is 55 columns, under 56"),
+        (lambda: monkeypatch.setattr(compactor, "width", lambda pane: 79),
+         "pane is 79 columns; under 80 it needs agy 1.6.4 or newer"),
         (lambda: monkeypatch.setattr(compactor, "version", lambda p: (1, 6, 0)), "agy 1.6.0 is older than 1.6.1"),
         (lambda: hub.registry["gnu"].update(status="working"), "not idle (working)"),
         (lambda: hub.registry["gnu"].update(status="needs_attention"), "not idle (needs attention)"),
@@ -298,6 +300,25 @@ def test_agy_1_6_2_screens_read_as_before():
     job = idle_compact.read_agy(AGY_162_JOB)
     assert job.busy == "a task, job or subagent shows under agy's input box"
     assert idle_compact.read_agy(AGY_162_DONE).compactions == 1
+
+
+def test_agy_1_6_4_is_read_at_56_columns(setup, monkeypatch):
+    """Recorded at 56x40: the footer has no room for the counts of what runs, the panel shows it."""
+    hub, panes, compactor, agent, later, settle = setup
+    monkeypatch.setattr(compactor, "width", lambda pane: 56)
+    monkeypatch.setattr(compactor, "version", lambda pane: (1, 6, 4))
+    rule, footer = "─" * 56, "? for shortcuts                     Gemini Neon · medium\nctx [███░░░░░░░] 34.0% (340k / 1.0M)\n"
+    idle = f"  OK\n\n{rule}\n>\n{rule}\n{footer}"
+    for item in ("  ● [10:01:33] sleep 400 running", "  ● Agent(self: Sleep Runner)  Waiting for 1 b... · 1m1s"):
+        agent("gnu", screen=f"  OK\n\n{rule}\n>\n{rule}\n{item}\n{rule}\n{footer}")
+        assert compactor.tick(later) is None and panes.typed == []
+        assert "input box" in reason(compactor, "gnu")
+    panes.screens["0:0.0"] = idle
+    settle("gnu")
+    # At 56x7 only the second line of the compaction is in sight.
+    panes.after["0:0.0"] = lambda: panes.screens.update({"0:0.0": f"                  4 steps summarized\n\n{idle[6:]}"})
+    assert compactor.tick(later) == "gnu"
+    assert compactor.seen["gnu"]["state"] == "compacted"
 
 
 @pytest.mark.parametrize("screen, why", [

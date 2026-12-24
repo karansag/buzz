@@ -172,6 +172,15 @@ def agy_footer(screen: str) -> tuple[bool, str] | None:
     return None
 
 
+def agy_running(screen: str) -> str | None:
+    """A task or subagent that agy lists under its input box, or None. In a
+    pane under about 60 columns its footer leaves out their count."""
+    lines = [ln for ln in screen.splitlines() if ln.strip()]
+    rules = [i for i, ln in enumerate(lines) if re.match(r"^─{8,}\s*$", ln)]
+    items = lines[rules[-2] + 1:rules[-1]] if len(rules) > 1 else []
+    return next((ln.strip() for ln in items if re.match(r"^\s+● ", ln)), None)
+
+
 def _claude_footer(lines: list[str]) -> list[str]:
     """The lines under Claude Code's input box: its status line, and under
     that any list of background tasks, which can be long."""
@@ -598,6 +607,10 @@ class SwitchRefused(SwitchFailed):
     """The agent's terminal cannot take the change; its pane was not touched."""
 
 
+class NotTyped(SwitchFailed):
+    """The input check refused, and nothing typed is left in the pane: trying again is safe."""
+
+
 @dataclass
 class Pane:
     """One agent's pane, reached through its node."""
@@ -624,7 +637,8 @@ class Pane:
             submit_key=self.submit_key, flavor=self.flavor, purpose=purpose,
         )
         if r.status != "ok":
-            raise SwitchFailed(f"could not type {text!r}: {r.error or r.status}")
+            raise (NotTyped if r.status == "failed" else SwitchFailed)(
+                f"could not submit {text!r}: {r.error or r.status}")
 
     def key(self, key: str, purpose: str = "dialog", expect: str | None = None) -> None:
         """Press a key: inside a dialog Buzz opened, or ("submit_text") Enter
@@ -914,6 +928,9 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
     if rex.is_block(pane.pane):
         raise SwitchRefused(rex.NO_AGY_CHANGE)
     screen = pane.screen()
+    if running := agy_running(screen):
+        raise SwitchFailed(f"agy has something running ({running}); switching restarts it, so wait until that is done",
+                           screen)
     footer = agy_footer(screen)
     if footer is None:
         raise SwitchFailed("agy's footer is not on screen; is a menu open?", screen)
@@ -945,8 +962,16 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
         return pane.pane in snap.existing and pane.pane not in snap.live
 
     wait_for(pane, shell, "agy to exit to the shell", sleep=sleep)
-    pane.type(command, purpose="shell_command")
-    return model
+    # The shell is in front a moment before it draws its prompt.
+    deadline = time.monotonic() + STEP_TIMEOUT
+    while True:
+        try:
+            pane.type(command, purpose="shell_command")
+            return model
+        except SwitchFailed as e:
+            if not isinstance(e, NotTyped) or time.monotonic() >= deadline:
+                raise SwitchFailed(f"agy has quit, and Buzz could not start it again: {e}", pane.screen()) from e
+        sleep(POLL)
 
 
 def close_dialogs(pane: Pane, sleep: Callable[[float], None] = time.sleep) -> str | None:
