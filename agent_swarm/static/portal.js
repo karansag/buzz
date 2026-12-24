@@ -9676,6 +9676,11 @@ var OPTIONS = {
 		throw new Error(`${command} is not allowed`);
 	}
 };
+var MAX_EM = 200;
+function tooLarge(formula) {
+	for (const [style] of formula.matchAll(/style="[^"]*"/g)) for (const [, em] of style.matchAll(/:-?([\d.]+(?:e[+-]?\d+)?)em/g)) if (em > MAX_EM) return true;
+	return false;
+}
 var katex = null;
 var wanted = false;
 var onWanted = () => {};
@@ -9699,6 +9704,7 @@ function renderMath(tex, { display, source }) {
 			...OPTIONS,
 			displayMode: display
 		});
+		if (tooLarge(formula)) return plain;
 		return `<span class="math${display ? " display" : ""}" data-tex="${escapeHtml(source)}">${formula}</span>`;
 	} catch {
 		return plain;
@@ -19856,21 +19862,36 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 };
 //#endregion
 //#region web/src/math-load.js
-var RETRY_MS = 3e4;
+var RETRY_MS = 15e3;
+async function reloadStyles() {
+	const link = document.querySelector("link[rel=\"stylesheet\"][href*=\"/katex.css\"]");
+	if (!link) return;
+	const fresh = link.cloneNode();
+	await new Promise((resolve, reject) => {
+		fresh.onload = resolve;
+		fresh.onerror = reject;
+		link.replaceWith(fresh);
+	});
+}
 function loadMathWhenWanted(loaded) {
-	let nextTry = 0;
-	whenMathWanted(async () => {
-		if (Date.now() < nextTry) return;
-		nextTry = Infinity;
+	let started = false;
+	const load = async (again) => {
 		try {
+			if (again) await reloadStyles();
 			setMathLibrary((await __vitePreload(async () => {
 				const { default: __vite_default__ } = await import("./katex.js");
 				return { default: __vite_default__ };
 			}, __vite__mapDeps([0,1]))).default);
-			loaded();
 		} catch {
-			nextTry = Date.now() + RETRY_MS;
+			setTimeout(load, RETRY_MS, true);
+			return;
 		}
+		loaded();
+	};
+	whenMathWanted(() => {
+		if (started) return;
+		started = true;
+		load(false);
 	});
 }
 //#endregion

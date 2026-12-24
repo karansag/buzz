@@ -110,6 +110,28 @@ test("while KaTeX cannot load, a formula shows as its source", async () => {
   } finally { await page.close(); }
 });
 
+for (const file of ["katex.js", "katex.css"]) {
+  test(`after a failed load of ${file}, the formula appears by itself, with its layout`, async () => {
+    let tries = 0;
+    const { page, body } = await chat(390, 840, "Now $\\frac{1}{x_1}$.", async p => {
+      await p.route(`**/${file}`, r => (++tries <= 2 ? r.abort() : r.continue()));
+      await p.clock.install();
+    });
+    try {
+      await body.locator(".tex").waitFor();
+      for (let i = 0; i < 40 && !await body.locator(".katex").count(); i++) {
+        await page.clock.runFor(2000);
+        await page.waitForTimeout(50); // for the network, which has its own clock
+      }
+      assert.equal(await body.locator(".math .katex").count(), 1);
+      assert.equal(tries, 3);
+      // katex.css hides the MathML copy; without it the formula shows twice.
+      assert.equal(await body.locator(".katex-mathml").evaluate(e => getComputedStyle(e).position), "absolute");
+      assert.equal(await page.locator('link[href*="katex.css"]').count(), 1);
+    } finally { await page.close(); }
+  });
+}
+
 test("copied text and a reply quote have the LaTeX source", async () => {
   const { page, body } = await chat(1280, 900, "First $\\beta=0.5$ here.\n\n$$\nx^2\n$$\n\n- one\n- two $n$");
   try {

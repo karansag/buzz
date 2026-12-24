@@ -18,6 +18,17 @@ const OPTIONS = {
   trust: ({ command }) => { throw new Error(`${command} is not allowed`); },
 };
 
+// maxSize limits one size, and only a positive one. This limits the finished
+// formula, where negative and nested sizes have added up: about 160 rows.
+const MAX_EM = 200;
+
+function tooLarge(formula) {
+  for (const [style] of formula.matchAll(/style="[^"]*"/g)) {
+    for (const [, em] of style.matchAll(/:-?([\d.]+(?:e[+-]?\d+)?)em/g)) if (em > MAX_EM) return true;
+  }
+  return false;
+}
+
 let katex = null;
 let wanted = false;
 let onWanted = () => {};
@@ -41,6 +52,7 @@ export function renderMath(tex, { display, source }) {
   }
   try {
     const formula = katex.renderToString(tex, { ...OPTIONS, displayMode: display });
+    if (tooLarge(formula)) return plain;
     return `<span class="math${display ? " display" : ""}" data-tex="${escapeHtml(source)}">${formula}</span>`;
   } catch {
     return plain;

@@ -88,6 +88,17 @@ test("LaTeX that cannot be read shows its source", () => {
   assert.equal(renderMarkdown("$\\frac{<b>$"), '<p><span class="tex">$\\frac{&lt;b&gt;$</span></p>\n');
 });
 
+test("a formula far larger than a message shows its source", () => {
+  const matrix = (rows, gap) => `\\begin{matrix}${`a\\\\${gap}`.repeat(rows)}\\end{matrix}`;
+  for (const tex of ["\\raisebox{-9999em}{x}", "\\raisebox{-99990pt}{x}", `\\raisebox{-${"9".repeat(25)}em}{x}`, "a\\hspace{-900em}x", "\\rule[-900em]{1em}{1em}",
+    `${"\\raisebox{-19em}{$".repeat(30)}x${"$}".repeat(30)}`, matrix(100, "[20em]"), matrix(1, "[-900em]")]) {
+    assert.match(renderMarkdown(`\\[${tex}\\]`), /^(<p>)?<span class="tex display">/, tex.slice(0, 40));
+  }
+  for (const tex of ["x\\!y", "\\raisebox{-2em}{x}", matrix(60, ""), "\\sqrt{\\frac{1}{\\sum_{i=1}^n x_i}}", "\\text{style=:999em}"]) {
+    assert.match(renderMarkdown(`\\[${tex}\\]`), /class="katex/, tex.slice(0, 40));
+  }
+});
+
 test("a formula cannot bring in markup, links, images or styles", () => {
   for (const tex of ["\\href{javascript:alert(1)}{x}", "\\url{https://x.test/}", "\\includegraphics{https://x.test/a.png}",
     "\\htmlClass{thread}{x}", "\\htmlId{app}{x}", "\\htmlStyle{position:fixed}{x}", "\\htmlData{a=b}{x}"]) {
@@ -133,15 +144,23 @@ test("a formula is read aloud in words, or named when it is not for the ear", ()
 });
 
 test("many signs that open nothing render in linear time", () => {
-  for (const unit of ["$5 ", "$x ", "$$ a\n", "\\( ", "\\[ a\n", "$$ $", "\\(x "]) {
+  // Eight times the text: about 8 times the time when linear, 64 when each
+  // sign looks through the rest. The ratio does not depend on the machine;
+  // the best of a few runs leaves out pauses from other work on it.
+  const time = (unit, count) => {
     let best = Infinity;
-    for (let run = 1; run <= 5 && best >= 400; run++) {
-      const text = `${run} ` + unit.repeat(10000);
+    for (let run = 1; run <= 5; run++) {
+      const text = `${run} ${count} ` + unit.repeat(count);
       const start = performance.now();
       renderMarkdown(text);
       best = Math.min(best, performance.now() - start);
     }
-    assert.ok(best < 400, `${JSON.stringify(unit)} took ${best} ms at best`);
+    return best;
+  };
+  for (const unit of ["$5 ", "$x ", "$$ a\n", "\\( ", "\\[ a\n", "$$ $", "\\(x "]) {
+    time(unit, 1000); // compiled before it is timed
+    const [short, long] = [time(unit, 1500), time(unit, 12000)];
+    assert.ok(long < short * 24, `${JSON.stringify(unit)}: ${short} ms, then ${long} ms for 8 times the text`);
   }
 });
 
