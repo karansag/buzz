@@ -668,3 +668,39 @@ test("a dictation takes the focus from nothing else, and brings up no phone keyb
     } finally { await page.close(); }
   }
 });
+
+test("on the board the keys stay with the form while the words are on the way, and after a slip", async () => {
+  const { page, errors, calls } = await setup();
+  try {
+    let answer;
+    const held = new Promise(resolve => { answer = resolve; });
+    await page.route("**/voice/transcribe", async r => { calls.transcribe++; await held; await r.fulfill({ json: { text: "fix the login page" } }); });
+    const { button, title } = await openForm(page, "board");
+    const keys = await keysFrom(page);
+    const passed = () => page.evaluate(() => window.__passed);
+    // A slip: let go before the mic is open. It records nothing and says nothing.
+    await button(TITLE).focus();
+    await keys.hold(); await keys.letGo();
+    await button(TITLE).waitFor();
+    await page.evaluate(() => document.activeElement.blur()); // as when the button is switched off
+    await keys.hold();
+    await button(STOP).waitFor();
+    await later(400);
+    await keys.letGo();
+    // The words are on the way: the keys do nothing, also not in the browser.
+    await page.waitForFunction(() => !document.querySelector(".task-composer .mic.recording"));
+    await page.evaluate(() => document.activeElement.blur());
+    await keys.hold(); await keys.letGo();
+    assert.equal(await passed(), 0);
+    answer();
+    await page.waitForFunction(() => document.querySelector(".task-composer .task-title").value === "fix the login page");
+    assert.equal(calls.transcribe, 1);
+    // A press on the page beside the form ends it.
+    await title.evaluate(el => el.blur());
+    await page.locator(".board .colhead").first().click();
+    await keys.hold(); await keys.letGo();
+    assert.equal(await passed(), 1);
+    assert.equal(await page.locator(".task-composer .mic.recording").count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

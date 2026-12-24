@@ -17887,7 +17887,7 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 var DONE_ON_BOARD = 10;
 var taskFocusPending = false;
 function focusTaskBox() {
-	const input = document.querySelector("dialog.task-dialog[open] .task-title") || document.querySelector(".task-title");
+	const input = document.querySelector("dialog.task-dialog[open] .task-title") || [...document.querySelectorAll(".task-title")].find((el) => !el.closest("dialog"));
 	if (!input) return false;
 	input.focus({ preventScroll: true });
 	input.scrollIntoView({ block: "center" });
@@ -18068,9 +18068,23 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 			setBusy(false);
 		}
 	};
+	const lastInForm = A(false);
+	h(() => {
+		if (modal) return;
+		const saw = (e) => {
+			lastInForm.current = !!formRef.current?.contains(e.target);
+		};
+		addEventListener("focusin", saw, true);
+		addEventListener("pointerdown", saw, true);
+		return () => {
+			removeEventListener("focusin", saw, true);
+			removeEventListener("pointerdown", saw, true);
+		};
+	}, []);
 	const holdMic = () => {
 		const focused = document.activeElement;
-		if (!modal && !formRef.current?.contains(focused)) return null;
+		const nothing = !focused || focused === document.body;
+		if (!modal && !(nothing ? lastInForm.current : formRef.current?.contains(focused))) return null;
 		return [titleMic, detailsMic].find((m) => m.field.current === focused) || (titleMic.field.current?.value.trim() ? detailsMic : titleMic);
 	};
 	const micButton = (mic, what) => voice?.stt && canRecord() && m$1`<${MicButton} status=${voice} what=${what} hold=${() => holdMic() === mic}

@@ -82,7 +82,8 @@ const DONE_ON_BOARD = 10;
 // takes the pending request on its first render.
 let taskFocusPending = false;
 function focusTaskBox() {
-  const input = document.querySelector("dialog.task-dialog[open] .task-title") || document.querySelector(".task-title");
+  const input = document.querySelector("dialog.task-dialog[open] .task-title")
+    || [...document.querySelectorAll(".task-title")].find(el => !el.closest("dialog")); // a popup just closed is still there
   if (!input) return false;
   input.focus({ preventScroll: true });
   input.scrollIntoView({ block: "center" });
@@ -255,12 +256,24 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
       refresh(); // not awaited: a slow poll must not keep the form locked
     } finally { clearTimeout(timer); underway.current = posting.current = false; setBusy(false); }
   };
+  // Whether the board's form was the last thing focused or pressed. A mic
+  // button that is switched off drops the focus, and the form keeps the keys.
+  const lastInForm = useRef(false);
+  useEffect(() => {
+    if (modal) return;
+    const saw = e => { lastInForm.current = !!formRef.current?.contains(e.target); };
+    addEventListener("focusin", saw, true);
+    addEventListener("pointerdown", saw, true);
+    return () => { removeEventListener("focusin", saw, true); removeEventListener("pointerdown", saw, true); };
+  }, []);
   // Which mic Cmd+Shift+D records with: the focused field's. With the focus on
   // anything else, the title's while it is empty, then the details'. The board's
-  // form takes the keys only while it has the focus.
+  // form takes the keys only while it has the focus, or had it last and nothing
+  // has it now.
   const holdMic = () => {
     const focused = document.activeElement;
-    if (!modal && !formRef.current?.contains(focused)) return null;
+    const nothing = !focused || focused === document.body;
+    if (!modal && !(nothing ? lastInForm.current : formRef.current?.contains(focused))) return null;
     return [titleMic, detailsMic].find(m => m.field.current === focused)
       || (titleMic.field.current?.value.trim() ? detailsMic : titleMic);
   };

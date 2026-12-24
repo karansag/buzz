@@ -66,6 +66,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
       assert.equal(await page.locator('dialog.task-dialog[open]').count(), 1);
       await page.keyboard.press('Escape');
       assert.equal(await reply.inputValue(), 'half-written reply');
+      await page.locator('dialog.task-dialog').waitFor({ state: 'detached' });
       // Pages without a box go to the overview first.
       await page.goto(base + '#/chats');
       await page.waitForSelector('nav.views a.on');
@@ -531,4 +532,21 @@ test('agent switcher lists recently opened agents first and works without storag
     assert.deepEqual(await names(),before);
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
+});
+
+test('Alt+T passes over a task popup that is closed but still in the page', async () => {
+  const { page, errors } = await setup(1500, 900, false);
+  try {
+    await page.goto(base + '#/chats');
+    await page.waitForSelector('nav.views a.on');
+    await page.evaluate(() => {
+      const closed = document.createElement('dialog');
+      closed.className = 'task-dialog';
+      closed.innerHTML = '<input class="task-title">';
+      document.body.prepend(closed);
+    });
+    await page.keyboard.press('Alt+KeyT');
+    await page.waitForFunction(() => location.hash === '#/' && document.activeElement?.matches('.task-composer .task-title'));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });
