@@ -92,13 +92,18 @@ test('status lines are hidden until the chip is turned on, and the choice is kep
   } finally { await page.close(); }
 });
 
-test('agent chips count tasks only while status lines are hidden', async () => {
+test('the agent filter counts tasks only while status lines are hidden', async () => {
   const { page, errors } = await openHistory();
   try {
     await page.locator('.h-search').fill('310 search');
-    await page.waitForSelector('.h-agentchip');
-    const counts = async () => Object.fromEntries(await page.locator('.h-agentchip').evaluateAll(
-      chips => chips.map(c => [c.childNodes[0].textContent.trim(), +c.querySelector('.n').textContent])));
+    const counts = async () => {
+      await page.locator('.h-agentbutton').click();
+      await page.waitForSelector('.h-agentrow');
+      const rows = await page.locator('.h-agentrow').evaluateAll(all => all.map(r =>
+        [r.querySelector('.h-agentrow-name').textContent, parseInt(r.querySelector('.n').textContent)]));
+      await page.keyboard.press('Escape');
+      return Object.fromEntries(rows.filter(([name]) => name !== 'all agents'));
+    };
     // stoat has task 310; the status line's agent is the first recipient.
     const hidden = await counts();
     assert.deepEqual(hidden, { stoat: 1 });

@@ -755,20 +755,42 @@
   .pill.done { color: var(--moss); border-color: rgba(143,191,111,.4); }
 
   /* ---------- task history ---------- */
-  .h-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .h-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 18px; }
   .h-controls .h-search { flex: 1 1 320px; min-width: 0; font-size: 13.5px; padding: 9px 12px; }
   .h-chips { display: flex; gap: 4px; flex-wrap: wrap; }
-  .h-chip, .h-agentchip {
+  .h-chip {
     background: none; border: 1px solid var(--line); color: var(--cream-dim); cursor: pointer;
     border-radius: 20px; padding: 3px 10px; font-family: var(--mono); font-size: 11px;
   }
-  .h-chip .n, .h-agentchip .n { color: var(--cream-dim); opacity: .75; margin-left: 2px; }
-  .h-chip:hover, .h-agentchip:hover { color: var(--cream); border-color: var(--honey-dim); }
+  .h-chip .n, .h-agentrow .n { color: var(--cream-dim); opacity: .75; margin-left: 2px; }
+  .h-chip:hover { color: var(--cream); border-color: var(--honey-dim); }
   .h-chip.on { color: var(--honey); border-color: var(--honey-dim); background: rgba(242,169,59,.1); }
-  .h-agents { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 18px; }
-  .h-agentchip { color: var(--cream); display: inline-flex; align-items: center; gap: 5px; }
-  .h-agentchip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--hue); }
-  .h-agentchip.on { border-color: var(--honey); background: rgba(242,169,59,.14); box-shadow: inset 0 0 0 1px var(--honey-dim); }
+  .h-agentfilter { display: flex; gap: 4px; min-width: 0; max-width: 100%; }
+  .h-agentbutton { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .h-agentbutton-name { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .h-agentclear { font-size: 15px; line-height: 1; }
+  .h-agentlist {
+    position: fixed; margin: 0; padding: 0; overflow: hidden; background: var(--ink-2); color: var(--cream);
+    border: 1px solid var(--honey-dim); border-radius: 10px; box-shadow: 0 10px 30px rgb(0 0 0 / .5);
+  }
+  .h-agentlist[open] { display: flex; }
+  .h-agentlist::backdrop { background: none; }
+  .h-agentlist-body { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 10px; }
+  .h-agentlist input {
+    flex: none; width: 100%; padding: 7px 10px; font: 13px var(--mono);
+    color: var(--cream); background: var(--ink); border: 1px solid var(--line); border-radius: 6px;
+  }
+  .h-agentrows { min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; }
+  .h-agentrow {
+    display: flex; align-items: center; gap: 7px; padding: 5px 8px; border: 1px solid transparent; border-radius: 6px;
+    font: 12px var(--mono); cursor: pointer;
+  }
+  .h-agentrow::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hue, transparent); }
+  .h-agentrow-name { min-width: 0; overflow-wrap: anywhere; }
+  .h-agentrow .n { margin-left: auto; padding-left: 8px; }
+  .h-agentrow:hover { background: var(--panel); }
+  .h-agentrow.active { background: var(--panel); border-color: var(--honey-dim); }
+  .h-agentrow.on { color: var(--honey); }
   .h-label { font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--honey-dim); margin-right: 4px; }
   .h-noagent { font-size: 11px; color: var(--cream-dim); font-style: italic; }
   .h-more { margin-top: 12px; }
@@ -1159,7 +1181,7 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .team-mate { min-height: 44px; box-sizing: border-box; }
   .agents-view-switch button { min-height: 44px; }
   .harness-filter button.harness-swatch { width: 44px; height: 44px; font-size: 15px; }
-  .tcard, .trow, .htile, .doing-box, .fhead, .h-agentchip { overflow-wrap: anywhere; }
+  .tcard, .trow, .htile, .doing-box, .fhead { overflow-wrap: anywhere; }
   .tcard .meta, .tnote-body, .h-field { font-size: 12px; }
   .tcard .t { font-size: 14px; }
   .task-open { min-height: 44px; min-width: 44px; }
@@ -1180,7 +1202,8 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .trow .t { min-width: 0; flex-basis: 70%; }
   h2 { flex-wrap: wrap; }
   .h2-link { overflow-wrap: anywhere; }
-  .h-agentchip { min-width: 0; max-width: 100%; white-space: normal; }
+  .h-agentlist input { min-height: 44px; font-size: 16px; }
+  .h-agentrow { min-height: 44px; }
   .h-who { flex-wrap: wrap; }
   .h-who .h-agent { white-space: normal; overflow-wrap: anywhere; }
   .tcard .foot .task-status-actions { margin-left: 0; }

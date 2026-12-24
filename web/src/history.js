@@ -2,11 +2,12 @@ import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
-import { Avatar, SUMMARY_SOURCE, focusHash, hue, mergeLines, rel, retiredLabel } from "./shared.js";
+import { Avatar, SUMMARY_SOURCE, focusHash, mergeLines, rel, retiredLabel } from "./shared.js";
 import { api, patchTask } from "./api.js";
 import { useKeptLines } from "./kept-lines.js";
 import { TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
-import { agentChips } from "./agent-chips.js";
+import { agentCounts } from "./agent-counts.js";
+import { AgentFilter } from "./agent-filter.js";
 import { TaskStatusActions } from "./task-status.js";
 import { taskHolder } from "./task-ping.js";
 import { TaskTrash } from "./task-trash.js";
@@ -33,7 +34,7 @@ import { markPattern, parseQuery, pickedTask, rankRecord } from "./task-search.j
 
    - `fields` is what the search matches, and what tiles highlight;
      task-search.js says which fields each kind of term looks at.
-   - `agents` feeds the "who worked on this" line and the agent filter.
+   - `agents` feeds the agent filter and its counts.
    - `id` is matched exactly by a query token like "#42" or "42".
    - `status` is matched by the status chips (records without one always pass).
 */
@@ -404,7 +405,7 @@ export function HistoryView({ state, refresh }) {
   const lineCount = linesPossible
     ? lines.filter(r => (!terms.length || rankRecord(r, terms) !== null) && hasAgent(r)).length : 0;
 
-  // Each count ignores its own filter, so every chip shows what clicking it gives.
+  // Each count ignores its own filter, so every chip and agent shows what picking it gives.
   const statusCount = {};
   for (const r of textHits) {
     if (!hasAgent(r)) continue;
@@ -416,7 +417,9 @@ export function HistoryView({ state, refresh }) {
     if (!inStatus(r)) continue;
     for (const a of r.agents) agentCount.set(a, (agentCount.get(a) || 0) + 1);
   }
-  const agents = agentChips(agentCount, state.recipients, s.agent);
+  // Without a search, status lines show only under an agent filter.
+  const allAgents = textHits.filter(r => inStatus(r) && (terms.length || r.kind === "task")).length;
+  const agents = agentCounts(agentCount, state.recipients, s.agent);
   const liveIds = useMemo(() => (state.recipients || []).filter(r => r.pane_alive).map(r => r.user_id),
     [state.recipients]);
 
@@ -473,6 +476,9 @@ export function HistoryView({ state, refresh }) {
           class=${`h-chip ${s.status === v ? "on" : ""}`} aria-pressed=${s.status === v}
           onClick=${() => update({ status: v })}>${label} <span class="n">${statusCount[v] || 0}</span></button>`)}
       </div>
+      <${AgentFilter} agents=${agents} counts=${agentCount} total=${allAgents} selected=${s.agent}
+        heading=${terms.length ? "who worked on this" : "tasks by agent"}
+        teams=${state.teams} agentLabel=${agentLabel} pick=${a => update({ agent: a })} />
       ${linesPossible && html`<button type="button" class=${`h-chip h-lines ${showLines ? "on" : ""}`} aria-pressed=${showLines}
         title=${showLines ? "Hide agents' status lines" : "Also search agents' status lines"}
         onClick=${() => { saveLines(!showLines); setShowLines(!showLines); resetPaging(); }}>status lines <span class="n">${lineCount}</span></button>`}
@@ -484,20 +490,10 @@ export function HistoryView({ state, refresh }) {
         onClick=${() => { saveGroup(!grouped); setGrouped(!grouped); resetPaging(); }}>group by team</button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
+      ${filtered && html`<button type="button" class="mini" onClick=${() => update({ q: "", status: "", agent: "" })}>clear filters</button>`}
     </div>
     ${withLines && kept.failed && html`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
       <button type="button" class="h-more" onClick=${kept.retry}>try again</button></p>`}
-    <div class="h-agents">
-      <span class="h-label">${terms.length ? "who worked on this" : "by agent"}</span>
-      ${agents.length === 0
-        ? html`<span class="h-noagent">nobody</span>`
-        : agents.map(([a, n]) => html`<button type="button" key=${a}
-            class=${`h-agentchip ${s.agent === a ? "on" : ""}`} aria-pressed=${s.agent === a}
-            style=${`--hue: hsl(${hue(a)} 42% 58%)`}
-            title=${s.agent === a ? "Clear the agent filter" : `Show only ${a}'s tasks`}
-            onClick=${() => filterAgent(a)}>${agentLabel(a)}<${Crown} teams=${state.teams} user=${a} /> <span class="n">${n}</span></button>`)}
-      ${(s.q || s.status || s.agent) && html`<button type="button" class="mini" onClick=${() => update({ q: "", status: "", agent: "" })}>clear filters</button>`}
-    </div>
     ${shown.length === 0
       ? html`<div class="empty">No tasks match${s.q ? html` "<b>${s.q}</b>"` : ""}.</div>`
       : byTeam

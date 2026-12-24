@@ -13354,12 +13354,145 @@ function TaskRefDialog({ id, state, close }) {
     agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} close=${close} />`;
 }
 //#endregion
-//#region web/src/agent-chips.js
-function agentChips(agentCount, recipients, selected) {
+//#region web/src/agent-counts.js
+function agentCounts(agentCount, recipients, selected) {
 	const live = new Set(recipients.filter((r) => r.pane_alive).map((r) => r.user_id));
 	const counts = new Map([...agentCount].filter(([a]) => live.has(a) || a === selected));
 	if (selected && !counts.has(selected)) counts.set(selected, 0);
 	return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+//#endregion
+//#region web/src/agent-filter.js
+var GAP$1 = 6;
+var EDGE = 8;
+var ROOM = 300;
+function AgentFilter({ agents, counts, total, selected, heading, teams, agentLabel, pick }) {
+	const [open, setOpen] = d(false);
+	const [query, setQuery] = d("");
+	const [active, setActive] = d(null);
+	const button = A(null), dialog = A(null), field = A(null), list = A(null);
+	const kept = A([]);
+	const pressedOutside = A(false);
+	const words = searchWords(query);
+	if (open) {
+		for (const [a] of agents) if (!kept.current.includes(a)) kept.current.push(a);
+	}
+	const rows = !open ? [] : [...words.length ? [] : [["", total]], ...kept.current.filter((a) => words.every((w) => agentLabel(a).toLowerCase().includes(w))).map((a) => [a, counts.get(a) || 0])];
+	const at = Math.max(0, rows.findIndex(([a]) => a === active));
+	const activeId = rows.length ? `h-agent-row-${at}` : void 0;
+	const show = () => {
+		kept.current = agents.map(([a]) => a);
+		setQuery("");
+		setActive(selected);
+		setOpen(true);
+	};
+	const close = () => dialog.current.close();
+	const choose = (a) => {
+		close();
+		if (a !== selected) pick(a);
+	};
+	_(() => {
+		if (!open) return;
+		const fit = () => {
+			const box = button.current.getBoundingClientRect();
+			const view = window.visualViewport;
+			const [top, left] = [view.offsetTop + EDGE, view.offsetLeft + EDGE];
+			const [bottom, right] = [view.offsetTop + view.height - EDGE, view.offsetLeft + view.width - EDGE];
+			const below = Math.max(top, box.bottom + GAP$1), above = Math.min(bottom, box.top - GAP$1);
+			const under = bottom - below, over = above - top;
+			const style = dialog.current.style;
+			const width = Math.min(340, right - left);
+			style.width = `${width}px`;
+			style.left = `${Math.max(left, Math.min(box.left, right - width))}px`;
+			style.top = style.bottom = "auto";
+			if (under >= ROOM || under >= over && under >= bottom - top - 2 * GAP$1) {
+				style.top = `${below}px`;
+				style.maxHeight = `${Math.min(under, 480)}px`;
+			} else if (over >= ROOM) {
+				style.bottom = `${document.documentElement.clientHeight - above}px`;
+				style.maxHeight = `${Math.min(over, 480)}px`;
+			} else {
+				style.top = `${top}px`;
+				style.maxHeight = `${bottom - top}px`;
+			}
+		};
+		button.current.focus();
+		dialog.current.showModal();
+		fit();
+		(matchMedia("(pointer: coarse)").matches ? list : field).current.focus();
+		const view = window.visualViewport;
+		view.addEventListener("resize", fit);
+		view.addEventListener("scroll", fit);
+		document.addEventListener("scroll", fit, true);
+		return () => {
+			view.removeEventListener("resize", fit);
+			view.removeEventListener("scroll", fit);
+			document.removeEventListener("scroll", fit, true);
+		};
+	}, [open]);
+	_(() => {
+		if (open) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
+	}, [
+		open,
+		active,
+		query
+	]);
+	const onKey = (e) => {
+		e.stopPropagation();
+		if (e.isComposing) return;
+		const step = {
+			ArrowDown: 1,
+			ArrowUp: -1
+		}[e.key];
+		if (e.key === "Escape") {
+			e.preventDefault();
+			close();
+		} else if (step && rows.length) {
+			e.preventDefault();
+			setActive(rows[(at + step + rows.length) % rows.length][0]);
+		} else if (e.key === "Enter" && rows.length) {
+			e.preventDefault();
+			choose(rows[at][0]);
+		}
+	};
+	const name = selected ? agentLabel(selected) : "all";
+	return m$1`<div class="h-agentfilter">
+    <button type="button" ref=${button} class=${`h-chip h-agentbutton ${selected ? "on" : ""}`}
+      aria-haspopup="dialog" aria-expanded=${open} title=${selected ? `Only ${name}'s tasks` : "Show only one agent's tasks"}
+      onClick=${show}><span class="h-agentbutton-name">agent: ${name}</span><span aria-hidden="true">▾</span></button>
+    ${selected && m$1`<button type="button" class="h-chip h-agentclear" aria-label=${`Clear the agent filter (${name})`} title="Show all agents"
+      onClick=${() => {
+		pick("");
+		button.current.focus();
+	}}>×</button>`}
+    <dialog ref=${dialog} class="h-agentlist" aria-label="Filter by agent" onKeyDown=${onKey}
+      onClose=${() => setOpen(false)}
+      onPointerDown=${(e) => {
+		pressedOutside.current = e.target === dialog.current;
+	}}
+      onClick=${(e) => {
+		if (pressedOutside.current && e.target === dialog.current) close();
+	}}>
+      <div class="h-agentlist-body">
+        <input ref=${field} type="search" placeholder="find an agent…" aria-label="Find an agent" autocomplete="off" spellcheck=${false}
+          role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="h-agent-rows" aria-activedescendant=${activeId}
+          value=${query} onInput=${(e) => {
+		setQuery(e.target.value);
+		setActive(null);
+	}} />
+        <div class="h-label" id="h-agent-heading">${heading}</div>
+        <div ref=${list} id="h-agent-rows" class="h-agentrows" role="listbox" tabindex="-1"
+          aria-labelledby="h-agent-heading" aria-activedescendant=${activeId}>
+          ${rows.map(([a, n], i) => m$1`<div key=${a || "all agents"} id=${`h-agent-row-${i}`} role="option"
+            class=${`h-agentrow ${i === at ? "active" : ""} ${a === selected ? "on" : ""}`} aria-selected=${a === selected}
+            style=${a ? `--hue: hsl(${hue(a)} 42% 58%)` : ""} onClick=${() => choose(a)}>
+            <span class="h-agentrow-name">${a ? agentLabel(a) : "all agents"}</span>${a && m$1`<${Crown} teams=${teams} user=${a} />`}
+            <span class="n">${n}<span class="sr-only"> tasks</span></span></div>`)}
+        </div>
+        ${rows.length === 0 && m$1`<p class="h-noagent" role="status">No agent matches.</p>`}
+      </div>
+    </dialog>
+  </div>`;
 }
 //#endregion
 //#region web/src/task-search.js
@@ -13822,7 +13955,8 @@ function HistoryView({ state, refresh }) {
 		if (!inStatus(r)) continue;
 		for (const a of r.agents) agentCount.set(a, (agentCount.get(a) || 0) + 1);
 	}
-	const agents = agentChips(agentCount, state.recipients, s.agent);
+	const allAgents = textHits.filter((r) => inStatus(r) && (terms.length || r.kind === "task")).length;
+	const agents = agentCounts(agentCount, state.recipients, s.agent);
 	const liveIds = T(() => (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id), [state.recipients]);
 	const shown = textHits.filter((r) => inStatus(r) && hasAgent(r)).sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0) || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
 	const deeper = showDesc || terms.some((t) => t.kind === "ref") ? "notes or descriptions" : "notes";
@@ -13881,6 +14015,9 @@ function HistoryView({ state, refresh }) {
           class=${`h-chip ${s.status === v ? "on" : ""}`} aria-pressed=${s.status === v}
           onClick=${() => update({ status: v })}>${label} <span class="n">${statusCount[v] || 0}</span></button>`)}
       </div>
+      <${AgentFilter} agents=${agents} counts=${agentCount} total=${allAgents} selected=${s.agent}
+        heading=${terms.length ? "who worked on this" : "tasks by agent"}
+        teams=${state.teams} agentLabel=${agentLabel} pick=${(a) => update({ agent: a })} />
       ${linesPossible && m$1`<button type="button" class=${`h-chip h-lines ${showLines ? "on" : ""}`} aria-pressed=${showLines}
         title=${showLines ? "Hide agents' status lines" : "Also search agents' status lines"}
         onClick=${() => {
@@ -13904,22 +14041,14 @@ function HistoryView({ state, refresh }) {
 	}}>group by team</button>`}
       <button type="button" class="mini h-sort" onClick=${() => update({ sort: s.sort === "oldest" ? "newest" : "oldest" })}
         title="Flip the order (by creation time)">${s.sort === "oldest" ? "oldest first ↑" : "newest first ↓"}</button>
-    </div>
-    ${withLines && kept.failed && m$1`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
-      <button type="button" class="h-more" onClick=${kept.retry}>try again</button></p>`}
-    <div class="h-agents">
-      <span class="h-label">${terms.length ? "who worked on this" : "by agent"}</span>
-      ${agents.length === 0 ? m$1`<span class="h-noagent">nobody</span>` : agents.map(([a, n]) => m$1`<button type="button" key=${a}
-            class=${`h-agentchip ${s.agent === a ? "on" : ""}`} aria-pressed=${s.agent === a}
-            style=${`--hue: hsl(${hue(a)} 42% 58%)`}
-            title=${s.agent === a ? "Clear the agent filter" : `Show only ${a}'s tasks`}
-            onClick=${() => filterAgent(a)}>${agentLabel(a)}<${Crown} teams=${state.teams} user=${a} /> <span class="n">${n}</span></button>`)}
-      ${(s.q || s.status || s.agent) && m$1`<button type="button" class="mini" onClick=${() => update({
+      ${filtered && m$1`<button type="button" class="mini" onClick=${() => update({
 		q: "",
 		status: "",
 		agent: ""
 	})}>clear filters</button>`}
     </div>
+    ${withLines && kept.failed && m$1`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
+      <button type="button" class="h-more" onClick=${kept.retry}>try again</button></p>`}
     ${shown.length === 0 ? m$1`<div class="empty">No tasks match${s.q ? m$1` "<b>${s.q}</b>"` : ""}.</div>` : byTeam ? m$1`<div class="h-teams">${groups.map((g) => {
 		const open = isOpen(g.key);
 		const bodyId = `h-team-${g.key.replace(":", "-")}`;
