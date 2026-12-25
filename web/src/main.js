@@ -34,10 +34,10 @@ import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { IdleCompactPanel } from "./idle-compact.js";
-import { setTaskIds } from "./markdown.js";
+import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
-import { TaskRefDialog } from "./task-details.js";
+import { PageState, TaskRefDialog } from "./task-details.js";
 
 // The same machine key drives the hive and roster, including disconnected
 // or removed machines whose agents still have history here.
@@ -111,17 +111,24 @@ function App() {
   const openTask = target => { setTaskNotice(""); setTaskTarget(target); };
   // A "#N" task link in a message: a plain click opens the task's details;
   // a modified or middle click follows the href as usual.
-  const [refTask, setRefTask] = useState(null);
+  const [refTask, setRefTask] = useState(() => parseTaskComment(location.hash)); // { id, comment }
   useEffect(() => {
     const onClick = (e) => {
       const a = e.target.closest?.("a.task-ref[data-task-id]");
       if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      setRefTask(Number(a.dataset.taskId));
+      setRefTask({ id: Number(a.dataset.taskId) });
     };
+    const onHash = () => { const link = parseTaskComment(location.hash); if (link) setRefTask(link); };
     document.addEventListener("click", onClick);
-    return () => document.removeEventListener("click", onClick);
+    addEventListener("hashchange", onHash);
+    return () => { document.removeEventListener("click", onClick); removeEventListener("hashchange", onHash); };
   }, []);
+  const closeRefTask = () => {
+    // A reload must not open the comment again.
+    if (parseTaskComment(location.hash)) history.replaceState(null, "", taskHref(refTask.id));
+    setRefTask(null);
+  };
   // Drop the removed task-popup preference once so old browsers stay clean.
   useEffect(() => { writeStored("agent-swarm:task-popup", null); }, []);
   // The Alt+T listener is attached once; it reads these as they are now.
@@ -546,7 +553,7 @@ function App() {
 
   // The header and machine bar sit in the left column, so the roster can run
   // the full height of the window beside them.
-  return html`<main class=${layout}>
+  return html`<${PageState.Provider} value=${state}><main class=${layout}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
@@ -583,9 +590,9 @@ function App() {
     ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
-    ${refTask !== null && html`<${TaskRefDialog} key=${refTask} id=${refTask} state=${state} close=${() => setRefTask(null)} />`}
+    ${refTask !== null && html`<${TaskRefDialog} key=${`${refTask.id} ${refTask.comment}`} id=${refTask.id} comment=${refTask.comment} state=${state} close=${closeRefTask} />`}
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
-  </main>`;
+  </main></${PageState.Provider}>`;
 }
 
 startTheme();

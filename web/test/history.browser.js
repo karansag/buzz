@@ -166,7 +166,8 @@ test('task details show the full text at a readable size and return focus on clo
     const dialog = page.getByRole('dialog', { name: task.title });
     await dialog.waitFor();
     const sections = dialog.locator('.task-details-text');
-    assert.deepEqual(await sections.allTextContents(), [task.description, task.note]);
+    const flat = text => text.replace(/\s+/g, ' ').trim();
+    assert.deepEqual((await sections.allTextContents()).map(flat), [task.description, task.note].map(flat));
     const previewSize = await preview.evaluate(el => parseFloat(getComputedStyle(el).fontSize));
     const fullSize = await sections.first().evaluate(el => parseFloat(getComputedStyle(el).fontSize));
     assert.ok(fullSize > previewSize);

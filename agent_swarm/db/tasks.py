@@ -251,8 +251,18 @@ def update_task(
 
 def _comment(row: sqlite3.Row) -> dict:
     comment = dict(row)
+    del comment["client_id"]
     comment["attachments"] = json.loads(comment.get("attachments") or "[]")
+    comment["readers"] = json.loads(comment.get("readers") or "null")
     return comment
+
+
+# Who an owner's comment can go to, by kind (see comment_readers).
+READER_KINDS = ("assignee", "thread", "team", "nobody")
+
+
+class CommentMismatch(Exception):
+    """A client id seen before, with another comment."""
 
 
 @_writes
@@ -263,19 +273,54 @@ def add_task_comment(
     body: str,
     attachments: list[str] | None = None,
     kind: str = "comment",
-) -> tuple[dict, str | None] | None:
+    to: str = "nobody",
+    client_id: str | None = None,
+) -> dict | None:
     """Add a post to a task's thread. None when there is no such task.
 
-    Also returns who the task's thread reaches as it stood when the post was
-    written: its assignee, or for a team task with none, the team's queen.
-    Both are read in the insert's transaction, so a concurrent reassignment
-    or delete cannot send the post to someone else.
+    `to` is one of READER_KINDS. The agents it means are worked out in the
+    insert's transaction, so a concurrent reassignment or delete cannot send
+    the post to someone else, and are stored with it as `readers`. A post
+    whose `client_id` is known returns the stored one, with the readers it had
+    then; raises CommentMismatch when that one is a different comment.
     """
     conn.execute("BEGIN IMMEDIATE")
-    row = _thread_target(conn, task_id)
-    if row is None:
+    if client_id:
+        row = conn.execute(
+            "SELECT * FROM task_comments WHERE author=? AND client_id=?", (author, client_id)).fetchone()
+        if row is not None:
+            earlier = _comment(row)
+            if (earlier["task_id"], earlier["body"], earlier["attachments"]) != (task_id, body, attachments or []):
+                raise CommentMismatch(client_id)
+            return earlier
+    readers = comment_readers(conn, task_id)
+    if readers is None:
         return None
-    return _insert_comment(conn, task_id, author, body, attachments, kind), row["reader"]
+    return _insert_comment(conn, task_id, author, body, attachments, kind, readers[to], client_id)
+
+
+def comment_readers(conn: sqlite3.Connection, task_id: int) -> dict[str, list[str]] | None:
+    """The agents each of READER_KINDS stands for on this task, the one its
+    thread reaches first. None with no such task."""
+    task = _thread_target(conn, task_id)
+    if task is None:
+        return None
+    first = [task["reader"]] if task["reader"] else []
+
+    def registered(sql: str, *args) -> list[str]:
+        # Only agents that are registered now: a retired one is under its archive name.
+        return [r[0] for r in conn.execute(sql, args) if r[0] not in first]
+
+    return {
+        "assignee": first,
+        "thread": first + registered(
+            "SELECT c.author FROM task_comments c JOIN recipients r ON r.user_id = c.author AND NOT r.reserved "
+            "WHERE c.task_id=? GROUP BY c.author ORDER BY MIN(c.id)", task_id),
+        "team": first + registered(
+            "SELECT r.user_id FROM recipients r JOIN tasks t ON t.team_id = r.team_id "
+            "WHERE t.id=? AND NOT r.reserved ORDER BY r.user_id", task_id),
+        "nobody": [],
+    }
 
 
 def _thread_target(conn: sqlite3.Connection, task_id: int) -> sqlite3.Row | None:
@@ -288,10 +333,11 @@ def _thread_target(conn: sqlite3.Connection, task_id: int) -> sqlite3.Row | None
     ).fetchone()
 
 
-def _insert_comment(conn, task_id, author, body, attachments, kind) -> dict:
+def _insert_comment(conn, task_id, author, body, attachments, kind, readers, client_id=None) -> dict:
     cur = conn.execute(
-        "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind) VALUES(?,?,?,?,?,?)",
-        (task_id, author, body, time.time(), json.dumps(attachments or []), kind),
+        "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind, readers, client_id) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (task_id, author, body, time.time(), json.dumps(attachments or []), kind, json.dumps(readers), client_id),
     )
     return _comment(conn.execute("SELECT * FROM task_comments WHERE id=?", (cur.lastrowid,)).fetchone())
 
@@ -324,7 +370,7 @@ def add_task_ping(
         raise PingRefused("changed")
     if row["last_ping_at"] is not None and time.time() - row["last_ping_at"] < interval:
         raise PingRefused("recent", row["last_ping_at"])
-    return _insert_comment(conn, task_id, author, body, None, "ping")
+    return _insert_comment(conn, task_id, author, body, None, "ping", [reader])
 
 
 def task_comments(conn: sqlite3.Connection, task_id: int) -> list[dict]:

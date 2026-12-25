@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Path, Request
@@ -59,18 +60,33 @@ class TaskCommentReq(ActorFields):
 
     body: str = Field(min_length=1, max_length=MAX_COMMENT_LENGTH)
     attachments: list[str] = Field(default_factory=list, max_length=attachments.MAX_PER_MESSAGE)
+    # The owner's alone: an agent's comment goes to nobody.
+    to: Literal["assignee", "thread", "team", "nobody"] | None = Field(
+        default=None,
+        description="Owner only: which agents get the comment. The hub works out who they are.",
+    )
+    client_id: str | None = Field(
+        default=None, min_length=1, max_length=60,
+        description="Owner only: the page's own id for the comment, so a repeat adds and sends nothing twice.",
+    )
 
 
-def comment_message(task_id: int, body: str) -> str:
+# Agents one comment is delivered to at the same time.
+COMMENT_DELIVERIES = 8
+
+
+def comment_message(task_id: int, body: str, readers: list[str]) -> str:
     """The message an owner comment becomes in the assignee's pane.
 
     It quotes the comment and asks for the answer on the thread, so the
     exchange stays with the task rather than in chat. The task's title is
     left out: an agent can edit it, and this message is signed by the owner.
+    With several readers it names them, so each knows who else was asked.
     """
+    to = f" (to {', '.join(readers)})" if len(readers) > 1 else ""
     quoted = "\n".join(f"> {line}" if line else ">" for line in body.splitlines())
     return (
-        f"The owner commented on task #{task_id}:\n\n{quoted}\n\n"
+        f"The owner commented on task #{task_id}{to}:\n\n{quoted}\n\n"
         f"Reply on the task thread, not in chat: buzz task-comment {task_id} --message \"...\""
     )
 
@@ -166,9 +182,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.get("/tasks/{task_id}/comments")
     def task_comments(task_id: TaskId):
-        if db.get_task(hub.conn, task_id) is None:
+        readers = db.comment_readers(hub.conn, task_id)
+        if readers is None:
             raise HTTPException(status_code=404, detail={"error": "unknown task"})
-        return read_json({"comments": db.task_comments(hub.conn, task_id)})
+        return read_json({"comments": db.task_comments(hub.conn, task_id), "readers": readers})
 
     @app.post("/tasks/{task_id}/comments", status_code=201)
     def task_comment(task_id: TaskId, req: TaskCommentReq, request: Request):
@@ -179,25 +196,36 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         unknown = [name for name in req.attachments if attachments.resolve(hub.attachments_root, name) is None]
         if unknown:
             raise HTTPException(status_code=400, detail={"error": "unknown attachment", "attachments": unknown})
-        added = db.add_task_comment(hub.conn, task_id, actor, body, req.attachments)
-        if added is None:
-            raise HTTPException(status_code=404, detail={"error": "unknown task"})
-        comment, reader = added
         # Only the owner's comments go anywhere. An agent's comment is read on
         # the dashboard, so an agent answering on the thread starts no loop.
-        # The message itself asks for the answer on the thread, so the usual
-        # "reply with buzz send --to owner" reminder is left off.
-        delivery = None
-        if actor == OWNER and reader:
+        if actor != OWNER and (req.to or req.client_id):
+            raise HTTPException(status_code=403, detail={"error": "only the owner chooses who gets a comment"})
+        to = (req.to or "assignee") if actor == OWNER else "nobody"
+        try:
+            comment = db.add_task_comment(hub.conn, task_id, actor, body, req.attachments, to=to, client_id=req.client_id)
+        except db.CommentMismatch as exc:
+            raise HTTPException(status_code=409, detail={"error": "that client_id belongs to another comment"}) from exc
+        if comment is None:
+            raise HTTPException(status_code=404, detail={"error": "unknown task"})
+        readers = comment["readers"]
+
+        def deliver(reader: str) -> dict:
+            # The message itself asks for the answer on the thread, so the usual
+            # "reply with buzz send --to owner" reminder is left off. The id
+            # makes a repeated post report the message each agent already has.
             try:
                 delivery = hub.deliver_as(
-                    OWNER, reader, comment_message(task_id, body), f"task #{task_id}", req.attachments,
-                    owner_reply_reminder=False,
+                    OWNER, reader, comment_message(task_id, body, readers), f"task #{task_id}", req.attachments,
+                    client_id=f"task-comment:{comment['id']}:{reader}", owner_reply_reminder=False,
                 )
             except HTTPException as exc:
                 delivery = {"ok": False, "status": "failed", "delivery_error": exc.detail}
-            delivery["recipient"] = reader
-        return {"ok": True, "comment": comment, "delivery": delivery}
+            return {**delivery, "recipient": reader}
+
+        # At the same time: one agent's slow pane must not hold up the others.
+        with ThreadPoolExecutor(COMMENT_DELIVERIES) as pool:
+            deliveries = list(pool.map(deliver, readers))
+        return {"ok": True, "comment": comment, "deliveries": deliveries}
 
     @app.post("/tasks/{task_id}/ping", status_code=201)
     def task_ping(task_id: TaskId, _: None = Depends(hub.require_owner)):
@@ -246,7 +274,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             }) from refused
         try:
             delivery = hub.deliver_as(
-                OWNER, reader, comment_message(task_id, PING_TEXT), f"task #{task_id}",
+                OWNER, reader, comment_message(task_id, PING_TEXT, [reader]), f"task #{task_id}",
                 owner_reply_reminder=False,
             )
         except HTTPException as exc:

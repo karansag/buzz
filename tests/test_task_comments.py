@@ -6,8 +6,11 @@ import argparse
 
 import time
 
+import pytest
+from fastapi import HTTPException
+
 from agent_swarm import client as buzz
-from agent_swarm import db
+from agent_swarm import db, tmux
 
 from helpers import register
 
@@ -30,7 +33,7 @@ def test_owner_comment_reaches_the_assignee_and_asks_for_a_reply_on_the_thread(c
     assert r.status_code == 201, r.text
     answer = r.json()
     assert answer["comment"]["author"] == "owner" and answer["comment"]["kind"] == "comment"
-    assert answer["delivery"]["ok"] is True and answer["delivery"]["recipient"] == a
+    assert answer["deliveries"][0]["ok"] is True and answer["deliveries"][0]["recipient"] == a
     delivered = [text for _, text, *_ in client._calls[before:]]
     assert len(delivered) == 1
     text = delivered[0]
@@ -38,7 +41,7 @@ def test_owner_comment_reaches_the_assignee_and_asks_for_a_reply_on_the_thread(c
     assert "> How is it going?" in text and "> Any blockers?" in text
     assert f'Reply on the task thread, not in chat: buzz task-comment {task["id"]} --message' in text
     assert text.rstrip().endswith('--message "..."')
-    msg = client.get("/messages", params={"id": answer["delivery"]["message_id"]}).json()["messages"][0]
+    msg = client.get("/messages", params={"id": answer["deliveries"][0]["message_id"]}).json()["messages"][0]
     assert (msg["sender"], msg["recipient"], msg["context"]) == ("owner", a, f"task #{task['id']}")
 
 
@@ -48,7 +51,7 @@ def test_owner_comment_reaches_the_assignee_in_every_status(client):
     for status, note in (("open", None), ("picked_up", None), ("done", "check it")):
         client.patch(f"/tasks/{task['id']}", json={"status": status, **({"note": note} if note else {})})
         before = len(client._calls)
-        assert _comment(client, task["id"], f"in {status}").json()["delivery"]["ok"] is True
+        assert _comment(client, task["id"], f"in {status}").json()["deliveries"][0]["ok"] is True
         assert len(client._calls) == before + 1
 
 
@@ -59,14 +62,14 @@ def test_owner_comment_on_a_team_task_with_no_assignee_goes_to_the_queen(client)
     client.post(f"/agents/{q}/team", json={"team_id": team["id"]})
     client.patch(f"/teams/{team['id']}", json={"queen": q})
     task = _task(client, team_id=team["id"])
-    assert _comment(client, task["id"], "who has this?").json()["delivery"]["recipient"] == q
+    assert _comment(client, task["id"], "who has this?").json()["deliveries"][0]["recipient"] == q
 
 
 def test_owner_comment_on_an_unassigned_task_is_only_stored(client):
     task = _task(client)
     before = len(client._calls)
     r = _comment(client, task["id"], "a thought")
-    assert r.status_code == 201 and r.json()["delivery"] is None
+    assert r.status_code == 201 and r.json()["deliveries"] == []
     assert len(client._calls) == before
 
 
@@ -78,7 +81,7 @@ def test_agent_comment_is_stored_and_delivered_nowhere(client):
     before = len(client._calls)
     r = _comment(client, task["id"], "**progress:** half done", tmux_pane="0:0.0")
     assert r.status_code == 201, r.text
-    assert r.json()["comment"]["author"] == a and r.json()["delivery"] is None
+    assert r.json()["comment"]["author"] == a and r.json()["deliveries"] == []
     assert len(client._calls) == before
 
 
@@ -111,6 +114,141 @@ def test_comment_refusals(client):
     assert client.get(f"/tasks/{task['id']}/comments").json()["comments"] == []
 
 
+@pytest.fixture
+def panes(monkeypatch):
+    """Four live panes, 0:0.0 to 0:0.3; a test can take one away."""
+    table = {f"0:0.{i}": {"label": f"0:0.{i}", "command": "claude", "title": ""} for i in range(4)}
+    monkeypatch.setattr(tmux, "pane_table", lambda: dict(table))
+    return table
+
+
+def _team_task(client, members, assignee):
+    team = client.post("/teams", json={"name": "hive"}).json()
+    team = team.get("team") or team
+    for name in members:
+        client.post(f"/agents/{name}/team", json={"team_id": team["id"]})
+    return _task(client, team_id=team["id"], assignee=assignee)
+
+
+def _sent(client, task_id, body, to, **more):
+    r = client.post(f"/tasks/{task_id}/comments", json={"body": body, "to": to, **more})
+    assert r.status_code == 201, r.text
+    return [d["recipient"] for d in r.json()["deliveries"]]
+
+
+def test_the_owner_chooses_who_gets_a_comment_and_the_hub_works_out_who_that_is(client, panes):
+    a, b, c, d = (register(client, f"0:0.{i}") for i in range(4))
+    task = _team_task(client, [a, b, c], a)
+    _comment(client, task["id"], "from b", tmux_pane="0:0.1")
+    _comment(client, task["id"], "from d", tmux_pane="0:0.3")
+    _comment(client, task["id"], "from b again", tmux_pane="0:0.1")
+    url = f"/tasks/{task['id']}/comments"
+    readers = client.get(url).json()["readers"]
+    assert readers["assignee"] == [a] and readers["nobody"] == []
+    assert readers["thread"] == [a, b, d]
+    assert readers["team"][0] == a and sorted(readers["team"]) == sorted([a, b, c])
+    texts = {}
+    for to in ("assignee", "thread", "team", "nobody"):
+        before = len(client._calls)
+        assert _sent(client, task["id"], f"to {to}", to) == readers[to]
+        assert len(client._calls) - before == len(readers[to])
+        texts[to] = {text for _, text, *_ in client._calls[before:]}
+        # Kept with the comment, for a later look at the thread.
+        assert client.get(url).json()["comments"][-1]["readers"] == readers[to]
+    # Each reader sees who else was asked; a single one is not told.
+    assert all(f"commented on task #{task['id']} (to {a}, {b}, {d}):" in text for text in texts["thread"])
+    assert all(f"commented on task #{task['id']}:" in text for text in texts["assignee"])
+
+
+def test_a_comment_leaves_out_retired_agents_and_the_owner(client, panes):
+    a, b = register(client, "0:0.0"), register(client, "0:0.1")
+    task = _team_task(client, [a, b], a)
+    _comment(client, task["id"], "from the owner")
+    _comment(client, task["id"], "from b", tmux_pane="0:0.1")
+    conn = client.app.state.hub.conn
+    db.retire_recipient(conn, db.get_recipient(conn, b))
+    assert _sent(client, task["id"], "x", "thread") == [a]
+    assert _sent(client, task["id"], "x", "team") == [a]
+
+
+def test_a_repeated_comment_is_stored_and_sent_once(client, panes):
+    a, b = register(client, "0:0.0"), register(client, "0:0.1")
+    task = _team_task(client, [a, b], a)
+    url, post = f"/tasks/{task['id']}/comments", {"body": "once", "to": "team", "client_id": "press-1"}
+    before = len(client._calls)
+    first = client.post(url, json=post).json()
+    # Someone who joined the team since then is not part of it.
+    late = register(client, "0:0.2")
+    client.post(f"/agents/{late}/team", json={"team_id": task["team_id"]})
+    again = client.post(url, json=post).json()
+    assert again == first
+    assert len(client._calls) - before == 2
+    assert len(client.get(url).json()["comments"]) == 1
+    # The same id with another text is a mistake, not a repeat.
+    assert client.post(url, json={**post, "body": "other"}).status_code == 409
+    assert len(client.get(url).json()["comments"]) == 1
+
+
+def test_a_repeat_reaches_an_agent_the_first_try_did_not(client, panes, monkeypatch):
+    a, b = register(client, "0:0.0"), register(client, "0:0.1")
+    task = _team_task(client, [a, b], a)
+    hub, url = client.app.state.hub, f"/tasks/{task['id']}/comments"
+    post = {"body": "x", "to": "team", "client_id": "press-1"}
+    deliver = hub.deliver_as
+    # The hub stopped after the comment and the first message.
+    monkeypatch.setattr(hub, "deliver_as", lambda sender, reader, *args, **kw: (
+        deliver(sender, reader, *args, **kw) if reader == a else (_ for _ in ()).throw(HTTPException(503, "stopped"))))
+    before = len(client._calls)
+    assert [d["ok"] for d in client.post(url, json=post).json()["deliveries"]] == [True, False]
+    monkeypatch.setattr(hub, "deliver_as", deliver)
+    assert [d["ok"] for d in client.post(url, json=post).json()["deliveries"]] == [True, True]
+    assert len(client._calls) - before == 2
+
+
+def test_an_agent_cannot_choose_who_gets_its_comment(client, panes):
+    a, b = register(client, "0:0.0"), register(client, "0:0.1")
+    task = _team_task(client, [a, b], a)
+    before = len(client._calls)
+    for extra in ({"to": "team"}, {"to": "nobody"}, {"client_id": "x"}):
+        r = _comment(client, task["id"], "wake up", tmux_pane="0:0.1", **extra)
+        assert r.status_code == 403 and "only the owner" in r.json()["detail"]["error"]
+    assert client.get(f"/tasks/{task['id']}/comments").json()["comments"] == []
+    assert len(client._calls) == before
+    # Not a list of names, from anyone.
+    assert _comment(client, task["id"], "x", to=b).status_code == 422
+
+
+def test_an_offline_agent_gets_the_comment_later(client, panes):
+    a, b = register(client, "0:0.0"), register(client, "0:0.1")
+    task = _team_task(client, [a, b], a)
+    gone = panes.pop("0:0.1")
+    r = _comment(client, task["id"], "x", to="team").json()
+    assert [(d["recipient"], d["status"]) for d in r["deliveries"]] == [(a, "delivered"), (b, "held")]
+    panes["0:0.1"] = gone
+    before = len(client._calls)
+    client.app.state.hub.drain(b)
+    assert [pane for pane, *_ in client._calls[before:]] == ["0:0.1"]
+
+
+def test_an_older_database_gets_the_new_columns(tmp_path):
+    path = tmp_path / "db.sqlite"
+    conn = db.connect(path)
+    task = db.create_task(conn, "t")
+    conn.executescript("""
+        DROP TABLE task_comments;
+        CREATE TABLE task_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id INTEGER NOT NULL,
+            author TEXT NOT NULL, body TEXT NOT NULL, created_at REAL NOT NULL, attachments TEXT,
+            kind TEXT NOT NULL DEFAULT 'comment');
+    """)
+    conn.execute("INSERT INTO task_comments(task_id, author, body, created_at) VALUES(?, 'owner', 'old', 1)", (task["id"],))
+    conn.commit()
+    conn.close()
+    conn = db.connect(path)
+    [old] = db.task_comments(conn, task["id"])
+    assert old["body"] == "old" and old["readers"] is None
+    assert db.add_task_comment(conn, task["id"], "owner", "new", client_id="x")["readers"] == []
+
+
 def test_deleting_a_task_drops_its_thread(client):
     task = _task(client)
     _comment(client, task["id"], "x")
@@ -122,7 +260,7 @@ def test_deleting_a_task_drops_its_thread(client):
 def test_kind_is_stored_for_later_uses(tmp_path):
     conn = db.connect(tmp_path / "db.sqlite")
     task = db.create_task(conn, "t")
-    ping, _ = db.add_task_comment(conn, task["id"], "owner", "any news?", kind="ping")
+    ping = db.add_task_comment(conn, task["id"], "owner", "any news?", kind="ping")
     assert ping["kind"] == "ping"
     assert db.add_task_comment(conn, 999, "owner", "x") is None
     assert [c["kind"] for c in db.task_comments(conn, task["id"])] == ["ping"]
@@ -180,7 +318,7 @@ def test_comment_after_a_quiet_spell_carries_no_chat_reminder(client, monkeypatc
     hub = client.app.state.hub
     assert db.owner_reply_reminder_due(hub.conn, a, since=0, now=clock[0], idle_seconds=25 * 60)
     before = len(client._calls)
-    assert _comment(client, task["id"], "still on it?").json()["delivery"]["ok"] is True
+    assert _comment(client, task["id"], "still on it?").json()["deliveries"][0]["ok"] is True
     text = client._calls[before][1]
     assert "buzz send --to owner" not in text
     assert f"buzz task-comment {task['id']}" in text
@@ -220,9 +358,9 @@ def test_add_comment_returns_who_the_thread_reaches(tmp_path):
     assigned = db.create_task(conn, "a", assignee="worker", team_id=team["id"])
     team_only = db.create_task(conn, "b", team_id=team["id"])
     loose = db.create_task(conn, "c")
-    assert db.add_task_comment(conn, assigned["id"], "owner", "x")[1] == "worker"
-    assert db.add_task_comment(conn, team_only["id"], "owner", "x")[1] == "q"
-    assert db.add_task_comment(conn, loose["id"], "owner", "x")[1] is None
+    assert db.add_task_comment(conn, assigned["id"], "owner", "x", to="assignee")["readers"] == ["worker"]
+    assert db.add_task_comment(conn, team_only["id"], "owner", "x", to="assignee")["readers"] == ["q"]
+    assert db.add_task_comment(conn, loose["id"], "owner", "x", to="assignee")["readers"] == []
 
 
 def test_owner_comment_follows_the_task_as_it_stood_at_insert(client, monkeypatch):
@@ -232,7 +370,7 @@ def test_owner_comment_follows_the_task_as_it_stood_at_insert(client, monkeypatc
     task = _task(client, assignee=a)
     monkeypatch.setattr(db, "get_task", lambda *args: (_ for _ in ()).throw(AssertionError("re-read")))
     r = _comment(client, task["id"], "hi")
-    assert r.status_code == 201 and r.json()["delivery"]["recipient"] == a
+    assert r.status_code == 201 and r.json()["deliveries"][0]["recipient"] == a
 
 
 def test_cli_refuses_to_comment_without_an_identity(monkeypatch, fake_hub, capsys):
@@ -253,12 +391,12 @@ def test_empty_assignee_at_creation_counts_as_none(client):
     client.patch(f"/teams/{team['id']}", json={"queen": q})
     task = _task(client, team_id=team["id"], assignee="")
     assert task["assignee"] is None
-    assert _comment(client, task["id"], "who has this?").json()["delivery"]["recipient"] == q
+    assert _comment(client, task["id"], "who has this?").json()["deliveries"][0]["recipient"] == q
     # A row stored with '' by an older hub reaches the queen too.
     conn = client.app.state.hub.conn
     conn.execute("UPDATE tasks SET assignee='' WHERE id=?", (task["id"],))
     conn.commit()
-    assert db.add_task_comment(conn, task["id"], "owner", "x")[1] == q
+    assert db.add_task_comment(conn, task["id"], "owner", "x", to="assignee")["readers"] == [q]
 
 
 # The owner's "ping for update" (#944).

@@ -59,7 +59,7 @@ async function open(name, { width = 1280, theme } = {}) {
     const reply = await control.reply?.();
     if (reply) return r.fulfill(reply);
     return r.fulfill({ status: method === 'POST' ? 201 : 200, json: { ok: true, id: 50 + sent.length, task: state.tasks[0],
-      comment: {}, delivery: { ok: true, status: 'delivered', recipient: 'stoat', message_id: 5 } } });
+      comment: {}, deliveries: [{ ok: true, status: 'delivered', recipient: 'stoat', message_id: 5 }] } });
   });
   await page.goto(base + hash);
   await show?.(page);
@@ -208,7 +208,7 @@ test('a comment: the draft survives page updates, and the message after posting 
       await page.waitForResponse(r => r.url().includes('/tasks/73/comments'));
     }
     assert.equal(await box.inputValue(), 'Half a thought');
-    const tops = () => page.evaluate(() => ['.task-thread-form textarea', '.task-thread-form .act', '.task-details .h-meta'].map(s => {
+    const tops = () => page.evaluate(() => ['.task-thread-form textarea', '.task-thread-form .act', '.task-thread-form .text-form-status'].map(s => {
       const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }));
     const before = await tops();
     await button.click();

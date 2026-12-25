@@ -84,6 +84,7 @@ var s$1;
 var h$1;
 var p$1;
 var v$1;
+var y$1;
 var d$1 = {};
 var w$1 = [];
 var _$1 = /acit|ex(?:s|g|n|p|$)|rph|grid|ows|mnc|ntw|ine[ch]|zoo|^ord|itera/i;
@@ -99,9 +100,9 @@ function k$1(l, u, t) {
 	var i, r, o, e = {};
 	for (o in u) "key" == o ? i = u[o] : "ref" == o ? r = u[o] : e[o] = u[o];
 	if (arguments.length > 2 && (e.children = arguments.length > 3 ? n$1.call(arguments, 2) : t), "function" == typeof l && null != l.defaultProps) for (o in l.defaultProps) void 0 === e[o] && (e[o] = l.defaultProps[o]);
-	return x(l, e, i, r, null);
+	return x$1(l, e, i, r, null);
 }
-function x(n, t, i, r, o) {
+function x$1(n, t, i, r, o) {
 	var e = {
 		type: n,
 		props: t,
@@ -158,7 +159,7 @@ function L(n, l, u, t, i, r, o, e, f, c, a) {
 }
 function T$1(n, l, u, t, i) {
 	var r, o, e, f, c, a = u.length, s = a, h = 0;
-	for (n.__k = new Array(i), r = 0; r < i; r++) null != (o = l[r]) && "boolean" != typeof o && "function" != typeof o ? ("string" == typeof o || "number" == typeof o || "bigint" == typeof o || o.constructor == String ? o = n.__k[r] = x(null, o, null, null, null) : g$1(o) ? o = n.__k[r] = x(S, { children: o }, null, null, null) : void 0 === o.constructor && o.__b > 0 ? o = n.__k[r] = x(o.type, o.props, o.key, o.ref ? o.ref : null, o.__v) : n.__k[r] = o, f = r + h, o.__ = n, o.__b = n.__b + 1, e = null, -1 != (c = o.__i = O(o, u, f, s)) && (s--, (e = u[c]) && (e.__u |= 2)), null == e || null == e.__v ? (-1 == c && (i > a ? h-- : i < a && h++), "function" != typeof o.type && (o.__u |= 4)) : c != f && (c == f - 1 ? h-- : c == f + 1 ? h++ : (c > f ? h-- : h++, o.__u |= 4))) : n.__k[r] = null;
+	for (n.__k = new Array(i), r = 0; r < i; r++) null != (o = l[r]) && "boolean" != typeof o && "function" != typeof o ? ("string" == typeof o || "number" == typeof o || "bigint" == typeof o || o.constructor == String ? o = n.__k[r] = x$1(null, o, null, null, null) : g$1(o) ? o = n.__k[r] = x$1(S, { children: o }, null, null, null) : void 0 === o.constructor && o.__b > 0 ? o = n.__k[r] = x$1(o.type, o.props, o.key, o.ref ? o.ref : null, o.__v) : n.__k[r] = o, f = r + h, o.__ = n, o.__b = n.__b + 1, e = null, -1 != (c = o.__i = O(o, u, f, s)) && (s--, (e = u[c]) && (e.__u |= 2)), null == e || null == e.__v ? (-1 == c && (i > a ? h-- : i < a && h++), "function" != typeof o.type && (o.__u |= 4)) : c != f && (c == f - 1 ? h-- : c == f + 1 ? h++ : (c > f ? h-- : h++, o.__u |= 4))) : n.__k[r] = null;
 	if (s) for (r = 0; r < a; r++) null != (e = u[r]) && 0 == (2 & e.__u) && (e.__e == t && (t = $(e)), K(e, e));
 	return t;
 }
@@ -319,6 +320,29 @@ function R(u, t, i) {
 	var r, o, e, f;
 	t == document && (t = document.documentElement), l$1.__ && l$1.__(u, t), o = (r = "function" == typeof i) ? null : i && i.__k || t.__k, e = [], f = [], q(t, u = (!r && i || t).__k = k$1(S, null, [u]), o || d$1, d$1, t.namespaceURI, !r && i ? [i] : o ? null : t.firstChild ? n$1.call(t.childNodes) : null, e, !r && i ? i : o ? o.__e : t.firstChild, r, f), D$1(e, u, f), u.props.children = null;
 }
+function X(n) {
+	function l(n) {
+		var u, t;
+		return this.getChildContext || (u = /* @__PURE__ */ new Set(), (t = {})[l.__c] = this, this.getChildContext = function() {
+			return t;
+		}, this.componentWillUnmount = function() {
+			u = null;
+		}, this.shouldComponentUpdate = function(n) {
+			this.props.value != n.value && u.forEach(function(n) {
+				n.__e = !0, A$1(n);
+			});
+		}, this.sub = function(n) {
+			u.add(n);
+			var l = n.componentWillUnmount;
+			n.componentWillUnmount = function() {
+				u && u.delete(n), l && l.call(n);
+			};
+		}), n.children;
+	}
+	return l.__c = "__cC" + y$1++, l.__ = n, l.Provider = l.__l = (l.Consumer = function(n, l) {
+		return n.children(l);
+	}).contextType = l, l;
+}
 n$1 = w$1.slice, l$1 = { __e: function(n, l, u, t) {
 	for (var i, r, o; l = l.__;) if ((i = l.__c) && !i.__) try {
 		if ((r = i.constructor) && null != r.getDerivedStateFromError && (i.setState(r.getDerivedStateFromError(n)), o = i.__d), null != i.componentDidCatch && (i.componentDidCatch(n, t || {}), o = i.__d), o) return i.__E = i;
@@ -333,7 +357,7 @@ n$1 = w$1.slice, l$1 = { __e: function(n, l, u, t) {
 	this.__v && (this.__e = !0, n && this.__h.push(n), A$1(this));
 }, C$1.prototype.render = S, i$1 = [], o$1 = "function" == typeof Promise ? Promise.prototype.then.bind(Promise.resolve()) : setTimeout, e$1 = function(n, l) {
 	return n.__v.__b - l.__v.__b;
-}, H.__r = 0, f$1 = Math.random().toString(8), c$1 = "__d" + f$1, a$1 = "__a" + f$1, s$1 = /(PointerCapture)$|Capture$/i, h$1 = 0, p$1 = V(!1), v$1 = V(!0);
+}, H.__r = 0, f$1 = Math.random().toString(8), c$1 = "__d" + f$1, a$1 = "__a" + f$1, s$1 = /(PointerCapture)$|Capture$/i, h$1 = 0, p$1 = V(!1), v$1 = V(!0), y$1 = 0;
 //#endregion
 //#region node_modules/htm/dist/htm.module.js
 var n = function(t, s, r, e) {
@@ -436,6 +460,10 @@ function A(n) {
 function T(n, r) {
 	var u = s(t++, 7);
 	return C(u.__H, r) && (u.__ = n(), u.__H = r, u.__h = n), u.__;
+}
+function x(n) {
+	var u = r.context[n.__c], i = s(t++, 9);
+	return i.c = n, u ? (i.__ ?? (i.__ = !0, u.sub(r)), u.props.value) : n.__;
 }
 function g() {
 	var n = s(t++, 11);
@@ -3908,7 +3936,7 @@ function markTightParagraphs(state, idx) {
 		i += 2;
 	}
 }
-function list(state, startLine, endLine, silent) {
+function list$1(state, startLine, endLine, silent) {
 	let max, pos, start, token;
 	let nextLine = startLine;
 	let tight = true;
@@ -4453,7 +4481,7 @@ var _rules$1 = [
 	],
 	[
 		"list",
-		list,
+		list$1,
 		[
 			"paragraph",
 			"reference",
@@ -9929,6 +9957,14 @@ function setTaskIds(ids) {
 	cache$1.clear();
 }
 var taskHref = (id) => `#/tasks?q=%23${id}`;
+var taskCommentHref = (id, comment) => `${taskHref(id)}&comment=${comment}`;
+var parseTaskComment = (hash) => {
+	const m = /^#\/tasks\?q=%23(\d+)&comment=(\d+)$/.exec(hash);
+	return m && {
+		id: Number(m[1]),
+		comment: Number(m[2])
+	};
+};
 var NOT_TASK_WORDS = /* @__PURE__ */ new Set([
 	"pr",
 	"prs",
@@ -10887,7 +10923,7 @@ var clock$1 = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleTimeString([]
 	hour: "2-digit",
 	minute: "2-digit"
 });
-var dayOf = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleDateString([], {
+var dayOf$1 = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleDateString([], {
 	weekday: "short",
 	month: "short",
 	day: "numeric"
@@ -10979,10 +11015,10 @@ function AgentTalk({ state }) {
     </div>
     <p class="agent-talk-note">Grouped by pair. A 15 min gap starts a new conversation. Text sent to several agents shows once.
       ${selfNotes > 0 && ` ${selfNotes} notes agents left themselves are hidden.`}
-      ${oldest && ` Showing talk since ${dayOf(oldest)} ${clock$1(oldest)}.`}</p>
+      ${oldest && ` Showing talk since ${dayOf$1(oldest)} ${clock$1(oldest)}.`}</p>
     ${error && m$1`<${ChatLoadError} name="agent chat history" error=${error} retry=${retry} />`}
     ${threads.length === 0 ? !error && m$1`<div class="empty">${full === null ? "Loading…" : query || team ? "No agent talk matches." : "No agent talk yet."}</div>` : m$1`<div class="agent-talk">${threads.map((t) => {
-		const d = dayOf(t.end);
+		const d = dayOf$1(t.end);
 		return m$1`${d !== day ? (day = d, m$1`<h3 class="agent-talk-day">${d}</h3>`) : null}<${TalkThread} key=${t.key} t=${t} words=${words} />`;
 	})}</div>`}`;
 }
@@ -14808,6 +14844,353 @@ function useKeptLines(user, key, enabled, gapMs = 0) {
 	};
 }
 //#endregion
+//#region web/src/prose.js
+function agentNameRe(names) {
+	if (!names.length) return null;
+	const any = [...names].sort((a, b) => b.length - a.length).map(escapeRe$1).join("|");
+	return new RegExp(`(?<![\\p{L}\\p{N}_@./#:=~-])(@?(?:${any}))(?![\\p{L}\\p{N}_/=@-]|[.:]\\w)`, "giu");
+}
+function replaceText(root, re, skip, make) {
+	const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, outsideMath);
+	const found = [];
+	while (walker.nextNode()) {
+		const node = walker.currentNode;
+		if (node.nodeType !== 3 || skip(node.parentElement)) continue;
+		const parts = node.data.split(re);
+		if (parts.length > 1) found.push([node, parts]);
+	}
+	for (const [node, parts] of found) node.replaceWith(...parts.map((part, i) => i % 2 ? make(part) : part));
+}
+function proseHtml(text, names, re) {
+	const markup = renderMarkdown(shellNewlines(text));
+	const agents = agentNameRe(names);
+	if (!agents && !re) return markup;
+	const root = document.createElement("template");
+	root.innerHTML = markup;
+	if (agents) {
+		const known = new Map(names.map((name) => [name.toLowerCase(), name]));
+		replaceText(root.content, agents, (el) => el?.closest("a, code, pre"), (said) => {
+			const link = document.createElement("a");
+			link.className = "agent-ref";
+			link.href = agentHash(known.get(said.replace("@", "").toLowerCase()));
+			link.textContent = said;
+			return link;
+		});
+	}
+	if (re) replaceText(root.content, re, () => false, (word) => {
+		const mark = document.createElement("mark");
+		mark.textContent = word;
+		return mark;
+	});
+	return root.innerHTML;
+}
+var NONE = [];
+function Prose({ text, names = NONE, re = null }) {
+	return m$1`<div class="md" dangerouslySetInnerHTML=${{ __html: T(() => proseHtml(text, names, re), [
+		renderMarkdown(shellNewlines(text)),
+		names.join(" "),
+		re?.source
+	]) }} />`;
+}
+//#endregion
+//#region web/src/task-thread.js
+var GROUP_SECONDS = 600;
+var CUT_LINES = 15;
+var SEEN_KEY = "agent-swarm:task-comments-seen";
+var readSeen = (id) => (readJSON(SEEN_KEY) || {})[id];
+function writeSeen(id, comment) {
+	const { [id]: _, ...rest } = readJSON(SEEN_KEY) || {};
+	const kept = Object.entries(rest).slice(-399);
+	writeJSON(SEEN_KEY, Object.fromEntries([...kept, [id, comment]]));
+}
+var dayOf = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toDateString();
+function dayLabel(ts, now) {
+	if (dayOf(ts) === dayOf(now)) return "Today";
+	if (dayOf(ts) === dayOf(now - 86400)) return "Yesterday";
+	const at = /* @__PURE__ */ new Date(ts * 1e3), sameYear = at.getFullYear() === (/* @__PURE__ */ new Date(now * 1e3)).getFullYear();
+	return at.toLocaleDateString([], {
+		month: "short",
+		day: "numeric",
+		...!sameYear && { year: "numeric" }
+	});
+}
+function threadRows(comments, seen, now) {
+	const rows = [];
+	let day = null, last = null, marked = seen === void 0;
+	for (const c of comments) {
+		if (dayOf(c.created_at) !== day) {
+			day = dayOf(c.created_at);
+			rows.push({ day: dayLabel(c.created_at, now) });
+			last = null;
+		}
+		if (!marked && c.id > seen && c.author !== "owner") {
+			marked = true;
+			rows.push({ fresh: true });
+			last = null;
+		}
+		if (c.kind === "ping") {
+			rows.push({ ping: c });
+			last = null;
+			continue;
+		}
+		if (last && last.author === c.author && c.created_at - last.comments.at(-1).created_at < GROUP_SECONDS) last.comments.push(c);
+		else rows.push(last = {
+			author: c.author,
+			comments: [c]
+		});
+	}
+	return rows;
+}
+var isAgent = (name) => name !== "owner" && !isServiceSender(name);
+var nameStyle = (name) => `--hue: hsl(${hue(name)} 60% 55%)`;
+function AgentFace({ name, agents }) {
+	const r = agents.find((a) => a.user_id === name);
+	return r ? m$1`<${Bee} node=${r.node} flavor=${r.flavor} size="small" />` : m$1`<${Avatar} name=${name} size="tiny" />`;
+}
+function Cut({ whole, children }) {
+	const box = A(null);
+	const [open, setOpen] = d(whole);
+	const [long, setLong] = d(false);
+	_(() => {
+		if (open) return;
+		const line = parseFloat(getComputedStyle(box.current).lineHeight);
+		setLong(box.current.scrollHeight > line * 18);
+	});
+	return m$1`<div ref=${box} class=${`cut ${!open && long ? "is-cut" : ""}`} style=${`--cut-lines:${CUT_LINES}`}>${children}</div>
+    ${!open && long && m$1`<button type="button" class="cut-more" onClick=${() => setOpen(true)}>show all</button>`}`;
+}
+function CommentTime({ task, comment: c, now, age = false }) {
+	const [said, setSaid] = d("");
+	const copy = async (e) => {
+		if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+		e.preventDefault();
+		const url = new URL(taskCommentHref(task.id, c.id), location.href).href;
+		try {
+			await navigator.clipboard.writeText(url);
+			setSaid("link copied");
+		} catch {
+			setSaid("could not copy");
+		}
+		setTimeout(() => setSaid(""), 1500);
+	};
+	const { full } = stamp(c.created_at, now);
+	return m$1`<a class="task-comment-time" href=${taskCommentHref(task.id, c.id)} onClick=${copy} title=${`${full} · click to copy a link`}>
+    ${stamp(c.created_at, c.created_at).short}${age && ` · ${rel(c.created_at, now)}`}</a><span class="link-said" role="status">${said}</span>`;
+}
+var Latest = () => m$1`<span class="newest-mark">latest</span>`;
+function Group({ row, task, newest, target, names, agents, teams, now }) {
+	const { author, comments } = row, mine = author === "owner", [first] = comments;
+	return m$1`<li class=${`comment-group ${mine ? "mine" : ""}`} style=${isAgent(author) ? nameStyle(author) : null}>
+    ${!mine && m$1`<div class="comment-face" aria-hidden="true"><${AgentFace} name=${author} agents=${agents} /></div>`}
+    <div class="comment-stack">
+      <div class="task-comment-head">
+        ${isAgent(author) ? m$1`<a class="task-comment-author" href=${focusHash(author)}>${author}</a><${Crown} teams=${teams} user=${author} />` : m$1`<span class="task-comment-author">${mine ? "you" : author}</span>`}
+        <${CommentTime} task=${task} comment=${first} now=${now} age />
+        ${first.id === newest && m$1`<${Latest} />`}
+      </div>
+      ${comments.map((c) => m$1`<div key=${c.id} data-comment-id=${c.id} tabindex="-1"
+          class=${`task-comment msg ${mine ? "right from-owner" : ""} ${c.id === newest ? "newest" : ""} ${c.id === target ? "is-target" : ""}`}>
+        <div class="bubble"><${Cut} whole=${c.id === newest || c.id === target}><${Prose} text=${c.body} names=${names} /></${Cut}></div>
+        <${AttachmentList} files=${c.attachments} />
+        ${(c !== first || c.readers?.length > 0) && m$1`<div class="comment-foot">
+          ${c.readers?.length > 0 && m$1`<span class="comment-readers">to ${c.readers.join(", ")}</span>`}
+          ${c !== first && m$1`<${CommentTime} task=${task} comment=${c} now=${now} />${c.id === newest && m$1`<${Latest} />`}`}
+        </div>`}
+      </div>`)}
+    </div>
+  </li>`;
+}
+function choices(readers, { assignee, team }) {
+	if (!readers) return [{
+		kind: "assignee",
+		label: assignee || "the assignee",
+		names: [assignee || "the assignee"]
+	}];
+	const first = readers.assignee;
+	return [
+		{
+			kind: "assignee",
+			label: first[0] || "nobody",
+			names: first
+		},
+		readers.thread.length > first.length && {
+			kind: "thread",
+			label: `this thread · ${readers.thread.length}`,
+			names: readers.thread
+		},
+		readers.team.length > first.length && {
+			kind: "team",
+			label: `team ${team || ""} · ${readers.team.length}`,
+			names: readers.team
+		},
+		first.length && {
+			kind: "nobody",
+			label: "nobody",
+			names: []
+		}
+	].filter(Boolean);
+}
+var list = (names) => names.join(", ");
+var isOffline = (d) => /^held: recipient offline/.test(d.delivery_error);
+function deliveryText(deliveries) {
+	if (!deliveries.length) return "Posted. Sent to nobody.";
+	const by = (test) => deliveries.filter(test).map((d) => d.recipient);
+	const sent = by((d) => d.ok), waits = (d) => d.status === "held" || d.status === "pending";
+	const later = by((d) => waits(d) && !isOffline(d)), away = by((d) => waits(d) && isOffline(d)), unclear = by((d) => d.status === "unknown");
+	const lost = deliveries.filter((d) => !d.ok && ![
+		"held",
+		"pending",
+		"unknown"
+	].includes(d.status));
+	return [
+		sent.length ? `Posted and sent to ${list(sent)}.` : "Posted.",
+		later.length && `The hub delivers it to ${list(later)} when ${later.length > 1 ? "they are" : "it is"} ready.`,
+		away.length && `${list(away)} ${away.length > 1 ? "are offline and get it when they are" : "is offline and gets it when it is"} back.`,
+		unclear.length && `Unknown whether ${list(unclear)} got it; check the pane before posting again.`,
+		...lost.map((d) => `Not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`)
+	].filter(Boolean).join(" ");
+}
+function useTaskThread(t, people) {
+	const [thread, setThread] = d(null);
+	const [error, setError] = d("");
+	const load = async (signal) => {
+		const { ok, body, error: err } = await api(`/tasks/${t.id}/comments`, {
+			signal,
+			cache: "no-store"
+		});
+		if (signal?.aborted) return;
+		if (ok && Array.isArray(body?.comments)) {
+			setThread(body);
+			setError("");
+		} else setError(err || "could not load the thread");
+	};
+	h(() => {
+		const controller = new AbortController();
+		load(controller.signal);
+		return () => controller.abort();
+	}, [
+		t.id,
+		t.last_comment_at,
+		t.assignee,
+		t.team_id,
+		people
+	]);
+	return {
+		comments: thread?.comments ?? null,
+		readers: thread?.readers ?? null,
+		error,
+		load
+	};
+}
+function TaskThread({ task: t, thread: { comments, error }, now, names, agents, teams, target = null }) {
+	const [seen] = d(() => readSeen(t.id));
+	const list = A(null);
+	const newest = comments?.at(-1);
+	h(() => {
+		if (newest) writeSeen(t.id, newest.id);
+	}, [newest?.id]);
+	h(() => {
+		if (!comments || !target) return;
+		const el = list.current?.querySelector(`[data-comment-id="${target}"]`);
+		el?.scrollIntoView({ block: "center" });
+		el?.focus({ preventScroll: true });
+	}, [!!comments, target]);
+	const jump = () => {
+		const el = list.current.querySelector(`[data-comment-id="${newest.id}"]`);
+		el.scrollIntoView({ block: el.offsetHeight > el.closest(".task-details-body").clientHeight * .7 ? "start" : "end" });
+		el.focus({ preventScroll: true });
+	};
+	const group = {
+		task: t,
+		newest: newest?.id,
+		target,
+		names,
+		agents,
+		teams,
+		now
+	};
+	return m$1`<section class="task-thread">
+    <div class="thread-bar">
+      <h3>Thread</h3>
+      ${newest && m$1`<span>${plural(comments.length, "comment")} · <span class="wide-only">latest </span>${rel(newest.created_at, now)}</span>
+        ${comments.length > 1 && m$1`<button type="button" class="mini" aria-label="Jump to the latest comment" onClick=${jump}><span class="wide-only">jump to </span>latest ↓</button>`}`}
+    </div>
+    ${error && m$1`<p class="task-thread-error" role="alert">${error}</p>`}
+    ${comments === null && !error && m$1`<p class="task-thread-empty">Loading…</p>`}
+    ${comments?.length === 0 && m$1`<p class="task-thread-empty">No comments yet.</p>`}
+    ${newest && m$1`<ol class="task-thread-list" ref=${list}>
+      ${threadRows(comments, seen, now).map((row) => row.day ? m$1`<li key=${`day ${row.day}`} class="thread-day"><span>${row.day}</span></li>` : row.fresh ? m$1`<li key="new" class="thread-day thread-new"><span>new</span></li>` : row.ping ? m$1`<li key=${row.ping.id} data-comment-id=${row.ping.id} tabindex="-1" class="task-comment ping"><span class="task-comment-kind">ping</span> you asked for an update · ${rel(row.ping.created_at, now)}</li>` : m$1`<${Group} key=${row.comments[0].id} row=${row} ...${group} />`)}
+    </ol>`}
+  </section>`;
+}
+function TaskCommentForm({ task: t, thread, teamName }) {
+	const [draft, setDraft] = d("");
+	const [status, setStatus] = d("");
+	const [kind, setKind] = d(null);
+	const options = choices(thread.readers, {
+		assignee: t.assignee,
+		team: teamName
+	});
+	const to = options.find((o) => o.kind === kind) || options[0];
+	const attempt = A(null);
+	const post = async () => {
+		setStatus("Posting…");
+		const body = {
+			body: draft.trim(),
+			to: to.kind
+		};
+		const key = JSON.stringify(body);
+		if (attempt.current?.key !== key) attempt.current = {
+			key,
+			id: newClientId()
+		};
+		const res = await api(`/tasks/${t.id}/comments`, { json: {
+			...body,
+			client_id: attempt.current.id
+		} });
+		if (!res.ok || res.body?.ok !== true) {
+			if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
+			else {
+				setStatus("Unknown whether it was posted; draft kept. Posting the same text again adds and sends nothing twice.");
+				await thread.load();
+			}
+			return false;
+		}
+		attempt.current = null;
+		setDraft("");
+		setKind(null);
+		setStatus(deliveryText(res.body.deliveries));
+		await thread.load();
+	};
+	const text = useTextForm({
+		fields: [{
+			value: draft,
+			set: setDraft,
+			what: "the comment"
+		}],
+		ready: (live) => !!draft.trim() || live === 0,
+		submit: post,
+		waiting: "Transcribing, then posting…",
+		failed: "Not posted; draft kept."
+	});
+	const who = to.names.length > 1 ? ` to ${to.names.length} agents` : to.names.length ? ` to ${to.names[0]}` : "";
+	return m$1`<form class="text-form task-thread-form" ...${text.props}>
+    <div class="text-field">
+      <textarea aria-label=${`Comment on task #${t.id}`} rows="2" title="Shift + Enter for a new line"
+        placeholder=${`Comment${who} · Enter to post`} ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>
+    <div class="task-thread-actions">
+      <label class="comment-to">to <select aria-label="Who gets this comment" value=${to.kind} disabled=${text.locked}
+        title=${to.names.join(", ")} onChange=${(e) => text.edit(setKind)(e.target.value)}>
+        ${options.map((o) => m$1`<option value=${o.kind}>${o.label}</option>`)}
+      </select></label>
+      <button class="act" disabled=${!text.canSubmit}>${text.busy ? "posting…" : text.pending ? "transcribing…" : to.names.length > 1 ? `post to ${to.names.length}` : "post"}</button>
+    </div>
+    <p class="text-form-status" role="status">${text.note || status}</p>
+  </form>`;
+}
+//#endregion
 //#region web/src/task-details.js
 var fmtDate = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleString([], {
 	month: "short",
@@ -14835,113 +15218,50 @@ function TaskMeta({ task: t, fields: f, re, now = nowSeconds() }) {
       ${f.worktree && m$1`<span class="h-wt" title=${f.worktree}>${hl(f.worktree, re)}</span>`}
     </div>`;
 }
-function TaskThread({ task: t, now, holder }) {
-	const [comments, setComments] = d(null);
-	const [error, setError] = d("");
-	const [draft, setDraft] = d("");
-	const [status, setStatus] = d("");
-	const load = async (signal) => {
-		const { ok, body, error: err } = await api(`/tasks/${t.id}/comments`, {
-			signal,
-			cache: "no-store"
-		});
-		if (signal?.aborted) return;
-		if (ok && Array.isArray(body?.comments)) {
-			setComments(body.comments);
-			setError("");
-		} else setError(err || "could not load the thread");
-	};
-	h(() => {
-		const controller = new AbortController();
-		load(controller.signal);
-		return () => controller.abort();
-	}, [t.id, t.last_comment_at]);
-	const post = async () => {
-		setStatus("Posting…");
-		const res = await api(`/tasks/${t.id}/comments`, { json: { body: draft.trim() } });
-		if (!res.ok || res.body?.ok !== true) {
-			if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
-			else {
-				setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
-				await load();
-			}
-			return false;
-		}
-		setDraft("");
-		const d = res.body.delivery;
-		if (!d) setStatus("Posted.");
-		else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
-		else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
-		else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
-		else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
-		await load();
-	};
-	const text = useTextForm({
-		fields: [{
-			value: draft,
-			set: setDraft,
-			what: "the comment"
-		}],
-		ready: (live) => !!draft.trim() || live === 0,
-		submit: post,
-		waiting: "Transcribing, then posting…",
-		failed: "Not posted; draft kept."
-	});
-	return m$1`<section class="task-thread">
-    <h3>Thread${comments?.length ? m$1` <span class="count">· ${comments.length}</span>` : ""}</h3>
-    ${error && m$1`<p class="task-thread-error" role="alert">${error}</p>`}
-    ${comments === null && !error && m$1`<p class="task-thread-empty">Loading…</p>`}
-    ${comments?.length === 0 && m$1`<p class="task-thread-empty">No comments yet.</p>`}
-    ${comments?.length > 0 && m$1`<ol class="task-thread-list">
-      ${comments.map((c) => m$1`<li key=${c.id} class=${`task-comment ${c.kind}`}>
-        <div class="task-comment-head">
-          <span class="task-comment-author">${disp(c.author)}</span>${c.kind !== "comment" && m$1` <span class="task-comment-kind">${c.kind}</span>`}
-          <span class="task-comment-time" title=${fmtDate(c.created_at)}>${rel(c.created_at, now)}</span>
-        </div>
-        <div class="md" dangerouslySetInnerHTML=${{ __html: renderMarkdown(c.body) }} />
-        <${AttachmentList} files=${c.attachments} />
-      </li>`)}
-    </ol>`}
-    <form class="text-form task-thread-form" ...${text.props}>
-      <div class="text-field">
-        <textarea aria-label=${`Comment on task #${t.id}`} rows="3" title="Shift + Enter for a new line"
-          placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Enter to post` : "Comment · Enter to post"} ...${text.field(0)} />
-        ${text.mic(0)}
-      </div>
-      <div class="task-thread-actions">
-        <${TaskPing} task=${t} holder=${holder} onPinged=${() => load()}
-          knownPingAt=${Math.max(0, ...(comments || []).filter((c) => c.kind === "ping").map((c) => c.created_at))} />
-        <button class="act" disabled=${!text.canSubmit}>${text.busy ? "posting…" : text.pending ? "transcribing…" : "post"}</button>
-      </div>
-      <p class="text-form-status" role="status">${text.note || status}</p>
-    </form>
-  </section>`;
-}
 function commentSummary(t, now = nowSeconds()) {
 	return t.comment_count > 0 ? `${plural(t.comment_count, "comment")} · latest ${rel(t.last_comment_at, now)}` : "";
 }
-function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder }) {
+var PageState = X(null);
+var plainClick = (e) => e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
+function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, comment = null }) {
 	const ref = A(null);
+	const state = x(PageState);
+	const agents = state?.recipients || [], teams = state?.teams || [];
+	const names = agents.map((a) => a.user_id).filter(isAgent);
+	const thread = useTaskThread(t, `${names} / ${teams.find((x) => x.id === t.team_id)?.members || []}`);
+	const leave = (e) => {
+		const link = e.target.closest?.("a[href^=\"#/\"]");
+		if (link && !e.defaultPrevented && !link.classList.contains("task-ref") && plainClick(e)) ref.current.close();
+	};
 	return m$1`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
     <header class="task-details-header">
-      <span>Task #${t.id}</span>
+      <span class="tid">#${t.id}</span>
+      <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
       <button type="button" class="mini" autofocus onClick=${() => ref.current.close()}>close</button>
     </header>
-    <div class="task-details-body" tabindex="0">
-      <h2 id=${`task-details-title-${t.id}`}>${hl(f.title, re)}</h2>
-      <div class="task-details-status">
-        ${t.assignee && m$1`<a class="agent-link" href=${focusHash(t.assignee)}>${hl(agentLabel(t.assignee), re)}</a>`}
-        <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
+    <div class="task-details-body" tabindex="0" onClick=${leave}>
+      <div class="task-details-top">
+        <h2 id=${`task-details-title-${t.id}`}>${hl(f.title, re)}</h2>
+        <div class="task-facts">
+          ${t.assignee ? m$1`<span class="task-holder"><${AgentFace} name=${t.assignee} agents=${agents} />
+              <a class="agent-link" href=${focusHash(t.assignee)}>${hl(agentLabel(t.assignee), re)}</a><${Crown} teams=${teams} user=${t.assignee} /></span>` : m$1`<span class="task-unassigned">unassigned</span>`}
+          ${f.team && m$1`<span>team <a class="agent-link" href=${boardHash(t.team_id)}>${hl(f.team, re)}</a></span>`}
+          <span>created ${fmtDate(t.created_at)}</span>
+          ${t.status === "done" ? m$1`<span title=${`last updated ${fmtDate(t.updated_at)}`}>closed ${fmtDate(t.updated_at)} · ${rel(t.updated_at, now)}</span>` : m$1`<span title=${fmtDate(t.updated_at)}>updated ${rel(t.updated_at, now)}</span>`}
+          <${TaskPing} task=${t} holder=${holder} onPinged=${() => thread.load()}
+            knownPingAt=${Math.max(0, ...(thread.comments || []).filter((c) => c.kind === "ping").map((c) => c.created_at))} />
+        </div>
+        ${f.worktree && m$1`<div class="h-wt" title="Worktree">${hl(f.worktree, re)}</div>`}
       </div>
-      ${f.description && m$1`<div class="task-details-text">${hl(f.description, re)}</div>`}
+      ${f.description && m$1`<div class="task-details-text prose"><${Prose} text=${f.description} names=${names} re=${re} /></div>`}
       <${AttachmentList} files=${t.attachments} />
-      ${f.note && m$1`<section>
+      ${f.note && m$1`<section class="task-verify">
         <h3>How to verify</h3>
-        <div class="task-details-text">${hl(f.note, re)}</div>
+        <div class="task-details-text prose"><${Prose} text=${f.note} names=${names} re=${re} /></div>
       </section>`}
-      <${TaskThread} task=${t} now=${now} holder=${holder} />
-      <${TaskMeta} task=${t} fields=${f} re=${re} now=${now} />
+      <${TaskThread} task=${t} thread=${thread} now=${now} names=${names} agents=${agents} teams=${teams} target=${comment} />
     </div>
+    <${TaskCommentForm} task=${t} thread=${thread} teamName=${f.team} />
   </${Dialog}>`;
 }
 function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, holder, className = "", children }) {
@@ -14956,7 +15276,7 @@ function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, hol
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}
   </${S}>`;
 }
-function TaskRefDialog({ id, state, close }) {
+function TaskRefDialog({ id, comment = null, state, close }) {
 	const live = (state.tasks || []).find((t) => t.id === id);
 	const [fetched, setFetched] = d(null);
 	h(() => {
@@ -14978,7 +15298,7 @@ function TaskRefDialog({ id, state, close }) {
 	if (!t) return null;
 	const liveIds = (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id);
 	return m$1`<${TaskDetails} task=${t} fields=${taskFields(t, state.teams)} now=${state.now ?? nowSeconds()}
-    agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} close=${close} />`;
+    agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} comment=${comment} close=${close} />`;
 }
 //#endregion
 //#region web/src/agent-counts.js
@@ -20545,17 +20865,29 @@ function App() {
 		setTaskNotice("");
 		setTaskTarget(target);
 	};
-	const [refTask, setRefTask] = d(null);
+	const [refTask, setRefTask] = d(() => parseTaskComment(location.hash));
 	h(() => {
 		const onClick = (e) => {
 			const a = e.target.closest?.("a.task-ref[data-task-id]");
 			if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 			e.preventDefault();
-			setRefTask(Number(a.dataset.taskId));
+			setRefTask({ id: Number(a.dataset.taskId) });
+		};
+		const onHash = () => {
+			const link = parseTaskComment(location.hash);
+			if (link) setRefTask(link);
 		};
 		document.addEventListener("click", onClick);
-		return () => document.removeEventListener("click", onClick);
+		addEventListener("hashchange", onHash);
+		return () => {
+			document.removeEventListener("click", onClick);
+			removeEventListener("hashchange", onHash);
+		};
 	}, []);
+	const closeRefTask = () => {
+		if (parseTaskComment(location.hash)) history.replaceState(null, "", taskHref(refTask.id));
+		setRefTask(null);
+	};
 	h(() => {
 		writeStored("agent-swarm:task-popup", null);
 	}, []);
@@ -20968,7 +21300,7 @@ function App() {
 	const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
 	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
 	const view = outboxView(state, outbox);
-	return m$1`<main class=${layout}>
+	return m$1`<${PageState.Provider} value=${state}><main class=${layout}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
@@ -20995,9 +21327,9 @@ function App() {
     ${taskTarget && m$1`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
-    ${refTask !== null && m$1`<${TaskRefDialog} key=${refTask} id=${refTask} state=${state} close=${() => setRefTask(null)} />`}
+    ${refTask !== null && m$1`<${TaskRefDialog} key=${`${refTask.id} ${refTask.comment}`} id=${refTask.id} comment=${refTask.comment} state=${state} close=${closeRefTask} />`}
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
-  </main>`;
+  </main></${PageState.Provider}>`;
 }
 startTheme();
 openLinksInSafari();

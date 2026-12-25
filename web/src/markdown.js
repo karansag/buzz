@@ -153,6 +153,12 @@ export function setTaskIds(ids) {
 }
 
 export const taskHref = (id) => `#/tasks?q=%23${id}`;
+// One comment of a task: the page opens the task's window there.
+export const taskCommentHref = (id, comment) => `${taskHref(id)}&comment=${comment}`;
+export const parseTaskComment = (hash) => {
+  const m = /^#\/tasks\?q=%23(\d+)&comment=(\d+)$/.exec(hash);
+  return m && { id: Number(m[1]), comment: Number(m[2]) };
+};
 
 // Which "#N" in a message are task references, in one forward pass over
 // each paragraph's inline tokens. Emphasis, link text, code spans and line

@@ -479,8 +479,8 @@ test('on a phone, every task list opens the task detail and links to the agent',
     await opener.tap();
     const dialog = page.getByRole('dialog', { name: task.title });
     await dialog.waitFor();
-    assert.equal(await dialog.locator('header').getByText('Task #73').count(), 1);
-    assert.equal(await dialog.locator('.task-details-text').first().textContent(), task.description);
+    assert.equal(await dialog.locator('header').getByText('#73').count(), 1);
+    assert.equal(await dialog.locator('.task-details-text').first().innerText(), task.description);
     assert.match(await dialog.getByRole('link', { name: 'stoat' }).getAttribute('href'), /#\/agent\/stoat$/);
     const box = await dialog.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 390);
@@ -558,12 +558,12 @@ test('a task thread shows Markdown comments, takes an owner comment, and the car
     // Newest last, each rendered as Markdown.
     assert.equal(await items.nth(0).locator('.md strong').innerText(), 'news');
     assert.deepEqual(await items.nth(1).locator('.md li').allInnerTexts(), ['phones done', 'tablets next']);
-    assert.equal(await items.nth(1).locator('.task-comment-author').innerText(), 'stoat');
+    assert.equal(await dialog.locator('.task-comment-author').nth(1).innerText(), 'stoat');
     const box = dialog.getByRole('textbox', { name: 'Comment on task #73' });
     await box.fill('Please post the tablet plan.');
     await box.press('Enter');
     await dialog.getByRole('status').filter({ hasText: 'Posted and sent to stoat.' }).waitFor();
-    assert.deepEqual(posts, [{ body: 'Please post the tablet plan.' }]);
+    assert.deepEqual(posts.map(({ client_id, ...post }) => post), [{ body: 'Please post the tablet plan.', to: 'assignee' }]);
     assert.equal(await box.inputValue(), '');
     await items.nth(2).waitFor();
     assert.equal(await items.nth(2).locator('.md').innerText(), 'Please post the tablet plan.');
@@ -662,7 +662,7 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
   let gets = 0, mode = 'lost';
   // Registered after the fixture's route, so it answers first.
   await page.route('**/tasks/73/comments', async route => {
-    if (route.request().method() === 'GET') { gets += 1; return route.fulfill({ json: { comments: state.comments[73] } }); }
+    if (route.request().method() === 'GET') { gets += 1; return route.fulfill({ json: { comments: state.comments[73], readers: { assignee: ['stoat'], thread: ['stoat'], team: ['stoat'], nobody: [] } } }); }
     const comment = { id: 50, task_id: 73, author: 'owner', created_at: Date.now() / 1000, attachments: [], kind: 'comment',
       ...route.request().postDataJSON() };
     if (mode === 'lost') {
@@ -672,7 +672,7 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
     }
     if (mode === 'broken') return route.fulfill({ status: 201, contentType: 'application/json', body: '{"ok": tr' });
     return route.fulfill({ status: 201, json: { ok: true, comment,
-      delivery: { ok: false, status: 'unknown', recipient: 'stoat', delivery_error: 'timed out' } } });
+      deliveries: [{ ok: false, status: 'unknown', recipient: 'stoat', delivery_error: 'timed out' }] } });
   });
   try {
     await page.goto(base + '#/');
@@ -683,8 +683,8 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
     const loaded = gets;
     const box = dialog.getByRole('textbox', { name: 'Comment on task #73' });
     await box.fill('Any news?');
-    await dialog.getByRole('button', { name: 'post' }).click();
-    await dialog.getByRole('status').filter({ hasText: 'Unknown whether it was posted. Check the thread' }).waitFor();
+    await dialog.getByRole('button', { name: 'post', exact: true }).click();
+    await dialog.getByRole('status').filter({ hasText: 'Unknown whether it was posted; draft kept.' }).waitFor();
     // The thread is read again after that and shows the stored comment; the
     // draft stays.
     await dialog.locator('.task-comment .md', { hasText: 'Any news?' }).waitFor();
@@ -694,7 +694,7 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
     mode = 'broken';
     await box.fill('Broken answer');
     const before = gets;
-    await dialog.getByRole('button', { name: 'post' }).click();
+    await dialog.getByRole('button', { name: 'post', exact: true }).click();
     // The status reads as before, so wait for the thread to be read again.
     for (let i = 0; gets <= before && i < 250; i++) await page.waitForTimeout(20);
     assert.ok(gets > before);
@@ -703,8 +703,8 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
     assert.equal(await box.inputValue(), 'Broken answer');
     mode = 'unknown';
     await box.fill('Second try');
-    await dialog.getByRole('button', { name: 'post' }).click();
-    await dialog.getByRole('status').filter({ hasText: 'Posted. Unknown whether stoat got it; check its pane' }).waitFor();
+    await dialog.getByRole('button', { name: 'post', exact: true }).click();
+    await dialog.getByRole('status').filter({ hasText: 'Posted. Unknown whether stoat got it; check the pane' }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -185,9 +185,15 @@ CREATE TABLE IF NOT EXISTS task_comments (
     body        TEXT NOT NULL,
     created_at  REAL NOT NULL,
     attachments TEXT,
-    kind        TEXT NOT NULL DEFAULT 'comment'
+    kind        TEXT NOT NULL DEFAULT 'comment',
+    -- The agents an owner's comment went to, a JSON list; NULL on older rows.
+    readers     TEXT,
+    -- The page's own id for a post, so a repeat adds nothing.
+    client_id   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_comments_client
+    ON task_comments(author, client_id) WHERE client_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS teams (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -375,6 +381,8 @@ ADDED_COLUMNS = (
     ("launches", "source", "TEXT"),
     ("launches", "source_lineage", "TEXT"),
     ("launches", "switched_at", "REAL"),
+    ("task_comments", "readers", "TEXT"),
+    ("task_comments", "client_id", "TEXT"),
 )
 
 
