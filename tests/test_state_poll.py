@@ -1,7 +1,10 @@
 """The dashboard poll: current tasks only, section stamps, 304, and snapshot reuse."""
 
+import os
+import re
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -123,11 +126,11 @@ def test_state_leaves_out_the_sections_the_page_already_has(client):
     full = client.get("/api/state").json()
     assert set(full["stamps"]) <= set(full)  # no stamps sent: every section
     same = client.get("/api/state", headers=_have(full)).json()
-    assert set(same) == {"now", "boot", "stamps"} and same["stamps"] == full["stamps"]
+    assert set(same) == {"now", "boot", "page", "restart_since", "stamps"} and same["stamps"] == full["stamps"]
 
     # A section the page does not name comes back whole.
     some = client.get("/api/state", headers=_have(full, skip=("tasks",))).json()
-    assert set(some) == {"now", "boot", "stamps", "tasks"}
+    assert set(some) == {"now", "boot", "page", "restart_since", "stamps", "tasks"}
 
     # Stamps from another boot (a restarted hub) are ignored: a full snapshot.
     other = {**full, "boot": "0000"}
@@ -137,7 +140,7 @@ def test_state_leaves_out_the_sections_the_page_already_has(client):
     # A change sends that section only.
     client.post("/tasks", json={"title": "new"})
     changed = client.get("/api/state", headers=_have(full)).json()
-    assert set(changed) == {"now", "boot", "stamps", "tasks", "task_counts"}
+    assert set(changed) == {"now", "boot", "page", "restart_since", "stamps", "tasks", "task_counts"}
 
 
 def test_activity_is_its_own_section(client):
@@ -150,7 +153,7 @@ def test_activity_is_its_own_section(client):
         "since": 2.0, "notified": False,
     }
     tick = client.get("/api/state", headers=_have(full)).json()
-    assert set(tick) == {"now", "boot", "stamps", "activity"}
+    assert set(tick) == {"now", "boot", "page", "restart_since", "stamps", "activity"}
     assert tick["activity"][user]["status"] == "working"
 
 
@@ -319,3 +322,92 @@ def test_a_rev_that_contradicts_the_messages_gets_them_whole(client):
     assert r["messages"] == state["messages"] and "messages_delta" not in r
     # The honest claim still gets nothing.
     assert "messages" not in client.get("/api/state", headers={"X-State-Have": good}).json()
+
+
+def _page_files(tmp_path, monkeypatch):
+    """The page's files in a folder of the test's own, so that it can change them."""
+    static = tmp_path / "static"
+    static.mkdir()
+    for name in dashboard.PORTAL_ASSETS:
+        (static / name).write_text(f"/* {name} */")
+    page = tmp_path / "portal.html"
+    page.write_text(dashboard.PORTAL_PATH.read_text())
+    monkeypatch.setattr(dashboard, "PORTAL_STATIC_PATH", static)
+    monkeypatch.setattr(dashboard, "PORTAL_PATH", page)
+    return page, static
+
+
+def _own_digest(c):
+    return re.search(r'<meta name="buzz-page" content="([0-9a-f]{16})">', c.get("/").text).group(1)
+
+
+def test_the_page_and_the_state_name_the_same_files_also_after_a_restart(tmp_path, monkeypatch, looks):
+    _page_files(tmp_path, monkeypatch)
+    first, again = _client(tmp_path), _client(tmp_path)
+    one, two = first.get("/api/state").json(), again.get("/api/state").json()
+    assert one["boot"] != two["boot"]
+    assert one["page"] == two["page"] == _own_digest(first) == _own_digest(again)
+
+
+@pytest.mark.parametrize("name", ["portal.html", *dashboard.PORTAL_ASSETS])
+def test_changed_files_are_named_only_by_a_hub_that_started_with_them(tmp_path, monkeypatch, looks, name):
+    page, static = _page_files(tmp_path, monkeypatch)
+    old = _client(tmp_path)
+    before = old.get("/api/state").json()["page"]
+    changed = page if name == "portal.html" else static / name
+    kept = changed.read_text()
+    changed.write_text(kept + "\n<!-- more -->")
+    # A landing: new files, and the hub still runs the old code.
+    waiting = old.get("/api/state").json()
+    assert waiting["page"] is None and waiting["restart_since"] == pytest.approx(waiting["now"])
+    new = _client(tmp_path)
+    after = new.get("/api/state").json()["page"]
+    assert after and after != before
+    assert after == _own_digest(new)
+    assert new.get("/api/state").json()["restart_since"] is None
+    changed.write_text(kept)
+    back = old.get("/api/state").json()
+    assert back["page"] == before and back["restart_since"] is None
+
+
+def test_newer_hub_code_waits_for_a_restart_also_when_nothing_else_changed(tmp_path, monkeypatch, looks):
+    _page_files(tmp_path, monkeypatch)
+    code = tmp_path / "hub.py"
+    code.write_text("old")
+    monkeypatch.setattr(dashboard, "hub_files", lambda: [code])
+    monkeypatch.setattr(dashboard, "CODE_CHECK_S", 0)
+    c = _client(tmp_path)
+    r = c.get("/api/state")
+    etag = {"If-None-Match": r.headers["etag"]}
+    assert r.json()["restart_since"] is None
+    assert c.get("/api/state", headers=etag).status_code == 304
+    code.write_text("old")
+    os.utime(code, (1, 1))
+    assert c.get("/api/state", headers=etag).status_code == 304, "touched, not changed"
+    code.write_text("newer")
+    monkeypatch.setattr(dashboard, "CODE_CHECK_S", 30)
+    assert c.get("/api/state", headers=etag).status_code == 304, "not looked at on every poll"
+    monkeypatch.setattr(dashboard, "CODE_CHECK_S", 0)
+    r = c.get("/api/state", headers=etag)
+    assert r.status_code == 200, "a quiet hub still says it"
+    first = r.json()["restart_since"]
+    assert first and r.json()["page"], "the page itself is current"
+    # The time stays the first one, so the state is unchanged again.
+    assert c.get("/api/state", headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+    assert c.get("/api/state").json()["restart_since"] == first
+    assert _client(tmp_path).get("/api/state").json()["restart_since"] is None
+
+
+def test_the_hub_watches_the_code_it_has_loaded():
+    names = {p.name for p in dashboard.hub_files()}
+    assert {"dashboard.py", "hub.py", "server.py", "tmux.py"} <= names
+    root = Path(dashboard.__file__).parents[1]
+    assert all(p.is_relative_to(root) for p in dashboard.hub_files())
+
+
+def test_a_page_file_that_is_missing_for_a_moment_does_not_break_the_poll(tmp_path, monkeypatch, looks):
+    _, static = _page_files(tmp_path, monkeypatch)
+    c = _client(tmp_path)
+    (static / "portal.js").unlink()
+    r = c.get("/api/state")
+    assert r.status_code == 200 and r.json()["page"] is None

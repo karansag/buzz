@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { PEEK_MS, IS_MAC, platformModifier } from "./shared.js";
 import { api, controlRequest } from "./api.js";
 import { usePoll } from "./use-poll.js";
+import { UpdateNote } from "./page-update.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
 import { onFullTerminal, takeFullTerminal } from "./full-terminal.js";
 import { fitFont, fitRows } from "./terminal-fit.js";
@@ -180,6 +181,7 @@ export function Scope({ user, open, setOpen, button }) {
       <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
         onClick=${e => { e.preventDefault(); e.stopPropagation(); showFull(!full); }}>${full ? "⤡ exit" : "⤢ full"}</button>
     </summary>
+    ${full && html`<${UpdateNote} />`}
     ${data && data.error
       ? html`<div class="err">could not capture pane: ${data.error}</div>`
       : html`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data

@@ -1,5 +1,6 @@
 // One conversation thread between two parties, with focus mode, replies,
 // pins, and history loading.
+import { UpdateNote } from "./page-update.js";
 import { selectionText } from "./math-copy.js";
 import { selectedReplyQuote } from "./replies.js";
 import { ConversationSearchBar } from "./conversation-search.js";
@@ -173,13 +174,14 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   // On the agent's page the history is as tall as the window allows with the
   // reply box still on screen. Measured when the chat opens and when the window
   // changes, never when something above it opens, so it does not jump. Only the
-  // header, which grows when the usage arrives, is made up for: the reply box
+  // header and the bar under it, which grow when the usage or an update arrives, are made up for: the reply box
   // stays where it is. Where the window leaves too little (a phone), the
   // stylesheet's height stays.
   // Before the effects that scroll: they need the final height.
   useLayoutEffect(() => {
     if (!recipient || !page || focused || !expanded) return;
-    const el = threadRef.current, header = document.querySelector("header.top");
+    const el = threadRef.current, tops = document.querySelectorAll("header.top, .update-bar");
+    const topHeight = () => [...tops].reduce((sum, top) => sum + top.offsetHeight, 0);
     let width = 0, room = 0, above = 0;
     const set = () => {
       if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
@@ -192,21 +194,21 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       // offsetTop, not the drawn box: the page is still sliding in.
       let top = 0;
       for (let e = el; e; e = e.offsetParent) top += e.offsetTop;
-      above = header.offsetHeight;
+      above = topHeight();
       room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
       set();
     };
     fit();
     addEventListener("resize", fit);
-    const headerSize = new ResizeObserver(() => {
-      const grown = header.offsetHeight - above;
+    const topSize = new ResizeObserver(() => {
+      const grown = topHeight() - above;
       above += grown;
       if (!grown || room < FIT_MIN) return;
       room = Math.max(FIT_MIN, room - grown);
       set();
     });
-    headerSize.observe(header);
-    return () => { removeEventListener("resize", fit); headerSize.disconnect(); };
+    for (const top of tops) topSize.observe(top);
+    return () => { removeEventListener("resize", fit); topSize.disconnect(); };
   }, [recipient, page, focused, expanded]);
   const savedScroll = useRef(0);
   const returning = useRef(returnState?.scroll);
@@ -436,6 +438,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   return html`<div ref=${threadRef} class=${`thread ${focused ? "focused" : ""}`} role=${focused ? "dialog" : null}
       style=${focused ? { "--focus-font": `${focusFont}px` } : null}
       aria-label=${focused ? `Conversation ${a} and ${b}` : null}>
+    ${focused && html`<${UpdateNote} />`}
     <div class="thread-head">
       <button type="button" class="bar thread-toggle" aria-expanded=${expanded} aria-controls=${bodyId}
           disabled=${focused} onClick=${() => setExpanded(v => !v)}>

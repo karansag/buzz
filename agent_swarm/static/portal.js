@@ -11796,7 +11796,7 @@ var state = {
 	owner: null,
 	brief: false
 };
-var changes = new EventTarget();
+var changes$1 = new EventTarget();
 var queue = [];
 var generation = 0;
 var inflight = null;
@@ -11806,19 +11806,19 @@ function setState(next) {
 		...state,
 		...next
 	};
-	changes.dispatchEvent(new Event("change"));
+	changes$1.dispatchEvent(new Event("change"));
 }
 var speechState = () => state;
 function onSpeech(listener) {
-	changes.addEventListener("change", listener);
-	return () => changes.removeEventListener("change", listener);
+	changes$1.addEventListener("change", listener);
+	return () => changes$1.removeEventListener("change", listener);
 }
 function useSpeech() {
 	const [s, setS] = d(state);
 	h(() => {
 		const on = () => setS(state);
-		changes.addEventListener("change", on);
-		return () => changes.removeEventListener("change", on);
+		changes$1.addEventListener("change", on);
+		return () => changes$1.removeEventListener("change", on);
 	}, []);
 	return s;
 }
@@ -16816,601 +16816,6 @@ function SwitchHarnessButton({ r, refresh, report }) {
   `;
 }
 //#endregion
-//#region web/src/terminal-fit.js
-var MIN_FONT = 9;
-var SPARE_ROWS = 2;
-var MAX_EMPTY_ROWS = 7;
-function fitFont({ width, font, room, base }) {
-	if (!room || width <= room) return Math.min(font, base);
-	const fits = Math.floor(room / width * font * 10 + 1e-6) / 10;
-	return Math.min(base, Math.max(MIN_FONT, fits));
-}
-function fitRows(rows, before) {
-	if (before !== null && rows <= before && before - rows <= MAX_EMPTY_ROWS) return before;
-	return rows + SPARE_ROWS;
-}
-//#endregion
-//#region web/src/ansi.js
-var BASIC = [
-	"#2b2419",
-	"#e06c55",
-	"#8fbf6f",
-	"#f2c14e",
-	"#6fa8dc",
-	"#c38fd6",
-	"#5fc4bf",
-	"#d8ccb4",
-	"#7a6a52",
-	"#ff8f78",
-	"#b5e08f",
-	"#ffd97a",
-	"#9cc8f0",
-	"#ddb0ee",
-	"#8ee6e0",
-	"#f8f1e3"
-];
-var CUBE = [
-	0,
-	95,
-	135,
-	175,
-	215,
-	255
-];
-function hex(r, g, b) {
-	return "#" + [
-		r,
-		g,
-		b
-	].map((v) => v.toString(16).padStart(2, "0")).join("");
-}
-function color256(n) {
-	if (n < 16) return BASIC[n];
-	if (n < 232) {
-		const i = n - 16;
-		return hex(CUBE[Math.floor(i / 36)], CUBE[Math.floor(i / 6) % 6], CUBE[i % 6]);
-	}
-	const v = 8 + (n - 232) * 10;
-	return hex(v, v, v);
-}
-var byte = (v) => Number.isInteger(v) && v >= 0 && v <= 255;
-function styles(params) {
-	const groups = params.split(";").map((group) => group.split(":").map(Number));
-	const out = [];
-	for (let i = 0; i < groups.length; i++) {
-		let [code, ...values] = groups[i];
-		if (code === 38 || code === 48 || code === 58) if (values.length) {
-			if (values[0] === 2 && values.length >= 5) values.splice(1, 1);
-		} else {
-			const size = {
-				5: 2,
-				2: 4
-			}[groups[i + 1]?.[0]] || 0;
-			values = groups.slice(i + 1, i + 1 + size).map((group) => group[0]);
-			i += size;
-		}
-		out.push([code, ...values]);
-	}
-	return out;
-}
-function color([mode, ...values]) {
-	if (mode === 5) return byte(values[0]) ? color256(values[0]) : null;
-	if (mode !== 2) return null;
-	const [r, g, b] = values;
-	return byte(r) && byte(g) && byte(b) ? hex(r, g, b) : null;
-}
-function apply(style, params) {
-	const s = { ...style };
-	for (const [c, ...values] of styles(params)) if (c === 0) Object.keys(s).forEach((k) => delete s[k]);
-	else if (c === 1) s.bold = true;
-	else if (c === 2) s.dim = true;
-	else if (c === 3) s.italic = true;
-	else if (c === 4 && values[0] !== 0) s.underline = true;
-	else if (c === 7) s.reverse = true;
-	else if (c === 9) s.strike = true;
-	else if (c === 22) {
-		delete s.bold;
-		delete s.dim;
-	} else if (c === 23) delete s.italic;
-	else if (c === 24 || c === 4) delete s.underline;
-	else if (c === 27) delete s.reverse;
-	else if (c === 29) delete s.strike;
-	else if (c >= 30 && c <= 37) s.fg = BASIC[c - 30];
-	else if (c >= 90 && c <= 97) s.fg = BASIC[c - 90 + 8];
-	else if (c >= 40 && c <= 47) s.bg = BASIC[c - 40];
-	else if (c >= 100 && c <= 107) s.bg = BASIC[c - 100 + 8];
-	else if (c === 39) delete s.fg;
-	else if (c === 49) delete s.bg;
-	else if (c === 38 || c === 48) {
-		const value = color(values);
-		if (value) s[c === 38 ? "fg" : "bg"] = value;
-	}
-	return s;
-}
-var ESCAPE = /\x1b(?:\[([0-9;:?<=>]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_]?)/g;
-function parseAnsi(input) {
-	const text = input || "";
-	const runs = [];
-	let style = {};
-	let last = 0;
-	const push = (chunk) => {
-		if (!chunk) return;
-		const prev = runs[runs.length - 1];
-		if (prev && prev.style === style) prev.text += chunk;
-		else runs.push({
-			text: chunk,
-			style
-		});
-	};
-	for (const m of text.matchAll(ESCAPE)) {
-		push(text.slice(last, m.index));
-		last = m.index + m[0].length;
-		if (m[2] === "m" && /^[0-9;:]*$/.test(m[1])) style = apply(style, m[1]);
-	}
-	push(text.slice(last));
-	return runs;
-}
-function runStyle(style) {
-	let fg = style.fg, bg = style.bg;
-	if (style.reverse) [fg, bg] = [bg || "var(--term-bg)", fg || "var(--term-fg)"];
-	const css = {};
-	if (fg) css.color = fg;
-	if (bg) css.background = bg;
-	if (style.bold) css.fontWeight = "bold";
-	if (style.dim) css.opacity = "0.65";
-	if (style.italic) css.fontStyle = "italic";
-	const lines = [style.underline && "underline", style.strike && "line-through"].filter(Boolean);
-	if (lines.length) css.textDecoration = lines.join(" ");
-	return Object.keys(css).length ? css : void 0;
-}
-function trimAnsiEnd(text) {
-	return (text || "").replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, "");
-}
-//#endregion
-//#region web/src/terminal.js
-function terminalRuns(text) {
-	const runs = parseAnsi(trimAnsiEnd(text));
-	if (!runs.some((r) => r.text.trim())) return "(pane is blank)";
-	return runs.map((r) => {
-		const css = runStyle(r.style);
-		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
-	});
-}
-var px = (value) => parseFloat(value) || 0;
-function useFit(preRef, pinned, { user, open, full, data }) {
-	const fit = A({});
-	const apply = () => {
-		const pre = preRef.current;
-		const text = pre?.firstElementChild;
-		if (!text || !pre.clientWidth) return;
-		const css = getComputedStyle(pre);
-		const last = fit.current;
-		const key = [
-			user,
-			full,
-			pre.offsetWidth
-		].join();
-		if (last.key !== key) {
-			pre.style.removeProperty("--term-font");
-			fit.current = {
-				key,
-				font: px(css.fontSize),
-				rows: null
-			};
-		}
-		const now = fit.current;
-		const font = fitFont({
-			width: text.getBoundingClientRect().width,
-			font: px(css.fontSize),
-			base: now.font,
-			room: pre.clientWidth - px(css.paddingLeft) - px(css.paddingRight)
-		});
-		if (font !== px(css.fontSize)) pre.style.setProperty("--term-font", `${font}px`);
-		now.font = font;
-		const line = px(css.lineHeight);
-		now.rows = fitRows(Math.round(text.getBoundingClientRect().height / line), now.rows);
-		const around = px(css.paddingTop) + px(css.paddingBottom) + pre.offsetHeight - pre.clientHeight;
-		pre.style.setProperty("--term-height", `${Math.ceil(now.rows * line + around)}px`);
-		if (pinned.current) pre.scrollTop = pre.scrollHeight;
-	};
-	_(() => {
-		if (!open) fit.current = {};
-	}, [open]);
-	_(apply, [
-		user,
-		open,
-		full,
-		data
-	]);
-	h(() => {
-		const pre = preRef.current;
-		if (!pre || !open) return;
-		const watch = new ResizeObserver(apply);
-		watch.observe(pre);
-		return () => watch.disconnect();
-	}, [
-		user,
-		open,
-		full,
-		!data?.error
-	]);
-}
-var TERMINAL_SHORTCUT = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
-function Scope({ user, open, setOpen, button }) {
-	const [full, setFull] = d(false);
-	const fullRef = A(false);
-	fullRef.current = full;
-	const scopeRef = A(null);
-	const reveal = A(false);
-	const showFull = (next) => {
-		const scope = scopeRef.current;
-		if (!scope) return;
-		if (next) {
-			scope.open = true;
-			setOpen(true);
-			requestAnimationFrame(() => scope.querySelector(".terminal-input input")?.focus({ preventScroll: true }));
-		} else if (scope.contains(document.activeElement)) scope.querySelector("summary")?.focus({ preventScroll: true });
-		setFull(next);
-	};
-	_(() => {
-		if (takeFullTerminal(user)) showFull(true);
-		const stop = onFullTerminal((e) => {
-			if (e.detail.user !== user) return;
-			takeFullTerminal(user);
-			showFull(!(e.detail.toggle && fullRef.current));
-		});
-		const onKey = (e) => {
-			if (e.key === "Escape" && fullRef.current && !e.isComposing && !document.querySelector("dialog[open]")) {
-				e.preventDefault();
-				e.stopImmediatePropagation();
-				showFull(false);
-				return;
-			}
-			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			if (e.repeat) return;
-			const scope = scopeRef.current;
-			const next = !scope.open;
-			if (!next && scope.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
-			scope.open = next;
-			setOpen(next);
-			if (!next) setFull(false);
-			reveal.current = next;
-			if (next) scope.scrollIntoView({ block: "nearest" });
-		};
-		addEventListener("keydown", onKey, true);
-		return () => {
-			stop();
-			removeEventListener("keydown", onKey, true);
-		};
-	}, []);
-	_(() => {
-		document.documentElement.classList.toggle("terminal-full", full);
-		return () => document.documentElement.classList.remove("terminal-full");
-	}, [full]);
-	const [data, setData] = d(null);
-	const preRef = A(null);
-	const pinned = A(true);
-	h(() => {
-		setData(null);
-		pinned.current = true;
-	}, [user, open]);
-	const low = useLowBandwidth();
-	const [snapshot, setSnapshot] = d(0);
-	const capture = async (signal) => {
-		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
-		if (!signal.aborted && body) setData(body);
-	};
-	usePoll(capture, open && !low ? PEEK_MS : null, [user]);
-	h(() => {
-		if (!open || !low) return;
-		const controller = new AbortController();
-		capture(controller.signal);
-		return () => controller.abort();
-	}, [
-		user,
-		open,
-		low,
-		snapshot
-	]);
-	const refresh = () => setSnapshot((n) => n + 1);
-	useFit(preRef, pinned, {
-		user,
-		open,
-		full,
-		data
-	});
-	h(() => {
-		if (!data || !reveal.current) return;
-		reveal.current = false;
-		scopeRef.current.scrollIntoView({ block: "nearest" });
-	}, [data]);
-	const onScroll = (e) => {
-		const el = e.target;
-		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-	};
-	const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
-	return m$1`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef} open=${open}
-    onToggle=${(e) => {
-		const now = e.currentTarget.open;
-		setOpen(now);
-		if (now) return;
-		setFull(false);
-		if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
-	}}>
-    <summary class="bar" title=${`Hide the terminal (${TERMINAL_SHORTCUT})`}>
-      <span class="t">terminal</span><kbd>${TERMINAL_SHORTCUT}</kbd>
-      <span class="pane">${data ? data.pane_label : ""}</span>
-      <span class="state">${low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
-      ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
-        title="Take a new snapshot of the terminal" onClick=${(e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		refresh();
-	}}>↻<span class="long"> refresh</span></button>`}
-      <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
-        onClick=${(e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		showFull(!full);
-	}}>${full ? "⤡ exit" : "⤢ full"}</button>
-    </summary>
-    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data ? terminalRuns(data.text) : "capturing pane…"}</span></pre>`}
-    <${TerminalInput} user=${user} onSent=${() => {
-		if (low) setTimeout(refresh, 400);
-	}} />
-  </details>`;
-}
-var TERMINAL_KEYS = [
-	["Escape", "esc"],
-	["Up", "↑"],
-	["Down", "↓"],
-	["Enter", "⏎"],
-	["Tab", "tab"]
-];
-var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-var typeInto = (user, body) => api(terminalUrl(user), { json: body });
-function InterruptAgent({ r, report }) {
-	const [busy, setBusy] = d(false);
-	const [cooling, setCooling] = d(false);
-	const flight = A(false);
-	const cooldown = A({
-		until: 0,
-		timer: null
-	});
-	h(() => () => clearTimeout(cooldown.current.timer), []);
-	const keys = r.control_keys || [];
-	if (!keys.length || !r.pane_alive) return null;
-	const press = async (key, label) => {
-		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
-		flight.current = true;
-		setBusy(true);
-		report("");
-		if (key === "C-c") setCooling(true);
-		const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
-		report(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`, result.ok);
-		if (key === "C-c") {
-			cooldown.current.until = Date.now() + 2e3;
-			clearTimeout(cooldown.current.timer);
-			cooldown.current.timer = setTimeout(() => setCooling(false), 2e3);
-		}
-		flight.current = false;
-		setBusy(false);
-	};
-	return m$1`<div class="agent-control-group agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
-    <span class="agent-control-label" aria-hidden="true">Keys</span>
-    <div class="agent-control-buttons">${keys.map(({ key, label, title }) => {
-		const wait = key === "C-c" && cooling;
-		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || wait}
-        aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
-        title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
-        onClick=${() => press(key, label)}>${label}</button>`;
-	})}</div>
-  </div>`;
-}
-function TerminalInput({ user, onSent }) {
-	const [text, setText] = d("");
-	const [busy, setBusy] = d(false);
-	const [status, setStatus] = d("");
-	const send = async (body) => {
-		setBusy(true);
-		setStatus("");
-		const res = await typeInto(user, body);
-		setBusy(false);
-		if (!res.status) {
-			setStatus("The hub did not answer. Please try again.");
-			return false;
-		}
-		if (!res.ok) {
-			setStatus(res.error);
-			return false;
-		}
-		onSent?.();
-		return true;
-	};
-	const submit = async (e) => {
-		e.preventDefault();
-		if (!text.trim() || busy) return;
-		if (await send({ text })) setText("");
-	};
-	return m$1`<form class="composer terminal-input" onSubmit=${submit}>
-    <div class="compose-row">
-      <span class="mark">$</span>
-      <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
-        placeholder="e.g. /model sonnet"
-        onInput=${(e) => setText(e.target.value)} />
-      <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
-    </div>
-    <div class="compose-meta">
-      <span>keys</span>
-      ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
-        disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
-      ${status && m$1`<span class="err">${status}</span>`}
-    </div>
-  </form>`;
-}
-//#endregion
-//#region web/src/agent-controls.js
-function CopyPaneCommand({ command, paneLabel }) {
-	const [copied, setCopied] = d(false);
-	const copy = async (e) => {
-		e.stopPropagation();
-		try {
-			await navigator.clipboard.writeText(command);
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1500);
-		} catch {
-			prompt("Copy this, then paste it at tmux's command prompt (prefix, then :)", command);
-		}
-	};
-	return m$1`<button type="button" class="mini" title=${`Copy "${command}". Paste it at tmux's command prompt (prefix, then :) to go to ${paneLabel}.`} onClick=${copy}>${copied ? "copied" : "copy pane"}</button>`;
-}
-var NOTE_MS = 5e3;
-function AgentControls({ r, refresh, terminal, toggleTerminal, terminalButton }) {
-	const [more, setMore] = d(false);
-	const [note, setNote] = d(null);
-	const report = (text, ok = false) => setNote(text ? {
-		text,
-		ok
-	} : null);
-	h(() => {
-		if (!note?.ok) return;
-		const timer = setTimeout(() => setNote(null), NOTE_MS);
-		return () => clearTimeout(timer);
-	}, [note]);
-	const panel = A(null), moreButton = A(null);
-	_(() => {
-		if (!more) return;
-		const onKey = (e) => {
-			if (e.key !== "Escape" || e.isComposing || document.querySelector("dialog[open], .thread.focused, .scope.full")) return;
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			if (panel.current.contains(document.activeElement)) moreButton.current.focus({ preventScroll: true });
-			setMore(false);
-		};
-		const onPress = (e) => {
-			if (!panel.current.contains(e.target) && !moreButton.current.contains(e.target) && !e.target.closest?.("dialog")) setMore(false);
-		};
-		addEventListener("keydown", onKey, true);
-		addEventListener("pointerdown", onPress, true);
-		return () => {
-			removeEventListener("keydown", onKey, true);
-			removeEventListener("pointerdown", onPress, true);
-		};
-	}, [more]);
-	const command = (r.pane_alive || (r.offline_reason || "").includes("bare shell")) && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
-	const result = m$1`<span class=${`agent-note ${note && !note.ok ? "problem" : ""}`} role="status">${note?.text}</span>`;
-	return m$1`<div class="agent-controls">
-    <div class="agent-primary-controls">
-      ${!r.pane_alive && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} report=${report} />`}
-      ${!r.pane_alive && r.switched_from && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} report=${report} source=${r.switched_from} />`}
-      ${command && m$1`<${CopyPaneCommand} command=${command} paneLabel=${r.pane_label} />`}
-      <${CompactButton} r=${r} />
-      <button type="button" ref=${terminalButton} class="mini agent-toggle" aria-expanded=${terminal}
-        title=${`${terminal ? "Hide" : "Show"} the terminal (${TERMINAL_SHORTCUT})`} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
-      <button type="button" ref=${moreButton} class="mini agent-toggle agent-more" aria-expanded=${more} aria-controls="agent-more-controls"
-        onClick=${() => setMore(!more)}>more<span class="agent-caret" aria-hidden="true">▾</span></button>
-      ${!more && result}
-      <div ref=${panel} id="agent-more-controls" class="agent-more-controls" hidden=${!more}>
-        <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
-          <span class="agent-control-label" aria-hidden="true">Agent</span>
-          <div class="agent-control-buttons">
-            <${RestartAgentButton} r=${r} refresh=${refresh} report=${report} />
-            <${SwitchHarnessButton} r=${r} refresh=${refresh} report=${report} />
-          </div>
-        </div>
-        <${InterruptAgent} r=${r} report=${report} />
-        ${!r.owner_note && m$1`<div class="agent-control-group">
-          <span class="agent-control-label" aria-hidden="true">Note</span>
-          <${OwnerNote} agent=${r} refresh=${refresh} />
-        </div>`}
-        <div class="agent-control-group agent-end" role="group" aria-label="End this agent">
-          <span class="agent-control-label" aria-hidden="true">End</span>
-          <div class="agent-control-buttons">
-            <${EndAgentButtons} r=${r} refresh=${refresh} report=${report} />
-            ${more && result}
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>`;
-}
-function CompactButton({ r }) {
-	const [busy, setBusy] = d(false);
-	if (!r.pane_alive || !r.compact_command) return null;
-	const compact = async () => {
-		if (!await confirmDialog(`Compact ${r.user_id}'s context? This types ${r.compact_command} into its pane.`)) return;
-		setBusy(true);
-		const res = await typeInto(r.user_id, { text: r.compact_command });
-		setBusy(false);
-		if (!res.status) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
-		else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${res.error}`);
-	};
-	return m$1`<button type="button" class="mini" disabled=${busy}
-    title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
-    onClick=${compact}>${busy ? "compacting…" : "compact"}</button>`;
-}
-async function retireOne(user, refresh) {
-	if (!await confirmDialog(`Retire ${user}? This stops its pane if running, archives its history, reopens unfinished tasks, and frees the name for a new agent.`)) return;
-	const res = await api(`/agents/${encodeURIComponent(user)}/retire`, { method: "POST" });
-	if (!res.body) {
-		await showNotice("Retirement not confirmed. Check the agent's status before retrying.");
-		return;
-	}
-	if (!res.ok) {
-		await showNotice(`Could not retire ${user}: ${res.error}`);
-		return;
-	}
-	location.hash = agentHash(res.body.archive_id);
-	refresh();
-	if (res.body.reopened_tasks.length) await showNotice("Reopened and unassigned: " + res.body.reopened_tasks.map((t) => `#${t.id} ${t.title}`).join(", "));
-}
-function EndAgentButtons({ r, refresh, report }) {
-	const [busy, setBusy] = d("");
-	const stop = async () => {
-		if (busy || !await confirmDialog(stopAgentPrompt(r))) return;
-		setBusy("stopping…");
-		report("");
-		const result = await stopRequest(r.user_id);
-		report(!result.ok ? result.error : result.body.already_stopped ? "Already stopped." : "Agent stopped. Messages and tasks are kept.", result.ok);
-		setBusy("");
-		refresh();
-	};
-	const stopping = busy === "stopping…";
-	return m$1`${r.pane_alive && m$1`<button type="button" class="mini stop-agent" disabled=${!!busy}
-      aria-label=${stopping ? null : "stop agent"} onClick=${stop}>${stopping ? busy : "stop"}</button>`}
-    <button type="button" class="mini retire" disabled=${!!busy} aria-label="retire agent" onClick=${async () => {
-		setBusy("retiring");
-		try {
-			await retireOne(r.user_id, refresh);
-		} finally {
-			setBusy("");
-		}
-	}}>retire</button>`;
-}
-function ResumeAgentButton({ r, refresh, report, source }) {
-	const [busy, setBusy] = d(false);
-	const resume = async () => {
-		if (busy || source && !await confirmDialog(goBackPrompt(r))) return;
-		setBusy(true);
-		report("");
-		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, source ? { json: {
-			source: true,
-			apply: true
-		} } : { method: "POST" });
-		if (!status) report("Resume not confirmed. Check the agent's status before retrying.");
-		else if (ok && body) {
-			const launched = body.launch === "ok";
-			report(launched ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`, launched);
-		} else report(`Could not resume: ${error}`);
-		setBusy(false);
-		refresh();
-	};
-	return m$1`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
-    ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>`;
-}
-//#endregion
 //#region web/src/outcome.js
 function structured(body) {
 	return body !== null && typeof body === "object" && !Array.isArray(body);
@@ -17974,6 +17379,712 @@ function outboxMessage(item, isHead) {
 		status: item.state === "failed" ? "failed" : "delivered",
 		delivery_error: item.error || null
 	};
+}
+//#endregion
+//#region web/src/page-update.js
+var PLACE_KEY = "agent-swarm:update-place";
+var RESTART_LATE_S = 120;
+var mine = globalThis.document?.querySelector("meta[name=\"buzz-page\"]")?.content || "";
+var changes = new EventTarget();
+var told = {
+	outdated: false,
+	waiting: null
+};
+var place = () => ({});
+function noteUpdate({ page, restart_since: since, now }) {
+	told = {
+		outdated: !!mine && !!page && page !== mine,
+		waiting: since ? Date.now() / 1e3 - (now - since) : null
+	};
+	changes.dispatchEvent(new Event("change"));
+}
+function UpdateNote() {
+	const [{ outdated, waiting }, setShown] = d(told);
+	const [, tick] = d(0);
+	usePoll(() => tick((n) => n + 1), waiting ? 1e4 : null);
+	h(() => {
+		const update = () => setShown(told);
+		changes.addEventListener("change", update);
+		update();
+		return () => changes.removeEventListener("change", update);
+	}, []);
+	const waited = waiting ? Date.now() / 1e3 - waiting : 0;
+	const late = waited >= RESTART_LATE_S;
+	return (outdated || late) && m$1`<p class="update-note">
+    ${late && m$1`<span role="status">An update waits for a hub restart</span><span>${waited < 5400 ? `${Math.round(waited / 60)}m` : `${Math.round(waited / 3600)}h`}</span>`}
+    ${outdated && m$1`<span role="status">Buzz was updated</span><button type="button" class="mini" onClick=${reloadPage}>reload</button>`}
+  </p>`;
+}
+function keepPlace(read) {
+	place = read;
+}
+var KEPT = ".composer, .task-composer, .h-search, [type=search]";
+var NO_TEXT = [
+	"checkbox",
+	"radio",
+	"file",
+	"number"
+].map((type) => `[type=${type}]`).join();
+var RECORDING = ["recording", "transcribing"].map((phase) => `.mic.${phase}`).concat([
+	"starting",
+	"listening",
+	"transcribing"
+].map((phase) => `.walkie-talk.${phase}`));
+var UPLOADING = ".compose-images [role=status]";
+var loses = () => !!outboxError() || !!document.querySelector([...RECORDING, UPLOADING].join()) || [...document.querySelectorAll(`textarea, input:not(${NO_TEXT})`)].some((field) => field.value.trim() && !field.closest(KEPT));
+async function reloadPage() {
+	if (loses() && !await confirmDialog("Something on this page is not saved or sent yet. Reload anyway?", { confirmLabel: "reload" })) return;
+	const now = {
+		hash: location.hash,
+		...place()
+	};
+	for (const kept of [now, {
+		...now,
+		conversation: null
+	}]) try {
+		sessionStorage.setItem(PLACE_KEY, JSON.stringify(kept));
+		break;
+	} catch {}
+	location.reload();
+}
+function takePlace() {
+	try {
+		const kept = JSON.parse(sessionStorage.getItem(PLACE_KEY));
+		sessionStorage.removeItem(PLACE_KEY);
+		return kept?.hash === location.hash ? kept : null;
+	} catch {
+		return null;
+	}
+}
+var viewTop = () => scrollY + document.querySelector(".stage").getBoundingClientRect().top;
+var scrolled = () => ({
+	y: scrollY,
+	past: scrollY - viewTop()
+});
+var HANDS = [
+	"pointerdown",
+	"keydown",
+	"wheel",
+	"touchstart"
+];
+function returnTo({ y, past }) {
+	if (!y) return;
+	const stop = () => {
+		size.disconnect();
+		clearTimeout(timer);
+		for (const type of HANDS) removeEventListener(type, stop, true);
+	};
+	const go = () => {
+		const top = past > 0 ? viewTop() + past : y;
+		scrollTo({
+			top,
+			behavior: "instant"
+		});
+		if (Math.abs(scrollY - top) < 2) stop();
+	};
+	const size = new ResizeObserver(go);
+	const timer = setTimeout(stop, 5e3);
+	for (const type of HANDS) addEventListener(type, stop, {
+		capture: true,
+		passive: true
+	});
+	size.observe(document.body);
+}
+//#endregion
+//#region web/src/terminal-fit.js
+var MIN_FONT = 9;
+var SPARE_ROWS = 2;
+var MAX_EMPTY_ROWS = 7;
+function fitFont({ width, font, room, base }) {
+	if (!room || width <= room) return Math.min(font, base);
+	const fits = Math.floor(room / width * font * 10 + 1e-6) / 10;
+	return Math.min(base, Math.max(MIN_FONT, fits));
+}
+function fitRows(rows, before) {
+	if (before !== null && rows <= before && before - rows <= MAX_EMPTY_ROWS) return before;
+	return rows + SPARE_ROWS;
+}
+//#endregion
+//#region web/src/ansi.js
+var BASIC = [
+	"#2b2419",
+	"#e06c55",
+	"#8fbf6f",
+	"#f2c14e",
+	"#6fa8dc",
+	"#c38fd6",
+	"#5fc4bf",
+	"#d8ccb4",
+	"#7a6a52",
+	"#ff8f78",
+	"#b5e08f",
+	"#ffd97a",
+	"#9cc8f0",
+	"#ddb0ee",
+	"#8ee6e0",
+	"#f8f1e3"
+];
+var CUBE = [
+	0,
+	95,
+	135,
+	175,
+	215,
+	255
+];
+function hex(r, g, b) {
+	return "#" + [
+		r,
+		g,
+		b
+	].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+function color256(n) {
+	if (n < 16) return BASIC[n];
+	if (n < 232) {
+		const i = n - 16;
+		return hex(CUBE[Math.floor(i / 36)], CUBE[Math.floor(i / 6) % 6], CUBE[i % 6]);
+	}
+	const v = 8 + (n - 232) * 10;
+	return hex(v, v, v);
+}
+var byte = (v) => Number.isInteger(v) && v >= 0 && v <= 255;
+function styles(params) {
+	const groups = params.split(";").map((group) => group.split(":").map(Number));
+	const out = [];
+	for (let i = 0; i < groups.length; i++) {
+		let [code, ...values] = groups[i];
+		if (code === 38 || code === 48 || code === 58) if (values.length) {
+			if (values[0] === 2 && values.length >= 5) values.splice(1, 1);
+		} else {
+			const size = {
+				5: 2,
+				2: 4
+			}[groups[i + 1]?.[0]] || 0;
+			values = groups.slice(i + 1, i + 1 + size).map((group) => group[0]);
+			i += size;
+		}
+		out.push([code, ...values]);
+	}
+	return out;
+}
+function color([mode, ...values]) {
+	if (mode === 5) return byte(values[0]) ? color256(values[0]) : null;
+	if (mode !== 2) return null;
+	const [r, g, b] = values;
+	return byte(r) && byte(g) && byte(b) ? hex(r, g, b) : null;
+}
+function apply(style, params) {
+	const s = { ...style };
+	for (const [c, ...values] of styles(params)) if (c === 0) Object.keys(s).forEach((k) => delete s[k]);
+	else if (c === 1) s.bold = true;
+	else if (c === 2) s.dim = true;
+	else if (c === 3) s.italic = true;
+	else if (c === 4 && values[0] !== 0) s.underline = true;
+	else if (c === 7) s.reverse = true;
+	else if (c === 9) s.strike = true;
+	else if (c === 22) {
+		delete s.bold;
+		delete s.dim;
+	} else if (c === 23) delete s.italic;
+	else if (c === 24 || c === 4) delete s.underline;
+	else if (c === 27) delete s.reverse;
+	else if (c === 29) delete s.strike;
+	else if (c >= 30 && c <= 37) s.fg = BASIC[c - 30];
+	else if (c >= 90 && c <= 97) s.fg = BASIC[c - 90 + 8];
+	else if (c >= 40 && c <= 47) s.bg = BASIC[c - 40];
+	else if (c >= 100 && c <= 107) s.bg = BASIC[c - 100 + 8];
+	else if (c === 39) delete s.fg;
+	else if (c === 49) delete s.bg;
+	else if (c === 38 || c === 48) {
+		const value = color(values);
+		if (value) s[c === 38 ? "fg" : "bg"] = value;
+	}
+	return s;
+}
+var ESCAPE = /\x1b(?:\[([0-9;:?<=>]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_]?)/g;
+function parseAnsi(input) {
+	const text = input || "";
+	const runs = [];
+	let style = {};
+	let last = 0;
+	const push = (chunk) => {
+		if (!chunk) return;
+		const prev = runs[runs.length - 1];
+		if (prev && prev.style === style) prev.text += chunk;
+		else runs.push({
+			text: chunk,
+			style
+		});
+	};
+	for (const m of text.matchAll(ESCAPE)) {
+		push(text.slice(last, m.index));
+		last = m.index + m[0].length;
+		if (m[2] === "m" && /^[0-9;:]*$/.test(m[1])) style = apply(style, m[1]);
+	}
+	push(text.slice(last));
+	return runs;
+}
+function runStyle(style) {
+	let fg = style.fg, bg = style.bg;
+	if (style.reverse) [fg, bg] = [bg || "var(--term-bg)", fg || "var(--term-fg)"];
+	const css = {};
+	if (fg) css.color = fg;
+	if (bg) css.background = bg;
+	if (style.bold) css.fontWeight = "bold";
+	if (style.dim) css.opacity = "0.65";
+	if (style.italic) css.fontStyle = "italic";
+	const lines = [style.underline && "underline", style.strike && "line-through"].filter(Boolean);
+	if (lines.length) css.textDecoration = lines.join(" ");
+	return Object.keys(css).length ? css : void 0;
+}
+function trimAnsiEnd(text) {
+	return (text || "").replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, "");
+}
+//#endregion
+//#region web/src/terminal.js
+function terminalRuns(text) {
+	const runs = parseAnsi(trimAnsiEnd(text));
+	if (!runs.some((r) => r.text.trim())) return "(pane is blank)";
+	return runs.map((r) => {
+		const css = runStyle(r.style);
+		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
+	});
+}
+var px = (value) => parseFloat(value) || 0;
+function useFit(preRef, pinned, { user, open, full, data }) {
+	const fit = A({});
+	const apply = () => {
+		const pre = preRef.current;
+		const text = pre?.firstElementChild;
+		if (!text || !pre.clientWidth) return;
+		const css = getComputedStyle(pre);
+		const last = fit.current;
+		const key = [
+			user,
+			full,
+			pre.offsetWidth
+		].join();
+		if (last.key !== key) {
+			pre.style.removeProperty("--term-font");
+			fit.current = {
+				key,
+				font: px(css.fontSize),
+				rows: null
+			};
+		}
+		const now = fit.current;
+		const font = fitFont({
+			width: text.getBoundingClientRect().width,
+			font: px(css.fontSize),
+			base: now.font,
+			room: pre.clientWidth - px(css.paddingLeft) - px(css.paddingRight)
+		});
+		if (font !== px(css.fontSize)) pre.style.setProperty("--term-font", `${font}px`);
+		now.font = font;
+		const line = px(css.lineHeight);
+		now.rows = fitRows(Math.round(text.getBoundingClientRect().height / line), now.rows);
+		const around = px(css.paddingTop) + px(css.paddingBottom) + pre.offsetHeight - pre.clientHeight;
+		pre.style.setProperty("--term-height", `${Math.ceil(now.rows * line + around)}px`);
+		if (pinned.current) pre.scrollTop = pre.scrollHeight;
+	};
+	_(() => {
+		if (!open) fit.current = {};
+	}, [open]);
+	_(apply, [
+		user,
+		open,
+		full,
+		data
+	]);
+	h(() => {
+		const pre = preRef.current;
+		if (!pre || !open) return;
+		const watch = new ResizeObserver(apply);
+		watch.observe(pre);
+		return () => watch.disconnect();
+	}, [
+		user,
+		open,
+		full,
+		!data?.error
+	]);
+}
+var TERMINAL_SHORTCUT = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
+function Scope({ user, open, setOpen, button }) {
+	const [full, setFull] = d(false);
+	const fullRef = A(false);
+	fullRef.current = full;
+	const scopeRef = A(null);
+	const reveal = A(false);
+	const showFull = (next) => {
+		const scope = scopeRef.current;
+		if (!scope) return;
+		if (next) {
+			scope.open = true;
+			setOpen(true);
+			requestAnimationFrame(() => scope.querySelector(".terminal-input input")?.focus({ preventScroll: true }));
+		} else if (scope.contains(document.activeElement)) scope.querySelector("summary")?.focus({ preventScroll: true });
+		setFull(next);
+	};
+	_(() => {
+		if (takeFullTerminal(user)) showFull(true);
+		const stop = onFullTerminal((e) => {
+			if (e.detail.user !== user) return;
+			takeFullTerminal(user);
+			showFull(!(e.detail.toggle && fullRef.current));
+		});
+		const onKey = (e) => {
+			if (e.key === "Escape" && fullRef.current && !e.isComposing && !document.querySelector("dialog[open]")) {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+				showFull(false);
+				return;
+			}
+			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (e.repeat) return;
+			const scope = scopeRef.current;
+			const next = !scope.open;
+			if (!next && scope.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+			scope.open = next;
+			setOpen(next);
+			if (!next) setFull(false);
+			reveal.current = next;
+			if (next) scope.scrollIntoView({ block: "nearest" });
+		};
+		addEventListener("keydown", onKey, true);
+		return () => {
+			stop();
+			removeEventListener("keydown", onKey, true);
+		};
+	}, []);
+	_(() => {
+		document.documentElement.classList.toggle("terminal-full", full);
+		return () => document.documentElement.classList.remove("terminal-full");
+	}, [full]);
+	const [data, setData] = d(null);
+	const preRef = A(null);
+	const pinned = A(true);
+	h(() => {
+		setData(null);
+		pinned.current = true;
+	}, [user, open]);
+	const low = useLowBandwidth();
+	const [snapshot, setSnapshot] = d(0);
+	const capture = async (signal) => {
+		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
+		if (!signal.aborted && body) setData(body);
+	};
+	usePoll(capture, open && !low ? PEEK_MS : null, [user]);
+	h(() => {
+		if (!open || !low) return;
+		const controller = new AbortController();
+		capture(controller.signal);
+		return () => controller.abort();
+	}, [
+		user,
+		open,
+		low,
+		snapshot
+	]);
+	const refresh = () => setSnapshot((n) => n + 1);
+	useFit(preRef, pinned, {
+		user,
+		open,
+		full,
+		data
+	});
+	h(() => {
+		if (!data || !reveal.current) return;
+		reveal.current = false;
+		scopeRef.current.scrollIntoView({ block: "nearest" });
+	}, [data]);
+	const onScroll = (e) => {
+		const el = e.target;
+		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+	};
+	const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
+	return m$1`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef} open=${open}
+    onToggle=${(e) => {
+		const now = e.currentTarget.open;
+		setOpen(now);
+		if (now) return;
+		setFull(false);
+		if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+	}}>
+    <summary class="bar" title=${`Hide the terminal (${TERMINAL_SHORTCUT})`}>
+      <span class="t">terminal</span><kbd>${TERMINAL_SHORTCUT}</kbd>
+      <span class="pane">${data ? data.pane_label : ""}</span>
+      <span class="state">${low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
+      ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
+        title="Take a new snapshot of the terminal" onClick=${(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		refresh();
+	}}>↻<span class="long"> refresh</span></button>`}
+      <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
+        onClick=${(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		showFull(!full);
+	}}>${full ? "⤡ exit" : "⤢ full"}</button>
+    </summary>
+    ${full && m$1`<${UpdateNote} />`}
+    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data ? terminalRuns(data.text) : "capturing pane…"}</span></pre>`}
+    <${TerminalInput} user=${user} onSent=${() => {
+		if (low) setTimeout(refresh, 400);
+	}} />
+  </details>`;
+}
+var TERMINAL_KEYS = [
+	["Escape", "esc"],
+	["Up", "↑"],
+	["Down", "↓"],
+	["Enter", "⏎"],
+	["Tab", "tab"]
+];
+var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
+var typeInto = (user, body) => api(terminalUrl(user), { json: body });
+function InterruptAgent({ r, report }) {
+	const [busy, setBusy] = d(false);
+	const [cooling, setCooling] = d(false);
+	const flight = A(false);
+	const cooldown = A({
+		until: 0,
+		timer: null
+	});
+	h(() => () => clearTimeout(cooldown.current.timer), []);
+	const keys = r.control_keys || [];
+	if (!keys.length || !r.pane_alive) return null;
+	const press = async (key, label) => {
+		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
+		flight.current = true;
+		setBusy(true);
+		report("");
+		if (key === "C-c") setCooling(true);
+		const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
+		report(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`, result.ok);
+		if (key === "C-c") {
+			cooldown.current.until = Date.now() + 2e3;
+			clearTimeout(cooldown.current.timer);
+			cooldown.current.timer = setTimeout(() => setCooling(false), 2e3);
+		}
+		flight.current = false;
+		setBusy(false);
+	};
+	return m$1`<div class="agent-control-group agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
+    <span class="agent-control-label" aria-hidden="true">Keys</span>
+    <div class="agent-control-buttons">${keys.map(({ key, label, title }) => {
+		const wait = key === "C-c" && cooling;
+		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || wait}
+        aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
+        title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
+        onClick=${() => press(key, label)}>${label}</button>`;
+	})}</div>
+  </div>`;
+}
+function TerminalInput({ user, onSent }) {
+	const [text, setText] = d("");
+	const [busy, setBusy] = d(false);
+	const [status, setStatus] = d("");
+	const send = async (body) => {
+		setBusy(true);
+		setStatus("");
+		const res = await typeInto(user, body);
+		setBusy(false);
+		if (!res.status) {
+			setStatus("The hub did not answer. Please try again.");
+			return false;
+		}
+		if (!res.ok) {
+			setStatus(res.error);
+			return false;
+		}
+		onSent?.();
+		return true;
+	};
+	const submit = async (e) => {
+		e.preventDefault();
+		if (!text.trim() || busy) return;
+		if (await send({ text })) setText("");
+	};
+	return m$1`<form class="composer terminal-input" onSubmit=${submit}>
+    <div class="compose-row">
+      <span class="mark">$</span>
+      <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
+        placeholder="e.g. /model sonnet"
+        onInput=${(e) => setText(e.target.value)} />
+      <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
+    </div>
+    <div class="compose-meta">
+      <span>keys</span>
+      ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
+        disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
+      ${status && m$1`<span class="err">${status}</span>`}
+    </div>
+  </form>`;
+}
+//#endregion
+//#region web/src/agent-controls.js
+function CopyPaneCommand({ command, paneLabel }) {
+	const [copied, setCopied] = d(false);
+	const copy = async (e) => {
+		e.stopPropagation();
+		try {
+			await navigator.clipboard.writeText(command);
+			setCopied(true);
+			setTimeout(() => setCopied(false), 1500);
+		} catch {
+			prompt("Copy this, then paste it at tmux's command prompt (prefix, then :)", command);
+		}
+	};
+	return m$1`<button type="button" class="mini" title=${`Copy "${command}". Paste it at tmux's command prompt (prefix, then :) to go to ${paneLabel}.`} onClick=${copy}>${copied ? "copied" : "copy pane"}</button>`;
+}
+var NOTE_MS = 5e3;
+function AgentControls({ r, refresh, terminal, toggleTerminal, terminalButton }) {
+	const [more, setMore] = d(false);
+	const [note, setNote] = d(null);
+	const report = (text, ok = false) => setNote(text ? {
+		text,
+		ok
+	} : null);
+	h(() => {
+		if (!note?.ok) return;
+		const timer = setTimeout(() => setNote(null), NOTE_MS);
+		return () => clearTimeout(timer);
+	}, [note]);
+	const panel = A(null), moreButton = A(null);
+	_(() => {
+		if (!more) return;
+		const onKey = (e) => {
+			if (e.key !== "Escape" || e.isComposing || document.querySelector("dialog[open], .thread.focused, .scope.full")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (panel.current.contains(document.activeElement)) moreButton.current.focus({ preventScroll: true });
+			setMore(false);
+		};
+		const onPress = (e) => {
+			if (!panel.current.contains(e.target) && !moreButton.current.contains(e.target) && !e.target.closest?.("dialog")) setMore(false);
+		};
+		addEventListener("keydown", onKey, true);
+		addEventListener("pointerdown", onPress, true);
+		return () => {
+			removeEventListener("keydown", onKey, true);
+			removeEventListener("pointerdown", onPress, true);
+		};
+	}, [more]);
+	const command = (r.pane_alive || (r.offline_reason || "").includes("bare shell")) && String(r.tmux_pane).startsWith("%") ? `switch-client -t ${r.tmux_pane}` : null;
+	const result = m$1`<span class=${`agent-note ${note && !note.ok ? "problem" : ""}`} role="status">${note?.text}</span>`;
+	return m$1`<div class="agent-controls">
+    <div class="agent-primary-controls">
+      ${!r.pane_alive && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} report=${report} />`}
+      ${!r.pane_alive && r.switched_from && m$1`<${ResumeAgentButton} r=${r} refresh=${refresh} report=${report} source=${r.switched_from} />`}
+      ${command && m$1`<${CopyPaneCommand} command=${command} paneLabel=${r.pane_label} />`}
+      <${CompactButton} r=${r} />
+      <button type="button" ref=${terminalButton} class="mini agent-toggle" aria-expanded=${terminal}
+        title=${`${terminal ? "Hide" : "Show"} the terminal (${TERMINAL_SHORTCUT})`} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
+      <button type="button" ref=${moreButton} class="mini agent-toggle agent-more" aria-expanded=${more} aria-controls="agent-more-controls"
+        onClick=${() => setMore(!more)}>more<span class="agent-caret" aria-hidden="true">▾</span></button>
+      ${!more && result}
+      <div ref=${panel} id="agent-more-controls" class="agent-more-controls" hidden=${!more}>
+        <div class="agent-control-group" role="group" aria-label="Agent lifecycle">
+          <span class="agent-control-label" aria-hidden="true">Agent</span>
+          <div class="agent-control-buttons">
+            <${RestartAgentButton} r=${r} refresh=${refresh} report=${report} />
+            <${SwitchHarnessButton} r=${r} refresh=${refresh} report=${report} />
+          </div>
+        </div>
+        <${InterruptAgent} r=${r} report=${report} />
+        ${!r.owner_note && m$1`<div class="agent-control-group">
+          <span class="agent-control-label" aria-hidden="true">Note</span>
+          <${OwnerNote} agent=${r} refresh=${refresh} />
+        </div>`}
+        <div class="agent-control-group agent-end" role="group" aria-label="End this agent">
+          <span class="agent-control-label" aria-hidden="true">End</span>
+          <div class="agent-control-buttons">
+            <${EndAgentButtons} r=${r} refresh=${refresh} report=${report} />
+            ${more && result}
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function CompactButton({ r }) {
+	const [busy, setBusy] = d(false);
+	if (!r.pane_alive || !r.compact_command) return null;
+	const compact = async () => {
+		if (!await confirmDialog(`Compact ${r.user_id}'s context? This types ${r.compact_command} into its pane.`)) return;
+		setBusy(true);
+		const res = await typeInto(r.user_id, { text: r.compact_command });
+		setBusy(false);
+		if (!res.status) await showNotice(`Could not compact ${r.user_id}: the hub did not answer.`);
+		else if (!res.ok) await showNotice(`Could not compact ${r.user_id}: ${res.error}`);
+	};
+	return m$1`<button type="button" class="mini" disabled=${busy}
+    title=${`Type ${r.compact_command} into ${r.user_id}'s pane to compact its context`}
+    onClick=${compact}>${busy ? "compacting…" : "compact"}</button>`;
+}
+async function retireOne(user, refresh) {
+	if (!await confirmDialog(`Retire ${user}? This stops its pane if running, archives its history, reopens unfinished tasks, and frees the name for a new agent.`)) return;
+	const res = await api(`/agents/${encodeURIComponent(user)}/retire`, { method: "POST" });
+	if (!res.body) {
+		await showNotice("Retirement not confirmed. Check the agent's status before retrying.");
+		return;
+	}
+	if (!res.ok) {
+		await showNotice(`Could not retire ${user}: ${res.error}`);
+		return;
+	}
+	location.hash = agentHash(res.body.archive_id);
+	refresh();
+	if (res.body.reopened_tasks.length) await showNotice("Reopened and unassigned: " + res.body.reopened_tasks.map((t) => `#${t.id} ${t.title}`).join(", "));
+}
+function EndAgentButtons({ r, refresh, report }) {
+	const [busy, setBusy] = d("");
+	const stop = async () => {
+		if (busy || !await confirmDialog(stopAgentPrompt(r))) return;
+		setBusy("stopping…");
+		report("");
+		const result = await stopRequest(r.user_id);
+		report(!result.ok ? result.error : result.body.already_stopped ? "Already stopped." : "Agent stopped. Messages and tasks are kept.", result.ok);
+		setBusy("");
+		refresh();
+	};
+	const stopping = busy === "stopping…";
+	return m$1`${r.pane_alive && m$1`<button type="button" class="mini stop-agent" disabled=${!!busy}
+      aria-label=${stopping ? null : "stop agent"} onClick=${stop}>${stopping ? busy : "stop"}</button>`}
+    <button type="button" class="mini retire" disabled=${!!busy} aria-label="retire agent" onClick=${async () => {
+		setBusy("retiring");
+		try {
+			await retireOne(r.user_id, refresh);
+		} finally {
+			setBusy("");
+		}
+	}}>retire</button>`;
+}
+function ResumeAgentButton({ r, refresh, report, source }) {
+	const [busy, setBusy] = d(false);
+	const resume = async () => {
+		if (busy || source && !await confirmDialog(goBackPrompt(r))) return;
+		setBusy(true);
+		report("");
+		const { ok, status, body, error } = await api(`/agents/${encodeURIComponent(r.user_id)}/resume`, source ? { json: {
+			source: true,
+			apply: true
+		} } : { method: "POST" });
+		if (!status) report("Resume not confirmed. Check the agent's status before retrying.");
+		else if (ok && body) {
+			const launched = body.launch === "ok";
+			report(launched ? `Resuming in ${body.pane_label} (${body.cwd}).` : `Window ${body.pane_label} opened; the launch was not confirmed.`, launched);
+		} else report(`Could not resume: ${error}`);
+		setBusy(false);
+		refresh();
+	};
+	return m$1`<button type="button" class="mini resume-agent" disabled=${busy} onClick=${resume}>
+    ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>`;
 }
 //#endregion
 //#region web/src/composer.js
@@ -19989,7 +20100,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	};
 	_(() => {
 		if (!recipient || !page || focused || !expanded) return;
-		const el = threadRef.current, header = document.querySelector("header.top");
+		const el = threadRef.current, tops = document.querySelectorAll("header.top, .update-bar");
+		const topHeight = () => [...tops].reduce((sum, top) => sum + top.offsetHeight, 0);
 		let width = 0, room = 0, above = 0;
 		const set = () => {
 			if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
@@ -20000,23 +20112,23 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 			width = innerWidth;
 			let top = 0;
 			for (let e = el; e; e = e.offsetParent) top += e.offsetTop;
-			above = header.offsetHeight;
+			above = topHeight();
 			room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
 			set();
 		};
 		fit();
 		addEventListener("resize", fit);
-		const headerSize = new ResizeObserver(() => {
-			const grown = header.offsetHeight - above;
+		const topSize = new ResizeObserver(() => {
+			const grown = topHeight() - above;
 			above += grown;
 			if (!grown || room < FIT_MIN) return;
 			room = Math.max(FIT_MIN, room - grown);
 			set();
 		});
-		headerSize.observe(header);
+		for (const top of tops) topSize.observe(top);
 		return () => {
 			removeEventListener("resize", fit);
-			headerSize.disconnect();
+			topSize.disconnect();
 		};
 	}, [
 		recipient,
@@ -20265,6 +20377,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	return m$1`<div ref=${threadRef} class=${`thread ${focused ? "focused" : ""}`} role=${focused ? "dialog" : null}
       style=${focused ? { "--focus-font": `${focusFont}px` } : null}
       aria-label=${focused ? `Conversation ${a} and ${b}` : null}>
+    ${focused && m$1`<${UpdateNote} />`}
     <div class="thread-head">
       <button type="button" class="bar thread-toggle" aria-expanded=${expanded} aria-controls=${bodyId}
           disabled=${focused} onClick=${() => setExpanded((v) => !v)}>
@@ -20839,6 +20952,7 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 var ROSTER_OPEN_KEY = "swarm-roster-open";
 var LAST_AGENT_KEY = "swarm-last-agent";
+var before = takePlace();
 var reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.core?.invoke });
 var reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
 function Clock() {
@@ -20897,8 +21011,8 @@ function App() {
 		const timer = setTimeout(() => setTaskNotice(""), 8e3);
 		return () => clearTimeout(timer);
 	}, [taskNotice]);
-	const [machine, setMachine] = d(null);
-	const [harness, setHarness] = d(null);
+	const [machine, setMachine] = d(before?.machine ?? null);
+	const [harness, setHarness] = d(before?.harness ?? null);
 	const viewsRef = A([]);
 	const [rosterPinned, setRosterPinned] = d(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
 	const [rosterOver, setRosterOver] = d(false);
@@ -20980,10 +21094,10 @@ function App() {
 	useSupervisorShortcut(state, route);
 	const [freshIds, setFreshIds] = d(/* @__PURE__ */ new Set());
 	const seen = A({
-		maxId: 0,
+		maxId: before?.seen?.maxId ?? 0,
 		first: true,
-		byAgent: {},
-		archives: /* @__PURE__ */ new Set()
+		byAgent: before?.seen?.byAgent ?? {},
+		archives: new Set(before?.seen?.archives)
 	});
 	const polling = A({
 		generation: 0,
@@ -21039,12 +21153,30 @@ function App() {
 		setLastAgent(next);
 		writeJSON(LAST_AGENT_KEY, next);
 	}, [currentAgent?.user_id, currentRetirement]);
-	const conversation = A(null);
+	const conversation = A(before?.conversation ?? null);
 	if (currentAgent && (conversation.current?.user !== focusUser || conversation.current.retirement !== currentRetirement)) conversation.current = {
 		user: focusUser,
 		retirement: currentRetirement
 	};
-	if (!agentTab) conversation.current = null;
+	if (state && !agentTab) conversation.current = null;
+	keepPlace(() => ({
+		machine,
+		harness,
+		conversation: conversation.current,
+		window: scrolled(),
+		roster: drawerRef.current?.querySelector(".roster")?.scrollTop ?? 0,
+		seen: {
+			...seen.current,
+			archives: [...seen.current.archives]
+		}
+	}));
+	const loaded = !!state;
+	_(() => {
+		if (!loaded || !before) return;
+		returnTo(before.window);
+		const roster = drawerRef.current?.querySelector(".roster");
+		if (roster) roster.scrollTop = before.roster;
+	}, [loaded]);
 	h(() => {
 		if (focusUser) noteOpened(focusUser);
 	}, [focusUser]);
@@ -21135,12 +21267,13 @@ function App() {
 						st.byAgent[archive_id] = st.byAgent[original_id] ?? maxId;
 						delete st.byAgent[original_id];
 					}
-					for (const rec of s.recipients) if (st.first || !(rec.user_id in st.byAgent)) st.byAgent[rec.user_id] = maxId;
+					for (const rec of s.recipients) if (!(rec.user_id in st.byAgent)) st.byAgent[rec.user_id] = maxId;
 					st.maxId = maxId;
 					const opened = parseAgentRoute(location.hash);
 					if (st.first && opened && !s.recipients.some((r) => r.user_id === opened.user) && !s.retired_agents?.some((r) => r.archive_id === opened.user)) location.replace("#/");
 					st.first = false;
 					setState(s);
+					noteUpdate(s);
 					setConnected(true);
 					reportAttention(s.recipients);
 					reportNotifications(s.messages);
@@ -21294,9 +21427,10 @@ function App() {
       <${Settings} />
       <${Clock} />
       ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
-        onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
+        onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
-  </header>`;
+  </header>
+  <div class="update-bar"><${UpdateNote} /></div>`;
 	const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
 	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
 	const view = outboxView(state, outbox);

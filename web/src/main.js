@@ -37,6 +37,7 @@ import { IdleCompactPanel } from "./idle-compact.js";
 import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
+import { UpdateNote, keepPlace, noteUpdate, reloadPage, returnTo, scrolled, takePlace } from "./page-update.js";
 import { PageState, TaskRefDialog } from "./task-details.js";
 
 // The same machine key drives the hive and roster, including disconnected
@@ -80,6 +81,9 @@ const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator
 
 const ROSTER_OPEN_KEY = "swarm-roster-open";
 const LAST_AGENT_KEY = "swarm-last-agent";
+
+// After the reload button: what the page before it showed.
+const before = takePlace();
 
 const reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.core?.invoke });
 const reportAttention = attentionReporter(globalThis.__TAURI__?.core?.invoke);
@@ -138,8 +142,8 @@ function App() {
     const timer = setTimeout(() => setTaskNotice(""), 8000);
     return () => clearTimeout(timer);
   }, [taskNotice]);
-  const [machine, setMachine] = useState(null);
-  const [harness, setHarness] = useState(null);
+  const [machine, setMachine] = useState(before?.machine ?? null);
+  const [harness, setHarness] = useState(before?.harness ?? null);
   const viewsRef = useRef([]);
   // On a desktop the sidebar sits beside the page and its state is kept. On
   // a phone it slides over the page, so it starts closed on every load.
@@ -220,7 +224,7 @@ function App() {
   useTeammateKeys(routeCrew && routeCrew.members);
   useSupervisorShortcut(state, route);
   const [freshIds, setFreshIds] = useState(new Set());
-  const seen = useRef({ maxId: 0, first: true, byAgent: {}, archives: new Set() });
+  const seen = useRef({ maxId: before?.seen?.maxId ?? 0, first: true, byAgent: before?.seen?.byAgent ?? {}, archives: new Set(before?.seen?.archives) });
   // Snapshot ownership is independent of message read cursors.
   const polling = useRef({ generation: 0, inFlight: null, queued: false, active: true, shown: null });
   // Messages the owner sent that the hub has not confirmed yet. They show
@@ -274,12 +278,23 @@ function App() {
 
   // Keep one conversation's loaded pages and reading position while visiting
   // another view. Discard them when changing agent or when its handle retires.
-  const conversation = useRef(null);
+  const conversation = useRef(before?.conversation ?? null);
   if (currentAgent && (conversation.current?.user !== focusUser
       || conversation.current.retirement !== currentRetirement)) {
     conversation.current = { user: focusUser, retirement: currentRetirement };
   }
-  if (!agentTab) conversation.current = null;
+  if (state && !agentTab) conversation.current = null;
+  // What the reload button gives to the next page.
+  keepPlace(() => ({ machine, harness, conversation: conversation.current, window: scrolled(),
+    roster: drawerRef.current?.querySelector(".roster")?.scrollTop ?? 0,
+    seen: { ...seen.current, archives: [...seen.current.archives] } }));
+  const loaded = !!state;
+  useLayoutEffect(() => {
+    if (!loaded || !before) return;
+    returnTo(before.window);
+    const roster = drawerRef.current?.querySelector(".roster");
+    if (roster) roster.scrollTop = before.roster;
+  }, [loaded]);
 
   // Remember when each agent was opened; the agent switcher lists recent ones first.
   useEffect(() => { if (focusUser) noteOpened(focusUser); }, [focusUser]);
@@ -360,7 +375,7 @@ function App() {
             delete st.byAgent[original_id];
           }
           for (const rec of s.recipients) {
-            if (st.first || !(rec.user_id in st.byAgent)) st.byAgent[rec.user_id] = maxId;
+            if (!(rec.user_id in st.byAgent)) st.byAgent[rec.user_id] = maxId;
           }
           st.maxId = maxId;
           // A page opened straight onto an agent that has since gone (a
@@ -371,6 +386,7 @@ function App() {
             location.replace("#/");
           st.first = false;
           setState(s);
+          noteUpdate(s);
           setConnected(true);
           reportAttention(s.recipients);
           reportNotifications(s.messages);
@@ -542,9 +558,10 @@ function App() {
       <${Settings} />
       <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
-        onClick=${() => location.reload()}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
+        onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
-  </header>`;
+  </header>
+  <div class="update-bar"><${UpdateNote} /></div>`;
 
   // The same columns while connecting, so the page does not slide into place.
   const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;

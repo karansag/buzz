@@ -311,6 +311,12 @@
     background: none; color: var(--text); font: inherit; cursor: pointer;
   }
   @media (pointer: coarse) { header.top .reload { min-height: 44px; } }
+  /* What is out of date: one line under the header, which stays while the page scrolls, and one in a chat or a terminal that fills the window. */
+  .update-note { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; margin: 0; font-size: 12px; color: var(--text); }
+  .update-bar { position: sticky; top: 0; z-index: 15; }
+  .update-bar .update-note { padding: 4px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .thread.focused .update-note, .scope.full .update-note { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--line); }
+  @media (pointer: coarse) { .update-note .mini { min-height: 44px; min-width: 44px; } }
   header.top .reload:active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
   .beacon.down { background: var(--dot-stopped); animation: none; }
   @keyframes beacon { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dot-working) 50%, transparent); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }

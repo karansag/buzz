@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import sys
 import time
 from urllib.parse import parse_qs
 from pathlib import Path
@@ -41,14 +42,66 @@ _digests: dict[str, tuple[int, int, str]] = {}
 
 
 def asset_digest(name: str) -> str:
-    """The first 16 hex digits of the bundle file's sha256, cached by mtime and size."""
-    path = PORTAL_STATIC_PATH / name
+    return _digest(PORTAL_STATIC_PATH / name)
+
+
+def _digest(path: Path) -> str:
+    """The first 16 hex digits of a file's sha256, cached by mtime and size."""
+    name = str(path)
     st = path.stat()
     cached = _digests.get(name)
     if cached is None or cached[:2] != (st.st_mtime_ns, st.st_size):
         cached = (st.st_mtime_ns, st.st_size, hashlib.sha256(path.read_bytes()).hexdigest()[:16])
         _digests[name] = cached
     return cached[2]
+
+
+def _files_digest(paths) -> str | None:
+    """One digest for several files, or None while one is being replaced."""
+    try:
+        return hashlib.sha256(" ".join(map(_digest, paths)).encode()).hexdigest()[:16]
+    except OSError:
+        return None
+
+
+def page_digest() -> str | None:
+    return _files_digest([PORTAL_PATH, *(PORTAL_STATIC_PATH / name for name in PORTAL_ASSETS)])
+
+
+def hub_files() -> list[Path]:
+    """The source files of this package that the running hub has loaded."""
+    package = __name__.split(".")[0]
+    return sorted({Path(m.__file__) for name, m in list(sys.modules.items())
+                   if name.split(".")[0] == package and (getattr(m, "__file__", None) or "").endswith(".py")})
+
+
+# How often the hub compares its own code with the files on disk.
+CODE_CHECK_S = 30.0
+
+
+class Landing:
+    """Compares the files on disk with those this hub started with, by content.
+    A landing changes them, and the hub runs the old ones until it restarts."""
+
+    def __init__(self):
+        self._code = hub_files()
+        self._page, self._hub = page_digest(), _files_digest(self._code)
+        self._since: float | None = None
+        self._same_code, self._checked = True, time.monotonic()
+
+    def look(self, now: float) -> tuple[str | None, float | None]:
+        """The page's digest, or None while it is not the one this hub started
+        with (new page code must not run against the old hub); and since when
+        an update waits for a restart, or None."""
+        # On every poll: an open page must not be offered files that the hub does not match.
+        same_page = page_digest() == self._page
+        if time.monotonic() - self._checked >= CODE_CHECK_S:
+            self._same_code, self._checked = _files_digest(self._code) == self._hub, time.monotonic()
+        if same_page and self._same_code:
+            self._since = None
+        elif self._since is None:
+            self._since = now
+        return (self._page if same_page else None), self._since
 
 
 class PortalStatic(StaticFiles):
@@ -99,6 +152,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     app.mount("/static", PortalStatic(directory=PORTAL_STATIC_PATH), name="portal-static")
     # Changes on every start: a page that saw another boot takes a full snapshot.
     boot = secrets.token_hex(4)
+    landing = Landing()
 
     @app.get("/idle-compact")
     def idle_compact_view(_: None = Depends(hub.require_owner)):
@@ -120,9 +174,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.get("/", response_class=HTMLResponse)
     def portal(_: None = Depends(hub.require_owner)):
+        # The page knows its own digest, and compares it with the state's.
+        page = PORTAL_PATH.read_text().replace('name="buzz-page" content=""', f'name="buzz-page" content="{page_digest() or ""}"')
         # Asset filenames are stable across builds. Version their URLs by
         # content so a normal refresh cannot reuse an older JS/CSS bundle.
-        page = PORTAL_PATH.read_text()
         for name in PORTAL_ASSETS:
             page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={asset_digest(name)}"')
         return HTMLResponse(page, headers={"Cache-Control": "no-store"})
@@ -184,7 +239,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         }
         encoded = {key: json_bytes(value) for key, value in sections.items()}
         stamps = {key: hashlib.blake2b(raw, digest_size=8).hexdigest() for key, raw in encoded.items()}
-        etag = '"' + hashlib.blake2b(boot.encode() + orjson.dumps(stamps), digest_size=12).hexdigest() + '"'
+        page, restart_since = landing.look(now)
+        etag = '"' + hashlib.blake2b(boot.encode() + orjson.dumps([stamps, page, restart_since]), digest_size=12).hexdigest() + '"'
         headers = {"ETag": etag, "Cache-Control": "no-store"}
         claims = request.headers.getlist("x-state-have")
         claim = claims[0] if claims else None
@@ -199,6 +255,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if _etag_matches(request.headers.get("if-none-match", ""), etag) and (claim is None or holds_all):
             return Response(status_code=304, headers=headers)
         parts = [b'{"now":' + orjson.dumps(now), b'"boot":' + orjson.dumps(boot),
+                 b'"page":' + orjson.dumps(page), b'"restart_since":' + orjson.dumps(restart_since),
                  b'"stamps":' + orjson.dumps(stamps)]
         # A rev that contradicts the messages it claims (newer than any row,
         # or not the newest of a current copy) gets the messages whole.
