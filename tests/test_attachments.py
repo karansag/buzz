@@ -224,6 +224,7 @@ def test_cleanup_deletes_old_messages_and_their_images(client, tmp_path):
 
 
 def test_retention_settings_of_zero_keep_everything(tmp_path, monkeypatch):
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, **kw: ("", None))
     monkeypatch.setenv("AGENT_SWARM_ATTACHMENT_RETENTION_DAYS", "0")
     monkeypatch.setenv("AGENT_SWARM_MESSAGE_RETENTION_DAYS", "0")
     monkeypatch.setattr(tmux, "deliver", lambda *a, **k: (True, None))

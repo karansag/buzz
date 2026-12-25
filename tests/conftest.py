@@ -4,6 +4,8 @@
 import json
 import os
 import re
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,12 +13,44 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from tests import tmux_guard
+
+# Before importing Buzz: several modules bind paths at import, and collection
+# and session fixtures run before the per-test environment is in place.
+_suite = pytest.MonkeyPatch()
+_roots = ExitStack()
+_home = tempfile.TemporaryDirectory(prefix="buzz-home-")
+_suite.setenv("HOME", _home.name)
+for _var in ("AGENT_SWARM_DB", "AGENT_SWARM_NODE_HOME", "AGENT_SWARM_HANDOFF_DIR",
+             "AGENT_SWARM_CONFIG", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
+             "PI_CODING_AGENT_DIR", "ANTIGRAVITY_APP_DATA_DIR"):
+    _suite.delenv(_var, raising=False)
+_refused = tmux_guard.isolate(_roots.enter_context(tmux_guard.short_root()), _suite)
+
 from agent_swarm import client as buzz, handoff, harnesses, names, occupant, server, tmux
 from agent_swarm.routes import agents as agents_routes
 
 
+def pytest_unconfigure(config):
+    try:
+        tmux_guard.check(_refused)
+    finally:
+        _suite.undo()
+        _roots.close()
+        _home.cleanup()
+
+
+@pytest.fixture(autouse=True)
+def _private_tmux():
+    with tmux_guard.short_root() as root, pytest.MonkeyPatch.context() as patch:
+        refused = tmux_guard.isolate(root, patch)
+        yield refused
+        tmux_guard.check(refused)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_settings(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AGENT_SWARM_CONFIG", str(tmp_path / "no-such-node.toml"))
     for flavor in harnesses.SPAWNABLE_FLAVORS:
         monkeypatch.delenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", raising=False)
@@ -279,6 +313,7 @@ def client(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def hub(tmp_path, monkeypatch):
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, **kw: ("", None))
     monkeypatch.setattr(tmux, "server_id", lambda: "srv-1")
     monkeypatch.setattr(tmux, "resolve_pane", lambda t: (t, t))
     monkeypatch.setattr(

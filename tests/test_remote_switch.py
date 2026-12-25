@@ -53,6 +53,8 @@ class Mac:
             here.setattr(tmux, "server_id", lambda: SERVER)
             here.setattr(tmux, "pane_table", self.table)
             here.setattr(tmux, "respawn_pane", self.respawned)
+            for name in ("tag_pane", "rename_window"):  # its pane ids are also those of live panes here
+                here.setattr(tmux, name, lambda *a: (True, None))
             here.setattr(occupant, "read", lambda pane, flavor: (self.process, None))
             here.setattr(occupant, "not_idle", lambda *a: None)
             self.asked.append(frame)

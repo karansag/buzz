@@ -10,6 +10,7 @@ from agent_swarm import client, config, harnesses, tmux
 
 
 def test_unregister_defaults_to_current_pane(monkeypatch, fake_hub):
+    monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: None)
     monkeypatch.setattr(client, "current_pane", lambda: "marin:1.2")
     monkeypatch.setattr(
         client, "whoami_lookup", lambda who: {"user_id": "marten" if who["pane"] == "marin:1.2" else None}
@@ -547,6 +548,7 @@ def test_harness_of_names_each_harness_process():
 
 
 def _register_under(monkeypatch, *ancestry):
+    monkeypatch.setattr(tmux, "pane_process", lambda pane: None)
     monkeypatch.setattr(tmux, "ancestors", lambda pid=None: [(9, "/bin/bash -c x"), *enumerate(ancestry)])
     monkeypatch.setattr(client, "current_pane", lambda: "%5")
     monkeypatch.setattr(tmux, "process_in_pane", lambda pane, pid=None: True)
@@ -713,6 +715,7 @@ def test_a_command_that_reads_its_own_failures_still_gets_them(monkeypatch, caps
 
 
 def test_switch_and_resume_send_who_is_acting(monkeypatch, capsys):
+    monkeypatch.setattr(client, "current_pane", lambda: None)
     # The hub decides from the actor whether the caller may manage the
     # target (owner, its queen, or the swarm supervisor).
     sent = []

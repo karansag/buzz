@@ -42,6 +42,10 @@ def main() -> int:
         os.environ |= {"AGENT_SWARM_HANDOFF_DIR": f"{scratch}/handoffs", "PI_CODING_AGENT_DIR": f"{scratch}/pi"}
         env = {key: value for key, value in os.environ.items() if not key.startswith(("TMUX", "CLAUDECODE", "CLAUDE_CODE_"))}
         env |= {"TMUX_TMPDIR": scratch, "AGENT_SWARM_AUTOREGISTER": "0"}
+        # Also isolate any tmux call made by Buzz itself during the trial.
+        os.environ.pop("TMUX", None)
+        os.environ.pop("TMUX_PANE", None)
+        os.environ["TMUX_TMPDIR"] = scratch
         return trial(folder, env)
 
 
@@ -51,7 +55,7 @@ def trial(folder: str, env: dict) -> int:
     made: list[Path] = []
 
     def tmux(*args: str) -> str:
-        return subprocess.run(["tmux", *args], env=env, capture_output=True, text=True).stdout
+        return subprocess.run(["tmux", "-L", "jobs", "-f", "/dev/null", *args], env=env, capture_output=True, text=True).stdout
 
     def start(name: str, options: str) -> None:
         tmux("new-window", "-d", "-n", name, "-c", folder, f"{CLAUDE} {options}")
@@ -74,7 +78,7 @@ def trial(folder: str, env: dict) -> int:
             raise SystemExit(f"no switch to {to}: {item.skip}")
         return item
 
-    tmux("-f", "/dev/null", "new-session", "-d", "-s", "trial", "-x", "110", "-y", "40", "-c", folder, "sleep 900")
+    tmux("new-session", "-d", "-s", "trial", "-x", "110", "-y", "40", "-c", folder, "sleep 900")
     try:
         sessions = {case: str(uuid.uuid4()) for case in CASES}
         for case, session in sessions.items():

@@ -364,7 +364,8 @@ def test_the_dashboard_knows_the_way_back_but_not_the_token(failed):
     assert listed()["switched_from"] is None
 
 
-def test_the_cli_warns_before_it_goes_back(fake_hub, capsys):
+def test_the_cli_warns_before_it_goes_back(fake_hub, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "current_pane", lambda: None)
     done = {"node": "n", "pane_label": "agents:1.0", "cwd": "/w", "launch": "ok"}
     planned = {"status": "planned", "to": "claude", "left": "agy", "left_behind": 1}
     fake_hub.handler = lambda method, path, kw: (200, planned if kw["json"].get("source") and not kw["json"]["apply"] else done)

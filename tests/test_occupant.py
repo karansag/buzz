@@ -413,13 +413,13 @@ def test_an_agent_switching_itself_is_checked_like_any_other(pane, force):
 
 @pytest.mark.skipif(not shutil.which("tmux") or not os.path.exists("/proc/self/environ"), reason="needs tmux and /proc")
 def test_a_launch_has_ended_only_when_its_pane_is_a_plain_shell_again(monkeypatch, tmp_path):
-    socket = tmp_path / "s"
+    sock = "ended-" + uuid.uuid4().hex
     real = subprocess.run
     env = {**{k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE")}, "HOME": str(tmp_path)}
 
     def run(args, **kw):
         if args[0] == "tmux":
-            args = ["tmux", "-S", str(socket), "-f", "/dev/null", *args[1:]]
+            args = ["tmux", "-L", sock, "-f", "/dev/null", *args[1:]]
             kw.setdefault("env", env)
         return real(args, **kw)
 

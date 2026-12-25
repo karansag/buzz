@@ -289,14 +289,17 @@ def scratch_tmux(monkeypatch, tmp_path):
 
     if not shutil.which("tmux"):
         pytest.skip("tmux is not installed")
-    sockets = tmp_path / "tmux"
-    sockets.mkdir()
-    monkeypatch.setenv("TMUX_TMPDIR", str(sockets))
-    monkeypatch.delenv("TMUX", raising=False)
-    monkeypatch.delenv("TMUX_PANE", raising=False)
+    original = subprocess.run
+
+    def named(argv, **kwargs):
+        if argv[0] == "tmux":
+            argv = ["tmux", "-L", "spawn", "-f", "/dev/null", *argv[1:]]
+        return original(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", named)
 
     def run(*args):
-        return subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5)
+        return named(["tmux", *args], capture_output=True, text=True, timeout=5)
 
     assert run("new-session", "-d", "-s", "agents-old", "-c", str(tmp_path)).returncode == 0
     yield run
