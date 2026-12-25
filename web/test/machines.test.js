@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { machineColor, machineList } from "../src/machines.js";
+import { machineColor, machineList, oldBuzz } from "../src/machines.js";
 
 test("machine identity survives disconnection and roster reorder", () => {
   const nodes = [{ name: "laptop", connected: true }, { name: "hub", local: true, connected: true }];
@@ -19,4 +19,11 @@ test("missing provenance remains visible without inventing a hub assignment", ()
   assert.deepEqual(machineList([], [{ pane_alive: false }]).map(n => n.name), ["Unknown machine"]);
   assert.equal(machineColor(null), machineColor(undefined));
   assert.deepEqual(machineList(), []);
+});
+
+test("only a machine with other Buzz code than the hub is called out of date", () => {
+  assert.equal(oldBuzz({ name: "laptop", connected: true, outdated: false }), null);
+  assert.equal(oldBuzz(undefined), null); // a machine that is not enrolled any more
+  assert.match(oldBuzz({ name: "laptop", connected: true, outdated: true }).text, /^is out of date$/);
+  assert.match(oldBuzz({ name: "laptop", connected: false, outdated: true }).text, /^was out of date when last connected$/);
 });

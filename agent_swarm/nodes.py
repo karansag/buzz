@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, handoff, harnesses, input_guard, occupant, protocol, rex, tmux, transcript_check
+from . import activity, config, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -647,6 +647,7 @@ class RemoteNode:
         self.harnesses: list[str] = []
         self.spawn_dirs: list[str] = []
         self.features: frozenset[str] = frozenset()
+        self.code: dict[str, str] | None = None
 
     # ---- driven by the socket reader, on the loop -------------------------
 
@@ -656,6 +657,7 @@ class RemoteNode:
         self.harnesses = list(frame.get("harnesses") or [])
         self.spawn_dirs = list(frame.get("spawn_dirs") or [])
         self.features = frozenset(frame.get("features") or ())
+        self.code = loaded_code.reported(frame.get("code"))
 
     def observed(self, frame: dict) -> None:
         with self._reported:

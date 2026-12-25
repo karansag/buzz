@@ -1180,6 +1180,7 @@
 .machine-choice strong { display:flex; align-items:center; gap:7px; font-size:12px; font-weight:500; overflow-wrap:anywhere; }
 .machine-choice strong small { color:var(--text-dim); font-size:9px; border:1px solid var(--line); border-radius:3px; padding:0 4px; }
 .machine-choice > span { font-size:10px; color:var(--text-dim); }
+.machine-choice > .old-buzz, .old-buzz { color:var(--accent-dim); }
 .machine-choice.active { border-color:var(--machine); background:color-mix(in srgb,var(--machine) 10%,var(--bg-2)); }
 .machine-choice:hover { background:color-mix(in srgb,var(--machine) 8%,var(--bg-2)); }
 .machine-choice.disconnected { border-top-style:dashed; }

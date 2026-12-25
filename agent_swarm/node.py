@@ -39,7 +39,19 @@ from pathlib import Path
 
 import httpx
 
-from . import attachments, config, handoff, harnesses, nodes, occupant, protocol, restore, tmux
+from . import (
+    attachments,
+    config,
+    handoff,
+    harnesses,
+    loaded_code,
+    model_switch,  # noqa: F401 - input_guard loads it later: then it could be newer than the rest
+    nodes,
+    occupant,
+    protocol,
+    restore,
+    tmux,
+)
 
 log = logging.getLogger("agent_swarm.node")
 
@@ -499,6 +511,7 @@ class Daemon:
         self.snapshot_every = snapshot_every
         self.max_queued = max_queued
         self.maintenance = maintenance
+        self.code = loaded_code.loaded()
         self.watched: dict[str, str | None] = {}  # pane -> tmux_server the hub expects
         self.generation = 0  # the hub's number for this connection, for the log
         self.current_session: _Session | None = None
@@ -515,7 +528,7 @@ class Daemon:
     def hello(self) -> dict:
         return protocol.hello(
             self.settings.node, package_version(), self.executor.local.server_id(), harnesses_here(),
-            self.executor.local.spawn_dirs,
+            self.executor.local.spawn_dirs, code=self.code,
         )
 
     def _set_watch(self, panes: list[dict]) -> None:

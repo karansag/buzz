@@ -564,6 +564,13 @@ function machineColor(name) {
 	for (const c of machineName(name)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
 	return COLORS$1[(hash >>> 0) % COLORS$1.length];
 }
+function oldBuzz(node) {
+	if (!node?.outdated) return null;
+	return {
+		text: node.connected ? "is out of date" : "was out of date when last connected",
+		title: `Fixes that the hub has are missing on ${machineName(node.name)}. Update Buzz there and restart its buzz-node.`
+	};
+}
 function machineList(nodes = [], recipients = []) {
 	const all = new Map(nodes.map((n) => [machineName(n.name), {
 		...n,
@@ -20623,6 +20630,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	const status = r ? agentStatus(r) : "unknown";
 	const st = STATE[status] || STATE.unknown;
 	const detail = r?.activity?.detail;
+	const old = r ? oldBuzz((state.nodes || []).find((n) => n.name === r.node)) : null;
 	const ctx = r?.pane_alive ? contextChip(r.activity?.context) : null;
 	const queened = (state.teams || []).filter((t) => t.queen === user);
 	const teamIds = new Set(queened.map((t) => t.id));
@@ -20685,6 +20693,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
           </span>
           <span class="meta-group">
             <span class="meta-item"><${MachineBadge} node=${r.node} /></span>
+            ${old && m$1`<span class="meta-item old-buzz" title=${old.title}>Buzz on ${r.node} ${old.text}</span>`}
             <span class="meta-item">pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}</span>
           </span>
           <span class="meta-group">
@@ -20933,6 +20942,7 @@ function MachineBar({ state, machine, selectMachine }) {
           onClick=${() => selectMachine(machine === n.name ? null : n.name)}>
         <strong><span class="machine-mark" aria-hidden="true"></span>${n.name}${n.local && m$1`<small>hub</small>`}</strong>
         <span>${n.connected ? "Connected" : n.missing ? "Not enrolled" : "Disconnected"} · ${n.live} live${n.total > n.live ? ` / ${n.total} registered` : " agents"}</span>
+        ${oldBuzz(n) && m$1`<span class="old-buzz" title=${oldBuzz(n).title}>Buzz ${oldBuzz(n).text}</span>`}
       </button>`)}
     </div>
     ${machine !== null && m$1`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}

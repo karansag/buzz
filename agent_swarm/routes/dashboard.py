@@ -212,6 +212,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             live = hub.fleet.get(n["name"])
             n["connected"] = live is not None
             n["spawn_dirs"] = live.spawn_dirs if live is not None else []
+            n["outdated"] = hub.node_outdated(n)
         local = {"name": hub.fleet.local.name, "local": True, "connected": True,
                  "spawn_dirs": hub.fleet.local.spawn_dirs}
         teams = db.list_teams(hub.conn)

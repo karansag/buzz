@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, model_switch, nodes, occupant, rex, tmux, undelivered
+from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, tmux, undelivered
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -393,6 +393,7 @@ class Hub:
         # Per-agent activity state, mutated by the monitor loop and read by
         # /api/state. Keyed by user_id; see agent_swarm.activity.step for the shape.
         self.registry: dict[str, dict] = {}
+        self.code = loaded_code.HubCode()
         self.interval = float(os.environ.get("AGENT_SWARM_MONITOR_INTERVAL", "5.0"))
         self.grace = float(os.environ.get("AGENT_SWARM_ATTENTION_GRACE", "60.0"))
         # How often the supervisor is told about traffic it was not party to.
@@ -922,6 +923,13 @@ class Hub:
             if isinstance(node, nodes.RemoteNode):
                 node.fence(reason)
             self.fleet.remove(name)
+
+    def node_outdated(self, row: dict) -> bool:
+        """Whether an enrolled machine runs, or last ran, other Buzz code than
+        this hub. Takes the file hashes out of its db.list_nodes row: only the
+        answer goes to the page. One that never connected is not out of date."""
+        code = row.pop("code")
+        return row["last_seen"] is not None and self.code.outdated(code)
 
     def agent_or_404(self, user_id: str) -> dict:
         recipient = db.get_recipient(self.conn, user_id)

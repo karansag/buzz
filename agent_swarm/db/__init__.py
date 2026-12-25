@@ -137,6 +137,7 @@ from .nodes import (  # noqa: F401
     node_for_token,
     node_snapshot,
     save_node_snapshot,
+    set_node_code,
     set_node_token,
     touch_node,
 )

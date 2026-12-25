@@ -53,6 +53,10 @@ A worker can paste a message into tmux and lose the network before replying. To 
 | Node crashes mid-delivery | Delivery ends as `unknown`; resend manually from the dashboard if needed. |
 | Pane gone on a live node | `buzz prune` removes confirmed-missing panes and ignores disconnected nodes. |
 
+## Updating a machine
+
+Update Buzz there and restart its `buzz-node`. A node says in its hello which package files it runs, as a hash per file. When one differs from the hub's copy, the dashboard shows "Buzz on <machine> is out of date" on the machine and on its agents' pages. Files that a node does not use (the page, the hub's routes, the CLI) do not count. A machine that is offline keeps the last answer. Nothing updates by itself.
+
 ## Migrating a standalone hub
 
 Move agents, teams, and tasks from a machine that ran its own hub using a JSON bundle:

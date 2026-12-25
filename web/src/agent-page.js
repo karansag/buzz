@@ -1,4 +1,5 @@
 // An agent's page: its status, controls, conversations, and tasks.
+import { oldBuzz } from "./machines.js";
 import { contextChip } from "./context.js";
 import { OwnerNote } from "./owner-note.js";
 import { useAgentHistory } from "./agent-history.js";
@@ -154,6 +155,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const status = r ? agentStatus(r) : "unknown";
   const st = STATE[status] || STATE.unknown;
   const detail = r?.activity?.detail;
+  const old = r ? oldBuzz((state.nodes || []).find(n => n.name === r.node)) : null;
   const ctx = r?.pane_alive ? contextChip(r.activity?.context) : null;
   // A queen's page also lists her teams' tasks, whoever now holds them.
   const queened = (state.teams || []).filter(t => t.queen === user);
@@ -217,6 +219,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
           </span>
           <span class="meta-group">
             <span class="meta-item"><${MachineBadge} node=${r.node} /></span>
+            ${old && html`<span class="meta-item old-buzz" title=${old.title}>Buzz on ${r.node} ${old.text}</span>`}
             <span class="meta-item">pane <b>${r.pane_label}</b>${r.pane_alive ? "" : " (stopped)"}</span>
           </span>
           <span class="meta-group">

@@ -81,6 +81,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             await ws.close(code=1008, reason="token no longer valid")
             return
         db.touch_node(hub.conn, name, node.version, node.tmux_server, node.harnesses)
+        db.set_node_code(hub.conn, name, node.code)
         log.info("node %s connected (generation %d)", name, node.generation)
         try:
             await ws.send_json(
@@ -228,6 +229,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         rows = db.list_nodes(hub.conn)
         for row in rows:
             row["connected"] = row["name"] in hub.fleet.names()
+            row["outdated"] = hub.node_outdated(row)
         return {"nodes": rows, "local": hub.fleet.local.name}
 
     @app.post("/nodes/{name}/token")

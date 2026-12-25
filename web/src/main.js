@@ -12,7 +12,7 @@ import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
 import { openLinksInSafari } from "./safari-links.js";
 import { IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
-import { machineColor, machineList } from "./machines.js";
+import { machineColor, machineList, oldBuzz } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { HiveView } from "./hive.js";
 import { TabView } from "./tabs.js";
@@ -54,6 +54,7 @@ function MachineBar({ state, machine, selectMachine }) {
           onClick=${() => selectMachine(machine === n.name ? null : n.name)}>
         <strong><span class="machine-mark" aria-hidden="true"></span>${n.name}${n.local && html`<small>hub</small>`}</strong>
         <span>${n.connected ? "Connected" : n.missing ? "Not enrolled" : "Disconnected"} · ${n.live} live${n.total > n.live ? ` / ${n.total} registered` : " agents"}</span>
+        ${oldBuzz(n) && html`<span class="old-buzz" title=${oldBuzz(n).title}>Buzz ${oldBuzz(n).text}</span>`}
       </button>`)}
     </div>
     ${machine !== null && html`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}

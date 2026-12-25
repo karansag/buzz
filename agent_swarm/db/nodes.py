@@ -71,6 +71,13 @@ def touch_node(
 
 
 @_writes
+def set_node_code(conn: sqlite3.Connection, name: str, code: dict[str, str] | None) -> None:
+    """Keep what the node that just connected runs; None when it does not say,
+    also after one that did."""
+    conn.execute("UPDATE nodes SET code=? WHERE name=?", (json.dumps(code) if code else None, name))
+
+
+@_writes
 def save_node_snapshot(conn: sqlite3.Connection, node: str, snapshot: dict) -> None:
     """Keep `node`'s newest snapshot, replacing the one before it."""
     conn.execute(
@@ -93,12 +100,13 @@ def node_snapshot(conn: sqlite3.Connection, node: str) -> dict | None:
 
 def list_nodes(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
-        "SELECT name, created_at, last_seen, version, tmux_server, harnesses FROM nodes ORDER BY name"
+        "SELECT name, created_at, last_seen, version, tmux_server, harnesses, code FROM nodes ORDER BY name"
     ).fetchall()
     result = []
     for r in rows:
         d = dict(r)
         d["harnesses"] = json.loads(d["harnesses"]) if d.get("harnesses") else []
+        d["code"] = json.loads(d["code"]) if d["code"] else None
         result.append(d)
     return result
 

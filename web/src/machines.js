@@ -7,6 +7,13 @@ export function machineColor(name) {
   for (const c of machineName(name)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
   return COLORS[(hash >>> 0) % COLORS.length];
 }
+// A machine whose node runs other Buzz code than the hub: what to say, or null.
+// Disconnected, it is what the node ran when it was last here.
+export function oldBuzz(node) {
+  if (!node?.outdated) return null;
+  return { text: node.connected ? "is out of date" : "was out of date when last connected",
+    title: `Fixes that the hub has are missing on ${machineName(node.name)}. Update Buzz there and restart its buzz-node.` };
+}
 export function machineList(nodes = [], recipients = []) {
   const all = new Map(nodes.map(n => [machineName(n.name), { ...n, name: machineName(n.name) }]));
   for (const r of recipients) {

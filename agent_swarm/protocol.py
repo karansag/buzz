@@ -70,7 +70,9 @@ FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check
 def hello(
     node: str, version: str, tmux_server: str | None, harnesses: list[str],
     spawn_dirs: list[str] = (), features: tuple[str, ...] = FEATURES,
+    code: dict[str, str] | None = None,
 ) -> dict:
+    """`code`: a hash per package file the node runs (loaded_code)."""
     return {
         "type": "hello",
         "protocol": PROTOCOL,
@@ -80,6 +82,7 @@ def hello(
         "harnesses": harnesses,
         "spawn_dirs": list(spawn_dirs),
         "features": list(features),
+        "code": code,
     }
 
 

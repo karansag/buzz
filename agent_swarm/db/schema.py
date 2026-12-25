@@ -238,7 +238,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     last_seen   REAL,
     version     TEXT,
     tmux_server TEXT,
-    harnesses   TEXT
+    harnesses   TEXT,
+    code        TEXT
 );
 
 CREATE TABLE IF NOT EXISTS service_senders (
@@ -383,6 +384,7 @@ ADDED_COLUMNS = (
     ("launches", "switched_at", "REAL"),
     ("task_comments", "readers", "TEXT"),
     ("task_comments", "client_id", "TEXT"),
+    ("nodes", "code", "TEXT"),
 )
 
 
