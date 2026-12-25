@@ -370,6 +370,15 @@ class Executor:
             return protocol.result(op_id, "ok", keys=keys)
         if kind.startswith("handoff_"):
             return self._handoff(op_id, kind, a)
+        if kind == "first_give":
+            r = self.local.first_give(op_id, a["pane"], a["tmux_server"], a["token"], a["plan_id"], a["which"])
+            return protocol.result(op_id, r.status, r.error)
+        if kind == "first_check":
+            try:
+                found = self.local.first_check(a["pane"], a["session"], a["plan_id"], a["which"])
+            except nodes.Unavailable as e:
+                return protocol.result(op_id, "failed", str(e))
+            return protocol.result(op_id, "ok", found=found)
         if kind == "kill":
             r = self.local.kill(op_id, a["pane"], a.get("tmux_server"))
             return protocol.result(op_id, r.status, r.error)

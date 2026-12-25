@@ -596,7 +596,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 # The agent itself registering from its launched pane ends a
                 # restart or switch; its held messages go out from the drainer.
                 db.held.launch_registered(hub.conn, user_id, **claim)
-                if db.held.held_count(hub.conn, user_id):
+                if db.held.held_count(hub.conn, user_id) or user_id in db.held.first_pending(hub.conn):
                     hub.wake_drain(user_id)
         peers = [r for r in hub.annotated_recipients() if r["user_id"] != user_id]
         return {
@@ -1281,6 +1281,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if became := _became(token):
             return became
         if front and tmux.harness_matches(flavor, front):
+            if why := hub.conversation_waits(db.held.launch_with(hub.conn, token)):
+                return "registering", why
             return "registering", f"{flavor} runs but has not registered yet; it may wait for a login or a first turn"
         return "unknown", (f"it did not register within {RESTART_WAIT:g}s and "
                            + (f"{front} is in front in its pane" if front else "its pane cannot be seen")
@@ -1327,7 +1329,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 item = node.handoff_plan(
                     {**row, "cwd": cwd, "status": status},
                     {"to": req.to, "model": req.model, "max_chars": req.max_chars, "force": req.force,
-                     "rewrite": req.rewrite, "over_window": req.over_window, "convert": req.convert},
+                     "rewrite": req.rewrite, "over_window": req.over_window, "convert": req.convert,
+                     # An older node does not know this option.
+                     **({"give_message": True} if node.gives_first_message() else {})},
                     _expected(row, req.force), dry_run=req.dry_run, fingerprint=req.fingerprint)
             except nodes.Unavailable as error:
                 raise HTTPException(status_code=409, detail={"error": str(error)}) from error
@@ -1367,6 +1371,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     hub.conn, row, node=row["node"], tmux_pane=row["tmux_pane"],
                     tmux_server=row.get("tmux_server"), flavor=req.to,
                     expected_session=session,
+                    first=item.plan["session_id"] if item.plan.get("given") else None,
                 )
                 if started is None:
                     return nodes.Result("failed", f"{user_id}'s registration changed while the switch was prepared; "

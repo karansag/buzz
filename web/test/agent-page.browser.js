@@ -115,7 +115,8 @@ test('offline agents show per team and can be retired, there or from their page'
 test('after a failed switch the page offers the harness from before it', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const asked = [], stopped = state.recipients.find(x => x.user_id === 'stopped-agent');
-  Object.assign(stopped, { switched_from: 'claude', since_switch: 2, flavor: 'agy' });
+  Object.assign(stopped, { switched_from: 'claude', since_switch: 2, flavor: 'agy',
+    conversation_note: 'the conversation is not handed over yet: waiting at a trust prompt' });
   await page.route('**/agents/*/resume', async r => {
     asked.push(r.request().postDataJSON());
     if (asked.length === 1) return r.fulfill({ status: 409, json: { detail: { error: "pi still runs in stopped-agent's pane" } } });
@@ -126,6 +127,7 @@ test('after a failed switch the page offers the harness from before it', async (
     await page.goto(base + '#/agent/stopped-agent');
     await page.locator('.fhead').getByRole('button', { name: 'resume agent', exact: true }).waitFor();
     const back = page.locator('.fhead').getByRole('button', { name: 'go back to claude', exact: true });
+    await page.locator('.fhead').getByText('the conversation is not handed over yet: waiting at a trust prompt').waitFor();
     await back.click();
     assert.match(await page.locator('.page-dialog-message').textContent(), /does not have what agy received and did since: 2 messages\./);
     await page.locator('.page-dialog').getByRole('button', { name: 'Cancel' }).click();

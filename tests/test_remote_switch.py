@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_swarm import codex_launch, config, db, handoff, node, nodes, occupant, protocol, restore, tmux
+from agent_swarm import codex_launch, config, db, first_delivery, handoff, node, nodes, occupant, protocol, restore, tmux
 from tests.test_remote import connect, in_thread, remote_hub  # noqa: F401 - a fixture
 
 SESSION = "fake-session-1"
@@ -35,7 +35,7 @@ class Mac:
         self.executor = node.Executor(nodes.LocalNode("macbook"), node.OpStore(tmp_path / "ops.sqlite"),
                                       recipients=recipients)
         self.asked, self.replies, self.launched = [], [], []
-        self.front = "claude"
+        self.front, self.target = "claude", "pi"
         self.cwd, self.process, self.respawn, self.before = self.work, PROCESS, (True, None), lambda frame: None
 
     def table(self):
@@ -62,7 +62,7 @@ class Mac:
 
     def respawned(self, pane, cwd, launch):
         self.launched.append(launch)
-        self.front = "claude" if "claude --" in launch else "pi"
+        self.front = "claude" if "claude --" in launch else self.target
         return self.respawn
 
     def kinds(self):
@@ -383,3 +383,29 @@ def test_the_way_back_on_another_machine_needs_its_pane_closed(far):
     assert r.status_code == 200, r.text
     assert SESSION in spawned[0][0] and spawned[0][1] == far.mac.work
     assert (far.row["flavor"], far.row["agent_id"], far.row["tmux_pane"]) == ("claude", SESSION, "%3")
+
+
+def test_a_node_gives_agy_its_conversation_from_its_own_disk(far, monkeypatch, tmp_path):
+    """The hub names the plan, and has none of the text."""
+    typed = []
+    monkeypatch.setenv("ANTIGRAVITY_APP_DATA_DIR", str(tmp_path / "mac" / "agy"))
+    monkeypatch.setattr(first_delivery, "refusal", lambda pane, token: None if token == db.held.launch(
+        far.conn, "puffin")["token"] else "another launch")
+    monkeypatch.setattr(tmux, "deliver", lambda pane, text, **k: typed.append(text) or (True, None))
+    hub = far.app.state.hub
+    far.mac.target = "agy"
+    r = far.switch(to="agy")
+    assert r.status_code == 200 and "first message" in r.json()["plan"]["given_note"], r.text
+    in_thread(lambda: hub.drain("puffin"))[0].join(10)
+    assert len(typed) == 1 and SECRET in typed[0]
+    assert far.mac.asked[-1]["kind"] == "first_give" and SECRET not in json.dumps(far.mac.asked + far.mac.replies)
+    assert SECRET not in far.mac.launched[0] and SECRET not in json.dumps(db.held.launch(far.conn, "puffin"))
+
+
+@pytest.mark.parametrize("far", [tuple(f for f in protocol.FEATURES if f != "first_message")], indirect=True)
+def test_a_node_without_the_first_message_seeds_agy_with_files_as_before(far):
+    far.mac.target = "agy"
+    r = far.switch(to="agy")
+    assert r.status_code == 200 and not r.json()["plan"]["given"], r.text
+    assert "give_message" not in far.mac.asked[0]["args"]["options"]
+    assert " -i " in far.mac.launched[0] and db.held.launch(far.conn, "puffin")["first"] is None

@@ -1362,7 +1362,8 @@ def test_applied_switch_records_only_a_session_id_that_exists(client, monkeypatc
     client.app.state.hub.registry[user] = {"status": "idle", "context": {"percent": 90}}
     r = switch(client, user, to=to, model=model)
     assert r.status_code == 200, r.text
-    assert r.json()["status"] == "registering" and "has not registered yet" in r.json()["warning"]
+    assert r.json()["status"] == "registering"
+    assert ("not handed over yet" if to == "agy" else "has not registered yet") in r.json()["warning"]
     row = db.get_recipient(conn, user)
     assert row["model"] == model
     assert user not in client.app.state.hub.registry

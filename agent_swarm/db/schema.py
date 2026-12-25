@@ -345,7 +345,9 @@ CREATE TABLE IF NOT EXISTS launches (
     -- The lineage `source` is a session of, and when the switch away from it
     -- began. Later tries keep both.
     source_lineage TEXT,
-    switched_at REAL
+    switched_at REAL,
+    -- A conversation that agy gets after its start (JSON, see held.first).
+    first       TEXT
 );
 
 -- Messages the owner pinned in the dashboard.
@@ -382,6 +384,7 @@ ADDED_COLUMNS = (
     ("launches", "source", "TEXT"),
     ("launches", "source_lineage", "TEXT"),
     ("launches", "switched_at", "REAL"),
+    ("launches", "first", "TEXT"),
     ("task_comments", "readers", "TEXT"),
     ("task_comments", "client_id", "TEXT"),
     ("nodes", "code", "TEXT"),

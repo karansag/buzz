@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent_swarm import client as cli
-from agent_swarm import db, occupant, tmux
+from agent_swarm import db, nodes, occupant, tmux
 from agent_swarm.routes import agents as agents_routes
 from helpers import register
 from test_switch_outcome import agent  # noqa: F401
@@ -240,6 +240,12 @@ def nameless(agent, monkeypatch, tmp_path):
     r = agent.switch(lambda: agent.register(flavor="agy"), front="agy", to="agy")
     assert r.status_code == 200, r.text
     assert (agent.row["flavor"], agent.row["agent_id"], agent.launch["state"]) == ("agy", None, "registered")
+    # It got its conversation; without a session id there is no log to find it in.
+    monkeypatch.setattr(nodes.LocalNode, "first_give", lambda *a: nodes.Result("ok"))
+    monkeypatch.setattr(agent.hub, "FIRST_LOG_WAIT", 0.0)
+    for _ in range(2):
+        agent.hub.drain(agent.user)
+    assert "did not name its session" in agent.launch["first"]["note"] and agent.launch["first"]["state"] == "done"
     agent.spawned, agent.answer = [], None
     monkeypatch.setattr(tmux, "spawn_window", lambda **kwargs: (
         agent.spawned.append(kwargs["command"]), agent.answer or (tmux.Created("0:0.0", "0:0.0", "srv-1"), None))[1])

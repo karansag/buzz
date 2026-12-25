@@ -1556,10 +1556,15 @@ class Hub:
             with self.drain_lock:
                 wanted, self.drain_wanted = self.drain_wanted, set()
             try:
-                for user_id in sorted(wanted | set(db.held.held_recipients(self.conn))):
-                    self.drain(user_id, wait=0.5)
+                agents = sorted(wanted | set(db.held.held_recipients(self.conn)) | db.held.first_pending(self.conn))
             except Exception:  # noqa: BLE001 - the thread must outlive one bad pass
-                log.exception("draining held messages failed")
+                log.exception("looking for held messages failed")
+                continue
+            for user_id in agents:
+                try:
+                    self.drain(user_id, wait=0.5)
+                except Exception:  # noqa: BLE001 - nor may one agent stop the round for those after it
+                    log.exception("draining the held messages of %s failed", user_id)
 
     def drain(self, user_id: str, until: int | None = None, wait: float | None = None) -> None:
         """Deliver the agent's held messages, oldest first, while it is ready.
@@ -1575,6 +1580,10 @@ class Hub:
             db.held.note_reason(self.conn, user_id, "held: another input to its pane is still going on")
             return
         try:
+            try:
+                self._hand_over(user_id)
+            except Exception:  # noqa: BLE001 - a sender's own drain comes here too, and its message is stored
+                log.exception("giving %s its conversation failed", user_id)
             while (head := db.held.head(self.conn, user_id)) is not None:
                 current = db.get_recipient(self.conn, user_id)
                 if current is None:
@@ -1667,6 +1676,79 @@ class Hub:
                     for sender, text in undelivered.notices(waiting, reason).items()]
         return tell
 
+    # How long agy's log may take to show the first message.
+    FIRST_LOG_WAIT = 60.0
+
+    def _hand_over(self, user_id: str) -> None:
+        """Give an agy that a switch started its conversation, one step per
+        call: type it, then look for it in agy's log, and if it did not arrive
+        whole, type the prompt that names its files. Under the pane lock.
+        """
+        with self.restart_lock:
+            if user_id in self.restarting:
+                return
+        launch, current = db.held.launch(self.conn, user_id), db.get_recipient(self.conn, user_id)
+        first = launch and launch["first"]
+        if not first or first["state"] == "done" or current is None:
+            return
+
+        def note(said: str | None, **changes) -> None:
+            db.held.set_first(self.conn, launch["token"], first, note=said, **changes)
+
+        node = self.node_of(current)
+        if reason := self.offline(current, node, self.try_snapshot(node, fresh=True)):
+            return note(reason)
+        if not node.gives_first_message():
+            return note(f"node {node.name} runs an older Buzz that cannot give it; update Buzz there")
+        where = nodes.new_op_id(), launch["tmux_pane"], launch["tmux_server"], launch["token"]
+        if first["state"] == "waiting":
+            note(first["note"], state="typing")
+            sent = node.first_give(*where, first["plan"], first["which"])
+            if sent.status == "failed":
+                return note(sent.error)
+            return note(sent.error, state="typed", proven=sent.ok, at=time.time())
+        # "typing" here is from a hub that stopped before it knew: never typed again without a look.
+        # A restarted one is known before its first turn, which is when it registers.
+        if launch["state"] != "registered" and not current.get("agent_id"):
+            return
+        why = "it is not in agy's log"
+        try:
+            if not current.get("agent_id"):
+                raise nodes.Unavailable("agy did not name its session")
+            found = node.first_check(launch["tmux_pane"], current["agent_id"], first["plan"], first["which"])
+        except nodes.Unavailable as error:
+            found, why = "unseen", str(error)
+        if found == "whole":
+            log.info("%s has its conversation (%s)", user_id, first["which"])
+            if first["which"] == "files":
+                return note(first["why"], state="done")
+            db.held.set_first(self.conn, launch["token"], None)
+        elif found != "cut" and time.time() - max(first["at"], launch["registered_at"] or 0) < self.FIRST_LOG_WAIT:
+            return
+        elif first["which"] == "message" and (found != "unseen" or not first.get("proven")):
+            why = "agy cut the first message" if found == "cut" else f"Buzz cannot see that the first message arrived ({why})"
+            log.warning("%s: %s; it gets its files", user_id, why)
+            why += "; it is told to read files with the conversation instead"
+            note(None, which="files", state="waiting", why=why)
+        else:
+            # Its messages must not wait for ever.
+            log.warning("%s: no proof that it has its conversation (%s)", user_id, why)
+            note(f"Buzz cannot see that it has the conversation from before the switch ({why}): ask it", state="done")
+
+    def conversation_waits(self, launch: dict | None) -> str | None:
+        """Why agy does not have its conversation yet, or None."""
+        first = launch and launch["first"]
+        return self.conversation_note(first) if first and first["state"] != "done" else None
+
+    def conversation_note(self, first: dict | None) -> str | None:
+        """What the agent's page says about its conversation, or None."""
+        if not first or first["state"] == "done":
+            return first and first["note"]
+        state = {"waiting": "the conversation is not handed over yet",
+                 "typing": "Buzz does not know whether the conversation was handed over",
+                 "typed": "the conversation was typed, and Buzz looks for it in agy's log"}[first["state"]]
+        return "; ".join(filter(None, [first.get("why"), state + (f": {first['note']}" if first["note"] else "")]))
+
     def release(self, current: dict) -> "Release":
         """Whether held messages may go to this agent now, and through which node.
 
@@ -1682,12 +1764,14 @@ class Hub:
                 return Release(f"{user_id} is being started, replaced or stopped")
         launch = db.held.launch(self.conn, user_id)
         expect_argv, resume_token = None, None
+        if launch and launch["state"] == "registered" and (why := self.conversation_waits(launch)):
+            return Release(why)
         if launch and launch["state"] == "launching":
             same_pane = (launch["node"], launch["tmux_pane"], launch["tmux_server"]) == (
                 current.get("node"), current["tmux_pane"], current.get("tmux_server"))
             if (launch["kind"] in ("restart", "resume") and launch["flavor"] == "agy" and launch["expected_argv"]
                     and launch["respawned"] == 1 and not launch["resume_used"] and same_pane
-                    and current.get("flavor") == "agy"):
+                    and current.get("flavor") == "agy" and not launch["first"]):
                 expect_argv, resume_token = launch["expected_argv"], launch["token"]
             else:
                 # Some harnesses register only at their first turn, and these messages would start it.
@@ -1695,6 +1779,8 @@ class Hub:
                 why = db.held.missing_token(launch) or (
                     f"if it runs in {pane}, type any prompt there, or run `buzz register` from inside it")
                 source = db.held.ways_back(self.conn).get(user_id) if launch["kind"] == "switch" else None
+                if given := self.conversation_waits(launch):
+                    why = given  # its first turn would start without the conversation
                 return Release(f"waiting for {user_id} to register after its {launch['kind']}; {why}. " + (
                     f"If it never comes up, `buzz resume {user_id} --source` starts {source['flavor']} again" if source
                     else f"If they still wait then, run `buzz restart {user_id} --apply`"))
@@ -1799,11 +1885,13 @@ class Hub:
         if summaries is None:
             summaries = db.summaries_by_user(self.conn, db.SUMMARY_HISTORY)
         ways_back = db.held.ways_back(self.conn)
+        firsts = db.held.firsts(self.conn)
         for r in recipients:
             r["pane_alive"] = r["alive"]
             node = self.node_of(r)
             r["no_switch"] = f"{r['node']} is not connected" if node is None else node.no_handoff()
             r["switched_from"] = (ways_back.get(r["user_id"]) or {}).get("flavor")
+            r["conversation_note"] = self.conversation_note(firsts.get(r["user_id"]))
             r["since_switch"] = db.held.taken_in_since_switch(self.conn, r["user_id"]) if r["switched_from"] else 0
             r["summaries"] = summaries.get(r["user_id"], [])
             r["compact_command"] = harnesses.compact_command_for_flavor(r.get("flavor"))

@@ -31,6 +31,7 @@ for (const width of [390, 1280]) {
         from_flavor: agent.flavor, to: request.to, model: request.model || null,
         turns: 14, chars: 3200, cwd: "/tmp/fictional-project", dropped: 3, max_chars: 150000,
         startup_note: request.to === "codex" ? "to find Codex, Buzz starts your login shell" : null,
+        given_note: `${request.to} gets the whole conversation as its first message (3,900 bytes)`,
         copy_note: `the conversation is copied to ${request.to} and goes to its model provider`,
         access_note: request.to === "codex" ? "codex starts with --yolo: it runs every command without asking" : null,
         effort_note: "effort high is not carried over",
@@ -64,6 +65,7 @@ for (const width of [390, 1280]) {
       assert.equal(await target.evaluate(el => document.activeElement === el), true);
       assert.equal(await apply.isDisabled(), true);
       await target.selectOption("codex");
+      await dialog.getByText("codex gets the whole conversation as its first message (3,900 bytes).").waitFor();
       assert.deepEqual(await model.locator("option").allTextContents(), ["Harness default", "codex-test-model"]);
       await dialog.getByText("Moves 14 turns (3200 chars) from claude to codex in /tmp/fictional-project. 3 older turns dropped to fit 150000 chars.", { exact: true }).waitFor();
       assert.equal(await dialog.getByText(/over the .* budget/).count(), 0);

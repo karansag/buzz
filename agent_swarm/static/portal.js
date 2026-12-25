@@ -16906,6 +16906,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       ${" "}to fit ${plan.max_chars} chars.
     </p>`}
     ${plan?.return_note && !plan.returns && m$1`<p>Note: ${plan.return_note}.</p>`}
+    ${plan?.given_note && m$1`<p>Note: ${plan.given_note}.</p>`}
     ${plan?.copy_note && m$1`<p>Note: ${plan.copy_note}.</p>`}
     ${plan?.access_note && m$1`<p class="switch-harness-warning">${plan.access_note}.</p>`}
     ${plan?.model_note && m$1`<p class="switch-harness-warning">${plan.model_note}.</p>`}
@@ -20851,6 +20852,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
         </div>
         <${AgentControls} key=${user} r=${r} refresh=${refresh}
           terminal=${terminal} toggleTerminal=${() => setTerminal((on) => !on)} terminalButton=${terminalButton} />
+        ${r.conversation_note && m$1`<div class="inst" role="status">${r.conversation_note}</div>`}
         ${r.instructions && m$1`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>

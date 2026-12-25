@@ -232,6 +232,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
         </div>
         <${AgentControls} key=${user} r=${r} refresh=${refresh}
           terminal=${terminal} toggleTerminal=${() => setTerminal(on => !on)} terminalButton=${terminalButton} />
+        ${r.conversation_note && html`<div class="inst" role="status">${r.conversation_note}</div>`}
         ${r.instructions && html`<div class="inst">"${r.instructions}"</div>`}
       </div>
     </div>

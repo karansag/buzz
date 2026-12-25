@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check
+from . import activity, config, first_delivery, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -260,6 +260,18 @@ class Node(Protocol):
         with what launches it. `replace` may refuse with a failed Result; the
         files are removed again whenever nothing was launched. Returns the
         status and why, as handoff.apply."""
+        ...
+    def gives_first_message(self) -> bool:
+        """Whether it can type a new agy's conversation as its first message."""
+        ...
+    def first_give(self, op_id: str, pane: str, tmux_server: str, token: str, plan_id: str, which: str) -> Result:
+        """Type what the switch of this plan wrote for agy (first_delivery),
+        only into the agy of the launch with `token`. "failed" means nothing
+        was typed."""
+        ...
+    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
+        """"whole", "cut" or "missing", from agy's log (first_delivery.check).
+        Raises Unavailable with the reason when that cannot be told."""
         ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
@@ -509,6 +521,24 @@ class LocalNode:
             new_op_id(), item.pane, tmux_server, cwd, config.with_launch_token(command, token), expected)), force=force)
         planned.plan = item.describe()  # what was written is known now
         return done
+
+    def gives_first_message(self) -> bool:
+        return True
+
+    def first_give(self, op_id: str, pane: str, tmux_server: str, token: str, plan_id: str, which: str) -> Result:
+        if stale := _stale_server(tmux_server, pane):
+            return Result("failed", stale)
+        try:
+            ok, err = first_delivery.give(pane, token, plan_id, which)
+        except tmux.Uncertain as e:
+            return Result("unknown", str(e))
+        return Result("ok" if ok else "failed", err)
+
+    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
+        try:
+            return first_delivery.check(session, plan_id, which)
+        except (OSError, ValueError) as e:
+            raise Unavailable(f"agy's log cannot be read ({type(e).__name__})") from e
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         if stale := _stale_server(tmux_server, pane):
@@ -984,6 +1014,21 @@ class RemoteNode:
                 log.warning("%s did not say that it removed the files of a switch that did not happen: %s",
                             self.name, left.get("error"))
         return done
+
+    def gives_first_message(self) -> bool:
+        return "first_message" in self.features
+
+    def first_give(self, op_id: str, pane: str, tmux_server: str, token: str, plan_id: str, which: str) -> Result:
+        r = self._call("first_give", DELIVER_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server, token=token,
+                       plan_id=plan_id, which=which)
+        return Result(r.get("status", "unknown"), r.get("error"))
+
+    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
+        r = self._call("first_check", HANDOFF_TTL, pane=pane, session=session, plan_id=plan_id, which=which)
+        found = (r.get("data") or {}).get("found")
+        if r.get("status") != "ok" or found not in ("whole", "cut", "missing"):
+            raise Unavailable(r.get("error") or f"node {self.name} gave an answer the hub cannot use")
+        return found
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         r = self._call("kill", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server)

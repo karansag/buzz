@@ -134,6 +134,7 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       ${" "}to fit ${plan.max_chars} chars.
     </p>`}
     ${plan?.return_note && !plan.returns && html`<p>Note: ${plan.return_note}.</p>`}
+    ${plan?.given_note && html`<p>Note: ${plan.given_note}.</p>`}
     ${plan?.copy_note && html`<p>Note: ${plan.copy_note}.</p>`}
     ${plan?.access_note && html`<p class="switch-harness-warning">${plan.access_note}.</p>`}
     ${plan?.model_note && html`<p class="switch-harness-warning">${plan.model_note}.</p>`}

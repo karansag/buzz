@@ -269,31 +269,40 @@ def missing_token(launch_row: dict | None) -> str | None:
 @_writes
 def begin_launch(conn: sqlite3.Connection, user_id: str, kind: str, *, node: str | None, tmux_pane: str,
                  tmux_server: str | None, flavor: str, expected_session: str | None = None,
-                 expected_argv: list[str] | None = None, source: dict | None = None) -> Launch:
+                 expected_argv: list[str] | None = None, source: dict | None = None,
+                 first: str | None = None, keeps_first: bool = True) -> Launch:
     """Record a restart, switch or resume before the pane is (re)spawned,
     with a new token for the launched process (launch_command). An earlier
     launch that never registered is kept under it: if this one is dropped,
     that one holds the agent's messages again. `source` is the agent's row
-    before a switch; tries after a failed one keep it."""
+    before a switch; tries after a failed one keep it. `first` is the plan
+    whose conversation agy gets after its start (see set_first). A later start
+    of the same agy still gets one that did not arrive, unless not `keeps_first`."""
     row = conn.execute("SELECT * FROM launches WHERE user_id=?", (user_id,)).fetchone()
     # Only the launch just before, never its own earlier one: the pane ran
     # that one's process last, so it is the only one that can still prove itself.
-    # One that registered but can still be undone (WAY_BACK) is kept as well.
+    # One that registered but can still be undone (WAY_BACK), or whose
+    # conversation is not there yet (set_first), is kept as well.
     prior = {**dict(row), "prior": None} if row is not None and (
-        row["state"] == "launching" or user_id in ways_back(conn)) else None
+        row["state"] == "launching" or user_id in ways_back(conn) or user_id in first_pending(conn)) else None
     now, lineage, switched_at = time.time(), None, None
     if source is not None:
         source, lineage, switched_at = json.dumps({k: source[k] for k in SESSION_FIELDS}), source["lineage"], now
     elif prior:
         source, lineage, switched_at = prior["source"], prior["source_lineage"], prior["switched_at"]
     started = Launch((row["generation"] if row else 0) + 1, secrets.token_hex(16))
+    told = {"plan": first, "which": "message", "state": "waiting", "note": None, "at": now} if first else None
+    if row and row["first"] and keeps_first and kind != "switch" and flavor == row["flavor"]:
+        told = json.loads(row["first"])
+        told = told if told["state"] != "done" else None
     conn.execute(
         "INSERT OR REPLACE INTO launches(user_id, generation, kind, node, tmux_pane, tmux_server, flavor, "
         "expected_session, expected_argv, started_at, state, registered_at, resume_used, token, respawned, prior, source, "
-        "source_lineage, switched_at) VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?, ?, ?, ?)",
+        "source_lineage, switched_at, first) VALUES(?,?,?,?,?,?,?,?,?,?, 'launching', NULL, 0, ?, 0, ?, ?, ?, ?, ?)",
         (user_id, started.generation, kind, node, tmux_pane, tmux_server, flavor, expected_session,
          json.dumps(expected_argv) if expected_argv else None, now, started.token,
-         json.dumps(prior) if prior else None, source, lineage, switched_at),
+         json.dumps(prior) if prior else None, source, lineage, switched_at,
+         json.dumps(told) if told else None),
     )
     return started
 
@@ -327,7 +336,7 @@ def begin_return(conn: sqlite3.Connection, recipient: dict, failed: dict, kind: 
                             (source["agent_id"], user_id)).fetchone() \
             or is_retired(conn, agent_id=source["agent_id"]):
         return None
-    started = begin_launch(conn, user_id, kind, **launch)
+    started = begin_launch(conn, user_id, kind, keeps_first=False, **launch)
     prior = json.loads(conn.execute("SELECT prior FROM launches WHERE token=?", (started.token,)).fetchone()["prior"])
     prior["session"] = {k: recipient[k] for k in SESSION_FIELDS}
     conn.execute("UPDATE launches SET prior=? WHERE token=?", (json.dumps(prior), started.token))
@@ -371,9 +380,36 @@ def _launch_row(row: sqlite3.Row | None) -> dict | None:
     if row is None:
         return None
     out = dict(row)
-    for key in ("expected_argv", "source"):
+    for key in ("expected_argv", "source", "first"):
         out[key] = json.loads(out[key]) if out[key] else None
     return out
+
+
+@_writes
+def set_first(conn: sqlite3.Connection, token: str, first: dict | None, **changes) -> dict | None:
+    """Record what became of the conversation that agy gets after its start;
+    returns it. None: it is there.
+
+    `which`: "message", or "files" (the prompt that names its files, after a
+    message that did not arrive whole). `state`: "waiting" to be typed,
+    "typing" (a hub that stops now does not know), "typed" and not yet seen in
+    agy's log, or "done" with something the owner should know. `why`: what
+    was wrong with the message, for "files". `note` says what the state does
+    not, for the owner; `at` is when it was typed."""
+    first = {**first, **changes} if first else None
+    conn.execute("UPDATE launches SET first=? WHERE token=?", (json.dumps(first) if first else None, token))
+    return first
+
+
+def firsts(conn: sqlite3.Connection) -> dict[str, dict]:
+    """What set_first recorded, by agent."""
+    return {row["user_id"]: json.loads(row["first"]) for row in conn.execute(
+        "SELECT user_id, first FROM launches WHERE first IS NOT NULL")}
+
+
+def first_pending(conn: sqlite3.Connection) -> set[str]:
+    """The agents that still wait for their conversation."""
+    return {user_id for user_id, first in firsts(conn).items() if first["state"] != "done"}
 
 
 @_writes

@@ -660,3 +660,67 @@ def test_a_job_that_ended_with_a_switch_is_named_only_once(fake_homes):
     say("codex", away.session_path, away.session_id, ("user", prompt), ("user", "and on"))
     again = handoff.plan(recipient(flavor="codex", agent_id=away.session_id), "claude")
     assert again.back and "scheduled jobs" not in again.return_note
+
+
+def on_agy(homes, session, item, *messages):
+    """agy was given the conversation as its first message, and these followed; its session's id."""
+    record = {"user": ("USER_EXPLICIT", "USER_INPUT", "<USER_REQUEST>\n{}\n</USER_REQUEST>"),
+              "assistant": ("MODEL", "PLANNER_RESPONSE", "{}")}
+    agy_session(homes["agy"], session, [
+        {"source": source, "type": kind, "content": form.format(text)}
+        for role, text in (("user", item.message), *messages) for source, kind, form in [record[role]]])
+    return session
+
+
+def whose(turns):
+    """Every turn that is not a switch's own, with whose words it is."""
+    return [(handoff._voice(turn), turn.text.split("\n")[0][:40]) for turn in turns if not handoff._is_notice(turn)]
+
+
+BEGUN = [("owner", "Count the crates."), ("tool", '[called Bash {"command": "cat crates"}]'),
+         ("tool", "[tool result] " + OUTPUT[:26]), ("self", "Counted."),
+         ("owner", "[tool result] is what I typed")]
+TAGGED = "[agent-msg from otter · task #7] They go to Tellin Bay."
+
+
+def test_a_first_message_and_copies_in_one_chain_keep_the_whose(fake_homes):
+    """claude > agy (first message) > claude (converted) > codex > claude (a copy that holds the first message's turns)."""
+    say("claude", origin("claude", fake_homes), "origin", ("user", "[tool result] is what I typed"))
+    there, _ = switch("claude", "origin", "agy", give_message=True)
+    assert there.given == 5
+    first = on_agy(fake_homes, "in-agy", there, ("user", TAGGED), ("assistant", "Noted."))
+
+    back, prompt = switch("agy", first, "claude")
+    assert back.back is None and "the agent was on agy since" in back.return_note
+    since = [("agent", TAGGED[:40]), ("self", "Noted.")]
+    assert whose(back.kept) == BEGUN + since
+    say("claude", back.session_path, back.session_id, ("user", prompt), ("assistant", "Going on."))
+
+    codex, prompt = switch("claude", back.session_id, "codex")
+    say("codex", codex.session_path, codex.session_id, ("user", prompt), ("user", "Load them."), ("assistant", "Loaded."))
+    copy, _ = switch("codex", codex.session_id, "claude")
+    assert copy.back and copy.back.session == back.session_id
+    whole = BEGUN + since + [("self", "Going on."), ("owner", "Load them."), ("self", "Loaded.")]
+    # What the next switch reads from the copy: all of it, once, in its voices.
+    assert whose(handoff.read_turns("claude", copy.session_path)) == whole
+    again, _ = switch("claude", copy.session_id, "agy", give_message=True)
+    # `given` counts the notes of the switches as well.
+    assert again.given == again.turns and whose(handoff._seeded_turns(again.message)) == whole
+
+
+def test_agy_claude_agy_claude_brings_everything_back_once(fake_homes):
+    agy_session(fake_homes["agy"], "start", [
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "<USER_REQUEST>\nCount the crates.\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "6054 crates"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Counted."}])
+    one, prompt = switch("agy", "start", "claude")
+    said = whose(one.kept)
+    assert [voice for voice, _ in said] == ["owner", "tool", "self"]
+    say("claude", one.session_path, one.session_id, ("user", prompt), ("user", TAGGED), ("assistant", "Noted."))
+    two, _ = switch("claude", one.session_id, "agy", give_message=True)
+    assert "Buzz cannot copy agy sessions yet" in two.return_note and "first message" in two.given_note
+    said += [("agent", TAGGED[:40]), ("self", "Noted.")]
+    last = on_agy(fake_homes, "second", two, ("user", "Load them."), ("assistant", "Loaded."))
+    three, _ = switch("agy", last, "claude")
+    assert three.back is None and "the agent was on agy since" in three.return_note
+    assert whose(three.kept) == said + [("owner", "Load them."), ("self", "Loaded.")]
