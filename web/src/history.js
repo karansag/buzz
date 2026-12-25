@@ -1,3 +1,4 @@
+import { ENTER_HINT, useTextForm } from "./text-form.js";
 import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
@@ -149,26 +150,36 @@ function Clipped({ label, text, re }) {
 function TaskEdit({ task, refresh, done }) {
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description || "");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const save = async (e) => {
-    e.preventDefault();
-    setBusy(true); setError("");
+  const save = async () => {
+    setError("");
     const result = await patchTask(task.id, { title, description });
-    setBusy(false);
-    if (!result.ok) { setError(result.error); return; }
+    if (!result.ok) { setError(result.error); return false; }
     done();
     await refresh();
   };
-  return html`<form class="h-edit" onSubmit=${save}>
-    <label>Title <input value=${title} required autofocus onInput=${e => setTitle(e.target.value)} /></label>
-    <label>Description <textarea rows="5" value=${description}
-      onInput=${e => setDescription(e.target.value)}></textarea></label>
-    <div class="h-edit-actions">
-      <button type="submit" class="mini" disabled=${busy || !title.trim()}>${busy ? "saving…" : "save"}</button>
-      <button type="button" class="mini" disabled=${busy} onClick=${done}>cancel</button>
-      ${error && html`<span class="task-action-error" role="alert">${error}</span>`}
+  const text = useTextForm({
+    fields: [{ value: title, set: setTitle, what: "the title", oneLine: true },
+      { value: description, set: setDescription, what: "the description" }],
+    ready: live => !!title.trim() || live === 0, submit: save,
+    waiting: "Transcribing, then saving…", failed: "Not saved; your changes are kept here.",
+  });
+  return html`<form class="text-form h-edit" ...${text.props}>
+    <div class="text-field">
+      <input aria-label="Title" placeholder="Title" required=${text.active !== 0} autofocus ...${text.field(0)} />
+      ${text.mic(0)}
     </div>
+    <div class="text-field">
+      <textarea aria-label="Description" rows="5" placeholder="Description (optional)" ...${text.field(1)} />
+      ${text.mic(1)}
+    </div>
+    <div class="text-form-actions">
+      <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${done}>cancel</button>
+      <button type="submit" class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save"}</button>
+    </div>
+    ${text.note && html`<p class="text-form-status" role="status">${text.note}</p>`}
+    ${error && html`<span class="task-action-error" role="alert">${error}</span>`}
   </form>`;
 }
 

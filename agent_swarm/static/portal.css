@@ -519,12 +519,7 @@
   .tcard .foot .task-ping + .task-status-actions { margin-left: 0; }
   .task-status-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
   .task-status-actions.editing { width: 100%; }
-  .task-verification { flex-basis: 100%; min-width: 0; color: var(--text-dim); font-size: 11px; }
-  .task-verification label { display: block; }
-  .task-verification textarea { display: block; width: 100%; box-sizing: border-box; margin: 5px 0;
-    padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-2);
-    color: var(--text); font: 12px var(--mono); resize: vertical; }
-  .task-verification textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .task-verification { flex-basis: 100%; min-width: 0; }
   .task-action-error { color: var(--alert); font-size: 11px; width: 100%; }
   .task-row-note { margin-top: 5px; color: var(--text-dim); font-size: 11px; }
   .task-row-note summary { cursor: pointer; }
@@ -709,16 +704,16 @@
     color: var(--text-dim); border: 1px dashed var(--line); border-radius: 4px;
   }
   .msg .msg-images img { display: block; max-height: 180px; max-width: min(320px, 100%); border-radius: 4px; border: 1px solid var(--line); }
-  :is(.composer, .task-composer) .mic {
+  :is(.composer, .text-form) .mic {
     flex: none; align-self: center; min-width: 36px; height: 32px; padding: 0 8px; border: 1px solid var(--line);
     border-radius: 16px; background: var(--bg-2); color: var(--text-dim); font: 12px var(--mono); cursor: pointer;
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   }
-  :is(.composer, .task-composer) .mic:disabled { opacity: .4; cursor: default; }
-  :is(.composer, .task-composer) .mic.recording { color: var(--alert); border-color: var(--alert); }
-  :is(.composer, .task-composer) .mic .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--alert); animation: rec-pulse 1s ease-in-out infinite; }
+  :is(.composer, .text-form) .mic:disabled { opacity: .4; cursor: default; }
+  :is(.composer, .text-form) .mic.recording { color: var(--alert); border-color: var(--alert); }
+  :is(.composer, .text-form) .mic .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--alert); animation: rec-pulse 1s ease-in-out infinite; }
   @keyframes rec-pulse { 50% { opacity: .3; } }
-  @media (prefers-reduced-motion: reduce) { :is(.composer, .task-composer) .mic .rec-dot { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { :is(.composer, .text-form) .mic .rec-dot { animation: none; } }
   .compact-composer .compose-row > .mic { align-self: flex-end; min-width: 44px; height: 44px; border-radius: 22px; }
   .composer .voice-pick { display: inline-flex; gap: 4px; align-items: center; font-size: 11px; color: var(--text-dim); }
   .composer .voice-pick select { font: 11px var(--mono); background: var(--bg-2); color: var(--text); border: 1px solid var(--line); border-radius: 4px; }
@@ -884,6 +879,8 @@
     font-size: 1em; font-weight: 600; margin: .8em 0 .35em; color: var(--accent);
   }
   .msg .md h1, .msg .md h2 { font-size: 1.12em; }
+  /* Any link without a rule of its own. */
+  :where(a) { color: var(--md-link); }
   .msg .md a { color: var(--md-link); text-decoration: underline; text-underline-offset: 2px; }
   .msg .md a:hover { color: var(--md-link-hover); }
   .msg .md a strong, .msg .md a code { color: inherit; }
@@ -1087,9 +1084,6 @@
   .h-meta { display: flex; flex-wrap: wrap; gap: 3px 12px; font-size: 10px; color: var(--text-dim); border-top: 1px solid var(--line); padding-top: 6px; }
   .h-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
   .h-edit { display: flex; flex-direction: column; gap: 8px; }
-  .h-edit label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--text-dim); }
-  .h-edit input, .h-edit textarea { font: inherit; font-size: 13px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px; }
-  .h-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   .h-meta .h-wt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
   /* Grouped by team: a grid of summary cards; an open team spans the row. */
   .h-teams { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; align-items: start; }
@@ -1215,11 +1209,15 @@ button:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
 .file-link { display:inline-flex; align-items:center; gap:8px; color:var(--text); font-size:11px; overflow-wrap:anywhere; padding:12px; background:var(--panel); border:1px solid var(--line); border-radius:5px; text-decoration:none; }
 .compose-image:has(.file-link) { max-width:100%; width:auto; height:auto; padding-right:18px; }
 .task-composer { border:1px solid var(--line); border-radius:8px; padding:16px; margin:0 0 24px; background:var(--bg-2); }
-.task-compose-heading { color:var(--accent); font-size:12px; margin-bottom:10px; }
-.task-composer input.task-title, .task-composer textarea { display:block; width:100%; font:12px var(--mono); color:var(--text); border:1px solid var(--line); border-radius:5px; padding:10px; background:var(--panel); margin-bottom:8px; }
-.task-composer textarea { resize:vertical; min-height:60px; }
-.task-field { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
-.task-composer .task-field > :is(input, textarea) { flex:1; min-width:0; margin-bottom:0; }
+/* The page's text forms (text-form.js). */
+.text-form-heading { color:var(--accent); font-size:12px; margin-bottom:10px; }
+.text-field { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.text-field > :is(input, textarea) { display:block; flex:1; min-width:0; box-sizing:border-box; margin:0; padding:10px; font:12px var(--mono); color:var(--text); border:1px solid var(--line); border-radius:5px; background:var(--panel); }
+.text-field > textarea { resize:vertical; min-height:60px; }
+@media (pointer: coarse) { :is(.composer, .text-form) .mic { min-width:44px; height:44px; border-radius:22px; } .text-form button { min-height:44px; } }
+.text-form-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; }
+.text-form-hint { flex:1 1 100%; color:var(--text-dim); font-size:11px; }
+.text-form-status { margin:8px 0 0; color:var(--text-dim); font-size:11px; }
 .task-compose-actions { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-top:12px; }
 .task-compose-actions label { display:flex; align-items:center; gap:10px; min-width:0; max-width:100%; color:var(--text-dim); font-size:11px; }
 .task-compose-actions select { min-width:0; max-width:100%; }
@@ -1442,9 +1440,9 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   button { min-width: 44px; }
   input, select, textarea { max-width: 100%; }
   input[type="text"], input:not([type]), select, textarea,
-  .task-composer input.task-title, .task-composer textarea,
+  .text-field > input, .text-field > textarea,
   .composer textarea, .tcard .foot select,
-  .fhead .model-edit input, .fhead .model-edit select, .task-verification textarea { font-size: 16px; }
+  .fhead .model-edit input, .fhead .model-edit select { font-size: 16px; }
   .thread { --thread-font: 16px; }
   .thread.focused { --thread-font: var(--focus-font); }
   .thread .composer textarea { font-size: max(16px, var(--thread-font)); }
@@ -1601,11 +1599,8 @@ dialog.quick-switch { margin: auto; width: min(680px, calc(100vw - 24px)); max-h
 .agent-page > .owner-note { margin-bottom:8px; }
 .owner-note-edit { background:none; border:0; color:var(--text-dim); text-align:left; padding:2px 12px; cursor:pointer; white-space:normal; overflow-wrap:anywhere; max-width:100%; }
 .owner-note-edit:hover { color:var(--text); }
-.owner-note form { display:grid; gap:6px; padding:8px; }
-.owner-note label { display:grid; gap:4px; }
-.owner-note textarea { width:100%; box-sizing:border-box; min-width:0; resize:vertical; }
+.owner-note form { padding:8px; }
 .owner-note-actions { display:flex; flex-wrap:wrap; gap:6px; }
-.owner-note-actions button { padding:6px 8px; }
 .owner-note [role=alert] { display:block; color:var(--alert); }
 @media (pointer:coarse), (max-width:1100px) {
   .owner-note button { min-height:44px; min-width:44px; }
@@ -1670,8 +1665,9 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
 .task-comment .md > :first-child { margin-top: 2px; }
 .task-comment .md > :last-child { margin-bottom: 0; }
 .task-thread-empty, .task-thread-error { opacity: max(.75, var(--faintest)); margin: 4px 0; }
-.task-thread-form { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
-.task-thread-form textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.task-thread-form { margin-top: 10px; }
+/* Its line is always there: a message moves nothing above it. */
+.task-thread-form .text-form-status { min-height: 1.55em; font-size: 13px; text-align: right; }
 .task-thread-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; font-size: 13px; }
 .trow-comments { margin-left: 6px; font-size: 12px; opacity: max(.8, var(--faintest)); }
 .task-ping { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
@@ -1744,16 +1740,8 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
   border-radius: 4px; padding: 0 2px; background: color-mix(in srgb, var(--accent) 22%, transparent);
   color: color-mix(in srgb, var(--text) var(--tint), var(--accent));
 }
-.board-composer {
-  display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line);
-  border-radius: 8px; background: var(--panel);
-}
-.board-composer label { display: grid; gap: 4px; min-width: 0; color: var(--text-dim); }
-.board-composer input, .board-composer textarea {
-  width: 100%; padding: 8px; background: var(--bg); color: var(--text);
-  border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 16px;
-}
-.board-composer textarea { resize: vertical; }
+.board-composer .board-compose-actions { justify-content: flex-end; }
+.board-composer { padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
 .board-compose-actions, .board-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .board-error, .board-compose-actions [role="alert"] { color: var(--alert); }
 @media (pointer: coarse) {

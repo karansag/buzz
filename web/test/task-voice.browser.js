@@ -415,7 +415,7 @@ for (const outcome of ["created", "refused"]) {
       const { title, submit, note, back } = await openThenBack(page);
       await title.fill("Only once");
       await submit.click();
-      await page.waitForFunction(() => document.querySelector("dialog .task-title").disabled);
+      await page.waitForFunction(() => document.querySelector("dialog .task-title").readOnly);
       await back();
       await later(200);
       assert.equal(await submit.isDisabled(), true, "still locked, so it cannot go twice");

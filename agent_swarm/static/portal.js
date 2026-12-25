@@ -11410,10 +11410,1457 @@ function TaskTrash({ task, refresh, onDeleted }) {
     ${error && m$1`<span role="alert" class="tnote-err">${error}</span>`}</span>`;
 }
 //#endregion
+//#region web/src/math-speech.js
+var MAX_WORDS = 12;
+var WORDS = {
+	times: "times",
+	cdot: "times",
+	approx: "is about",
+	sim: "is about",
+	equiv: "is equivalent to",
+	propto: "is proportional to",
+	le: "is at most",
+	leq: "is at most",
+	ge: "is at least",
+	geq: "is at least",
+	lt: "is less than",
+	gt: "is more than",
+	ll: "is much less than",
+	gg: "is much more than",
+	ne: "is not equal to",
+	neq: "is not equal to",
+	pm: "plus or minus",
+	mid: "given",
+	in: "in",
+	to: "to",
+	rightarrow: "to",
+	infty: "infinity",
+	partial: "partial",
+	nabla: "nabla",
+	sum: "the sum of",
+	prod: "the product of",
+	int: "the integral of",
+	ell: "l",
+	ldots: "and so on",
+	dots: "and so on",
+	log: "log",
+	ln: "log",
+	exp: "exp",
+	max: "max",
+	min: "min",
+	sin: "sine",
+	cos: "cosine",
+	tan: "tangent",
+	varepsilon: "epsilon",
+	varphi: "phi",
+	vartheta: "theta"
+};
+var GREEK = new Set("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega".split(" "));
+var SIGNS = {
+	"=": "equals",
+	"<": "is less than",
+	">": "is more than",
+	"+": "plus",
+	"-": "minus",
+	"−": "minus",
+	"*": "times"
+};
+var GROUP = "\\{([^{}]*)\\}";
+var FONT = new RegExp(`\\\\(?:math(?:rm|bf|it|sf|tt|bb|cal|frak|scr)|text(?:rm|bf|it)?|operatorname|boldsymbol|bm|boxed)\\s*${GROUP}`, "g");
+var FRAC = new RegExp(`\\\\[dt]?frac\\s*${GROUP}\\s*${GROUP}`, "g");
+var SQRT = new RegExp(`\\\\sqrt\\s*${GROUP}`, "g");
+var POWER = new RegExp(`\\^\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|[\\w*]))`, "g");
+var INDEX = new RegExp(`_\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|\\w))`, "g");
+var power = (all, group, one) => {
+	const p = (group ?? one).trim();
+	return p === "2" ? " squared " : p === "3" ? " cubed " : p === "*" ? " star " : ` to the ${p} `;
+};
+function speakMath(tex) {
+	if (tex.length > 300 || /\\begin\b|\\\\|\\\||&/.test(tex)) return null;
+	let text = tex.replace(/\\(?:left|right|displaystyle|limits|[bB]igg?[lr]?)(?![a-zA-Z])|\\[,;:! ]|\\q?quad\b|~/g, " ");
+	for (let before = ""; before !== text;) {
+		before = text;
+		text = text.replace(FONT, " $1 ").replace(FRAC, " $1 over $2 ").replace(SQRT, " the square root of $1 ").replace(POWER, power).replace(INDEX, (all, group, one) => ` ${group ?? one} `);
+	}
+	let known = true;
+	text = text.replace(/[{}]/g, " ").replace(/\\%/g, " percent ").replace(/\\([a-zA-Z]+)/g, (all, name) => {
+		const word = WORDS[name] ?? (GREEK.has(name.toLowerCase()) ? name.toLowerCase() : null);
+		if (!word) known = false;
+		return ` ${word} `;
+	}).replace(/[=<>+\-−*]/g, (sign) => ` ${SIGNS[sign]} `).replace(/\s+/g, " ").replace(/([(\[]) | (?=[)\],.])/g, "$1").trim();
+	if (!known || /[\\^_|]/.test(text) || !text || text.split(" ").length > MAX_WORDS) return null;
+	return text;
+}
+//#endregion
+//#region web/src/speech-text.js
+var URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
+var EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/gu;
+var BLOCK_ENDS = /* @__PURE__ */ new Set([
+	"paragraph_close",
+	"heading_close",
+	"list_item_close",
+	"blockquote_close"
+]);
+var NAMED_HASH_RE = /\b(commits?|head|sha|hash|revision|build|blob)(:?) +(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/gi;
+var BRACKET_HASH_RE = /\s*\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\)/g;
+var LEADING_HASH_RE = /\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}, */g;
+var HASH_RE = /(?<![\w./-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-]|\.\w)/g;
+var UUID_RE = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
+var LONG_ID_RE = /\b(ids?|messages?|requests?|sessions?|jobs?)(:?) +#?\d{9,}(?![\w-]|[.,]\d| ?(?:[a-z]+s|[kmgt]i?b|h|min|%)\b)/gi;
+var PATH_RE = /(?<![\w/:.~])(?:(?:~|\.{1,2})\/[^\s"'`,;:()[\]]+|\/[^\s"'`,;:()[\]/]+\/[^\s"'`,;:()[\]]*|[\w@.-]+(?:\/[\w@.-]+)*\/[\w@-][\w@.-]*\.[a-z]\w{0,4}\b)/g;
+var LINE_RE = /(\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|sh|md|org|json|toml|ya?ml|css|html|sql|el|clj)):(\d+)(?:-\d+)?\b/g;
+function pathName(path) {
+	const end = /[.!?]+$/.exec(path)?.[0] || "";
+	const name = (path.slice(0, path.length - end.length).split("/").filter((p) => p && !/^[~.]+$/.test(p)).at(-1) || "").replace(/^\./, "");
+	return (/[a-z]{2}/i.test(name) && name.length <= 40 ? name : "a file") + end;
+}
+var UNITS = [
+	[
+		"Mbit/s|Mbps",
+		"megabit per second",
+		"megabits per second"
+	],
+	[
+		"Gbit/s|Gbps",
+		"gigabit per second",
+		"gigabits per second"
+	],
+	[
+		"MB/s",
+		"megabyte per second",
+		"megabytes per second"
+	],
+	[
+		"GB/s",
+		"gigabyte per second",
+		"gigabytes per second"
+	],
+	[
+		"ms",
+		"millisecond",
+		"milliseconds"
+	],
+	[
+		"s",
+		"second",
+		"seconds"
+	],
+	[
+		"min",
+		"minute",
+		"minutes"
+	],
+	[
+		"h",
+		"hour",
+		"hours"
+	],
+	[
+		"[kK]i?B",
+		"kilobyte",
+		"kilobytes"
+	],
+	[
+		"Mi?B",
+		"megabyte",
+		"megabytes"
+	],
+	[
+		"Gi?B",
+		"gigabyte",
+		"gigabytes"
+	],
+	[
+		"Ti?B",
+		"terabyte",
+		"terabytes"
+	],
+	[
+		"°F",
+		"degree Fahrenheit",
+		"degrees Fahrenheit"
+	],
+	[
+		"°C",
+		"degree Celsius",
+		"degrees Celsius"
+	],
+	[
+		"%",
+		"percent",
+		"percent"
+	]
+].map(([form, one, many]) => [
+	new RegExp(`(?<![\\w.])(\\d[\\d,]*(?:\\.\\d+)?)([ -]?)(?:${form})(?![\\w/])`, "g"),
+	one,
+	many
+]);
+function speakUnits(text) {
+	for (const [re, one, many] of UNITS) text = text.replace(re, (all, n, gap, at) => one === "second" && !gap && (/^\d{4}$/.test(n) || /\b(?:the|early|late|mid|his|her|their|my|your)[ -]['\u2019]?$/i.test(text.slice(0, at))) ? all : gap === "-" ? `${n} ${one}` : `${n} ${n === "1" ? one : many}`);
+	return text;
+}
+function speakable(text) {
+	return speakUnits(text.replace(UUID_RE, "an ID").replace(NAMED_HASH_RE, "$1$2").replace(BRACKET_HASH_RE, "").replace(LEADING_HASH_RE, "(").replace(HASH_RE, "a commit").replace(LONG_ID_RE, "$1").replace(/\bID:? an ID\b/gi, "ID").replace(PATH_RE, pathName).replace(LINE_RE, "$1 line $2").replace(/~(?=\d)/g, "about "));
+}
+var speakRefs = (text) => text.replace(/\b(PRs?|pull requests?|issues?|tasks?|messages?|comments?)\s+#(\d+)\b/gi, "$1 $2").replace(/(?<![\w/&#])#(\d{2,})\b(?!-)/g, "task $1").replace(/(?<![\w/&#])#(\d)\b(?!-)/g, "number $1");
+function codeWords(code) {
+	if (/^#\d+$/.test(code)) return code;
+	return code.replace(/#/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+function inlineText(children) {
+	let out = "";
+	let link = null;
+	for (const t of children || []) if (t.type === "link_open") link = {
+		href: t.attrGet("href") || "",
+		text: ""
+	};
+	else if (t.type === "link_close") {
+		const label = link.text.trim();
+		out += !label || label === link.href || /^\w+:\/\//.test(label) ? " link " : label;
+		link = null;
+	} else if (t.type === "softbreak" || t.type === "hardbreak") if (link) link.text += " ";
+	else out += " ";
+	else if (t.type === "text" || t.type === "code_inline") {
+		const words = t.type === "text" ? t.content : codeWords(t.content);
+		if (link) link.text += words;
+		else out += words;
+	} else if (t.type === "math") {
+		const words = speakMath(t.content) ?? "a formula on screen";
+		if (link) link.text += words;
+		else out += words;
+	}
+	return out;
+}
+function closeSentence(parts) {
+	const last = parts.length ? parts[parts.length - 1].trimEnd() : "";
+	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
+}
+var SPEECH_LIMIT = 2e4;
+var LONG_TEXT = 1500;
+var OPENING = {
+	least: 400,
+	most: 600,
+	limit: 1200
+};
+function openingEnd(text) {
+	const ends = [...text.slice(0, OPENING.limit + 1).matchAll(/[.?!](?= )/g)].map((m) => m.index + 1).filter((at) => at >= OPENING.least);
+	return ends.filter((at) => at <= OPENING.most).at(-1) ?? ends[0] ?? Math.max(0, text.lastIndexOf(" ", OPENING.most));
+}
+function speechParts(text, size) {
+	const parts = [];
+	let rest = text.trim();
+	const opening = rest.length > LONG_TEXT ? openingEnd(rest) : 0;
+	if (opening && opening <= size) {
+		parts.push(rest.slice(0, opening));
+		rest = rest.slice(opening).trim();
+	}
+	while (rest.length > size) {
+		const cut = rest.slice(0, size + 1);
+		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;
+		let at = end > 0 ? end : cut.lastIndexOf(" ");
+		if (at <= 0) at = size > 1 && /[\uD800-\uDBFF]/.test(rest[size - 1]) ? size - 1 : size;
+		parts.push(rest.slice(0, at).trim());
+		rest = rest.slice(at).trim();
+	}
+	if (rest) parts.push(rest);
+	return parts;
+}
+function speechText(markdown, limit = SPEECH_LIMIT) {
+	const parts = [];
+	let rows = -1;
+	let codeBlocks = 0;
+	const nameCode = () => {
+		if (codeBlocks) parts.push(codeBlocks === 1 ? "There's a code block on screen." : `There are ${codeBlocks} code blocks on screen.`);
+		codeBlocks = 0;
+	};
+	for (const t of parseMarkdown(markdown)) {
+		if (t.type === "fence" || t.type === "code_block") {
+			codeBlocks++;
+			continue;
+		}
+		if (t.type === "math_block") {
+			nameCode();
+			parts.push(speakMath(t.content) ?? "There's a formula on screen");
+			closeSentence(parts);
+			continue;
+		}
+		if (t.type === "table_open") {
+			nameCode();
+			rows = 0;
+			continue;
+		}
+		if (t.type === "table_close") {
+			parts.push(`There's a table on screen with ${rows} ${rows === 1 ? "row" : "rows"}.`);
+			rows = -1;
+			continue;
+		}
+		if (rows >= 0) {
+			if (t.type === "tr_open") rows++;
+			else if (t.type === "thead_close") rows = 0;
+			continue;
+		}
+		if (t.type === "inline") {
+			nameCode();
+			parts.push(inlineText(t.children));
+		} else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
+	}
+	nameCode();
+	let text = speakable(speakRefs(parts.join(" ").replace(URL_RE, "link"))).replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
+	if (text.length > limit) {
+		const cut = text.slice(0, limit - 40);
+		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
+		text = `${end > limit / 2 ? cut.slice(0, end + 1) : cut} The rest is cut short.`;
+	}
+	return text;
+}
+//#endregion
+//#region web/src/voice.js
+var STATUS_TTL_MS = 6e4;
+var CACHE_LIMIT = 16;
+var VOICE_KEY = "agent-swarm:voice";
+var autoReadKey = (recipient) => `agent-swarm:auto-read:${recipient}`;
+var statusPromise = null;
+var statusAt = 0;
+var lastStatus = null;
+function loadStatus() {
+	if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
+		statusAt = Date.now();
+		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null).then((s) => {
+			lastStatus = s;
+			return s;
+		});
+	}
+	return statusPromise;
+}
+function useVoiceStatus() {
+	const [status, setStatus] = d(lastStatus);
+	h(() => {
+		let live = true;
+		loadStatus().then((s) => {
+			if (live) setStatus(s);
+		});
+		return () => {
+			live = false;
+		};
+	}, []);
+	return status;
+}
+var browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
+var canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+function chosenVoice(status) {
+	const saved = readStored(VOICE_KEY);
+	return status?.voices?.includes(saved) ? saved : status?.default_voice || "eve";
+}
+var audio = null;
+var player = () => audio ??= new Audio();
+var state = {
+	id: null,
+	phase: "idle",
+	error: "",
+	owner: null,
+	brief: false
+};
+var changes = new EventTarget();
+var queue = [];
+var generation = 0;
+var inflight = null;
+var cache = /* @__PURE__ */ new Map();
+function setState(next) {
+	state = {
+		...state,
+		...next
+	};
+	changes.dispatchEvent(new Event("change"));
+}
+var speechState = () => state;
+function onSpeech(listener) {
+	changes.addEventListener("change", listener);
+	return () => changes.removeEventListener("change", listener);
+}
+function useSpeech() {
+	const [s, setS] = d(state);
+	h(() => {
+		const on = () => setS(state);
+		changes.addEventListener("change", on);
+		return () => changes.removeEventListener("change", on);
+	}, []);
+	return s;
+}
+function remember(key, url) {
+	const old = cache.get(key);
+	cache.delete(key);
+	if (old && old !== url) URL.revokeObjectURL(old);
+	cache.set(key, url);
+	while (cache.size > CACHE_LIMIT) {
+		const [oldest, oldUrl] = cache.entries().next().value;
+		cache.delete(oldest);
+		URL.revokeObjectURL(oldUrl);
+	}
+}
+var Superseded = class extends Error {};
+var SUMMARY_WAIT_MS = 4e3;
+async function summaryOf(content, signal) {
+	const controller = new AbortController();
+	const stop = () => controller.abort();
+	signal.addEventListener("abort", stop);
+	const timer = setTimeout(stop, SUMMARY_WAIT_MS);
+	try {
+		const response = await fetch("/voice/summary", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ text: content }),
+			signal: controller.signal
+		});
+		const body = response.ok ? await response.json() : null;
+		return typeof body?.summary === "string" ? body.summary.trim() : "";
+	} catch {
+		return "";
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", stop);
+	}
+}
+async function audioUrl(text, voice, signal, current) {
+	const key = `${voice}\n${text}`;
+	const hit = cache.get(key);
+	if (hit) {
+		cache.delete(key);
+		cache.set(key, hit);
+		return hit;
+	}
+	let response;
+	try {
+		response = await fetch("/voice/speak", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				text,
+				voice
+			}),
+			signal
+		});
+	} catch {
+		if (!current()) throw new Superseded();
+		throw new Error("the hub did not answer");
+	}
+	if (!current()) throw new Superseded();
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw new Error(errorText(body) || `HTTP ${response.status}`);
+	}
+	let blob;
+	try {
+		blob = await response.blob();
+	} catch {
+		blob = null;
+	}
+	if (!current()) throw new Superseded();
+	if (!blob) throw new Error("the audio did not arrive");
+	const already = cache.get(key);
+	if (already) return already;
+	const url = URL.createObjectURL(blob);
+	remember(key, url);
+	return url;
+}
+function halt() {
+	generation++;
+	inflight?.abort();
+	inflight = null;
+	detach();
+	audio?.pause();
+	if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+}
+function advance(mine) {
+	if (mine !== generation) return;
+	setState({
+		id: null,
+		phase: "idle",
+		owner: null
+	});
+	const next = queue.shift();
+	if (next) play(next);
+}
+function play(item) {
+	halt();
+	const mine = generation;
+	setState({
+		id: item.id,
+		phase: "loading",
+		owner: item.owner,
+		brief: false
+	});
+	run(item, mine);
+}
+async function run({ content, brief }, mine) {
+	const controller = new AbortController();
+	const current = () => mine === generation && !controller.signal.aborted;
+	inflight = controller;
+	const status = await loadStatus();
+	if (!current()) return;
+	const summary = brief ? await summaryOf(content, controller.signal) : "";
+	if (!current()) return;
+	if (summary) setState({ brief: true });
+	const parts = status?.tts || browserVoice() ? speechParts(speechText(summary || content), status?.max_text || 5e3) : [];
+	const voice = chosenVoice(status);
+	let at = 0;
+	const loads = [];
+	const load = (n) => {
+		if (n >= parts.length || loads[n]) return loads[n];
+		loads[n] = audioUrl(parts[n], voice, controller.signal, current);
+		loads[n].catch(() => {});
+		return loads[n];
+	};
+	try {
+		for (; at < parts.length; at++) {
+			if (!status?.tts) {
+				await sayPart(parts[at], current);
+				continue;
+			}
+			const url = await load(at);
+			if (!current()) return;
+			const following = at + 1;
+			await playPart(url, current, () => load(following), at === 0);
+			if (!current()) return;
+		}
+	} catch (error) {
+		if (!current()) return;
+		controller.abort();
+		setState({ error: at ? `Reading stopped early, after part ${at} of ${parts.length}: ${error.message}` : `Could not read it aloud: ${error.message}` });
+	}
+	if (mine !== generation) return;
+	inflight = null;
+	advance(mine);
+}
+var NEXT_PART_LEAD_S = 40;
+var startPart = null;
+function detach() {
+	startPart = null;
+	if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
+}
+function playPart(url, current, nearEnd, atOnce) {
+	return new Promise((resolve, reject) => {
+		detach();
+		const el = player();
+		const over = (settle) => () => {
+			if (current()) {
+				detach();
+				settle();
+			}
+		};
+		const fail = over(() => reject(/* @__PURE__ */ new Error("the audio did not play")));
+		el.onended = over(resolve);
+		el.onerror = fail;
+		el.src = url;
+		const start = () => el.play().then(() => {
+			if (startPart !== start) return;
+			setState({ phase: "playing" });
+			if (atOnce) nearEnd();
+			else el.ontimeupdate = () => {
+				if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd();
+			};
+		}, (error) => {
+			if (startPart !== start) return;
+			if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
+			else fail();
+		});
+		startPart = start;
+		start();
+	});
+}
+function sayPart(text, current) {
+	return new Promise((resolve, reject) => {
+		const utterance = new SpeechSynthesisUtterance(text);
+		utterance.onend = () => {
+			if (current()) resolve();
+		};
+		utterance.onerror = () => {
+			if (current()) reject(/* @__PURE__ */ new Error("the browser's voice stopped"));
+		};
+		speechSynthesis.speak(utterance);
+		setState({ phase: "playing" });
+	});
+}
+function stopSpeaking() {
+	queue = [];
+	halt();
+	setState({
+		id: null,
+		phase: "idle",
+		owner: null
+	});
+}
+function stopConversation(owner) {
+	queue = queue.filter((item) => item.owner !== owner);
+	if (state.owner === owner && state.phase !== "idle") {
+		halt();
+		setState({
+			id: null,
+			phase: "idle",
+			owner: null
+		});
+		const next = queue.shift();
+		if (next) play(next);
+	}
+}
+function resumeBlocked() {
+	if (state.phase === "blocked") startPart?.();
+}
+function speakNow(id, content, owner, brief = false) {
+	if (state.phase === "playing") queue = [];
+	else stopSpeaking();
+	unlockAudio();
+	setState({ error: "" });
+	play({
+		id,
+		content,
+		owner,
+		brief
+	});
+}
+function enqueue$1(id, content, owner, brief = false) {
+	if (state.phase === "idle" && !queue.length) play({
+		id,
+		content,
+		owner,
+		brief
+	});
+	else queue.push({
+		id,
+		content,
+		owner,
+		brief
+	});
+}
+function speakInFull(id, content, owner) {
+	setState({ error: "" });
+	play({
+		id,
+		content,
+		owner
+	});
+}
+var silence = null;
+function silentWav() {
+	if (silence) return silence;
+	const samples = 800;
+	const buffer = /* @__PURE__ */ new ArrayBuffer(844);
+	const view = new DataView(buffer);
+	const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+	ascii(0, "RIFF");
+	view.setUint32(4, 836, true);
+	ascii(8, "WAVE");
+	ascii(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, 8e3, true);
+	view.setUint32(28, 8e3, true);
+	view.setUint16(32, 1, true);
+	view.setUint16(34, 8, true);
+	ascii(36, "data");
+	view.setUint32(40, samples, true);
+	new Uint8Array(buffer, 44).fill(128);
+	silence = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+	return silence;
+}
+function unlockAudio() {
+	if (state.phase !== "idle") return;
+	const el = player();
+	detach();
+	el.src = silentWav();
+	el.play().catch(() => {});
+	if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+}
+function SpeakButton({ m, status, owner }) {
+	const speech = useSpeech();
+	if (!status || !m.content || !status.tts && !browserVoice()) return null;
+	const phase = speech.id === m.id ? speech.phase : "idle";
+	const label = {
+		idle: "listen",
+		loading: "loading…",
+		playing: "stop",
+		blocked: "tap to play"
+	}[phase];
+	const click = () => phase === "loading" || phase === "playing" ? stopSpeaking() : phase === "blocked" ? resumeBlocked() : speakNow(m.id, m.content, owner);
+	return m$1` <button type="button" class=${`msg-speak ${phase}`} aria-pressed=${phase === "playing"}
+    aria-label=${phase === "playing" ? `Stop reading message ${m.id}` : `Read message ${m.id} aloud`}
+    title=${phase === "playing" ? "Stop reading" : "Read aloud"} onClick=${click}>
+    <span aria-hidden="true">${phase === "playing" ? "■" : "🔊"}</span><span class="msg-speak-label"> ${label}</span></button>`;
+}
+function SpeechError() {
+	const speech = useSpeech();
+	return speech.error && m$1`<div class="speech-error" role="status">${speech.error}
+    <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
+}
+function useAutoRead(recipient, msgs, status, owner, suspended = false) {
+	const [on, setOn] = d(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
+	const seen = A(null);
+	h(() => {
+		setOn(!!recipient && readStored(autoReadKey(recipient)) === "1");
+		seen.current = null;
+	}, [recipient]);
+	const available = !!status && (status.tts || browserVoice());
+	const low = useLowBandwidth();
+	const active = on && !low && !suspended;
+	const resumedAt = A(null);
+	const wasLow = A(low);
+	h(() => {
+		if (low && !suspended) stopConversation(owner);
+		else if (wasLow.current) resumedAt.current = Date.now() / 1e3;
+		wasLow.current = low;
+	}, [low]);
+	h(() => {
+		const ids = msgs.filter((m) => typeof m.id === "number").map((m) => m.id);
+		const newest = ids.length ? Math.max(...ids) : 0;
+		if (!active || !available || seen.current === null) {
+			seen.current = Math.max(seen.current ?? 0, newest);
+			return;
+		}
+		const cutoff = resumedAt.current === null ? null : resumedAt.current + hubAheadAtMost();
+		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content && !(cutoff !== null && m.ts < cutoff));
+		seen.current = Math.max(seen.current, newest);
+		fresh.sort((x, y) => x.id - y.id).forEach((m) => enqueue$1(m.id, m.content, owner));
+	}, [
+		msgs,
+		active,
+		available
+	]);
+	h(() => () => stopConversation(owner), [owner]);
+	const toggle = () => {
+		const next = !on;
+		if (next) unlockAudio();
+		else stopConversation(owner);
+		writeStored(autoReadKey(recipient), next ? "1" : null);
+		setOn(next);
+	};
+	return {
+		on,
+		paused: on && low,
+		toggle,
+		available: available && !!recipient
+	};
+}
+function AutoReadToggle({ auto }) {
+	if (!auto.available) return null;
+	const title = auto.paused ? "Low-bandwidth mode pauses auto-read. Tap to turn auto-read off." : auto.on ? "Stop reading new messages aloud" : "Read new messages aloud";
+	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""} ${auto.paused ? "paused" : ""}`} aria-pressed=${auto.on}
+    aria-label="Read new messages aloud" title=${title}
+    onClick=${auto.toggle}><span aria-hidden="true">${auto.paused ? "⏸" : auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read${auto.paused ? " paused" : ""}</span></button>`;
+}
+function VoicePicker({ status }) {
+	const [, changed] = d(0);
+	if (!status?.tts || !status.voices?.length) return null;
+	return m$1`<label class="voice-pick">voice
+    <select value=${chosenVoice(status)} aria-label="Voice for reading messages aloud"
+      onChange=${(e) => {
+		writeStored(VOICE_KEY, e.target.value);
+		changed((n) => n + 1);
+	}}>
+      ${status.voices.map((v) => m$1`<option key=${v} value=${v}>${v}</option>`)}
+    </select></label>`;
+}
+function recordingStats(stream) {
+	const stats = {
+		began: 0,
+		ms: 0,
+		chunks: 0,
+		muted: 0
+	};
+	stream.getTracks().forEach((t) => t.addEventListener?.("mute", () => {
+		stats.muted++;
+	}));
+	return stats;
+}
+function recordingHeaders(blob) {
+	const r = blob.recording;
+	return r ? {
+		"x-recording-ms": String(r.ms),
+		"x-recording-chunks": String(r.chunks),
+		"x-recording-muted": String(r.muted)
+	} : {};
+}
+function labelled(blob, stats) {
+	blob.recording = {
+		ms: stats.ms,
+		chunks: stats.chunks,
+		muted: stats.muted
+	};
+	return blob;
+}
+function pickMime() {
+	for (const type of [
+		"audio/webm;codecs=opus",
+		"audio/mp4",
+		"audio/webm",
+		"audio/ogg;codecs=opus"
+	]) if (MediaRecorder.isTypeSupported?.(type)) return type;
+	return "";
+}
+var openMics = /* @__PURE__ */ new Set();
+function insertWords(text, cursor, words) {
+	const at = cursor !== null && cursor <= text.length ? cursor : text.length;
+	const before = text.slice(0, at), after = text.slice(at);
+	const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
+	return {
+		text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`,
+		cursor: joined.length
+	};
+}
+function useWordsAtCursor(field, setText) {
+	const cursor = A(null);
+	const caret = A(null);
+	_(() => {
+		if (caret.current === null) return;
+		field.current?.setSelectionRange(caret.current, caret.current);
+		caret.current = null;
+	});
+	const insert = (words) => {
+		const focused = document.activeElement === field.current;
+		if (focused) cursor.current = field.current.selectionEnd;
+		setText((t) => {
+			const next = insertWords(t, cursor.current, words);
+			cursor.current = next.cursor;
+			if (focused) caret.current = next.cursor;
+			return next.text;
+		});
+	};
+	return {
+		cursor,
+		insert
+	};
+}
+var HOLD_SHORTCUT = IS_MAC ? "⌘⇧D" : "Ctrl+Shift+D";
+var HOLD_MIN_MS = 300;
+function dropRepeats() {
+	const done = () => {
+		removeEventListener("keydown", down, true);
+		removeEventListener("keyup", up, true);
+	};
+	const down = (e) => {
+		if (e.code !== "KeyD") return;
+		if (e.repeat) e.preventDefault();
+		else done();
+	};
+	const up = (e) => {
+		if (e.code === "KeyD") done();
+	};
+	addEventListener("keydown", down, true);
+	addEventListener("keyup", up, true);
+}
+function useHoldToRecord(enabled, mic) {
+	_(() => {
+		if (!enabled) return;
+		let held = null;
+		const letGo = () => {
+			if (!held) return;
+			const { recording, at } = held;
+			held = null;
+			if (performance.now() - at < HOLD_MIN_MS) mic.current.cancel(recording);
+			else mic.current.stop(recording);
+		};
+		const down = (e) => {
+			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing || !mic.current.meant()) return;
+			e.preventDefault();
+			if (e.repeat || held || !mic.current.ready()) return;
+			dropRepeats();
+			held = {
+				at: performance.now(),
+				recording: mic.current.start()
+			};
+		};
+		const up = (e) => {
+			if (e.code === "KeyD" || [
+				"Shift",
+				"Meta",
+				"Control"
+			].includes(e.key)) letGo();
+		};
+		const hide = () => {
+			if (document.hidden) letGo();
+		};
+		addEventListener("keydown", down, true);
+		addEventListener("keyup", up, true);
+		addEventListener("blur", letGo);
+		document.addEventListener("visibilitychange", hide);
+		return () => {
+			removeEventListener("keydown", down, true);
+			removeEventListener("keyup", up, true);
+			removeEventListener("blur", letGo);
+			document.removeEventListener("visibilitychange", hide);
+		};
+	}, [enabled]);
+}
+function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
+	const [phase, showPhase] = d("idle");
+	const now = A("idle");
+	const setPhase = (next) => {
+		now.current = next;
+		showPhase(next);
+	};
+	const [seconds, setSeconds] = d(0);
+	const rec = A(null);
+	const claim = A(null);
+	const attempt = A(0);
+	const upload = A(null);
+	const mounted = A(true);
+	const sendAfter = A(false);
+	const button = A(null);
+	const holdMic = A(null);
+	useHoldToRecord(hold && !!status, holdMic);
+	h(() => {
+		onPhase?.(phase);
+	}, [phase]);
+	const closeMic = (r) => {
+		clearInterval(r.timer);
+		r.stream.getTracks().forEach((t) => t.stop());
+		openMics.delete(r.claim);
+	};
+	const release = (r) => {
+		if (!r) return;
+		closeMic(r);
+		if (rec.current === r) rec.current = null;
+	};
+	const discard = () => {
+		attempt.current++;
+		openMics.delete(claim.current);
+		const r = rec.current;
+		if (!r) return;
+		r.cancelled = true;
+		try {
+			if (r.recorder.state !== "inactive") r.recorder.stop();
+		} catch {}
+		release(r);
+	};
+	h(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			onPhase?.("idle");
+			if (handle) handle.current = null;
+			upload.current?.abort();
+			discard();
+		};
+	}, []);
+	if (!status) return null;
+	const usable = status.stt && canRecord();
+	const why = !status.stt ? "Speech to text is not running on the hub" : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
+	const fail = (message) => {
+		sendAfter.current = false;
+		if (mounted.current) {
+			setPhase("idle");
+			onError(message);
+		}
+	};
+	const stop = () => {
+		const r = rec.current;
+		if (!r || r.stopping) return;
+		r.stopping = true;
+		r.stats.ms = Math.round(performance.now() - r.stats.began);
+		try {
+			if (r.recorder.state !== "inactive") {
+				setPhase("transcribing");
+				r.recorder.stop();
+				closeMic(r);
+			} else {
+				release(r);
+				fail("Recording stopped unexpectedly.");
+			}
+		} catch {
+			release(r);
+			fail("Recording stopped unexpectedly.");
+		}
+	};
+	const transcribe = async (blob, mine) => {
+		setPhase("transcribing");
+		const controller = new AbortController();
+		upload.current = controller;
+		let res = null, body = null;
+		try {
+			res = await fetch("/voice/transcribe", {
+				method: "POST",
+				headers: {
+					"content-type": blob.type || "audio/webm",
+					...recordingHeaders(blob)
+				},
+				body: blob,
+				signal: controller.signal
+			});
+			body = await res.json().catch(() => null);
+		} catch {}
+		if (upload.current === controller) upload.current = null;
+		if (!mounted.current || mine !== attempt.current) return;
+		setPhase("idle");
+		const send = sendAfter.current;
+		sendAfter.current = false;
+		const result = readTranscription(res, body);
+		if (result.error) onError(result.error);
+		else if (!result.text.trim()) if (send) onText("", true);
+		else onError("No speech heard.");
+		else onText(result.text, send);
+	};
+	const start = async () => {
+		if (openMics.size) {
+			onError("Another recording is running on this page. Stop it first.");
+			return;
+		}
+		const mine = ++attempt.current;
+		const held = claim.current = {};
+		openMics.add(held);
+		sendAfter.current = false;
+		setPhase("starting");
+		let stream;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		} catch (error) {
+			openMics.delete(held);
+			if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+			return;
+		}
+		if (!mounted.current || mine !== attempt.current) {
+			stream.getTracks().forEach((t) => t.stop());
+			return;
+		}
+		const r = {
+			recorder: null,
+			stream,
+			claim: held,
+			timer: null,
+			cancelled: false,
+			stats: recordingStats(stream)
+		};
+		const chunks = [];
+		try {
+			const mimeType = pickMime();
+			r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
+			r.recorder.ondataavailable = (e) => {
+				if (e.data?.size) {
+					chunks.push(e.data);
+					r.stats.chunks++;
+				}
+			};
+			r.recorder.onerror = () => {
+				if (rec.current !== r) return;
+				r.cancelled = true;
+				release(r);
+				fail("Recording failed.");
+			};
+			r.recorder.onstop = () => {
+				release(r);
+				if (r.cancelled || !mounted.current || mine !== attempt.current) return;
+				const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
+				const blob = labelled(new Blob(chunks, { type }), r.stats);
+				if (!blob.size) {
+					fail("Nothing was recorded.");
+					return;
+				}
+				transcribe(blob, mine);
+			};
+			rec.current = r;
+			r.recorder.start(1e3);
+			r.stats.began = performance.now();
+		} catch {
+			release(r);
+			fail("Could not start recording.");
+			return;
+		}
+		const began = Date.now();
+		setSeconds(0);
+		setPhase("recording");
+		r.timer = setInterval(() => {
+			const s = Math.floor((Date.now() - began) / 1e3);
+			setSeconds(s);
+			if (s >= 120) stop();
+		}, 250);
+	};
+	if (handle) handle.current = {
+		finish() {
+			if (now.current !== "recording" && now.current !== "transcribing") return false;
+			sendAfter.current = true;
+			if (now.current === "recording") stop();
+			return true;
+		},
+		cancelSend() {
+			sendAfter.current = false;
+		},
+		phase: () => now.current
+	};
+	const holding = (recording) => recording === attempt.current && !rec.current?.stopping && (now.current === "starting" || now.current === "recording");
+	const cancelHold = (recording) => {
+		if (holding(recording)) {
+			discard();
+			setPhase("idle");
+		}
+	};
+	holdMic.current = {
+		meant: () => typeof hold !== "function" || hold(),
+		ready() {
+			if (now.current !== "idle" || !button.current || button.current.disabled) return false;
+			const dialogs = [...document.querySelectorAll("dialog[open]")];
+			if (dialogs.length) return dialogs.every((d) => d.contains(button.current));
+			const focused = document.querySelector(".thread.focused");
+			return (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
+		},
+		start() {
+			start();
+			return attempt.current;
+		},
+		stop(recording) {
+			if (!holding(recording)) return;
+			if (now.current === "recording") {
+				stop();
+				return;
+			}
+			cancelHold(recording);
+			onError("The microphone was not open yet, so nothing was recorded.");
+		},
+		cancel: cancelHold
+	};
+	const click = () => now.current === "recording" ? stop() : now.current === "idle" ? start() : null;
+	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+	return m$1`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
+    aria-pressed=${phase === "recording"}
+    aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
+    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${HOLD_SHORTCUT}` : ""})`)}
+    aria-keyshortcuts=${hold ? IS_MAC ? "Meta+Shift+D" : "Control+Shift+D" : null} onClick=${click}>
+    ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
+}
+function readTranscription(res, body) {
+	if (!res) return { error: "Transcription not confirmed: the hub did not answer." };
+	if (!res.ok) return { error: `Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}` };
+	if (typeof body?.text !== "string") return { error: "Could not transcribe: the hub's answer could not be read." };
+	return { text: body.text };
+}
+async function transcribeAudio(blob, signal) {
+	let res = null, body = null;
+	try {
+		res = await fetch("/voice/transcribe", {
+			method: "POST",
+			headers: {
+				"content-type": blob.type || "audio/webm",
+				...recordingHeaders(blob)
+			},
+			body: blob,
+			signal
+		});
+		body = await res.json().catch(() => null);
+	} catch {}
+	if (signal?.aborted) return { aborted: true };
+	return readTranscription(res, body);
+}
+async function openRecording(onFail = () => {}, signal = null) {
+	const claim = {};
+	openMics.add(claim);
+	signal?.addEventListener("abort", () => {
+		if (!stream) openMics.delete(claim);
+	}, { once: true });
+	let stream;
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+	} catch (error) {
+		openMics.delete(claim);
+		throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+	}
+	if (signal?.aborted) {
+		stream.getTracks().forEach((t) => t.stop());
+		throw new Error("The recording was called off.");
+	}
+	let released = false;
+	const release = () => {
+		if (!released) {
+			released = true;
+			openMics.delete(claim);
+			stream.getTracks().forEach((t) => t.stop());
+		}
+	};
+	const chunks = [];
+	const stats = recordingStats(stream);
+	let phase = "recording";
+	let settle = null;
+	let stopped = null;
+	const end = (blob) => {
+		phase = "done";
+		release();
+		settle?.(blob);
+	};
+	const lost = (message) => {
+		const unasked = phase === "recording";
+		chunks.length = 0;
+		end(null);
+		if (unasked) onFail(message);
+	};
+	let recorder;
+	try {
+		const mimeType = pickMime();
+		recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
+		recorder.ondataavailable = (e) => {
+			if (phase !== "done" && e.data?.size) {
+				chunks.push(e.data);
+				stats.chunks++;
+			}
+		};
+		recorder.onerror = () => {
+			if (phase !== "done") lost("Recording failed. Nothing was sent.");
+		};
+		recorder.onstop = () => {
+			if (phase === "done") return;
+			if (phase === "recording") {
+				lost("Recording stopped unexpectedly. Nothing was sent.");
+				return;
+			}
+			const blob = labelled(new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] }), stats);
+			end(blob.size ? blob : null);
+		};
+		recorder.start(1e3);
+		stats.began = performance.now();
+	} catch {
+		release();
+		throw new Error("Could not start recording.");
+	}
+	return {
+		stop() {
+			if (stopped) return stopped;
+			if (phase === "done") return stopped = Promise.resolve(null);
+			phase = "stopping";
+			stats.ms = Math.round(performance.now() - stats.began);
+			stopped = new Promise((resolve) => {
+				settle = resolve;
+			});
+			try {
+				if (recorder.state !== "inactive") recorder.stop();
+				else recorder.onstop();
+			} catch {
+				end(null);
+			}
+			return stopped;
+		},
+		cancel() {
+			if (phase === "done") return;
+			chunks.length = 0;
+			end(null);
+			try {
+				if (recorder.state !== "inactive") recorder.stop();
+			} catch {}
+		}
+	};
+}
+//#endregion
+//#region web/src/one-press.js
+var RETRY_AFTER_MS = 1e3;
+function useRetryPause() {
+	const failedAt = A(-Infinity);
+	const clear = () => {
+		failedAt.current = -Infinity;
+	};
+	return {
+		start: () => {
+			failedAt.current = performance.now();
+		},
+		clear,
+		edit: (set) => (value) => {
+			clear();
+			set(value);
+		},
+		on: () => performance.now() - failedAt.current < RETRY_AFTER_MS
+	};
+}
+var heldEnter = (e) => {
+	if (e.key === "Enter" && e.repeat && !e.shiftKey) e.preventDefault();
+};
+//#endregion
+//#region web/src/text-form.js
+var ENTER_HINT = "Shift + Enter for a new line";
+var lastForm = null;
+var saw = (e) => {
+	lastForm = e.target.closest?.("form.text-form") || null;
+};
+globalThis.addEventListener?.("focusin", saw, true);
+globalThis.addEventListener?.("pointerdown", saw, true);
+function keysForm() {
+	const focused = document.activeElement;
+	if (focused && focused !== document.body) return focused.closest("form.text-form");
+	return lastForm?.isConnected ? lastForm : null;
+}
+function useDictation(setText) {
+	const field = A(null);
+	const mic = A(null);
+	const [phase, setPhase] = d("idle");
+	const { cursor, insert } = useWordsAtCursor(field, setText);
+	const refocus = () => {
+		const el = field.current;
+		if (!el || document.activeElement && document.activeElement !== document.body || matchMedia("(pointer: coarse)").matches) return;
+		const at = cursor.current ?? el.value.length;
+		el.focus({ preventScroll: true });
+		el.setSelectionRange(at, at);
+	};
+	return {
+		field,
+		mic,
+		phase,
+		setPhase,
+		insert,
+		refocus,
+		onBlur: (e) => {
+			cursor.current = e.target.selectionEnd;
+		}
+	};
+}
+/**
+* fields: [{ value, set, what, oneLine, optional }], always the same ones.
+*   `what` is what its mic dictates; the keys skip an `optional` field.
+* ready(i): whether the form can be submitted, with the words for field i still
+*   on the way (-1: none are).
+* submit(): sends it. It returns false when that failed; the form then ignores
+*   a second press for a moment.
+* waiting, failed: shown while a submit waits for words, and when it gets none.
+* popup: the form is a dialog of its own. It has the keys wherever the focus is,
+*   and after a dictation they go on to the next empty field.
+*
+* Returns { props, field(i), mic(i), submit, canSubmit, active, busy, pending,
+* locked, note, edit(set) }. Spread `props` on the <form class="text-form …">.
+*/
+function useTextForm({ fields, ready, submit: send, waiting, failed, popup = false }) {
+	const formRef = A(null);
+	const voice = useVoiceStatus();
+	const mics = fields.map((f) => useDictation(f.set));
+	const pause = useRetryPause();
+	const [busy, setBusy] = d(false);
+	const [note, setNote] = d("");
+	const [pending, setPending] = d(null);
+	const underway = A(false);
+	const locked = busy || !!pending;
+	const active = mics.findIndex((m) => m.phase !== "idle");
+	const can = (i, phase) => !locked && phase !== "starting" && !!ready(i);
+	const canSubmit = can(active, mics[active]?.phase);
+	const run = async () => {
+		if (!ready(-1)) {
+			underway.current = false;
+			pause.start();
+			setNote(failed);
+			return;
+		}
+		setBusy(true);
+		setNote("");
+		let sent = false;
+		try {
+			sent = await send() !== false;
+		} finally {
+			if (!sent) pause.start();
+			underway.current = false;
+			setBusy(false);
+		}
+	};
+	const submit = (e) => {
+		e?.preventDefault();
+		const live = mics.findIndex((m) => (m.mic.current?.phase() ?? "idle") !== "idle");
+		if (!can(live, mics[live]?.mic.current.phase()) || underway.current || pause.on()) return;
+		underway.current = true;
+		if (live >= 0) {
+			setPending("words");
+			setNote(waiting);
+			if (mics[live].mic.current.finish()) return;
+			setPending(null);
+			setNote("");
+		}
+		run();
+	};
+	h(() => {
+		if (pending !== "send") return;
+		setPending(null);
+		run();
+	}, [pending]);
+	const micFailed = (m, message) => {
+		if (!popup && !underway.current) m.refocus();
+		setNote(underway.current ? `${message.replace(/\.?$/, ".")} ${failed}` : message);
+		underway.current = false;
+		pause.start();
+		setPending(null);
+	};
+	const dictated = (i, words, thenSend) => {
+		if (!words.trim()) {
+			micFailed(mics[i], "No speech heard.");
+			return;
+		}
+		if (!popup && !thenSend) mics[i].refocus();
+		mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
+		setNote("");
+		if (thenSend) setPending("send");
+	};
+	const holdMic = () => {
+		if (!popup && keysForm() !== formRef.current) return -1;
+		const focused = mics.findIndex((m) => m.field.current === document.activeElement);
+		if (focused >= 0) return focused;
+		const empty = mics.findIndex((m, i) => !fields[i].optional && !m.field.current?.value.trim());
+		return empty >= 0 ? empty : mics.length - 1;
+	};
+	const mic = (i) => voice?.stt && canRecord() && m$1`<${MicButton} status=${voice} what=${fields[i].what} hold=${() => holdMic() === i}
+    disabled=${locked || active >= 0 && active !== i} handle=${mics[i].mic}
+    onPhase=${(phase) => {
+		mics[i].setPhase(phase);
+		if (phase === "starting") setNote("");
+	}}
+    onText=${(words, thenSend) => dictated(i, words, thenSend)} onError=${(message) => micFailed(mics[i], message)} />`;
+	const field = (i) => ({
+		ref: mics[i].field,
+		value: fields[i].value,
+		readOnly: locked,
+		onBlur: mics[i].onBlur,
+		onInput: (e) => pause.edit(fields[i].set)(e.target.value),
+		...!fields[i].oneLine && { onKeyDown: (e) => {
+			if (e.key === "Enter" && !e.repeat && !e.shiftKey && !e.isComposing) submit(e);
+		} }
+	});
+	return {
+		props: {
+			ref: formRef,
+			onSubmit: submit,
+			onKeyDown: heldEnter
+		},
+		field,
+		mic,
+		submit,
+		canSubmit,
+		active,
+		recording: ["recording", "transcribing"].includes(mics[active]?.phase),
+		starting: mics[active]?.phase === "starting",
+		busy,
+		pending,
+		locked,
+		note,
+		edit: pause.edit
+	};
+}
+//#endregion
 //#region web/src/task-status.js
+function VerificationForm({ taskId, complete, cancel }) {
+	const [note, setNote] = d("");
+	const text = useTextForm({
+		fields: [{
+			value: note,
+			set: setNote,
+			what: "the verification note"
+		}],
+		ready: (live) => !!note.trim() || live === 0,
+		submit: () => complete(note.trim()),
+		waiting: "Transcribing, then completing the task…",
+		failed: "Task not completed; note kept."
+	});
+	return m$1`<form class="text-form task-verification" ...${text.props}>
+    <div class="text-form-heading">Verification note</div>
+    <div class="text-field">
+      <textarea aria-label=${`Verification note for task #${taskId}`} rows="3" autofocus
+        placeholder="How to use or verify the result, and where to look." ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>
+    <div class="text-form-actions">
+      <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${cancel}>cancel</button>
+      <button class="mini" disabled=${!text.canSubmit}>${text.busy ? "updating…" : text.pending ? "transcribing…" : "complete task"}</button>
+    </div>
+    ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
+  </form>`;
+}
 function TaskStatusActions({ task, refresh }) {
 	const [editing, setEditing] = d(false);
-	const [note, setNote] = d(task.note || "");
 	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
 	const change = async (patch) => {
@@ -11423,47 +12870,34 @@ function TaskStatusActions({ task, refresh }) {
 			const result = await patchTask(task.id, patch);
 			if (!result.ok) {
 				setError(result.error);
-				return;
+				return false;
 			}
 			setEditing(false);
 			await refresh();
 		} catch {
 			setError("Could not update the task. Try again.");
+			return false;
 		} finally {
 			setBusy(false);
 		}
 	};
-	const complete = () => {
-		const verification = (editing ? note : task.note || "").trim();
-		if (!verification) {
-			setEditing(true);
-			return;
-		}
-		change({
-			status: "done",
-			note: verification
-		});
-	};
+	const complete = (note) => note ? change({
+		status: "done",
+		note
+	}) : setEditing(true);
 	return m$1`<div class=${`task-status-actions ${editing ? "editing" : ""}`}>
     ${task.status === "done" ? m$1`<button type="button" class="mini" disabled=${busy}
           onClick=${() => change({ status: task.assignee || task.team_id ? "picked_up" : "open" })}>reopen</button>` : m$1`${task.status === "open" && m$1`<button type="button" class="mini"
           disabled=${busy || !(task.assignee || task.team_id)}
           title=${task.assignee || task.team_id ? "Start work on this task" : "Assign this task first"}
           onClick=${() => change({ status: "picked_up" })}>start work</button>`}
-        <button type="button" class="mini" disabled=${busy || editing && !note.trim()}
-          onClick=${complete}>${busy ? "updating…" : "complete task"}</button>`}
-    ${editing && task.status !== "done" && m$1`<div class="task-verification">
-      <label>Verification note <span aria-hidden="true">*</span>
-        <textarea rows="3" value=${note} autofocus
-          placeholder="How to use or verify the result, and where to look."
-          onInput=${(e) => setNote(e.target.value)}></textarea>
-      </label>
-      <button type="button" class="mini" disabled=${busy}
-        onClick=${() => {
+        ${!editing && m$1`<button type="button" class="mini" disabled=${busy}
+          onClick=${() => complete((task.note || "").trim())}>${busy ? "updating…" : "complete task"}</button>`}`}
+    ${editing && task.status !== "done" && m$1`<${VerificationForm} taskId=${task.id} complete=${complete}
+      cancel=${() => {
 		setEditing(false);
 		setError("");
-	}}>cancel</button>
-    </div>`}
+	}} />`}
     ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;
 }
@@ -13169,15 +14603,10 @@ function MentionText({ text, members }) {
 function BoardComposer({ teamId, replyTo, onPosted }) {
 	const [subject, setSubject] = d("");
 	const [body, setBody] = d("");
-	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
 	const attempt = A(null);
-	const inFlight = A(false);
 	const tooLong = new TextEncoder().encode(body).length > BODY_LIMIT;
-	const valid = body.trim() && !tooLong;
-	const submit = async (event) => {
-		event.preventDefault();
-		if (!valid || inFlight.current) return;
+	const post = async () => {
 		const title = subject.trim() || null;
 		const clientId = attempt.current?.body === body && attempt.current.subject === title ? attempt.current.id : newClientId();
 		attempt.current = {
@@ -13185,8 +14614,6 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
 			subject: title,
 			id: clientId
 		};
-		inFlight.current = true;
-		setBusy(true);
 		setError("");
 		const uncertain = "Could not confirm the post. Retry to check without posting a duplicate.";
 		try {
@@ -13203,21 +14630,42 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
 			onPosted();
 		} catch (error) {
 			setError(error.message);
-		} finally {
-			inFlight.current = false;
-			setBusy(false);
+			return false;
 		}
 	};
-	return m$1`<form class="board-composer" onSubmit=${submit}>
-    ${replyTo === null && m$1`<label>Subject (optional)<input value=${subject}
-      maxlength=${SUBJECT_LIMIT} disabled=${busy} onInput=${(e) => setSubject(e.target.value)} /></label>`}
-    <label>${replyTo === null ? "New post" : "Reply"}
-      <textarea value=${body} rows="4" disabled=${busy} onInput=${(e) => setBody(e.target.value)}></textarea>
-    </label>
+	const text = useTextForm({
+		fields: [{
+			value: subject,
+			set: setSubject,
+			what: "the subject",
+			oneLine: true,
+			optional: true
+		}, {
+			value: body,
+			set: setBody,
+			what: replyTo === null ? "the post" : "the reply"
+		}],
+		ready: (live) => !tooLong && (!!body.trim() || live === 1),
+		submit: post,
+		waiting: "Transcribing, then posting…",
+		failed: "Not posted; draft kept."
+	});
+	const name = replyTo === null ? "New post" : "Reply";
+	return m$1`<form class="text-form board-composer" ...${text.props}>
+    <div class="text-form-heading">${name}</div>
+    ${replyTo === null && m$1`<div class="text-field">
+      <input aria-label="Subject (optional)" placeholder="Subject (optional)" maxlength=${SUBJECT_LIMIT} ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>`}
+    <div class="text-field">
+      <textarea aria-label=${name} rows="4" placeholder=${`Enter to ${replyTo === null ? "post" : "reply"} · ${ENTER_HINT}`} ...${text.field(1)} />
+      ${text.mic(1)}
+    </div>
     <div class="board-compose-actions">
-      <button type="submit" class="act" disabled=${busy || !valid}>${busy ? "posting…" : replyTo === null ? "post" : "reply"}</button>
       ${tooLong && m$1`<span role="alert">Post exceeds the 16 KB limit.</span>`}
       ${error && m$1`<span role="alert">${error}</span>`}
+      ${text.note && m$1`<span role="status">${text.note}</span>`}
+      <button type="submit" class="act" disabled=${!text.canSubmit}>${text.busy ? "posting…" : text.pending ? "transcribing…" : replyTo === null ? "post" : "reply"}</button>
     </div>
   </form>`;
 }
@@ -13391,7 +14839,6 @@ function TaskThread({ task: t, now, holder }) {
 	const [comments, setComments] = d(null);
 	const [error, setError] = d("");
 	const [draft, setDraft] = d("");
-	const [busy, setBusy] = d(false);
 	const [status, setStatus] = d("");
 	const load = async (signal) => {
 		const { ok, body, error: err } = await api(`/tasks/${t.id}/comments`, {
@@ -13409,34 +14856,37 @@ function TaskThread({ task: t, now, holder }) {
 		load(controller.signal);
 		return () => controller.abort();
 	}, [t.id, t.last_comment_at]);
-	const post = async (e) => {
-		e.preventDefault();
-		const body = draft.trim();
-		if (busy || !body) return;
-		setBusy(true);
+	const post = async () => {
 		setStatus("Posting…");
-		try {
-			const res = await api(`/tasks/${t.id}/comments`, { json: { body } });
-			if (!res.ok || res.body?.ok !== true) {
-				if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
-				else {
-					setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
-					await load();
-				}
-				return;
+		const res = await api(`/tasks/${t.id}/comments`, { json: { body: draft.trim() } });
+		if (!res.ok || res.body?.ok !== true) {
+			if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
+			else {
+				setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
+				await load();
 			}
-			setDraft("");
-			const d = res.body.delivery;
-			if (!d) setStatus("Posted.");
-			else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
-			else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
-			else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
-			else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
-			await load();
-		} finally {
-			setBusy(false);
+			return false;
 		}
+		setDraft("");
+		const d = res.body.delivery;
+		if (!d) setStatus("Posted.");
+		else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
+		else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
+		else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
+		else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
+		await load();
 	};
+	const text = useTextForm({
+		fields: [{
+			value: draft,
+			set: setDraft,
+			what: "the comment"
+		}],
+		ready: (live) => !!draft.trim() || live === 0,
+		submit: post,
+		waiting: "Transcribing, then posting…",
+		failed: "Not posted; draft kept."
+	});
 	return m$1`<section class="task-thread">
     <h3>Thread${comments?.length ? m$1` <span class="count">· ${comments.length}</span>` : ""}</h3>
     ${error && m$1`<p class="task-thread-error" role="alert">${error}</p>`}
@@ -13452,19 +14902,18 @@ function TaskThread({ task: t, now, holder }) {
         <${AttachmentList} files=${c.attachments} />
       </li>`)}
     </ol>`}
-    <form class="task-thread-form" onSubmit=${post}>
-      <textarea aria-label=${`Comment on task #${t.id}`} rows="3" value=${draft} disabled=${busy}
-        placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Ctrl+Enter to post` : "Comment · Ctrl+Enter to post"}
-        onInput=${(e) => setDraft(e.target.value)}
-        onKeyDown=${(e) => {
-		if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) post(e);
-	}} />
+    <form class="text-form task-thread-form" ...${text.props}>
+      <div class="text-field">
+        <textarea aria-label=${`Comment on task #${t.id}`} rows="3" title="Shift + Enter for a new line"
+          placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Enter to post` : "Comment · Enter to post"} ...${text.field(0)} />
+        ${text.mic(0)}
+      </div>
       <div class="task-thread-actions">
         <${TaskPing} task=${t} holder=${holder} onPinged=${() => load()}
           knownPingAt=${Math.max(0, ...(comments || []).filter((c) => c.kind === "ping").map((c) => c.created_at))} />
-        ${status && m$1`<span role="status">${status}</span>`}
-        <button class="act" disabled=${busy || !draft.trim()}>${busy ? "posting…" : "post"}</button>
+        <button class="act" disabled=${!text.canSubmit}>${text.busy ? "posting…" : text.pending ? "transcribing…" : "post"}</button>
       </div>
+      <p class="text-form-status" role="status">${text.note || status}</p>
     </form>
   </section>`;
 }
@@ -13867,33 +15316,52 @@ function Clipped({ label, text, re }) {
 function TaskEdit({ task, refresh, done }) {
 	const [title, setTitle] = d(task.title);
 	const [description, setDescription] = d(task.description || "");
-	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
-	const save = async (e) => {
-		e.preventDefault();
-		setBusy(true);
+	const save = async () => {
 		setError("");
 		const result = await patchTask(task.id, {
 			title,
 			description
 		});
-		setBusy(false);
 		if (!result.ok) {
 			setError(result.error);
-			return;
+			return false;
 		}
 		done();
 		await refresh();
 	};
-	return m$1`<form class="h-edit" onSubmit=${save}>
-    <label>Title <input value=${title} required autofocus onInput=${(e) => setTitle(e.target.value)} /></label>
-    <label>Description <textarea rows="5" value=${description}
-      onInput=${(e) => setDescription(e.target.value)}></textarea></label>
-    <div class="h-edit-actions">
-      <button type="submit" class="mini" disabled=${busy || !title.trim()}>${busy ? "saving…" : "save"}</button>
-      <button type="button" class="mini" disabled=${busy} onClick=${done}>cancel</button>
-      ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
+	const text = useTextForm({
+		fields: [{
+			value: title,
+			set: setTitle,
+			what: "the title",
+			oneLine: true
+		}, {
+			value: description,
+			set: setDescription,
+			what: "the description"
+		}],
+		ready: (live) => !!title.trim() || live === 0,
+		submit: save,
+		waiting: "Transcribing, then saving…",
+		failed: "Not saved; your changes are kept here."
+	});
+	return m$1`<form class="text-form h-edit" ...${text.props}>
+    <div class="text-field">
+      <input aria-label="Title" placeholder="Title" required=${text.active !== 0} autofocus ...${text.field(0)} />
+      ${text.mic(0)}
     </div>
+    <div class="text-field">
+      <textarea aria-label="Description" rows="5" placeholder="Description (optional)" ...${text.field(1)} />
+      ${text.mic(1)}
+    </div>
+    <div class="text-form-actions">
+      <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${done}>cancel</button>
+      <button type="submit" class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save"}</button>
+    </div>
+    ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
+    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
   </form>`;
 }
 function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel, inGroup }) {
@@ -14349,13 +15817,45 @@ function contextChip(context) {
 }
 //#endregion
 //#region web/src/owner-note.js
+var NOTE_LIMIT = 1e3;
+function NoteForm({ agent, save, cancel }) {
+	const [note, setNote] = d(agent.owner_note || "");
+	const [clearing, setClearing] = d(false);
+	const tooLong = note.length > NOTE_LIMIT;
+	const text = useTextForm({
+		fields: [{
+			value: note,
+			set: setNote,
+			what: "your note"
+		}],
+		ready: () => !clearing && !tooLong,
+		submit: () => save(note),
+		waiting: "Transcribing, then saving the note…",
+		failed: "Note not saved; draft kept."
+	});
+	const locked = text.locked || clearing;
+	return m$1`<form class="text-form" ...${text.props}>
+    <div class="text-form-heading">Your note</div>
+    <div class="text-field">
+      <textarea aria-label=${`Your note for ${agent.user_id}`} maxLength=${NOTE_LIMIT} rows="2"
+        placeholder=${`Enter to save · ${ENTER_HINT}`} ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>
+    <div class="owner-note-actions"><button class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save note"}</button>
+      <button type="button" class="mini" disabled=${locked} onClick=${cancel}>cancel</button>
+      ${agent.owner_note && m$1`<button type="button" class="mini" disabled=${locked}
+        onClick=${async () => {
+		setClearing(true);
+		if (!await save("")) setClearing(false);
+	}}>clear note</button>`}</div>
+    ${tooLong && m$1`<p class="text-form-status" role="alert">The note is too long: ${note.length} characters, the limit is ${NOTE_LIMIT}.</p>`}
+    ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
+  </form>`;
+}
 function OwnerNote({ agent, refresh }) {
 	const [editing, setEditing] = d(false);
-	const [text, setText] = d("");
-	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
 	const save = async (value) => {
-		setBusy(true);
 		setError("");
 		const res = await api(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, {
 			method: "PUT",
@@ -14365,27 +15865,15 @@ function OwnerNote({ agent, refresh }) {
 			setEditing(false);
 			refresh?.();
 		} else setError(res.status ? `Could not save note: ${res.error}` : "Could not save note: the hub did not answer.");
-		setBusy(false);
+		return !!res.ok;
+	};
+	const edit = (on) => {
+		setError("");
+		setEditing(on);
 	};
 	return m$1`<div class="owner-note" aria-label=${`Owner note for ${agent.user_id}`}>
-    ${editing ? m$1`<form onSubmit=${(e) => {
-		e.preventDefault();
-		save(text);
-	}}>
-      <label>Your note<textarea aria-label=${`Your note for ${agent.user_id}`} maxLength="1000" rows="2"
-        value=${text} disabled=${busy} onInput=${(e) => setText(e.target.value)} /></label>
-      <div class="owner-note-actions"><button type="submit" disabled=${busy}>save note</button>
-        <button type="button" disabled=${busy} onClick=${() => {
-		setEditing(false);
-		setError("");
-	}}>cancel</button>
-        ${agent.owner_note && m$1`<button type="button" disabled=${busy} onClick=${() => save("")}>clear note</button>`}</div>
-    </form>` : m$1`<button type="button" class=${agent.owner_note ? "owner-note-edit" : "mini"} aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
-      onClick=${() => {
-		setText(agent.owner_note || "");
-		setError("");
-		setEditing(true);
-	}}>
+    ${editing ? m$1`<${NoteForm} agent=${agent} save=${save} cancel=${() => edit(false)} />` : m$1`<button type="button" class=${agent.owner_note ? "owner-note-edit" : "mini"} aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
+      onClick=${() => edit(true)}>
       ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "add a note"}</button>`}
     ${error && m$1`<span role="alert">${error}</span>`}
   </div>`;
@@ -15907,7 +17395,7 @@ function patch(clientId, fields) {
 	return true;
 }
 var outboxError = () => unsaved.size ? "This device could not save the outbox. Keep this tab open until it empties." : "";
-function enqueue$1(message) {
+function enqueue(message) {
 	const now = Date.now();
 	const item = {
 		state: "queued",
@@ -16167,1263 +17655,6 @@ function outboxMessage(item, isHead) {
 		delivery_error: item.error || null
 	};
 }
-//#endregion
-//#region web/src/math-speech.js
-var MAX_WORDS = 12;
-var WORDS = {
-	times: "times",
-	cdot: "times",
-	approx: "is about",
-	sim: "is about",
-	equiv: "is equivalent to",
-	propto: "is proportional to",
-	le: "is at most",
-	leq: "is at most",
-	ge: "is at least",
-	geq: "is at least",
-	lt: "is less than",
-	gt: "is more than",
-	ll: "is much less than",
-	gg: "is much more than",
-	ne: "is not equal to",
-	neq: "is not equal to",
-	pm: "plus or minus",
-	mid: "given",
-	in: "in",
-	to: "to",
-	rightarrow: "to",
-	infty: "infinity",
-	partial: "partial",
-	nabla: "nabla",
-	sum: "the sum of",
-	prod: "the product of",
-	int: "the integral of",
-	ell: "l",
-	ldots: "and so on",
-	dots: "and so on",
-	log: "log",
-	ln: "log",
-	exp: "exp",
-	max: "max",
-	min: "min",
-	sin: "sine",
-	cos: "cosine",
-	tan: "tangent",
-	varepsilon: "epsilon",
-	varphi: "phi",
-	vartheta: "theta"
-};
-var GREEK = new Set("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega".split(" "));
-var SIGNS = {
-	"=": "equals",
-	"<": "is less than",
-	">": "is more than",
-	"+": "plus",
-	"-": "minus",
-	"−": "minus",
-	"*": "times"
-};
-var GROUP = "\\{([^{}]*)\\}";
-var FONT = new RegExp(`\\\\(?:math(?:rm|bf|it|sf|tt|bb|cal|frak|scr)|text(?:rm|bf|it)?|operatorname|boldsymbol|bm|boxed)\\s*${GROUP}`, "g");
-var FRAC = new RegExp(`\\\\[dt]?frac\\s*${GROUP}\\s*${GROUP}`, "g");
-var SQRT = new RegExp(`\\\\sqrt\\s*${GROUP}`, "g");
-var POWER = new RegExp(`\\^\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|[\\w*]))`, "g");
-var INDEX = new RegExp(`_\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|\\w))`, "g");
-var power = (all, group, one) => {
-	const p = (group ?? one).trim();
-	return p === "2" ? " squared " : p === "3" ? " cubed " : p === "*" ? " star " : ` to the ${p} `;
-};
-function speakMath(tex) {
-	if (tex.length > 300 || /\\begin\b|\\\\|\\\||&/.test(tex)) return null;
-	let text = tex.replace(/\\(?:left|right|displaystyle|limits|[bB]igg?[lr]?)(?![a-zA-Z])|\\[,;:! ]|\\q?quad\b|~/g, " ");
-	for (let before = ""; before !== text;) {
-		before = text;
-		text = text.replace(FONT, " $1 ").replace(FRAC, " $1 over $2 ").replace(SQRT, " the square root of $1 ").replace(POWER, power).replace(INDEX, (all, group, one) => ` ${group ?? one} `);
-	}
-	let known = true;
-	text = text.replace(/[{}]/g, " ").replace(/\\%/g, " percent ").replace(/\\([a-zA-Z]+)/g, (all, name) => {
-		const word = WORDS[name] ?? (GREEK.has(name.toLowerCase()) ? name.toLowerCase() : null);
-		if (!word) known = false;
-		return ` ${word} `;
-	}).replace(/[=<>+\-−*]/g, (sign) => ` ${SIGNS[sign]} `).replace(/\s+/g, " ").replace(/([(\[]) | (?=[)\],.])/g, "$1").trim();
-	if (!known || /[\\^_|]/.test(text) || !text || text.split(" ").length > MAX_WORDS) return null;
-	return text;
-}
-//#endregion
-//#region web/src/speech-text.js
-var URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
-var EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/gu;
-var BLOCK_ENDS = /* @__PURE__ */ new Set([
-	"paragraph_close",
-	"heading_close",
-	"list_item_close",
-	"blockquote_close"
-]);
-var NAMED_HASH_RE = /\b(commits?|head|sha|hash|revision|build|blob)(:?) +(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/gi;
-var BRACKET_HASH_RE = /\s*\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\)/g;
-var LEADING_HASH_RE = /\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}, */g;
-var HASH_RE = /(?<![\w./-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-]|\.\w)/g;
-var UUID_RE = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
-var LONG_ID_RE = /\b(ids?|messages?|requests?|sessions?|jobs?)(:?) +#?\d{9,}(?![\w-]|[.,]\d| ?(?:[a-z]+s|[kmgt]i?b|h|min|%)\b)/gi;
-var PATH_RE = /(?<![\w/:.~])(?:(?:~|\.{1,2})\/[^\s"'`,;:()[\]]+|\/[^\s"'`,;:()[\]/]+\/[^\s"'`,;:()[\]]*|[\w@.-]+(?:\/[\w@.-]+)*\/[\w@-][\w@.-]*\.[a-z]\w{0,4}\b)/g;
-var LINE_RE = /(\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|sh|md|org|json|toml|ya?ml|css|html|sql|el|clj)):(\d+)(?:-\d+)?\b/g;
-function pathName(path) {
-	const end = /[.!?]+$/.exec(path)?.[0] || "";
-	const name = (path.slice(0, path.length - end.length).split("/").filter((p) => p && !/^[~.]+$/.test(p)).at(-1) || "").replace(/^\./, "");
-	return (/[a-z]{2}/i.test(name) && name.length <= 40 ? name : "a file") + end;
-}
-var UNITS = [
-	[
-		"Mbit/s|Mbps",
-		"megabit per second",
-		"megabits per second"
-	],
-	[
-		"Gbit/s|Gbps",
-		"gigabit per second",
-		"gigabits per second"
-	],
-	[
-		"MB/s",
-		"megabyte per second",
-		"megabytes per second"
-	],
-	[
-		"GB/s",
-		"gigabyte per second",
-		"gigabytes per second"
-	],
-	[
-		"ms",
-		"millisecond",
-		"milliseconds"
-	],
-	[
-		"s",
-		"second",
-		"seconds"
-	],
-	[
-		"min",
-		"minute",
-		"minutes"
-	],
-	[
-		"h",
-		"hour",
-		"hours"
-	],
-	[
-		"[kK]i?B",
-		"kilobyte",
-		"kilobytes"
-	],
-	[
-		"Mi?B",
-		"megabyte",
-		"megabytes"
-	],
-	[
-		"Gi?B",
-		"gigabyte",
-		"gigabytes"
-	],
-	[
-		"Ti?B",
-		"terabyte",
-		"terabytes"
-	],
-	[
-		"°F",
-		"degree Fahrenheit",
-		"degrees Fahrenheit"
-	],
-	[
-		"°C",
-		"degree Celsius",
-		"degrees Celsius"
-	],
-	[
-		"%",
-		"percent",
-		"percent"
-	]
-].map(([form, one, many]) => [
-	new RegExp(`(?<![\\w.])(\\d[\\d,]*(?:\\.\\d+)?)([ -]?)(?:${form})(?![\\w/])`, "g"),
-	one,
-	many
-]);
-function speakUnits(text) {
-	for (const [re, one, many] of UNITS) text = text.replace(re, (all, n, gap, at) => one === "second" && !gap && (/^\d{4}$/.test(n) || /\b(?:the|early|late|mid|his|her|their|my|your)[ -]['\u2019]?$/i.test(text.slice(0, at))) ? all : gap === "-" ? `${n} ${one}` : `${n} ${n === "1" ? one : many}`);
-	return text;
-}
-function speakable(text) {
-	return speakUnits(text.replace(UUID_RE, "an ID").replace(NAMED_HASH_RE, "$1$2").replace(BRACKET_HASH_RE, "").replace(LEADING_HASH_RE, "(").replace(HASH_RE, "a commit").replace(LONG_ID_RE, "$1").replace(/\bID:? an ID\b/gi, "ID").replace(PATH_RE, pathName).replace(LINE_RE, "$1 line $2").replace(/~(?=\d)/g, "about "));
-}
-var speakRefs = (text) => text.replace(/\b(PRs?|pull requests?|issues?|tasks?|messages?|comments?)\s+#(\d+)\b/gi, "$1 $2").replace(/(?<![\w/&#])#(\d{2,})\b(?!-)/g, "task $1").replace(/(?<![\w/&#])#(\d)\b(?!-)/g, "number $1");
-function codeWords(code) {
-	if (/^#\d+$/.test(code)) return code;
-	return code.replace(/#/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
-}
-function inlineText(children) {
-	let out = "";
-	let link = null;
-	for (const t of children || []) if (t.type === "link_open") link = {
-		href: t.attrGet("href") || "",
-		text: ""
-	};
-	else if (t.type === "link_close") {
-		const label = link.text.trim();
-		out += !label || label === link.href || /^\w+:\/\//.test(label) ? " link " : label;
-		link = null;
-	} else if (t.type === "softbreak" || t.type === "hardbreak") if (link) link.text += " ";
-	else out += " ";
-	else if (t.type === "text" || t.type === "code_inline") {
-		const words = t.type === "text" ? t.content : codeWords(t.content);
-		if (link) link.text += words;
-		else out += words;
-	} else if (t.type === "math") {
-		const words = speakMath(t.content) ?? "a formula on screen";
-		if (link) link.text += words;
-		else out += words;
-	}
-	return out;
-}
-function closeSentence(parts) {
-	const last = parts.length ? parts[parts.length - 1].trimEnd() : "";
-	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
-}
-var SPEECH_LIMIT = 2e4;
-var LONG_TEXT = 1500;
-var OPENING = {
-	least: 400,
-	most: 600,
-	limit: 1200
-};
-function openingEnd(text) {
-	const ends = [...text.slice(0, OPENING.limit + 1).matchAll(/[.?!](?= )/g)].map((m) => m.index + 1).filter((at) => at >= OPENING.least);
-	return ends.filter((at) => at <= OPENING.most).at(-1) ?? ends[0] ?? Math.max(0, text.lastIndexOf(" ", OPENING.most));
-}
-function speechParts(text, size) {
-	const parts = [];
-	let rest = text.trim();
-	const opening = rest.length > LONG_TEXT ? openingEnd(rest) : 0;
-	if (opening && opening <= size) {
-		parts.push(rest.slice(0, opening));
-		rest = rest.slice(opening).trim();
-	}
-	while (rest.length > size) {
-		const cut = rest.slice(0, size + 1);
-		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;
-		let at = end > 0 ? end : cut.lastIndexOf(" ");
-		if (at <= 0) at = size > 1 && /[\uD800-\uDBFF]/.test(rest[size - 1]) ? size - 1 : size;
-		parts.push(rest.slice(0, at).trim());
-		rest = rest.slice(at).trim();
-	}
-	if (rest) parts.push(rest);
-	return parts;
-}
-function speechText(markdown, limit = SPEECH_LIMIT) {
-	const parts = [];
-	let rows = -1;
-	let codeBlocks = 0;
-	const nameCode = () => {
-		if (codeBlocks) parts.push(codeBlocks === 1 ? "There's a code block on screen." : `There are ${codeBlocks} code blocks on screen.`);
-		codeBlocks = 0;
-	};
-	for (const t of parseMarkdown(markdown)) {
-		if (t.type === "fence" || t.type === "code_block") {
-			codeBlocks++;
-			continue;
-		}
-		if (t.type === "math_block") {
-			nameCode();
-			parts.push(speakMath(t.content) ?? "There's a formula on screen");
-			closeSentence(parts);
-			continue;
-		}
-		if (t.type === "table_open") {
-			nameCode();
-			rows = 0;
-			continue;
-		}
-		if (t.type === "table_close") {
-			parts.push(`There's a table on screen with ${rows} ${rows === 1 ? "row" : "rows"}.`);
-			rows = -1;
-			continue;
-		}
-		if (rows >= 0) {
-			if (t.type === "tr_open") rows++;
-			else if (t.type === "thead_close") rows = 0;
-			continue;
-		}
-		if (t.type === "inline") {
-			nameCode();
-			parts.push(inlineText(t.children));
-		} else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
-	}
-	nameCode();
-	let text = speakable(speakRefs(parts.join(" ").replace(URL_RE, "link"))).replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
-	if (text.length > limit) {
-		const cut = text.slice(0, limit - 40);
-		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
-		text = `${end > limit / 2 ? cut.slice(0, end + 1) : cut} The rest is cut short.`;
-	}
-	return text;
-}
-//#endregion
-//#region web/src/voice.js
-var STATUS_TTL_MS = 6e4;
-var CACHE_LIMIT = 16;
-var VOICE_KEY = "agent-swarm:voice";
-var autoReadKey = (recipient) => `agent-swarm:auto-read:${recipient}`;
-var statusPromise = null;
-var statusAt = 0;
-var lastStatus = null;
-function loadStatus() {
-	if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
-		statusAt = Date.now();
-		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null).then((s) => {
-			lastStatus = s;
-			return s;
-		});
-	}
-	return statusPromise;
-}
-function useVoiceStatus() {
-	const [status, setStatus] = d(lastStatus);
-	h(() => {
-		let live = true;
-		loadStatus().then((s) => {
-			if (live) setStatus(s);
-		});
-		return () => {
-			live = false;
-		};
-	}, []);
-	return status;
-}
-var browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
-var canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
-function chosenVoice(status) {
-	const saved = readStored(VOICE_KEY);
-	return status?.voices?.includes(saved) ? saved : status?.default_voice || "eve";
-}
-var audio = null;
-var player = () => audio ??= new Audio();
-var state = {
-	id: null,
-	phase: "idle",
-	error: "",
-	owner: null,
-	brief: false
-};
-var changes = new EventTarget();
-var queue = [];
-var generation = 0;
-var inflight = null;
-var cache = /* @__PURE__ */ new Map();
-function setState(next) {
-	state = {
-		...state,
-		...next
-	};
-	changes.dispatchEvent(new Event("change"));
-}
-var speechState = () => state;
-function onSpeech(listener) {
-	changes.addEventListener("change", listener);
-	return () => changes.removeEventListener("change", listener);
-}
-function useSpeech() {
-	const [s, setS] = d(state);
-	h(() => {
-		const on = () => setS(state);
-		changes.addEventListener("change", on);
-		return () => changes.removeEventListener("change", on);
-	}, []);
-	return s;
-}
-function remember(key, url) {
-	const old = cache.get(key);
-	cache.delete(key);
-	if (old && old !== url) URL.revokeObjectURL(old);
-	cache.set(key, url);
-	while (cache.size > CACHE_LIMIT) {
-		const [oldest, oldUrl] = cache.entries().next().value;
-		cache.delete(oldest);
-		URL.revokeObjectURL(oldUrl);
-	}
-}
-var Superseded = class extends Error {};
-var SUMMARY_WAIT_MS = 4e3;
-async function summaryOf(content, signal) {
-	const controller = new AbortController();
-	const stop = () => controller.abort();
-	signal.addEventListener("abort", stop);
-	const timer = setTimeout(stop, SUMMARY_WAIT_MS);
-	try {
-		const response = await fetch("/voice/summary", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ text: content }),
-			signal: controller.signal
-		});
-		const body = response.ok ? await response.json() : null;
-		return typeof body?.summary === "string" ? body.summary.trim() : "";
-	} catch {
-		return "";
-	} finally {
-		clearTimeout(timer);
-		signal.removeEventListener("abort", stop);
-	}
-}
-async function audioUrl(text, voice, signal, current) {
-	const key = `${voice}\n${text}`;
-	const hit = cache.get(key);
-	if (hit) {
-		cache.delete(key);
-		cache.set(key, hit);
-		return hit;
-	}
-	let response;
-	try {
-		response = await fetch("/voice/speak", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				text,
-				voice
-			}),
-			signal
-		});
-	} catch {
-		if (!current()) throw new Superseded();
-		throw new Error("the hub did not answer");
-	}
-	if (!current()) throw new Superseded();
-	if (!response.ok) {
-		const body = await response.json().catch(() => null);
-		throw new Error(errorText(body) || `HTTP ${response.status}`);
-	}
-	let blob;
-	try {
-		blob = await response.blob();
-	} catch {
-		blob = null;
-	}
-	if (!current()) throw new Superseded();
-	if (!blob) throw new Error("the audio did not arrive");
-	const already = cache.get(key);
-	if (already) return already;
-	const url = URL.createObjectURL(blob);
-	remember(key, url);
-	return url;
-}
-function halt() {
-	generation++;
-	inflight?.abort();
-	inflight = null;
-	detach();
-	audio?.pause();
-	if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
-}
-function advance(mine) {
-	if (mine !== generation) return;
-	setState({
-		id: null,
-		phase: "idle",
-		owner: null
-	});
-	const next = queue.shift();
-	if (next) play(next);
-}
-function play(item) {
-	halt();
-	const mine = generation;
-	setState({
-		id: item.id,
-		phase: "loading",
-		owner: item.owner,
-		brief: false
-	});
-	run(item, mine);
-}
-async function run({ content, brief }, mine) {
-	const controller = new AbortController();
-	const current = () => mine === generation && !controller.signal.aborted;
-	inflight = controller;
-	const status = await loadStatus();
-	if (!current()) return;
-	const summary = brief ? await summaryOf(content, controller.signal) : "";
-	if (!current()) return;
-	if (summary) setState({ brief: true });
-	const parts = status?.tts || browserVoice() ? speechParts(speechText(summary || content), status?.max_text || 5e3) : [];
-	const voice = chosenVoice(status);
-	let at = 0;
-	const loads = [];
-	const load = (n) => {
-		if (n >= parts.length || loads[n]) return loads[n];
-		loads[n] = audioUrl(parts[n], voice, controller.signal, current);
-		loads[n].catch(() => {});
-		return loads[n];
-	};
-	try {
-		for (; at < parts.length; at++) {
-			if (!status?.tts) {
-				await sayPart(parts[at], current);
-				continue;
-			}
-			const url = await load(at);
-			if (!current()) return;
-			const following = at + 1;
-			await playPart(url, current, () => load(following), at === 0);
-			if (!current()) return;
-		}
-	} catch (error) {
-		if (!current()) return;
-		controller.abort();
-		setState({ error: at ? `Reading stopped early, after part ${at} of ${parts.length}: ${error.message}` : `Could not read it aloud: ${error.message}` });
-	}
-	if (mine !== generation) return;
-	inflight = null;
-	advance(mine);
-}
-var NEXT_PART_LEAD_S = 40;
-var startPart = null;
-function detach() {
-	startPart = null;
-	if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
-}
-function playPart(url, current, nearEnd, atOnce) {
-	return new Promise((resolve, reject) => {
-		detach();
-		const el = player();
-		const over = (settle) => () => {
-			if (current()) {
-				detach();
-				settle();
-			}
-		};
-		const fail = over(() => reject(/* @__PURE__ */ new Error("the audio did not play")));
-		el.onended = over(resolve);
-		el.onerror = fail;
-		el.src = url;
-		const start = () => el.play().then(() => {
-			if (startPart !== start) return;
-			setState({ phase: "playing" });
-			if (atOnce) nearEnd();
-			else el.ontimeupdate = () => {
-				if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd();
-			};
-		}, (error) => {
-			if (startPart !== start) return;
-			if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
-			else fail();
-		});
-		startPart = start;
-		start();
-	});
-}
-function sayPart(text, current) {
-	return new Promise((resolve, reject) => {
-		const utterance = new SpeechSynthesisUtterance(text);
-		utterance.onend = () => {
-			if (current()) resolve();
-		};
-		utterance.onerror = () => {
-			if (current()) reject(/* @__PURE__ */ new Error("the browser's voice stopped"));
-		};
-		speechSynthesis.speak(utterance);
-		setState({ phase: "playing" });
-	});
-}
-function stopSpeaking() {
-	queue = [];
-	halt();
-	setState({
-		id: null,
-		phase: "idle",
-		owner: null
-	});
-}
-function stopConversation(owner) {
-	queue = queue.filter((item) => item.owner !== owner);
-	if (state.owner === owner && state.phase !== "idle") {
-		halt();
-		setState({
-			id: null,
-			phase: "idle",
-			owner: null
-		});
-		const next = queue.shift();
-		if (next) play(next);
-	}
-}
-function resumeBlocked() {
-	if (state.phase === "blocked") startPart?.();
-}
-function speakNow(id, content, owner, brief = false) {
-	if (state.phase === "playing") queue = [];
-	else stopSpeaking();
-	unlockAudio();
-	setState({ error: "" });
-	play({
-		id,
-		content,
-		owner,
-		brief
-	});
-}
-function enqueue(id, content, owner, brief = false) {
-	if (state.phase === "idle" && !queue.length) play({
-		id,
-		content,
-		owner,
-		brief
-	});
-	else queue.push({
-		id,
-		content,
-		owner,
-		brief
-	});
-}
-function speakInFull(id, content, owner) {
-	setState({ error: "" });
-	play({
-		id,
-		content,
-		owner
-	});
-}
-var silence = null;
-function silentWav() {
-	if (silence) return silence;
-	const samples = 800;
-	const buffer = /* @__PURE__ */ new ArrayBuffer(844);
-	const view = new DataView(buffer);
-	const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
-	ascii(0, "RIFF");
-	view.setUint32(4, 836, true);
-	ascii(8, "WAVE");
-	ascii(12, "fmt ");
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true);
-	view.setUint16(22, 1, true);
-	view.setUint32(24, 8e3, true);
-	view.setUint32(28, 8e3, true);
-	view.setUint16(32, 1, true);
-	view.setUint16(34, 8, true);
-	ascii(36, "data");
-	view.setUint32(40, samples, true);
-	new Uint8Array(buffer, 44).fill(128);
-	silence = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
-	return silence;
-}
-function unlockAudio() {
-	if (state.phase !== "idle") return;
-	const el = player();
-	detach();
-	el.src = silentWav();
-	el.play().catch(() => {});
-	if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
-}
-function SpeakButton({ m, status, owner }) {
-	const speech = useSpeech();
-	if (!status || !m.content || !status.tts && !browserVoice()) return null;
-	const phase = speech.id === m.id ? speech.phase : "idle";
-	const label = {
-		idle: "listen",
-		loading: "loading…",
-		playing: "stop",
-		blocked: "tap to play"
-	}[phase];
-	const click = () => phase === "loading" || phase === "playing" ? stopSpeaking() : phase === "blocked" ? resumeBlocked() : speakNow(m.id, m.content, owner);
-	return m$1` <button type="button" class=${`msg-speak ${phase}`} aria-pressed=${phase === "playing"}
-    aria-label=${phase === "playing" ? `Stop reading message ${m.id}` : `Read message ${m.id} aloud`}
-    title=${phase === "playing" ? "Stop reading" : "Read aloud"} onClick=${click}>
-    <span aria-hidden="true">${phase === "playing" ? "■" : "🔊"}</span><span class="msg-speak-label"> ${label}</span></button>`;
-}
-function SpeechError() {
-	const speech = useSpeech();
-	return speech.error && m$1`<div class="speech-error" role="status">${speech.error}
-    <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
-}
-function useAutoRead(recipient, msgs, status, owner, suspended = false) {
-	const [on, setOn] = d(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
-	const seen = A(null);
-	h(() => {
-		setOn(!!recipient && readStored(autoReadKey(recipient)) === "1");
-		seen.current = null;
-	}, [recipient]);
-	const available = !!status && (status.tts || browserVoice());
-	const low = useLowBandwidth();
-	const active = on && !low && !suspended;
-	const resumedAt = A(null);
-	const wasLow = A(low);
-	h(() => {
-		if (low && !suspended) stopConversation(owner);
-		else if (wasLow.current) resumedAt.current = Date.now() / 1e3;
-		wasLow.current = low;
-	}, [low]);
-	h(() => {
-		const ids = msgs.filter((m) => typeof m.id === "number").map((m) => m.id);
-		const newest = ids.length ? Math.max(...ids) : 0;
-		if (!active || !available || seen.current === null) {
-			seen.current = Math.max(seen.current ?? 0, newest);
-			return;
-		}
-		const cutoff = resumedAt.current === null ? null : resumedAt.current + hubAheadAtMost();
-		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content && !(cutoff !== null && m.ts < cutoff));
-		seen.current = Math.max(seen.current, newest);
-		fresh.sort((x, y) => x.id - y.id).forEach((m) => enqueue(m.id, m.content, owner));
-	}, [
-		msgs,
-		active,
-		available
-	]);
-	h(() => () => stopConversation(owner), [owner]);
-	const toggle = () => {
-		const next = !on;
-		if (next) unlockAudio();
-		else stopConversation(owner);
-		writeStored(autoReadKey(recipient), next ? "1" : null);
-		setOn(next);
-	};
-	return {
-		on,
-		paused: on && low,
-		toggle,
-		available: available && !!recipient
-	};
-}
-function AutoReadToggle({ auto }) {
-	if (!auto.available) return null;
-	const title = auto.paused ? "Low-bandwidth mode pauses auto-read. Tap to turn auto-read off." : auto.on ? "Stop reading new messages aloud" : "Read new messages aloud";
-	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""} ${auto.paused ? "paused" : ""}`} aria-pressed=${auto.on}
-    aria-label="Read new messages aloud" title=${title}
-    onClick=${auto.toggle}><span aria-hidden="true">${auto.paused ? "⏸" : auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read${auto.paused ? " paused" : ""}</span></button>`;
-}
-function VoicePicker({ status }) {
-	const [, changed] = d(0);
-	if (!status?.tts || !status.voices?.length) return null;
-	return m$1`<label class="voice-pick">voice
-    <select value=${chosenVoice(status)} aria-label="Voice for reading messages aloud"
-      onChange=${(e) => {
-		writeStored(VOICE_KEY, e.target.value);
-		changed((n) => n + 1);
-	}}>
-      ${status.voices.map((v) => m$1`<option key=${v} value=${v}>${v}</option>`)}
-    </select></label>`;
-}
-function recordingStats(stream) {
-	const stats = {
-		began: 0,
-		ms: 0,
-		chunks: 0,
-		muted: 0
-	};
-	stream.getTracks().forEach((t) => t.addEventListener?.("mute", () => {
-		stats.muted++;
-	}));
-	return stats;
-}
-function recordingHeaders(blob) {
-	const r = blob.recording;
-	return r ? {
-		"x-recording-ms": String(r.ms),
-		"x-recording-chunks": String(r.chunks),
-		"x-recording-muted": String(r.muted)
-	} : {};
-}
-function labelled(blob, stats) {
-	blob.recording = {
-		ms: stats.ms,
-		chunks: stats.chunks,
-		muted: stats.muted
-	};
-	return blob;
-}
-function pickMime() {
-	for (const type of [
-		"audio/webm;codecs=opus",
-		"audio/mp4",
-		"audio/webm",
-		"audio/ogg;codecs=opus"
-	]) if (MediaRecorder.isTypeSupported?.(type)) return type;
-	return "";
-}
-var openMics = /* @__PURE__ */ new Set();
-function insertWords(text, cursor, words) {
-	const at = cursor !== null && cursor <= text.length ? cursor : text.length;
-	const before = text.slice(0, at), after = text.slice(at);
-	const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
-	return {
-		text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`,
-		cursor: joined.length
-	};
-}
-function useWordsAtCursor(field, setText) {
-	const cursor = A(null);
-	const caret = A(null);
-	_(() => {
-		if (caret.current === null) return;
-		field.current?.setSelectionRange(caret.current, caret.current);
-		caret.current = null;
-	});
-	const insert = (words) => {
-		const focused = document.activeElement === field.current;
-		if (focused) cursor.current = field.current.selectionEnd;
-		setText((t) => {
-			const next = insertWords(t, cursor.current, words);
-			cursor.current = next.cursor;
-			if (focused) caret.current = next.cursor;
-			return next.text;
-		});
-	};
-	return {
-		cursor,
-		insert
-	};
-}
-var HOLD_SHORTCUT = IS_MAC ? "⌘⇧D" : "Ctrl+Shift+D";
-var HOLD_MIN_MS = 300;
-function dropRepeats() {
-	const done = () => {
-		removeEventListener("keydown", down, true);
-		removeEventListener("keyup", up, true);
-	};
-	const down = (e) => {
-		if (e.code !== "KeyD") return;
-		if (e.repeat) e.preventDefault();
-		else done();
-	};
-	const up = (e) => {
-		if (e.code === "KeyD") done();
-	};
-	addEventListener("keydown", down, true);
-	addEventListener("keyup", up, true);
-}
-function useHoldToRecord(enabled, mic) {
-	_(() => {
-		if (!enabled) return;
-		let held = null;
-		const letGo = () => {
-			if (!held) return;
-			const { recording, at } = held;
-			held = null;
-			if (performance.now() - at < HOLD_MIN_MS) mic.current.cancel(recording);
-			else mic.current.stop(recording);
-		};
-		const down = (e) => {
-			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing || !mic.current.meant()) return;
-			e.preventDefault();
-			if (e.repeat || held || !mic.current.ready()) return;
-			dropRepeats();
-			held = {
-				at: performance.now(),
-				recording: mic.current.start()
-			};
-		};
-		const up = (e) => {
-			if (e.code === "KeyD" || [
-				"Shift",
-				"Meta",
-				"Control"
-			].includes(e.key)) letGo();
-		};
-		const hide = () => {
-			if (document.hidden) letGo();
-		};
-		addEventListener("keydown", down, true);
-		addEventListener("keyup", up, true);
-		addEventListener("blur", letGo);
-		document.addEventListener("visibilitychange", hide);
-		return () => {
-			removeEventListener("keydown", down, true);
-			removeEventListener("keyup", up, true);
-			removeEventListener("blur", letGo);
-			document.removeEventListener("visibilitychange", hide);
-		};
-	}, [enabled]);
-}
-function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
-	const [phase, showPhase] = d("idle");
-	const now = A("idle");
-	const setPhase = (next) => {
-		now.current = next;
-		showPhase(next);
-	};
-	const [seconds, setSeconds] = d(0);
-	const rec = A(null);
-	const claim = A(null);
-	const attempt = A(0);
-	const upload = A(null);
-	const mounted = A(true);
-	const sendAfter = A(false);
-	const button = A(null);
-	const holdMic = A(null);
-	useHoldToRecord(hold && !!status, holdMic);
-	h(() => {
-		onPhase?.(phase);
-	}, [phase]);
-	const closeMic = (r) => {
-		clearInterval(r.timer);
-		r.stream.getTracks().forEach((t) => t.stop());
-		openMics.delete(r.claim);
-	};
-	const release = (r) => {
-		if (!r) return;
-		closeMic(r);
-		if (rec.current === r) rec.current = null;
-	};
-	const discard = () => {
-		attempt.current++;
-		openMics.delete(claim.current);
-		const r = rec.current;
-		if (!r) return;
-		r.cancelled = true;
-		try {
-			if (r.recorder.state !== "inactive") r.recorder.stop();
-		} catch {}
-		release(r);
-	};
-	h(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-			onPhase?.("idle");
-			if (handle) handle.current = null;
-			upload.current?.abort();
-			discard();
-		};
-	}, []);
-	if (!status) return null;
-	const usable = status.stt && canRecord();
-	const why = !status.stt ? "Speech to text is not running on the hub" : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
-	const fail = (message) => {
-		sendAfter.current = false;
-		if (mounted.current) {
-			setPhase("idle");
-			onError(message);
-		}
-	};
-	const stop = () => {
-		const r = rec.current;
-		if (!r || r.stopping) return;
-		r.stopping = true;
-		r.stats.ms = Math.round(performance.now() - r.stats.began);
-		try {
-			if (r.recorder.state !== "inactive") {
-				setPhase("transcribing");
-				r.recorder.stop();
-				closeMic(r);
-			} else {
-				release(r);
-				fail("Recording stopped unexpectedly.");
-			}
-		} catch {
-			release(r);
-			fail("Recording stopped unexpectedly.");
-		}
-	};
-	const transcribe = async (blob, mine) => {
-		setPhase("transcribing");
-		const controller = new AbortController();
-		upload.current = controller;
-		let res = null, body = null;
-		try {
-			res = await fetch("/voice/transcribe", {
-				method: "POST",
-				headers: {
-					"content-type": blob.type || "audio/webm",
-					...recordingHeaders(blob)
-				},
-				body: blob,
-				signal: controller.signal
-			});
-			body = await res.json().catch(() => null);
-		} catch {}
-		if (upload.current === controller) upload.current = null;
-		if (!mounted.current || mine !== attempt.current) return;
-		setPhase("idle");
-		const send = sendAfter.current;
-		sendAfter.current = false;
-		const result = readTranscription(res, body);
-		if (result.error) onError(result.error);
-		else if (!result.text.trim()) if (send) onText("", true);
-		else onError("No speech heard.");
-		else onText(result.text, send);
-	};
-	const start = async () => {
-		if (openMics.size) {
-			onError("Another recording is running on this page. Stop it first.");
-			return;
-		}
-		const mine = ++attempt.current;
-		const held = claim.current = {};
-		openMics.add(held);
-		sendAfter.current = false;
-		setPhase("starting");
-		let stream;
-		try {
-			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		} catch (error) {
-			openMics.delete(held);
-			if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
-			return;
-		}
-		if (!mounted.current || mine !== attempt.current) {
-			stream.getTracks().forEach((t) => t.stop());
-			return;
-		}
-		const r = {
-			recorder: null,
-			stream,
-			claim: held,
-			timer: null,
-			cancelled: false,
-			stats: recordingStats(stream)
-		};
-		const chunks = [];
-		try {
-			const mimeType = pickMime();
-			r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
-			r.recorder.ondataavailable = (e) => {
-				if (e.data?.size) {
-					chunks.push(e.data);
-					r.stats.chunks++;
-				}
-			};
-			r.recorder.onerror = () => {
-				if (rec.current !== r) return;
-				r.cancelled = true;
-				release(r);
-				fail("Recording failed.");
-			};
-			r.recorder.onstop = () => {
-				release(r);
-				if (r.cancelled || !mounted.current || mine !== attempt.current) return;
-				const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
-				const blob = labelled(new Blob(chunks, { type }), r.stats);
-				if (!blob.size) {
-					fail("Nothing was recorded.");
-					return;
-				}
-				transcribe(blob, mine);
-			};
-			rec.current = r;
-			r.recorder.start(1e3);
-			r.stats.began = performance.now();
-		} catch {
-			release(r);
-			fail("Could not start recording.");
-			return;
-		}
-		const began = Date.now();
-		setSeconds(0);
-		setPhase("recording");
-		r.timer = setInterval(() => {
-			const s = Math.floor((Date.now() - began) / 1e3);
-			setSeconds(s);
-			if (s >= 120) stop();
-		}, 250);
-	};
-	if (handle) handle.current = {
-		finish() {
-			if (now.current !== "recording" && now.current !== "transcribing") return false;
-			sendAfter.current = true;
-			if (now.current === "recording") stop();
-			return true;
-		},
-		cancelSend() {
-			sendAfter.current = false;
-		},
-		phase: () => now.current
-	};
-	const holding = (recording) => recording === attempt.current && !rec.current?.stopping && (now.current === "starting" || now.current === "recording");
-	const cancelHold = (recording) => {
-		if (holding(recording)) {
-			discard();
-			setPhase("idle");
-		}
-	};
-	holdMic.current = {
-		meant: () => typeof hold !== "function" || hold(),
-		ready() {
-			if (now.current !== "idle" || !button.current || button.current.disabled) return false;
-			const dialogs = [...document.querySelectorAll("dialog[open]")];
-			if (dialogs.length) return dialogs.every((d) => d.contains(button.current));
-			const focused = document.querySelector(".thread.focused");
-			return (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
-		},
-		start() {
-			start();
-			return attempt.current;
-		},
-		stop(recording) {
-			if (!holding(recording)) return;
-			if (now.current === "recording") {
-				stop();
-				return;
-			}
-			cancelHold(recording);
-			onError("The microphone was not open yet, so nothing was recorded.");
-		},
-		cancel: cancelHold
-	};
-	const click = () => now.current === "recording" ? stop() : now.current === "idle" ? start() : null;
-	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-	return m$1`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
-    aria-pressed=${phase === "recording"}
-    aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
-    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${HOLD_SHORTCUT}` : ""})`)}
-    aria-keyshortcuts=${hold ? IS_MAC ? "Meta+Shift+D" : "Control+Shift+D" : null} onClick=${click}>
-    ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
-}
-function readTranscription(res, body) {
-	if (!res) return { error: "Transcription not confirmed: the hub did not answer." };
-	if (!res.ok) return { error: `Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}` };
-	if (typeof body?.text !== "string") return { error: "Could not transcribe: the hub's answer could not be read." };
-	return { text: body.text };
-}
-async function transcribeAudio(blob, signal) {
-	let res = null, body = null;
-	try {
-		res = await fetch("/voice/transcribe", {
-			method: "POST",
-			headers: {
-				"content-type": blob.type || "audio/webm",
-				...recordingHeaders(blob)
-			},
-			body: blob,
-			signal
-		});
-		body = await res.json().catch(() => null);
-	} catch {}
-	if (signal?.aborted) return { aborted: true };
-	return readTranscription(res, body);
-}
-async function openRecording(onFail = () => {}, signal = null) {
-	const claim = {};
-	openMics.add(claim);
-	signal?.addEventListener("abort", () => {
-		if (!stream) openMics.delete(claim);
-	}, { once: true });
-	let stream;
-	try {
-		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-	} catch (error) {
-		openMics.delete(claim);
-		throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
-	}
-	if (signal?.aborted) {
-		stream.getTracks().forEach((t) => t.stop());
-		throw new Error("The recording was called off.");
-	}
-	let released = false;
-	const release = () => {
-		if (!released) {
-			released = true;
-			openMics.delete(claim);
-			stream.getTracks().forEach((t) => t.stop());
-		}
-	};
-	const chunks = [];
-	const stats = recordingStats(stream);
-	let phase = "recording";
-	let settle = null;
-	let stopped = null;
-	const end = (blob) => {
-		phase = "done";
-		release();
-		settle?.(blob);
-	};
-	const lost = (message) => {
-		const unasked = phase === "recording";
-		chunks.length = 0;
-		end(null);
-		if (unasked) onFail(message);
-	};
-	let recorder;
-	try {
-		const mimeType = pickMime();
-		recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
-		recorder.ondataavailable = (e) => {
-			if (phase !== "done" && e.data?.size) {
-				chunks.push(e.data);
-				stats.chunks++;
-			}
-		};
-		recorder.onerror = () => {
-			if (phase !== "done") lost("Recording failed. Nothing was sent.");
-		};
-		recorder.onstop = () => {
-			if (phase === "done") return;
-			if (phase === "recording") {
-				lost("Recording stopped unexpectedly. Nothing was sent.");
-				return;
-			}
-			const blob = labelled(new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] }), stats);
-			end(blob.size ? blob : null);
-		};
-		recorder.start(1e3);
-		stats.began = performance.now();
-	} catch {
-		release();
-		throw new Error("Could not start recording.");
-	}
-	return {
-		stop() {
-			if (stopped) return stopped;
-			if (phase === "done") return stopped = Promise.resolve(null);
-			phase = "stopping";
-			stats.ms = Math.round(performance.now() - stats.began);
-			stopped = new Promise((resolve) => {
-				settle = resolve;
-			});
-			try {
-				if (recorder.state !== "inactive") recorder.stop();
-				else recorder.onstop();
-			} catch {
-				end(null);
-			}
-			return stopped;
-		},
-		cancel() {
-			if (phase === "done") return;
-			chunks.length = 0;
-			end(null);
-			try {
-				if (recorder.state !== "inactive") recorder.stop();
-			} catch {}
-		}
-	};
-}
-//#endregion
-//#region web/src/one-press.js
-var RETRY_AFTER_MS = 1e3;
-function useRetryPause() {
-	const failedAt = A(-Infinity);
-	const clear = () => {
-		failedAt.current = -Infinity;
-	};
-	return {
-		start: () => {
-			failedAt.current = performance.now();
-		},
-		clear,
-		edit: (set) => (value) => {
-			clear();
-			set(value);
-		},
-		on: () => performance.now() - failedAt.current < RETRY_AFTER_MS
-	};
-}
-var heldEnter = (e) => {
-	if (e.key === "Enter" && e.repeat && !e.shiftKey) e.preventDefault();
-};
 //#endregion
 //#region web/src/composer.js
 async function ownerSend(message) {
@@ -17687,7 +17918,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		}
 		if (!ready || !hasContent) return;
 		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
-		enqueue$1({
+		enqueue({
 			client_id: newClientId(),
 			recipient,
 			content,
@@ -17764,7 +17995,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		insert(words);
 		setStatus((s) => s?.mic ? null : s);
 	};
-	const micButton = m$1`<${MicButton} key=${recipient} hold status=${voice} disabled=${waiting} onText=${dictated}
+	const micButton = m$1`<${MicButton} key=${recipient} hold=${() => focused || !keysForm()} status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
     onError=${(message) => {
 		pause.start();
@@ -17898,34 +18129,9 @@ function requestTaskFocus() {
 	taskFocusPending = true;
 	location.hash = "#/";
 }
-function useDictation(setText) {
-	const field = A(null);
-	const mic = A(null);
-	const [phase, setPhase] = d("idle");
-	const { cursor, insert } = useWordsAtCursor(field, setText);
-	const refocus = () => {
-		const el = field.current;
-		if (!el || document.activeElement && document.activeElement !== document.body || matchMedia("(pointer: coarse)").matches) return;
-		const at = cursor.current ?? el.value.length;
-		el.focus({ preventScroll: true });
-		el.setSelectionRange(at, at);
-	};
-	return {
-		field,
-		mic,
-		phase,
-		setPhase,
-		insert,
-		refocus,
-		onBlur: (e) => {
-			cursor.current = e.target.selectionEnd;
-		}
-	};
-}
 var CREATE_TIMEOUT_MS = 2e4;
 function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
 	const dialog = A(null);
-	const formRef = A(null);
 	const modal = !!onClose;
 	const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
 	const [draft] = d(() => readJSON(draftKey) || {});
@@ -17935,20 +18141,29 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 	const [assignee, setAssignee] = d(() => draft.assignee ?? (ownTeam ? `t:${ownTeam.id}` : user));
 	const [files, setFiles] = d(Array.isArray(draft.files) ? draft.files.filter((f) => typeof f === "string") : []);
 	const [status, setStatus] = d("");
-	const [busy, setBusy] = d(false);
-	const pause = useRetryPause();
-	const attachments = useAttachments(files, pause.edit(setFiles), setStatus, draftKey);
-	const voice = useVoiceStatus();
-	const titleMic = useDictation(setTitle);
-	const detailsMic = useDictation(setDescription);
-	const [micNote, setMicNote] = d("");
-	const [pending, setPending] = d(null);
-	const underway = A(false);
+	const agents = state.recipients.filter((r) => r.pane_alive || r.user_id === user || r.user_id === assignee);
+	const teams = state.teams || [];
+	const targetExists = !assignee || (assignee.startsWith("t:") ? teams.some((t) => `t:${t.id}` === assignee) : agents.some((r) => r.user_id === assignee));
+	const attachments = useAttachments(files, (next) => text.edit(setFiles)(next), setStatus, draftKey);
+	const text = useTextForm({
+		fields: [{
+			value: title,
+			set: setTitle,
+			what: "the title",
+			oneLine: true
+		}, {
+			value: description,
+			set: setDescription,
+			what: "the details"
+		}],
+		ready: (live) => !attachments.uploading && targetExists && (!!title.trim() || live === 0),
+		submit: () => submit(),
+		waiting: "Transcribing, then creating the task…",
+		failed: "Task not created; draft kept.",
+		popup: modal
+	});
+	const { busy, pending, locked } = text;
 	const posting = A(false);
-	const failed = () => {
-		underway.current = false;
-		pause.start();
-	};
 	const [openedAt] = d(() => location.hash);
 	h(() => {
 		if (!modal) return;
@@ -17958,8 +18173,6 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		addEventListener("hashchange", left);
 		return () => removeEventListener("hashchange", left);
 	}, []);
-	const active = [titleMic, detailsMic].find((m) => m.phase !== "idle");
-	const micBusy = active?.phase === "recording" || active?.phase === "transcribing";
 	h(() => {
 		writeJSON(draftKey, title || description || files.length ? {
 			title,
@@ -17977,58 +18190,8 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 	h(() => {
 		if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
 	}, []);
-	const agents = state.recipients.filter((r) => r.pane_alive || r.user_id === user || r.user_id === assignee);
-	const teams = state.teams || [];
-	const targetExists = !assignee || (assignee.startsWith("t:") ? teams.some((t) => `t:${t.id}` === assignee) : agents.some((r) => r.user_id === assignee));
-	const locked = busy || !!pending;
-	const creatable = (mic, phase) => !locked && !attachments.uploading && targetExists && phase !== "starting" && (!!title.trim() || !!mic && mic === titleMic);
-	const canCreate = creatable(active, active?.phase);
-	const create = (e) => {
-		e.preventDefault();
-		const live = [titleMic, detailsMic].find((m) => (m.mic.current?.phase() ?? "idle") !== "idle");
-		if (!creatable(live, live?.mic.current.phase()) || underway.current) return;
-		if (pause.on()) return;
-		underway.current = true;
-		if (live) {
-			setPending("words");
-			setStatus("");
-			setMicNote("Transcribing, then creating the task…");
-			if (live.mic.current.finish()) return;
-			setPending(null);
-			setMicNote("");
-		}
-		submit();
-	};
-	const dictated = (mic, words, thenCreate) => {
-		if (!words.trim()) {
-			micFailed(mic, "No speech heard.");
-			return;
-		}
-		if (!modal && !thenCreate) mic.refocus();
-		mic.insert(mic === titleMic ? words.trim().replace(/\s+/g, " ") : words);
-		setMicNote("");
-		if (thenCreate) setPending("create");
-	};
-	const micFailed = (mic, message) => {
-		if (!modal && !underway.current) mic.refocus();
-		setMicNote(underway.current ? `${message.replace(/\.?$/, ".")} Task not created; draft kept.` : message);
-		failed();
-		setPending(null);
-	};
-	h(() => {
-		if (pending !== "create") return;
-		setPending(null);
-		submit();
-	}, [pending]);
 	const submit = async () => {
-		if (!title.trim() || !targetExists) {
-			failed();
-			setStatus("Task not created. Draft kept.");
-			return;
-		}
 		posting.current = true;
-		setBusy(true);
-		setMicNote("");
 		setStatus("Creating task…");
 		const body = {
 			title: title.trim(),
@@ -18048,9 +18211,8 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 				signal: wait.signal
 			});
 			if (!ok || !result?.task?.id) {
-				failed();
 				setStatus(code >= 400 && code < 500 ? `Task not created: ${result?.detail?.error || error}. Draft kept.` : `Creation not confirmed${error ? ` (${error})` : ""}. Check the board before retrying; draft kept.`);
-				return;
+				return false;
 			}
 			const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
 			writeJSON(draftKey, null);
@@ -18064,58 +18226,31 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 			refresh();
 		} finally {
 			clearTimeout(timer);
-			underway.current = posting.current = false;
-			setBusy(false);
+			posting.current = false;
 		}
 	};
-	const lastInForm = A(false);
-	h(() => {
-		if (modal) return;
-		const saw = (e) => {
-			lastInForm.current = !!formRef.current?.contains(e.target);
-		};
-		addEventListener("focusin", saw, true);
-		addEventListener("pointerdown", saw, true);
-		return () => {
-			removeEventListener("focusin", saw, true);
-			removeEventListener("pointerdown", saw, true);
-		};
-	}, []);
-	const holdMic = () => {
-		const focused = document.activeElement;
-		const nothing = !focused || focused === document.body;
-		if (!modal && !(nothing ? lastInForm.current : formRef.current?.contains(focused))) return null;
-		return [titleMic, detailsMic].find((m) => m.field.current === focused) || (titleMic.field.current?.value.trim() ? detailsMic : titleMic);
-	};
-	const micButton = (mic, what) => voice?.stt && canRecord() && m$1`<${MicButton} status=${voice} what=${what} hold=${() => holdMic() === mic}
-    disabled=${locked || !!active && active !== mic} handle=${mic.mic}
-    onPhase=${(phase) => {
-		mic.setPhase(phase);
-		if (phase === "starting") setMicNote("");
-	}}
-    onText=${(words, thenCreate) => dictated(mic, words, thenCreate)} onError=${(message) => micFailed(mic, message)} />`;
-	const form = m$1`<form ref=${formRef} class=${`task-composer ${attachments.dragging ? "dragging" : ""}`} onSubmit=${create} onKeyDown=${heldEnter} ...${locked ? {} : attachments.dropProps}>
-    ${!modal && m$1`<div class="task-compose-heading">New task</div>`}
-    <div class="task-field">
-      <input ref=${titleMic.field} class="task-title" aria-label="Task title" placeholder="What needs doing?" value=${title} autofocus=${modal} disabled=${busy} readOnly=${!!pending} onInput=${(e) => pause.edit(setTitle)(e.target.value)} onBlur=${titleMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste} required=${active !== titleMic} />
-      ${micButton(titleMic, "the title")}
+	const form = m$1`<form class=${`text-form task-composer ${attachments.dragging ? "dragging" : ""}`} ...${text.props} ...${locked ? {} : attachments.dropProps}>
+    ${!modal && m$1`<div class="text-form-heading">New task</div>`}
+    <div class="text-field">
+      <input class="task-title" aria-label="Task title" placeholder="What needs doing?" autofocus=${modal} required=${text.active !== 0}
+        ...${text.field(0)} onPaste=${locked ? void 0 : attachments.onPaste} />
+      ${text.mic(0)}
     </div>
-    <div class="task-field"><textarea ref=${detailsMic.field} aria-label="Task details" placeholder="Details (optional) · Enter to create · Shift + Enter for a new line" rows=${modal ? 3 : 2} value=${description} disabled=${busy} readOnly=${!!pending} onInput=${(e) => pause.edit(setDescription)(e.target.value)} onBlur=${detailsMic.onBlur} onPaste=${locked ? void 0 : attachments.onPaste}
-      onKeyDown=${(e) => {
-		if (e.key === "Enter" && !e.repeat && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) create(e);
-	}} />
-      ${micButton(detailsMic, "the details")}
+    <div class="text-field">
+      <textarea aria-label="Task details" placeholder=${`Details (optional) · Enter to create · ${ENTER_HINT}`} rows=${modal ? 3 : 2}
+        ...${text.field(1)} onPaste=${locked ? void 0 : attachments.onPaste} />
+      ${text.mic(1)}
     </div>
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${locked} />
-    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${(e) => pause.edit(setAssignee)(e.target.value)}>
+    <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${(e) => text.edit(setAssignee)(e.target.value)}>
       <option value="">Unassigned</option>
       ${!targetExists && m$1`<option value=${assignee} disabled>${assignee} (unavailable)</option>`}
       ${teams.length > 0 && m$1`<optgroup label="Teams">${teams.map((t) => m$1`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>`}
       <optgroup label="Agents">${agents.map((r) => m$1`<option value=${r.user_id}>${r.user_id}${queenSuffix(teams, r.user_id)} · ${machineName(r.node)}${r.pane_alive ? "" : " (offline)"}</option>`)}</optgroup>
-    </select></label><button class="act" disabled=${!canCreate}
-      title=${micBusy && !pending ? "Stop dictation and create the task" : active?.phase === "starting" ? "Waiting for the microphone" : null}>${busy ? "creating…" : pending ? "transcribing…" : "create task"}</button></div>
+    </select></label><button class="act" disabled=${!text.canSubmit}
+      title=${text.recording && !pending ? "Stop dictation and create the task" : text.starting ? "Waiting for the microphone" : null}>${busy ? "creating…" : pending ? "transcribing…" : "create task"}</button></div>
     ${!targetExists && m$1`<p class="task-compose-status">Assignee unavailable. Pick another.</p>`}
-    ${micNote && m$1`<p class="task-compose-status" role="status">${micNote}</p>`}
+    ${text.note && m$1`<p class="task-compose-status" role="status">${text.note}</p>`}
     ${status && m$1`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
 	if (modal) return m$1`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"
@@ -19266,7 +19401,7 @@ function session(recipient) {
 		transcribe: transcribeAudio,
 		send(text) {
 			const clientId = newClientId();
-			enqueue$1({
+			enqueue({
 				client_id: clientId,
 				recipient,
 				content: text,
@@ -19279,7 +19414,7 @@ function session(recipient) {
 		speak(list) {
 			const now = speechState();
 			const busy = now.owner === owner && now.phase !== "idle";
-			list.forEach((m, i) => (i === 0 && !busy ? speakNow : enqueue)(m.id, m.content, owner, true));
+			list.forEach((m, i) => (i === 0 && !busy ? speakNow : enqueue$1)(m.id, m.content, owner, true));
 		},
 		readFull: (m) => speakInFull(m.id, m.content, owner),
 		resume: resumeBlocked,

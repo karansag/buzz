@@ -6,6 +6,7 @@ import { mentionParts } from "./board-mentions.js";
 import { ChatMessage } from "./chat-message.js";
 import { disp, newClientId, plural, rel } from "./shared.js";
 import { api } from "./api.js";
+import { ENTER_HINT, useTextForm } from "./text-form.js";
 
 export const BOARD_ROUTE = "#/board";
 const POLL_MS = 5000;
@@ -153,22 +154,15 @@ function MentionText({ text, members }) {
 function BoardComposer({ teamId, replyTo, onPosted }) {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const attempt = useRef(null);
-  const inFlight = useRef(false);
   const tooLong = new TextEncoder().encode(body).length > BODY_LIMIT;
-  const valid = body.trim() && !tooLong;
 
-  const submit = async event => {
-    event.preventDefault();
-    if (!valid || inFlight.current) return;
+  const post = async () => {
     const title = subject.trim() || null;
     const same = attempt.current?.body === body && attempt.current.subject === title;
     const clientId = same ? attempt.current.id : newClientId();
     attempt.current = { body, subject: title, id: clientId };
-    inFlight.current = true;
-    setBusy(true);
     setError("");
     const uncertain = "Could not confirm the post. Retry to check without posting a duplicate.";
     try {
@@ -181,22 +175,32 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
       onPosted();
     } catch (error) {
       setError(error.message);
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
+      return false;
     }
   };
+  const text = useTextForm({
+    fields: [{ value: subject, set: setSubject, what: "the subject", oneLine: true, optional: true },
+      { value: body, set: setBody, what: replyTo === null ? "the post" : "the reply" }],
+    ready: live => !tooLong && (!!body.trim() || live === 1), submit: post,
+    waiting: "Transcribing, then posting…", failed: "Not posted; draft kept.",
+  });
+  const name = replyTo === null ? "New post" : "Reply";
 
-  return html`<form class="board-composer" onSubmit=${submit}>
-    ${replyTo === null && html`<label>Subject (optional)<input value=${subject}
-      maxlength=${SUBJECT_LIMIT} disabled=${busy} onInput=${e => setSubject(e.target.value)} /></label>`}
-    <label>${replyTo === null ? "New post" : "Reply"}
-      <textarea value=${body} rows="4" disabled=${busy} onInput=${e => setBody(e.target.value)}></textarea>
-    </label>
+  return html`<form class="text-form board-composer" ...${text.props}>
+    <div class="text-form-heading">${name}</div>
+    ${replyTo === null && html`<div class="text-field">
+      <input aria-label="Subject (optional)" placeholder="Subject (optional)" maxlength=${SUBJECT_LIMIT} ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>`}
+    <div class="text-field">
+      <textarea aria-label=${name} rows="4" placeholder=${`Enter to ${replyTo === null ? "post" : "reply"} · ${ENTER_HINT}`} ...${text.field(1)} />
+      ${text.mic(1)}
+    </div>
     <div class="board-compose-actions">
-      <button type="submit" class="act" disabled=${busy || !valid}>${busy ? "posting…" : replyTo === null ? "post" : "reply"}</button>
       ${tooLong && html`<span role="alert">Post exceeds the 16 KB limit.</span>`}
       ${error && html`<span role="alert">${error}</span>`}
+      ${text.note && html`<span role="status">${text.note}</span>`}
+      <button type="submit" class="act" disabled=${!text.canSubmit}>${text.busy ? "posting…" : text.pending ? "transcribing…" : replyTo === null ? "post" : "reply"}</button>
     </div>
   </form>`;
 }

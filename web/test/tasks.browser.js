@@ -561,7 +561,7 @@ test('a task thread shows Markdown comments, takes an owner comment, and the car
     assert.equal(await items.nth(1).locator('.task-comment-author').innerText(), 'stoat');
     const box = dialog.getByRole('textbox', { name: 'Comment on task #73' });
     await box.fill('Please post the tablet plan.');
-    await box.press('Control+Enter');
+    await box.press('Enter');
     await dialog.getByRole('status').filter({ hasText: 'Posted and sent to stoat.' }).waitFor();
     assert.deepEqual(posts, [{ body: 'Please post the tablet plan.' }]);
     assert.equal(await box.inputValue(), '');

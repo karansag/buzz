@@ -222,6 +222,7 @@ test("a lost post acknowledgement keeps the draft and retries the same client ID
     await submit.click();
     await page.getByRole("alert").getByText(/Could not confirm/).waitFor();
     assert.equal(await body.inputValue(), "Keep only one copy.");
+    await page.waitForTimeout(1100); // past the pause after a failure (one-press.js)
     await submit.click();
     await page.getByRole("link", { name: "Keep only one copy.", exact: true }).waitFor();
     assert.deepEqual(submissions[1], submissions[0]);

@@ -12,6 +12,7 @@ import { AttachmentPicker, useAttachments } from "./attachments.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { MicButton, VoicePicker, useVoiceStatus, useWordsAtCursor } from "./voice.js";
 import { heldEnter, useRetryPause } from "./one-press.js";
+import { keysForm } from "./text-form.js";
 
 // Send one owner message and say what the hub's answer proves. Null when
 // the hub does not answer at all.
@@ -332,7 +333,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   };
   // Keyed by recipient: switching threads unmounts it, which stops the mic and
   // drops a transcription still on its way, so nothing reaches the new thread.
-  const micButton = html`<${MicButton} key=${recipient} hold status=${voice} disabled=${waiting} onText=${dictated}
+  const micButton = html`<${MicButton} key=${recipient} hold=${() => focused || !keysForm()} status=${voice} disabled=${waiting} onText=${dictated}
     onPhase=${setMicPhase} handle=${mic}
     onError=${message => { pause.start(); dropIntent(); setStatus({ tone: "error", message, mic: true }); }} />`;
   const submit = html`<button class="act" type="submit" disabled=${!canSend}

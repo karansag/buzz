@@ -452,6 +452,7 @@ test('owner notes edit on the agent detail page, persist beside live status, and
     await note.getByRole('alert').filter({hasText:'owner only'}).waitFor();
     assert.equal(state.recipients[0].owner_note,'rhizome integration plan');
     fail = false;
+    await page.waitForTimeout(1100); // past the pause after a failure (one-press.js)
     await note.getByRole('button', {name:'save note'}).click();
     await note.getByText('📌 you: review design').waitFor();
     await page.reload();

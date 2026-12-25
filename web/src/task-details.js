@@ -9,6 +9,7 @@ import { renderMarkdown, taskHref } from "./markdown.js";
 import { Dialog } from "./dialogs.js";
 import { disp, focusHash, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
+import { useTextForm } from "./text-form.js";
 import { TaskPing, taskHolder } from "./task-ping.js";
 
 export const fmtDate = (ts) => new Date(ts * 1000).toLocaleString([], {
@@ -48,7 +49,6 @@ export function TaskThread({ task: t, now, holder }) {
   const [comments, setComments] = useState(null);
   const [error, setError] = useState("");
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   // Loads the thread; resolves once it is on screen. `signal` cancels it.
   const load = async (signal) => {
@@ -62,35 +62,35 @@ export function TaskThread({ task: t, now, holder }) {
     load(controller.signal);
     return () => controller.abort();
   }, [t.id, t.last_comment_at]);
-  const post = async (e) => {
-    e.preventDefault();
-    const body = draft.trim();
-    if (busy || !body) return;
-    setBusy(true); setStatus("Posting…");
-    try {
-      const res = await api(`/tasks/${t.id}/comments`, { json: { body } });
-      // A 201 whose body broke after the headers is as unclear as no answer.
-      if (!res.ok || res.body?.ok !== true) {
-        // A clear refusal was not stored. Anything else (no answer, a server
-        // error) may have been stored and sent, so the thread is read again
-        // before the post button works.
-        if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
-        else {
-          setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
-          await load();
-        }
-        return;
+  const post = async () => {
+    setStatus("Posting…");
+    const res = await api(`/tasks/${t.id}/comments`, { json: { body: draft.trim() } });
+    // A 201 whose body broke after the headers is as unclear as no answer.
+    if (!res.ok || res.body?.ok !== true) {
+      // A clear refusal was not stored. Anything else (no answer, a server
+      // error) may have been stored and sent, so the thread is read again
+      // before the post button works.
+      if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
+      else {
+        setStatus("Unknown whether it was posted. Check the thread before posting again; draft kept.");
+        await load();
       }
-      setDraft("");
-      const d = res.body.delivery;
-      if (!d) setStatus("Posted.");
-      else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
-      else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
-      else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
-      else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
-      await load();
-    } finally { setBusy(false); }
+      return false;
+    }
+    setDraft("");
+    const d = res.body.delivery;
+    if (!d) setStatus("Posted.");
+    else if (d.ok) setStatus(`Posted and sent to ${d.recipient}.`);
+    else if (d.status === "held") setStatus(`Posted. The hub delivers it to ${d.recipient} when it is ready.`);
+    else if (d.status === "unknown") setStatus(`Posted. Unknown whether ${d.recipient} got it; check its pane before posting again.`);
+    else setStatus(`Posted, but not delivered to ${d.recipient}: ${d.delivery_error?.error || d.delivery_error || d.status}.`);
+    await load();
   };
+  const text = useTextForm({
+    fields: [{ value: draft, set: setDraft, what: "the comment" }],
+    ready: live => !!draft.trim() || live === 0, submit: post,
+    waiting: "Transcribing, then posting…", failed: "Not posted; draft kept.",
+  });
   return html`<section class="task-thread">
     <h3>Thread${comments?.length ? html` <span class="count">· ${comments.length}</span>` : ""}</h3>
     ${error && html`<p class="task-thread-error" role="alert">${error}</p>`}
@@ -106,17 +106,18 @@ export function TaskThread({ task: t, now, holder }) {
         <${AttachmentList} files=${c.attachments} />
       </li>`)}
     </ol>`}
-    <form class="task-thread-form" onSubmit=${post}>
-      <textarea aria-label=${`Comment on task #${t.id}`} rows="3" value=${draft} disabled=${busy}
-        placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Ctrl+Enter to post` : "Comment · Ctrl+Enter to post"}
-        onInput=${e => setDraft(e.target.value)}
-        onKeyDown=${e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) post(e); }} />
+    <form class="text-form task-thread-form" ...${text.props}>
+      <div class="text-field">
+        <textarea aria-label=${`Comment on task #${t.id}`} rows="3" title="Shift + Enter for a new line"
+          placeholder=${t.assignee ? `Comment · ${t.assignee} gets it and answers here · Enter to post` : "Comment · Enter to post"} ...${text.field(0)} />
+        ${text.mic(0)}
+      </div>
       <div class="task-thread-actions">
         <${TaskPing} task=${t} holder=${holder} onPinged=${() => load()}
           knownPingAt=${Math.max(0, ...(comments || []).filter(c => c.kind === "ping").map(c => c.created_at))} />
-        ${status && html`<span role="status">${status}</span>`}
-        <button class="act" disabled=${busy || !draft.trim()}>${busy ? "posting…" : "post"}</button>
+        <button class="act" disabled=${!text.canSubmit}>${text.busy ? "posting…" : text.pending ? "transcribing…" : "post"}</button>
       </div>
+      <p class="text-form-status" role="status">${text.note || status}</p>
     </form>
   </section>`;
 }

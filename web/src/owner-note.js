@@ -1,28 +1,51 @@
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
 import { api } from "./api.js";
+import { ENTER_HINT, useTextForm } from "./text-form.js";
+
+const NOTE_LIMIT = 1000;
+
+function NoteForm({ agent, save, cancel }) {
+  const [note, setNote] = useState(agent.owner_note || "");
+  const [clearing, setClearing] = useState(false);
+  const tooLong = note.length > NOTE_LIMIT; // dictated words are not held to maxLength
+  const text = useTextForm({
+    fields: [{ value: note, set: setNote, what: "your note" }],
+    ready: () => !clearing && !tooLong, submit: () => save(note),
+    waiting: "Transcribing, then saving the note…", failed: "Note not saved; draft kept.",
+  });
+  const locked = text.locked || clearing;
+  return html`<form class="text-form" ...${text.props}>
+    <div class="text-form-heading">Your note</div>
+    <div class="text-field">
+      <textarea aria-label=${`Your note for ${agent.user_id}`} maxLength=${NOTE_LIMIT} rows="2"
+        placeholder=${`Enter to save · ${ENTER_HINT}`} ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>
+    <div class="owner-note-actions"><button class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save note"}</button>
+      <button type="button" class="mini" disabled=${locked} onClick=${cancel}>cancel</button>
+      ${agent.owner_note && html`<button type="button" class="mini" disabled=${locked}
+        onClick=${async () => { setClearing(true); if (!await save("")) setClearing(false); }}>clear note</button>`}</div>
+    ${tooLong && html`<p class="text-form-status" role="alert">The note is too long: ${note.length} characters, the limit is ${NOTE_LIMIT}.</p>`}
+    ${text.note && html`<p class="text-form-status" role="status">${text.note}</p>`}
+  </form>`;
+}
 
 export function OwnerNote({ agent, refresh }) {
   const [editing, setEditing] = useState(false);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const save = async value => {
-    setBusy(true); setError("");
+    setError("");
     const res = await api(`/agents/${encodeURIComponent(agent.user_id)}/owner-note`, { method: "PUT", json: { text: value } });
     if (res.ok) { setEditing(false); refresh?.(); }
     else setError(res.status ? `Could not save note: ${res.error}` : "Could not save note: the hub did not answer.");
-    setBusy(false);
+    return !!res.ok;
   };
+  const edit = on => { setError(""); setEditing(on); };
   return html`<div class="owner-note" aria-label=${`Owner note for ${agent.user_id}`}>
-    ${editing ? html`<form onSubmit=${e => { e.preventDefault(); save(text); }}>
-      <label>Your note<textarea aria-label=${`Your note for ${agent.user_id}`} maxLength="1000" rows="2"
-        value=${text} disabled=${busy} onInput=${e => setText(e.target.value)} /></label>
-      <div class="owner-note-actions"><button type="submit" disabled=${busy}>save note</button>
-        <button type="button" disabled=${busy} onClick=${() => { setEditing(false); setError(""); }}>cancel</button>
-        ${agent.owner_note && html`<button type="button" disabled=${busy} onClick=${() => save("")}>clear note</button>`}</div>
-    </form>` : html`<button type="button" class=${agent.owner_note ? "owner-note-edit" : "mini"} aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
-      onClick=${() => { setText(agent.owner_note || ""); setError(""); setEditing(true); }}>
+    ${editing ? html`<${NoteForm} agent=${agent} save=${save} cancel=${() => edit(false)} />`
+      : html`<button type="button" class=${agent.owner_note ? "owner-note-edit" : "mini"} aria-label=${`${agent.owner_note ? "Edit" : "Add"} owner note for ${agent.user_id}`}
+      onClick=${() => edit(true)}>
       ${agent.owner_note ? `📌 you: ${agent.owner_note}` : "add a note"}</button>`}
     ${error && html`<span role="alert">${error}</span>`}
   </div>`;
