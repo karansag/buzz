@@ -1343,7 +1343,7 @@ def test_a_codex_fork_without_its_older_part_says_so_and_waits(broken, why, fake
                                 f"it was forked from another Codex session, and {why}")
     assert handoff.WAIT in handoff.preamble(item).text
     # What is missing cannot prove that a message never arrived.
-    with pytest.raises(handoff.Unreadable, match="forked from an older Codex session"):
+    with pytest.raises(handoff.Unreadable, match="it was forked from another Codex session"):
         handoff.received_turns("codex", path, "child")
 
 

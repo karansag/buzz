@@ -375,10 +375,16 @@ class Executor:
             return protocol.result(op_id, r.status, r.error)
         if kind == "first_check":
             try:
-                found = self.local.first_check(a["pane"], a["session"], a["plan_id"], a["which"], a.get("token"))
+                found = self.local.first_check(a["pane"], a["session"], a["plan_id"], a["which"])
             except nodes.Unavailable as e:
                 return protocol.result(op_id, "failed", str(e))
             return protocol.result(op_id, "ok", found=found)
+        if kind == "agy_session":
+            try:
+                said = self.local.agy_session(a["pane"], a["token"], a.get("plan_id"), a.get("which"))
+            except nodes.Unavailable as e:
+                return protocol.result(op_id, "failed", str(e))
+            return protocol.result(op_id, "ok", **said._asdict())
         if kind == "kill":
             r = self.local.kill(op_id, a["pane"], a.get("tmux_server"))
             return protocol.result(op_id, r.status, r.error)

@@ -7,7 +7,7 @@ import shlex
 
 import pytest
 
-from agent_swarm import agy_fork, agy_return, first_delivery, handoff, handoff_return, harnesses, nodes, occupant
+from agent_swarm import agy_fork, agy_return, handoff, handoff_return, harnesses, nodes
 from tests.test_handoff import CWD, fake_homes, recipient  # noqa: F401 - fixture
 from tests.test_first_message import given  # noqa: F401 - fixture
 from tests.test_handoff_return import OK, OUTPUT, origin, room, say, texts, whose  # noqa: F401 - fixture
@@ -338,17 +338,17 @@ def back(agy, given):  # noqa: F811
     return given
 
 
-def test_the_message_in_the_copys_log_completes_the_switch(back):
+def test_a_copy_is_registered_by_the_lock_its_agy_holds(back):
     """agy's start hook runs only for a new conversation, so the copy never registers."""
     said = back.switch()
     assert said["plan"]["copied"] == IDS[0] and said["status"] == "registering"
     assert back.agent.row["agent_id"] == IDS[0] == back.agent.launch["expected_session"]
+    back.open = IDS[0]
     assert back.agent.send()["status"] == "held"  # this is a step too
-    assert back.typed == ["message"] and back.agent.launch["state"] == "launching"
+    assert back.agent.launch["state"] == "registered" and back.typed == ["message"] and back.asked == [None]
     back.step()
-    assert back.agent.launch["state"] == "registered" and back.agent.launch["first"] is None and back.page is None
-    assert back.typed == ["message", "held"]
-    assert back.agent.send()["status"] == "delivered"
+    assert back.agent.launch["first"] is None and back.page is None and back.typed == ["message", "held"]
+    assert back.agent.send()["status"] == "delivered" and back.asked == [None]
 
 
 @pytest.mark.parametrize("sees", ["missing", nodes.Unavailable("its log cannot be read")])
@@ -391,30 +391,3 @@ def test_what_the_first_conversation_did_after_the_copy_is_not_the_copys(agy):
                      "tool_calls": [{"name": "schedule", "args": {"CronExpression": "* * * * *"}}]})
     assert not jobs and agy_return.survey(agy.log(IDS[0])) == (tokens, False)
     assert agy_return.survey(agy.log(FIRST))[1] is True
-
-
-def test_the_proof_asks_for_the_process_of_the_launch(back):
-    back.sees = "missing"
-    back.switch()
-    token = back.agent.launch["token"]
-    back.step(2)
-    assert back.tokens and set(back.tokens) == {token}
-
-
-NOT_IT = (None, "the agy in its pane is not the one that was launched")
-
-
-@pytest.mark.parametrize("seen, why", [
-    ([NOT_IT], "not the one"), ([("a", None), NOT_IT], "not the one"), ([("a", None), ("b", None)], "another agy"),
-    ([("a", None), ("a", None)], None)])
-def test_the_process_is_looked_at_before_and_after_the_log(monkeypatch, seen, why):
-    looks = iter(seen)
-    monkeypatch.setattr(occupant, "of_launch", lambda pane, flavor, token: next(looks))
-    monkeypatch.setattr(first_delivery, "check", lambda *a: "whole")
-    node = nodes.LocalNode("here")
-    if why is None:
-        assert node.first_check("%1", "s", "p", "message", "token") == "whole"
-    else:
-        with pytest.raises(nodes.Unavailable, match=why):
-            node.first_check("%1", "s", "p", "message", "token")
-    assert next(looks, "none left") == "none left"

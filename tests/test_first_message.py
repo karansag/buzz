@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent_swarm.agy_session import Open
 from agent_swarm import db, first_delivery, first_message, handoff, input_guard, nodes, occupant, tmux
 from tests.test_handoff import (  # noqa: F401 - fixture
     OK, fake_homes, message_session, recipient)
@@ -201,7 +202,8 @@ class Given:
         message_session("claude", homes, "switch-src", SAID)
         self.agent = Switching(client, monkeypatch, tmp_path)
         self.hub, self.user, self.typed = self.agent.hub, self.agent.user, []
-        self.gives, self.sees, self.tokens = nodes.Result("ok"), "whole", []
+        self.gives, self.sees = nodes.Result("ok"), "whole"
+        self.open, self.asked = None, []  # the conversation its agy has open
         monkeypatch.setattr(self.hub, "FIRST_LOG_WAIT", 0.0)
         monkeypatch.setattr("agent_swarm.routes.agents.RESTART_WAIT", 0.0)
 
@@ -211,12 +213,19 @@ class Given:
                 self.typed.append(which)
             return self.gives
 
-        def check(node, pane, session, plan, which, token=None):
-            self.tokens.append(token)
+        def check(node, pane, session, plan, which):
             if isinstance(self.sees, Exception):
                 raise self.sees
             return self.sees
 
+        def agy_session(node, pane, token, plan=None, which=None):
+            assert token == self.agent.launch["token"]
+            self.asked.append(which)
+            if self.open is None:
+                raise nodes.Unavailable("its agy shows no open conversation")
+            return Open(self.open, "77:start", check(node, pane, self.open, plan, which) if plan else None)
+
+        monkeypatch.setattr(nodes.LocalNode, "agy_session", agy_session)
         monkeypatch.setattr(nodes.LocalNode, "first_give", give)
         monkeypatch.setattr(nodes.LocalNode, "first_check", check)
         deliver = nodes.LocalNode.deliver
@@ -423,3 +432,15 @@ def test_an_error_for_one_agent_does_not_stop_the_round_for_the_others(client, m
     hub.drain_loop()
     timer.cancel()
     assert seen == ["gannet", "heron", "wren"] and "messages of heron failed" in caplog.text
+
+
+@pytest.mark.parametrize("to", ["agy", "claude", "pi"])
+def test_only_agy_is_told_how_to_answer_on_buzz(fake_homes, to):  # noqa: F811
+    """The others hear it from their start hook; asked after a switch, agy knew its name but no command."""
+    source = "claude" if to != "claude" else "pi"
+    message_session(source, fake_homes, "src", SAID)
+    item = handoff.plan(recipient(flavor=source, agent_id="src"), to, give_message=True)
+    said = handoff.preamble(item).text
+    assert item.skip is None and ("buzz send --to NAME" in said) is (to == "agy")
+    if to == "agy":
+        assert "buzz send --to NAME" in item.message and f"as the agent {item.handle}" in item.message

@@ -27,7 +27,7 @@ MUTATING = frozenset({
     "deliver", "spawn", "respawn", "kill", "send_key", "tag_pane", "rename_window", "grow_pane", "restore_layout",
     "handoff_write", "handoff_launch", "handoff_discard", "first_give",
 })
-READ_ONLY = frozenset({"capture", "resolve", "check_respawn", "check_typed", "handoff_plan", "first_check"})
+READ_ONLY = frozenset({"capture", "resolve", "check_respawn", "check_typed", "handoff_plan", "first_check", "agy_session"})
 KINDS = MUTATING | READ_ONLY
 
 # How long a node's silence lasts before the hub considers it gone, as a
@@ -66,8 +66,9 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #   first_message: a switch into agy can start it without a prompt; the node
 #                  then types the conversation as its first message and looks
 #                  for it in agy's log (first_give, first_check).
+#   agy_session: names the conversation that the agy of a launch has open.
 FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed", "handoff",
-            "hub_commands", "send_now", "handoff_return", "first_message")
+            "hub_commands", "send_now", "handoff_return", "first_message", "agy_session")
 
 
 def hello(

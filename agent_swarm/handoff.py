@@ -57,7 +57,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
-from . import agy_fork, agy_return, codex_launch, config, first_message, handoff_return, harnesses, occupant, restart, restore
+from . import agy_fork, agy_return, codex_launch, config, ending, first_message, handoff_return, harnesses, occupant, restart, restore
 
 log = logging.getLogger(__name__)
 
@@ -810,7 +810,7 @@ class Intake:
         self.session = session
         self.unreadable = 0
         self.unclear = False  # turns were kept that may have been taken back
-        self.lost: str | None = None  # why the part from before a fork is missing
+        self.lost: str | None = None  # "forked from ..., and why that part is missing"
         self.chars = 0
         self.records = 0
 
@@ -889,6 +889,9 @@ def _codex_parent(thread: str) -> Path | None:
     return _the_one("codex", thread, [path for path in folder.glob(f"**/rollout-*-{thread}.jsonl") if path.is_file()])
 
 
+_FORKED = "forked from another Codex session, and "
+
+
 def _codex_lineage(path: Path, intake: Intake) -> list[tuple[Path, str | None, int | None]]:
     """The rollouts that hold this one's history, oldest first: the file, its
     thread, and the number of the first record that is not part of it (both
@@ -900,18 +903,18 @@ def _codex_lineage(path: Path, intake: Intake) -> list[tuple[Path, str | None, i
         while (base := _codex_base(out[0][0])) is not None:
             thread, end = base.get("thread_id"), base.get("end_ordinal_exclusive")
             if not isinstance(thread, str) or not _SESSION_ID.fullmatch(thread) or type(end) is not int or end < 1:
-                intake.lost = "its record of the fork is not in a form Buzz knows"
+                intake.lost = f"{_FORKED}its record of the fork is not in a form Buzz knows"
             elif (parent := _codex_parent(thread)) is None:
-                intake.lost = "that session was not found"
+                intake.lost = f"{_FORKED}that session was not found"
             elif parent.resolve() in seen:
-                intake.lost = "the sessions name each other as the older one"
+                intake.lost = f"{_FORKED}the sessions name each other as the older one"
             else:
                 seen.add(parent.resolve())
                 out.insert(0, (parent, thread, end))
                 continue
             break
     except (OSError, ValueError):
-        intake.lost = "that session cannot be read"
+        intake.lost = f"{_FORKED}that session cannot be read"
     return out
 
 
@@ -933,7 +936,7 @@ def _codex_records(lineage: list[tuple[Path, str | None, int | None]], intake: I
         except (OSError, Unreadable):
             last = None
         if last != end - 1:
-            intake.lost = "that session cannot be read up to the fork"
+            intake.lost = f"{_FORKED}that session cannot be read up to the fork"
 
 
 _NOWHERE = ""  # no record has this id
@@ -1681,7 +1684,7 @@ def received_turns(flavor: str, path: Path, session: str) -> list[Turn]:
         else:
             intake.release(turn)
     if intake.lost:
-        raise Unreadable(f"it was forked from an older Codex session, and {intake.lost}")
+        raise Unreadable(f"it was {intake.lost}")
     return turns
 
 
@@ -2462,15 +2465,19 @@ def preamble(switch: Switch) -> Turn:
                "to fit this session's context.") if switch.dropped else ""
     images = (f" {switch.image_note}: look again if you can, and say so if you need one that is gone."
               if switch.image_note else "")
+    # The others hear this from their start hook.
+    buzz = (" A message from another agent starts with [agent-msg from NAME]; one from owner is the human's. You answer with "
+            "`buzz send --to NAME --message \"...\"`, and `buzz recipients` lists the agents."
+            if switch.to == "agy" else "")
     then = (f"What may be missing: {switch.review_note}. {WAIT}" if switch.review_note
             else "Carry on from the last message as if you had been in this conversation all along.")
     if switch.back:
-        return Turn("user", f"{_returned(switch)}{dropped}{images} {then}")
+        return Turn("user", f"{_returned(switch)}{dropped}{images}{buzz} {then}")
     return Turn("user", (
         f"{_NOTICE} This conversation continues as the agent {switch.handle}, moved{from_note} to "
         f"{switch.to} with `buzz switch`. The turns below are its earlier conversation, in order; "
         f"tool calls and their results are summarised as bracketed notes; a number such as (#3) marks "
-        f"a call and its result.{dropped}{images} {then}"
+        f"a call and its result.{dropped}{images}{buzz} {then}"
     ))
 
 
@@ -2514,7 +2521,7 @@ def _review(item: Switch, turns: list[Turn], kept: list[Turn]) -> str | None:
     if item.unclear:
         reasons.append("it may hold turns that were taken back: its transcript does not say for certain which")
     if item.lost:
-        reasons.append(f"the older part of the conversation is missing: it was forked from another Codex session, and {item.lost}")
+        reasons.append(f"the older part of the conversation is missing: it was {item.lost}")
     last = last_messages(turns)
     owner = last.get("owner", -1)
     newest = [turns[index] for index in (owner, last.get("agent", -1), last.get("tagged", -1)) if index >= max(owner, 0)]
@@ -2704,7 +2711,7 @@ def _copy_in_agy(item: Switch) -> str | None:
     conversation is written anew, converted. Returns why nothing can be
     launched, or None."""
     try:
-        if agy_return.in_use(item.back.session):
+        if agy_return.in_use(item.back.session) or ending.refusal(item.back.session):
             raise agy_fork.Failed("its earlier conversation is open in another agy")
         item.copied = agy_fork.fork(item.back.session, item.cwd, item.configured)
         agy_return.note_fork(item.copied, item.back.path, item.written)

@@ -95,7 +95,7 @@ def lineage(log: Path, intake: handoff.Intake) -> list[tuple[Path, int | None]]:
         for said in reversed(before or []):
             out.insert(0, _older(log, said))
     except (OSError, ValueError, KeyError, TypeError):
-        intake.lost = "the log of the agy conversation it was copied from is gone or has changed"
+        intake.lost = "copied from another agy conversation, and the log of that one is gone or has changed"
     return out
 
 

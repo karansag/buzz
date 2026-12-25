@@ -412,6 +412,12 @@ def first_pending(conn: sqlite3.Connection) -> set[str]:
     return {user_id for user_id, first in firsts(conn).items() if first["state"] != "done"}
 
 
+def unregistered_agys(conn: sqlite3.Connection) -> set[str]:
+    """The agents whose restart, resume or switch into agy is not registered yet."""
+    return {row["user_id"] for row in conn.execute(
+        "SELECT user_id FROM launches WHERE state='launching' AND flavor='agy' AND respawned!=0")}
+
+
 @_writes
 def record_switch(conn: sqlite3.Connection, token: str, source: dict, flavor: str, agent_id: str | None,
                   model: str | None, submit_key: str) -> bool:

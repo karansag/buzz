@@ -12,7 +12,7 @@ import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .. import db, handoff, harnesses, model_switch, names, nodes, occupant, restart, restore, rex, transitions, tmux
+from .. import agy_session, db, handoff, harnesses, model_switch, names, nodes, occupant, restart, restore, rex, transitions, tmux
 from ..hub import TRANSITION, ActorFields, Busy, Hub, Looks, log, protocol_brief
 
 RESTART_WAIT = 30.0
@@ -384,7 +384,32 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.post("/register")
     def register(req: RegisterReq, request: Request):
-        node = hub.claimed_node(request, req.node)
+        return _register(req, hub.claimed_node(request, req.node), lambda handle: _own_row_or_403(request, handle))
+
+    def _register_launched(launch: dict, user_id: str, said: agy_session.Open) -> None:
+        """Hub.register_launched: the agent has that conversation, or an
+        HTTPException says why it cannot get it."""
+        def still() -> None:
+            now = db.held.launch(hub.conn, user_id)
+            if now is None or (now["token"], now["state"]) != (launch["token"], "launching"):
+                raise HTTPException(status_code=409, detail={"error": "it was started again meanwhile"})
+            others = {db.lookup_user_by_agent_id(hub.conn, said.session)} | {
+                handle for handle, source in db.held.ways_back(hub.conn).items() if source["agent_id"] == said.session}
+            if others := others - {None, user_id}:
+                raise HTTPException(status_code=409, detail={
+                    "error": f"the conversation {said.session} belongs to {', '.join(sorted(others))}"})
+
+        _register(RegisterReq(tmux_pane=launch["tmux_pane"], agent_id=said.session, launch=launch["token"], flavor="agy",
+                              harness_process=said.process, node=launch["node"]),
+                  hub.node_or_422(launch["node"]), lambda handle: None, only=user_id, still=still)
+
+    hub.register_launched = _register_launched
+
+    def _register(req: RegisterReq, node: nodes.Node, may_touch: Callable[[str], object], *,
+                  only: str | None = None, still: Callable[[], None] = lambda: None):
+        """`may_touch` raises for a row that is not the caller's to change.
+        With `only`, no other agent is registered; `still` raises when that
+        may not be done any more."""
         pane, label, server = hub.pane_ref(req.tmux_pane, node)
         if server is None:
             raise HTTPException(status_code=404, detail={
@@ -405,6 +430,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 asked)]
 
         before = involved()
+        still()
         existing_id = None
         session = req.agent_id or None
         looks: Looks = {}
@@ -435,7 +461,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             existing_id = db.lookup_user_by_agent_id(hub.conn, session)
             if existing_id is not None:
                 # A node naming another machine's agent is refused outright.
-                _own_row_or_403(request, existing_id)
+                may_touch(existing_id)
             if existing_id and (hub.live_elsewhere(existing_id, node.name, pane, server)
                                 or launch_in_the_way(existing_id)):
                 # A copy of a live agent's session in another pane: this pane
@@ -455,7 +481,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 existing_id = None
 
         if existing_id is not None:
-            _own_row_or_403(request, existing_id)
+            may_touch(existing_id)
+        if only is not None and existing_id != only:
+            raise HTTPException(status_code=409, detail={"error": f"its pane is registered as {existing_id or 'no agent'}"})
 
         def _reservation_allows(handle: str | None) -> None:
             """A handle reserved for a named agent is that agent's alone.
@@ -490,7 +518,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # on the machine it was on, unless the owner is doing it.
             if db.is_retired(hub.conn, archive_id=requested):
                 raise HTTPException(status_code=409, detail={"error": "this handle is a retired archive"})
-            _own_row_or_403(request, requested)
+            may_touch(requested)
             if (
                 db.name_taken_by_other(
                     hub.conn, requested, session, node.name, pane, server
@@ -522,6 +550,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             if involved() != before:
                 raise HTTPException(status_code=409, detail={
                     "error": "the agent's registration changed meanwhile; try again", "retry": True})
+            still()
             renamed_from = None
             # Behind the pane locks, so none of these can begin meanwhile.
             with hub.restart_lock:
@@ -1150,7 +1179,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             spawned = _launch(started, lambda: node.spawn(
                 nodes.new_op_id(), db.held.launch_command(command, started), cwd, resume=True, terminal=terminal))
             if spawned.pane is None:
-                raise _node_failure(f"could not create a {terminal} window", spawned)
+                raise _node_failure(f"could not create a {terminal} window" + (f": {spawned.error}" if spawned.error else ""), spawned)
             if nodes.terminal_of(spawned.pane) != terminal:
                 refused = _wrong_terminal(node, spawned, terminal)
                 if refused.detail["status"] == "failed":  # it was closed

@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, tmux, undelivered
+from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, tmux, undelivered
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -382,6 +382,9 @@ class Hub:
         if abandoned:
             log.warning("%d message(s) left pending by the previous run are now unknown", abandoned)
 
+        # Set by routes.agents: /register, for an agy that _register_agy found.
+        self.register_launched: Callable[[dict, str, agy_session.Open], None]
+        self.unproven: dict[str, tuple[str, str, float]] = {}  # (launch, why it could not, since when or inf once said)
         # The drainer thread delivers held messages (see drain_loop). Started
         # with the monitor; without it, tests call drain themselves.
         self.drain_lock = threading.Lock()
@@ -1556,7 +1559,8 @@ class Hub:
             with self.drain_lock:
                 wanted, self.drain_wanted = self.drain_wanted, set()
             try:
-                agents = sorted(wanted | set(db.held.held_recipients(self.conn)) | db.held.first_pending(self.conn))
+                agents = sorted(wanted | set(db.held.held_recipients(self.conn)) | db.held.first_pending(self.conn)
+                                | db.held.unregistered_agys(self.conn))
             except Exception:  # noqa: BLE001 - the thread must outlive one bad pass
                 log.exception("looking for held messages failed")
                 continue
@@ -1575,6 +1579,10 @@ class Hub:
         message that cannot go in yet, with the reason on every held row,
         and after `until` (a sender waiting on its own message).
         """
+        try:
+            self._register_agy(user_id)
+        except Exception:  # noqa: BLE001 - its messages can still go as they do without it
+            log.exception("looking for the conversation of %s failed", user_id)
         lock = self.pane_lock(user_id)
         if not lock.acquire(timeout=model_switch.PANE_HOLD_SECONDS if wait is None else wait):
             db.held.note_reason(self.conn, user_id, "held: another input to its pane is still going on")
@@ -1676,6 +1684,53 @@ class Hub:
                     for sender, text in undelivered.notices(waiting, reason).items()]
         return tell
 
+    def _register_agy(self, user_id: str) -> None:
+        """Register an agy that Buzz launched and that did not do it itself: its
+        start hook may not be installed, and does not run for a conversation
+        that is opened again or copied. The token says which process it is,
+        and the lock it holds says which conversation (agy_session).
+
+        Where Buzz did not name the conversation, the owner may have opened
+        another one in it. So its log must also hold what this switch gave it.
+        """
+        with self.restart_lock:
+            if user_id in self.restarting:
+                return
+        launch, current = db.held.launch(self.conn, user_id), db.get_recipient(self.conn, user_id)
+        if (launch is None or launch["state"] != "launching" or launch["flavor"] != "agy" or not launch["respawned"]
+                or launch["tmux_pane"] == db.held.NEW_PANE or current is None or current.get("node") != launch["node"]
+                or self.pane_lock(user_id).locked()):
+            return
+        expected, first, given = launch["expected_session"], launch["first"], ()
+        if not expected:
+            if not first or first["state"] not in ("typed", "typing"):  # "typing": the hub stopped meanwhile
+                return
+            given = first["plan"], first["which"]
+        node = self.node_of(current)
+        if self.offline(current, node, self.try_snapshot(node, fresh=True)) or not node.names_agy_session():
+            return
+        try:
+            said = node.agy_session(launch["tmux_pane"], launch["token"], *given)
+            if expected and said.session != expected:
+                why = f"its agy has the conversation {said.session} open, not {expected}"
+            elif given and said.found not in ("whole", "cut"):
+                why = f"its agy has the conversation {said.session} open, and what Buzz gave it is not in there"
+            else:
+                self.register_launched(launch, user_id, said)
+                log.info("%s is registered: its agy has the conversation %s open", user_id, said.session)
+                self.unproven.pop(user_id, None)
+                return
+        except nodes.Unavailable as error:
+            why = str(error)
+        except HTTPException as error:
+            why = error.detail["error"] if isinstance(error.detail, dict) else str(error.detail)
+        token, before, since = self.unproven.get(user_id, ("", "", 0.0))
+        if (token, before) != (launch["token"], why):
+            self.unproven[user_id] = launch["token"], why, time.time()
+        elif time.time() - since >= self.FIRST_LOG_WAIT:  # agy needs a moment to start
+            self.unproven[user_id] = launch["token"], why, math.inf
+            log.warning("%s did not register after its %s, and Buzz cannot do it: %s", user_id, launch["kind"], why)
+
     # How long agy's log may take to show the first message.
     FIRST_LOG_WAIT = 60.0
 
@@ -1708,28 +1763,18 @@ class Hub:
                 return note(sent.error)
             return note(sent.error, state="typed", proven=sent.ok, at=time.time())
         # "typing" here is from a hub that stopped before it knew: never typed again without a look.
-        # A restarted one is known before its first turn, which is when it registers.
-        if launch["state"] != "registered" and not current.get("agent_id"):
+        # Unless Buzz named its conversation, it waits for that, also when the agent's row names a session already.
+        if launch["state"] != "registered" and not launch["expected_session"]:
             return
-        # agy's start hook does not run for a copied conversation. Buzz made this
-        # copy for this launch and typed only into its process, so what is in the
-        # copy's log proves the launch as a registration does, while that process
-        # is there. Not after a restart: the message can be from before it.
-        proves = launch["state"] == "launching" and launch["kind"] == "switch" and launch["expected_session"]
         why = "it is not in agy's log"
         try:
             if not current.get("agent_id"):
                 raise nodes.Unavailable("agy did not name its session")
-            found = node.first_check(launch["tmux_pane"], current["agent_id"], first["plan"], first["which"],
-                                     launch["token"] if proves else None)
+            found = node.first_check(launch["tmux_pane"], current["agent_id"], first["plan"], first["which"])
         except nodes.Unavailable as error:
             found, why = "unseen", str(error)
         if found == "whole":
             log.info("%s has its conversation (%s)", user_id, first["which"])
-            if proves:
-                db.held.launch_registered(
-                    self.conn, user_id, token=launch["token"], node=launch["node"], tmux_pane=launch["tmux_pane"],
-                    tmux_server=launch["tmux_server"], flavor=launch["flavor"], agent_id=current["agent_id"])
             if first["which"] == "files":
                 return note(first["why"], state="done")
             db.held.set_first(self.conn, launch["token"], None)
@@ -1766,7 +1811,8 @@ class Hub:
         pane releases them (db.held.launch_registered), not the time spent
         waiting or a live pane. The one exception: an agy session resumed in
         the same pane may get one message once the node sees the resume
-        command in front, since agy registers only on its first turn.
+        command in front, since agy may take the lock that
+        proves its session (_register_agy) only on its first turn.
         """
         user_id = current["user_id"]
         with self.restart_lock:

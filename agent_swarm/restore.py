@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import activity, config, harnesses, occupant, tmux
+from . import activity, config, ending, harnesses, occupant, tmux
 
 SNAPSHOT_DIR = Path("~/.agent-swarm/snapshots").expanduser()
 KEEP = 100
@@ -464,6 +464,8 @@ def _type_launch(pane: str, step: Step, token: str | None, ended) -> None:
         command = f"cd {shlex.quote(step.cwd)} && {command}"
     try:
         _bare_shell(pane)  # the hub may have taken seconds to answer
+        if why := ending.refusal(command):
+            raise ValueError(why)
         subprocess.run(["tmux", "send-keys", "-t", pane, "-l", command],
                        capture_output=True, text=True, check=True, timeout=10)
     except BaseException:

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, config, first_delivery, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check
+from . import activity, agy_session, config, ending, first_delivery, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -279,10 +279,15 @@ class Node(Protocol):
         only into the agy of the launch with `token`. "failed" means nothing
         was typed."""
         ...
-    def first_check(self, pane: str, session: str, plan_id: str, which: str, token: str | None = None) -> str:
+    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
         """"whole", "cut" or "missing", from agy's log (first_delivery.check).
-        With `token` only while the agy of that launch is in front in the pane.
         Raises Unavailable with the reason when that cannot be told."""
+        ...
+    def names_agy_session(self) -> bool: ...
+    def agy_session(self, pane: str, token: str, plan_id: str | None = None, which: str | None = None) -> agy_session.Open:
+        """The conversation that the agy of the launch with `token` has open in
+        `pane` (agy_session.of_launch). Raises Unavailable with the reason when
+        that cannot be told."""
         ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
     def send_key(self, op_id: str, pane: str, tmux_server: str | None, key: str, literal: bool = False, *,
@@ -296,6 +301,26 @@ class Node(Protocol):
         """Make the pane at least `rows` high inside its window; see tmux.grow_pane."""
         ...
     def restore_layout(self, op_id: str, pane: str, tmux_server: str | None, layout: str) -> Result: ...
+
+
+END_WAIT = 10  # seconds for an agy to end
+
+
+def _once_ended(process: occupant.Occupant | None) -> str:
+    """Shell words that wait until `process` is gone. If it still runs after
+    END_WAIT, what follows does not start, and the pane says so.
+
+    tmux starts the new command as it kills the old one. An agy that opens a
+    conversation while the one before it still ends does not get its lock, and
+    goes on without it (agy_session)."""
+    if process is None:
+        return ""
+    pid = int(process.pid)
+    said = (f"The agy from before (process {pid}) has not ended after {END_WAIT} seconds, so Buzz did not start a new one. "
+            "Wait until it has ended, or end that process yourself; then resume the agent.")
+    wait = (f"n=0; while kill -0 {pid} 2>/dev/null; do [ $n -ge {END_WAIT * 10} ] && echo '{said}' && exit 1; "
+            "sleep 0.1; n=$((n+1)); done")
+    return f"sh -c {shlex.quote(wait)} && "
 
 
 def _stale_server(expected: str | None, pane: str = "") -> str | None:
@@ -464,6 +489,8 @@ class LocalNode:
             return Spawned("failed", None, f"unknown terminal {terminal!r}; expected one of {', '.join(TERMINALS)}")
         if terminal == "rex" and (why := rex.spawn_unavailable()):
             return Spawned("failed", None, f"cannot start in Rex: {why}")
+        if command and (why := ending.refusal(command)):
+            return Spawned("failed", None, why)
         # The pane's identity comes from the command that created it, never
         # from a later look: a restart in between would pair the id with an
         # unrelated pane on the new server.
@@ -495,12 +522,19 @@ class LocalNode:
             # Check the observed directory again before replacing the process.
             if snapshot.cwd(pane) not in (None, cwd):
                 return Result("failed", "the pane changed directory; plan the restart again")
+            process = occupant.read(pane, "agy")[0] if expected.flavor == "agy" else None
+            if why := ending.refusal(command, process):
+                return Result("failed", why)
+            if process:
+                ending.note(expected.agent_id, process)
             # Last before the kill.
             if refused := occupant.refusal(pane, expected):
                 return Result("failed", refused.reason)
-            ok, err = tmux.respawn_pane(pane, cwd, launch=f"cd {shlex.quote(cwd)} && {command}")
+            ok, err = tmux.respawn_pane(pane, cwd, launch=f"cd {shlex.quote(cwd)} && {_once_ended(process)}{command}")
         except Unavailable as e:
             return Result("failed", str(e))
+        except OSError as e:
+            return Result("failed", f"which process it replaces cannot be noted ({type(e).__name__}); nothing was stopped")
         except tmux.Uncertain as e:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
@@ -550,15 +584,20 @@ class LocalNode:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
 
-    def first_check(self, pane: str, session: str, plan_id: str, which: str, token: str | None = None) -> str:
+    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
         try:
-            if token:
-                return first_delivery.proven(pane, token, session, plan_id, which)
             return first_delivery.check(session, plan_id, which)
-        except first_delivery.NotLaunched as e:
-            raise Unavailable(str(e)) from e
         except (OSError, ValueError) as e:
             raise Unavailable(f"agy's log cannot be read ({type(e).__name__})") from e
+
+    def names_agy_session(self) -> bool:
+        return Path("/proc/self/fdinfo").exists()
+
+    def agy_session(self, pane: str, token: str, plan_id: str | None = None, which: str | None = None) -> agy_session.Open:
+        try:
+            return agy_session.of_launch(pane, token, plan_id, which)
+        except agy_session.Unknown as e:
+            raise Unavailable(str(e)) from e
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         if stale := _stale_server(tmux_server, pane):
@@ -1043,13 +1082,24 @@ class RemoteNode:
                        plan_id=plan_id, which=which)
         return Result(r.get("status", "unknown"), r.get("error"))
 
-    def first_check(self, pane: str, session: str, plan_id: str, which: str, token: str | None = None) -> str:
-        r = self._call("first_check", HANDOFF_TTL, pane=pane, session=session, plan_id=plan_id, which=which,
-                       token=token)
+    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
+        r = self._call("first_check", HANDOFF_TTL, pane=pane, session=session, plan_id=plan_id, which=which)
         found = (r.get("data") or {}).get("found")
         if r.get("status") != "ok" or found not in ("whole", "cut", "missing"):
             raise Unavailable(r.get("error") or f"node {self.name} gave an answer the hub cannot use")
         return found
+
+    def names_agy_session(self) -> bool:
+        return "agy_session" in self.features
+
+    def agy_session(self, pane: str, token: str, plan_id: str | None = None, which: str | None = None) -> agy_session.Open:
+        r = self._call("agy_session", HANDOFF_TTL, pane=pane, token=token, plan_id=plan_id, which=which)
+        said = r.get("data") or {}
+        session, process, found = said.get("session"), said.get("process"), said.get("found")
+        if r.get("status") != "ok" or not (isinstance(session, str) and session and isinstance(process, str)) \
+                or found not in (None, "whole", "cut", "missing"):
+            raise Unavailable(r.get("error") or f"node {self.name} gave an answer the hub cannot use")
+        return agy_session.Open(session, process, found)
 
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result:
         r = self._call("kill", COMMAND_TTL, op_id=op_id, pane=pane, tmux_server=tmux_server)

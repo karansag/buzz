@@ -52,6 +52,7 @@ def _private_tmux():
 def _isolated_settings(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AGENT_SWARM_CONFIG", str(tmp_path / "no-such-node.toml"))
+    monkeypatch.setenv("AGENT_SWARM_NODE_HOME", str(tmp_path / "node-home"))
     for flavor in harnesses.SPAWNABLE_FLAVORS:
         monkeypatch.delenv(f"AGENT_SWARM_{flavor.upper()}_COMMAND", raising=False)
     # The harness session ids too: tests run inside Claude Code or Codex.
