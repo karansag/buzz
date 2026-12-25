@@ -395,3 +395,29 @@ def test_a_failed_agy_models_call_is_not_repeated_at_once(monkeypatch):
     monkeypatch.setattr(harnesses, "_agy_models", (tmux.time.monotonic() - harnesses.AGY_MODELS_RETRY - 1, []))
     monkeypatch.setattr(harnesses, "_agy_models_output", lambda: "gemini-4-neon-high\tGemini 4 Neon (High)\n")
     assert harnesses.agy_catalog() == [("gemini-4-neon-high", "Gemini 4 Neon (High)")]
+    # A later call that fails does not lose the list.
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: "")
+    monkeypatch.setattr(harnesses, "AGY_MODELS_TTL", 0.0)
+    assert harnesses.agy_catalog() == [("gemini-4-neon-high", "Gemini 4 Neon (High)")]
+
+
+@pytest.mark.parametrize("catalog, model", [
+    ("gemini-4-neon-medium\tGemini Neon (Medium)\n", "gemini-4-neon-medium"), ("", None),
+    ("gemini-4-argon-medium\tGemini Argon (Medium)\n", None)])
+def test_a_shown_model_without_a_sure_id_is_not_guessed(monkeypatch, catalog, model):
+    """agy takes an unknown --model without a word and starts with another one."""
+    monkeypatch.setattr(harnesses, "_agy_models", None)
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: catalog)
+    screen = footer("Gemini Neon · medium")
+    assert ms.screen_model("agy", screen) == model and ms.screen_effort("agy", screen) == "medium"
+
+
+def test_a_change_by_family_keeps_the_level_of_a_model_that_is_not_listed(catalog):
+    assert ms._agy_restart(_pane(FakeAgy("Gemini Unlisted · high")), "carbon", lambda s: None) == "gemini-4-carbon-high"
+
+
+def test_an_effort_change_needs_a_model_that_is_known(monkeypatch):
+    monkeypatch.setattr(harnesses, "_agy_models_output", lambda: "")
+    fake = FakeAgy("Gemini Neon · medium")
+    with pytest.raises(ms.SwitchFailed, match="cannot tell which model"):
+        ms._agy_restart(_pane(fake), None, lambda s: None, "high")

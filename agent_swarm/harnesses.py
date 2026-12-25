@@ -160,6 +160,8 @@ def agy_catalog() -> list[tuple[str, str]]:
             model, sep, label = line.partition("\t")
             if sep and re.fullmatch(r"[a-z0-9][a-z0-9.-]*", model.strip()):
                 rows.append((model.strip(), label.strip()))
+        if not rows and _agy_models is not None:
+            rows = _agy_models[1]  # a failed call does not lose the last list
         _agy_models = (time.monotonic(), rows)
         return rows
 

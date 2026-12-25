@@ -150,25 +150,29 @@ def _codex_slug(label: str) -> str:
     return known.get(label.lower()) or re.sub(r"\s+", "-", label.strip().lower())
 
 
-def _agy_id(name: str, effort: str) -> str:
+def _agy_id(name: str, effort: str) -> str | None:
     """"Gemini 4 Argon", "medium" -> "gemini-4-argon-medium", agy's model id.
 
     agy's catalog maps its labels ("Gemini 4 Argon (Medium)") to ids; without
     it, the label is turned into an id the same way agy names most models.
+    None when that is no id Buzz knows: agy starts with another model, and
+    says nothing, when --model names none of its own.
     """
     label = f"{name} ({effort})".lower()
     for model, shown in harnesses.agy_catalog():
         if shown.lower() == label:
             return model
-    return re.sub(r"\s+", "-", f"{name} {effort}".strip().lower())
+    made = re.sub(r"\s+", "-", f"{name} {effort}".strip().lower())
+    return made if made in harnesses.agy_models() else None
 
 
-def agy_footer(screen: str) -> tuple[bool, str] | None:
-    """(idle, model id) from agy's footer, or None if it is not on screen."""
+def agy_footer(screen: str) -> tuple[bool, str | None, str] | None:
+    """(idle, model id, effort) from agy's footer, or None if it is not on
+    screen. The id is None when Buzz cannot tell it for sure."""
     lines = [ln for ln in screen.splitlines() if ln.strip()]
     for line in reversed(lines[-FOOTER_LINES:]):
         if m := _AGY_FOOTER.match(line):
-            return m.group(1) == AGY_IDLE, _agy_id(m.group(2), m.group(3))
+            return m.group(1) == AGY_IDLE, _agy_id(m.group(2), m.group(3)), m.group(3)
     return None
 
 
@@ -277,7 +281,7 @@ def screen_effort(flavor: str | None, screen: str | None) -> str | None:
         return None
     if flavor == "agy":
         found = agy_footer(screen)
-        return harnesses.agy_family(found[1])[1] if found else None
+        return found[2] if found and found[2] in harnesses.HARNESSES["agy"].efforts else None
     return None
 
 
@@ -903,17 +907,18 @@ def _codex_pick_level(pane: Pane, effort: str | None, keep: bool, sleep: Callabl
     pane.key("s")
 
 
-def agy_model(wanted: str, current: str | None) -> str | None:
+def agy_model(wanted: str, current: str | None, level: str | None = None) -> str | None:
     """The agy model id for `wanted`: an id agy lists, one of its labels, or a
     family alias ("argon"), which keeps the current effort when agy offers it,
-    else takes medium, else the first listed. None if agy has no such model."""
+    else takes medium, else the first listed. `level` is the current effort when
+    the current model is not known. None if agy has no such model."""
     catalog = harnesses.agy_catalog() or [(m, m) for m in harnesses.AGY_FALLBACK_MODELS]
     wanted = wanted.strip().lower()
     for model, label in catalog:
         if wanted in (model, label.lower()):
             return model
     family = [model for model, _ in catalog if re.fullmatch(r"[a-z]+", wanted) and f"-{wanted}-" in f"-{model}-"]
-    effort = current.rsplit("-", 1)[-1] if current else None
+    effort = current.rsplit("-", 1)[-1] if current else level
     for pick in (effort, "medium"):
         found = next((m for m in family if pick and m.endswith(f"-{pick}")), None)
         if found:
@@ -934,13 +939,15 @@ def _agy_restart(pane: Pane, wanted: str | None, sleep: Callable[[float], None],
     footer = agy_footer(screen)
     if footer is None:
         raise SwitchFailed("agy's footer is not on screen; is a menu open?", screen)
-    idle, current = footer
+    idle, current, level = footer
     if not idle:
         # /quit would end the turn it is working on.
         raise SwitchFailed("agy is busy; switching restarts it, so wait until it is idle", screen)
     if not pane.session:
         raise SwitchFailed("no agy conversation id is registered for this agent, so it could not be resumed")
-    model = agy_model(wanted, current) if wanted else current
+    if not wanted and current is None:
+        raise SwitchFailed("Buzz cannot tell which model this is (`agy models` gives no list, or not this name); name one", screen)
+    model = agy_model(wanted, current, level) if wanted else current
     if model is None:
         listed = ", ".join(m for m, _ in harnesses.agy_catalog()) or ", ".join(harnesses.AGY_FALLBACK_MODELS)
         raise SwitchFailed(f"agy has no model {wanted} (it lists: {listed})", screen)
