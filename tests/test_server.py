@@ -2860,3 +2860,17 @@ def test_a_tokenless_registration_of_a_switch_keeps_its_queue(client, monkeypatc
     register(client, "0:0.0", name=user, flavor="pi", agent_id=launch["expected_session"], launch=launch["token"])
     hub.drain(user)
     assert db.get_message(conn, mid)["status"] == "delivered"
+
+
+def test_agent_client_id_replays_the_same_send_only(client):
+    register(client, "0:0.0")
+    target = register(client, "0:1.0")
+    headers = {"X-Buzz-Client-Id": "retry-1"}
+    body = {"tmux_pane": "0:0.0", "recipient": target, "content": "do it once"}
+    first = client.post("/send", json=body, headers=headers).json()
+    again = client.post("/send", json=body, headers=headers).json()
+    assert first["status"] == again["status"] == "delivered"
+    assert first["message_id"] == again["message_id"]
+    for change in ({"content": "different"}, {"recipient": "owner"}):
+        assert client.post("/send", json={**body, **change}, headers=headers).status_code == 422
+    assert len(client._calls) == 1

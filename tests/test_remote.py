@@ -4,11 +4,15 @@ observations as snapshots, fencing when a connection is replaced or dropped."""
 import threading
 import time
 from contextlib import contextmanager
+from types import SimpleNamespace
 
+import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from agent_swarm import client as cli
 from agent_swarm import db, nodes, occupant, protocol, server, tmux
 
 
@@ -590,3 +594,149 @@ def test_a_remote_resume_skips_the_report_that_may_be_older_than_the_request(rem
             t.join(5)
             assert out["value"].status_code == status, out["value"].text
         assert db.get_recipient(conn, "puffin")["tmux_pane"] == "%2"
+
+
+def test_disconnected_sender_is_refused_before_any_write_and_rechecked_on_return(remote_hub):
+    app, owner, token = remote_hub
+    remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
+    conn = app.state.hub.conn
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        db.register(conn, "puffin", "%1", node="macbook", tmux_server="mac-srv")
+    who = {"node": "macbook", "tmux_pane": "%1", "pane_verified": True}
+    task = db.create_task(conn, "existing")
+    send = {**who, "recipient": "owner", "content": "my report"}
+    headers = {"X-Buzz-Client-Id": "one-send"}
+    for method, path, fields in [
+        ("POST", "/send", send),
+        ("POST", "/tasks", {**who, "title": "new"}),
+        ("PATCH", f"/tasks/{task['id']}", {**who, "status": "picked_up"}),
+        ("POST", f"/tasks/{task['id']}/comments", {**who, "body": "news"}),
+    ]:
+        r = remote.request(method, path, json=fields, headers=headers)
+        assert r.status_code == 503 and r.headers["Retry-After"] == "3"
+        assert r.json()["detail"]["code"] == "node_disconnected"
+        assert r.json()["detail"]["error"] == "macbook is not connected at the moment"
+    assert not conn.execute("SELECT 1 FROM messages").fetchone()
+    assert db.list_tasks(conn) == [task] and not db.task_comments(conn, task["id"])
+    wrong = {**send, "node": "elsewhere"}
+    assert remote.post("/send", json=wrong).status_code == 403
+    assert owner.post("/send", json=wrong).status_code == 422
+
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        assert remote.post("/send", json={**send, "pane_verified": False}).status_code == 404
+        for server_id, expected in [("other-server", 404), ("mac-srv", 200), ("mac-srv", 200)]:
+            t, out = in_thread(lambda: remote.post("/send", json=send, headers=headers))
+            resolve = answer(ws, "resolve", status="ok", pane="%1", label="a:0.0", tmux_server=server_id)
+            assert resolve["args"] == {"target": "%1"}
+            t.join(5)
+            assert out["value"].status_code == expected
+            assert conn.execute("SELECT count(*) FROM messages").fetchone()[0] == int(expected == 200)
+        assert db.message_by_client_id(conn, "puffin", "one-send")["content"] == "my report"
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+@pytest.mark.parametrize("failure", ["timeout", "disconnect"])
+def test_send_through_a_silent_node(remote_hub, monkeypatch, capsys, recovers, failure):
+    """CLI through the real routes. The only transport is the in-process test app."""
+    app, owner, token = remote_hub
+    remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
+    hub = app.state.hub
+    db.register(hub.conn, "puffin", "%1", node="macbook", tmux_server="mac-srv")
+    now, requests = [0], []
+    monkeypatch.setattr(cli, "time", SimpleNamespace(
+        monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    monkeypatch.setattr(cli, "local_node", lambda: "macbook")
+    monkeypatch.setattr(cli, "base_url", lambda: "http://testserver")
+    monkeypatch.setattr(cli, "caller", lambda pane: {
+        "pane": "%1", "agent_id": None, "pane_verified": True, "pane_in_tree": True})
+
+    def silent():
+        return not recovers or now[0] < 35
+
+    def resolve(kind, ttl, **args):
+        assert kind == "resolve" and args == {"target": "%1"}
+        if silent():
+            return protocol.result("fake", "unknown", "node disconnected")
+        return protocol.result("fake", "ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
+
+    def request(method, url, **kw):
+        path = url.removeprefix("http://testserver")
+        requests.append(path)
+        if silent() and failure == "timeout":
+            assert path == "/whoami"
+            now[0] += kw["timeout"]
+            raise httpx.ReadTimeout("no answer")
+        kw.pop("timeout")
+        response = remote.request(method, path, **kw)
+        if silent():
+            assert response.status_code == 503 and response.json()["detail"]["code"] == "node_disconnected"
+        return response
+
+    monkeypatch.setattr(cli.httpx, "request", request)
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        monkeypatch.setattr(hub.fleet.get("macbook"), "_call", resolve)
+        assert cli.main(["send", "--to", "owner", "--message", "report"]) == (0 if recovers else 1)
+    assert requests.count("/whoami") > 1 and requests.count("/send") == int(recovers)
+    assert len(db.fetch_messages(hub.conn)) == int(recovers)
+    assert ("NOT sent" in capsys.readouterr().err) == (not recovers)
+    assert 35 <= now[0] <= 65
+
+
+@pytest.mark.parametrize("previous", [None, "old-session"])
+def test_lost_whoami_after_adoption_preserves_the_caller(remote_hub, monkeypatch, previous):
+    app, owner, token = remote_hub
+    remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
+    hub = app.state.hub
+    db.register(hub.conn, "puffin", "%1", previous, flavor="claude", node="macbook", tmux_server="mac-srv")
+    db.register(hub.conn, "otter", "%2", "unrelated", node="macbook", tmux_server="mac-srv")
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda s: None))
+    monkeypatch.setattr(cli, "local_node", lambda: "macbook")
+    monkeypatch.setattr(cli, "base_url", lambda: "http://testserver")
+    monkeypatch.setattr(cli, "caller", lambda pane: {
+        "pane": "%1", "agent_id": "current", "harness": "claude", "pane_verified": True, "pane_in_tree": True})
+    lookups = []
+
+    def request(method, url, **kw):
+        kw.pop("timeout")
+        response = remote.request(method, url, **kw)
+        if method == "GET":
+            lookups.append((kw["params"].copy(), response.json()["user_id"], db.list_recipients(hub.conn)))
+            if len(lookups) == 1:
+                assert db.lookup_user_by_agent_id(hub.conn, "current") == "puffin"
+                raise httpx.ReadTimeout("the lookup completed but the answer was lost")
+        return response
+
+    monkeypatch.setattr(cli.httpx, "request", request)
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        monkeypatch.setattr(hub.fleet.get("macbook"), "_call", lambda *a, **kw: protocol.result(
+            "fake", "ok", pane="%1", label="a:0.0", tmux_server="mac-srv"))
+        assert cli.main(["send", "--to", "owner", "--message", "report"]) == 0
+    assert len(lookups) == 2 and lookups[0] == lookups[1] and lookups[0][1] == "puffin"
+    assert db.list_recipients(hub.conn) == lookups[0][2]
+    assert [m["sender"] for m in db.fetch_messages(hub.conn)] == ["puffin"]
+
+
+def test_only_an_interrupted_caller_lookup_allows_retrying_the_write(remote_hub, monkeypatch):
+    app, owner, token = remote_hub
+    remote = TestClient(app, client=("100.64.0.9", 1), headers={"Authorization": f"Bearer {token}"})
+    hub = app.state.hub
+    db.register(hub.conn, "puffin", "%1", node="macbook", tmux_server="mac-srv")
+    who = {"node": "macbook", "tmux_pane": "%1", "pane_verified": True}
+    with connect(owner, token) as ws:
+        ws.receive_json()
+        node = hub.fleet.get("macbook")
+        for status in ("unknown", "failed"):
+            monkeypatch.setattr(node, "_call", lambda *a, **kw: protocol.result("op", status, "no answer"))
+            for path, body in (("/send", {"recipient": "owner", "content": "hi"}), ("/tasks", {"title": "report"})):
+                response = remote.post(path, json={**who, **body})
+                assert response.status_code == 503
+                assert (response.json()["detail"].get("code") == "node_disconnected") == (status == "unknown")
+            # An unrelated resolution, even on the same node, keeps its ordinary 503.
+            with pytest.raises(HTTPException) as error:
+                hub.pane_ref("%1", node)
+            assert error.value.status_code == 503 and "code" not in error.value.detail
+    assert not db.fetch_messages(hub.conn) and not db.list_tasks(hub.conn)

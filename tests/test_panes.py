@@ -71,6 +71,7 @@ def fake(tmp_path, monkeypatch):
         return True, None
 
     monkeypatch.setattr(tmux, "deliver", deliver)
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: ("❯ ", None))
     monkeypatch.setattr(tmux, "spawn_window", spawn_window)
     monkeypatch.setattr(tmux, "kill_pane", kill_pane)
     monkeypatch.setattr(tmux, "rename_window", lambda *a: (True, None))

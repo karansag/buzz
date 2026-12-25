@@ -5,13 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db, service_credentials
 from ..db import messages as message_store, services
-from ..hub import ActorFields, Hub, OWNER, read_json
+from ..hub import ActorFields, Hub, OWNER, Replayed, read_json
 
 log = logging.getLogger(__name__)
 
@@ -184,7 +184,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True, "status": "delivered", "message_id": mid}
 
     @app.post("/send")
-    def send(req: SendReq, request: Request):
+    def send(req: SendReq, request: Request,
+             client_id: str | None = Header(None, alias="X-Buzz-Client-Id", min_length=1, max_length=100)):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
         content = _checked_content(req.content, req.attachments)
@@ -196,22 +197,29 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if target == OWNER:
             # Messages to the human are recorded for the dashboard, not
             # injected into a pane.
-            mid = db.record_message(
-                hub.conn, sender, OWNER, req.context, content, status="delivered",
-                attachments=files, reply_to=req.reply_to,
-            )
+            try:
+                mid = db.record_message(
+                    hub.conn, sender, OWNER, req.context, content, status="delivered",
+                    attachments=files, reply_to=req.reply_to, client_id=client_id,
+                )
+            except db.DuplicateMessage as dup:
+                hub.require_same(dup.existing, OWNER, content, req.context, files, req.reply_to)
+                mid = dup.existing["id"]
             return {"ok": True, "status": "delivered", "message_id": mid,
                     "delivered_to_pane": None, "delivery_error": None}
         recipient = db.get_recipient(hub.conn, target)
-        if recipient is None:
-            hub.missing_recipient(sender, target, req.context, content, files, reply_to=req.reply_to)
-        mid, status, err = hub.enqueue(sender, recipient, req.context, content, files, reply_original=original)
+        try:
+            if recipient is None:
+                hub.missing_recipient(sender, target, req.context, content, files, req.reply_to, client_id)
+            mid, status, err = hub.enqueue(sender, recipient, req.context, content, files, client_id, original)
+        except Replayed as earlier:
+            mid, status, err = hub.replayed(earlier.existing)
         return {
             "ok": status == "delivered",
             "status": status,
             "message_id": mid,
-            "delivered_to_pane": recipient["tmux_pane"],
             "delivery_error": err,
+            "delivered_to_pane": recipient["tmux_pane"] if recipient else None,
             **({"recipient": target, "team": via_team} if via_team else {}),
         }
 

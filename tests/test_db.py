@@ -237,3 +237,13 @@ def test_a_reply_outlives_the_message_it_answers(tmp_path):
     conn.commit()
     retained = db.get_message(conn, reply)
     assert retained["reply_to"] == original and retained["reply_preview"] is None
+
+
+def test_rename_preserves_messages_if_the_old_handle_used_the_same_retry_id(tmp_path):
+    conn = db.connect(tmp_path / "t.sqlite")
+    db.register(conn, "dormouse", "0:0.0")
+    for sender in ("dormouse", "jax"):
+        db.record_message(conn, sender, "owner", None, sender, "delivered", client_id="same-id")
+    db.rename_recipient(conn, "dormouse", "jax")
+    assert {(m["sender"], m["content"]) for m in db.fetch_messages(conn)} == {("jax", "dormouse"), ("jax", "jax")}
+    assert db.message_by_client_id(conn, "jax", "same-id")["content"] == "jax"

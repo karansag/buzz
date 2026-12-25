@@ -98,6 +98,10 @@ def node_snapshot(conn: sqlite3.Connection, node: str) -> dict | None:
         return None
 
 
+def node_enrolled(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM nodes WHERE name=?", (name,)).fetchone() is not None
+
+
 def list_nodes(conn: sqlite3.Connection) -> list[dict]:
     rows = conn.execute(
         "SELECT name, created_at, last_seen, version, tmux_server, harnesses, code FROM nodes ORDER BY name"

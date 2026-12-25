@@ -800,7 +800,7 @@ class Hub:
                 # live in another pane, this is a copy of that session
                 # (`claude --resume` of a live agent): it is whoever holds
                 # this pane, never the agent it copied.
-                pane, label, server = self.pane_ref(tmux_pane, node)
+                pane, label, server = self.pane_ref(tmux_pane, node, identifying=True)
                 if not self.live_elsewhere(by_id, node.name, pane, server):
                     return by_id, "session", None, (pane, label)
                 pane_user = self.caller_at(node, pane, server)
@@ -826,7 +826,7 @@ class Hub:
                 + "; run this from the agent's own pane, or pass --pane"
             ), (tmux_pane, None)
         # Resolved once: on a remote node every resolve is a round trip.
-        pane, label, server = self.pane_ref(tmux_pane, node)
+        pane, label, server = self.pane_ref(tmux_pane, node, identifying=True)
         where = (pane, label)
         pane_user = self.caller_at(node, pane, server)
         if not agent_id:
@@ -1056,10 +1056,23 @@ class Hub:
         except HTTPException:
             log.warning("could not tell %s that supervisor %s %s", queen, actor, what)
 
+    @staticmethod
+    def _disconnected(name: str) -> HTTPException:
+        """Only before the caller is identified and the write can start."""
+        return HTTPException(
+            status_code=503, headers={"Retry-After": "3"},
+            detail={"code": "node_disconnected", "node": name,
+                    "error": f"{name} is not connected at the moment",
+                    "detail": "try again when it reconnects"},
+        )
+
     def node_or_422(self, name: str | None) -> nodes.Node:
         """The node a request says its pane is on; the server's own when unsaid."""
         node = self.fleet.get(name)
         if node is None:
+            # Only this pre-write refusal is safe for a CLI write to retry.
+            if name and db.node_enrolled(self.conn, name):
+                raise self._disconnected(name)
             raise HTTPException(
                 status_code=422,
                 detail={"error": "unknown node", "node": name, "known": self.fleet.names()},
@@ -1106,7 +1119,7 @@ class Hub:
             scope.taken[node.name] = (node, snap)
         return snap
 
-    def pane_ref(self, target: str, node: nodes.Node) -> tuple[str, str, str | None]:
+    def pane_ref(self, target: str, node: nodes.Node, *, identifying: bool = False) -> tuple[str, str, str | None]:
         """(pane id, session:window.pane label, tmux server) for a pane target.
 
         Clients send either form; both are resolved to the pane's id now, while
@@ -1116,6 +1129,8 @@ class Hub:
         try:
             resolved = node.resolve(target)
         except nodes.Unavailable as e:
+            if identifying and isinstance(e, nodes.ResolveInterrupted):
+                raise self._disconnected(node.name) from e
             raise HTTPException(status_code=503, detail={"error": str(e), "retry": True}) from e
         if resolved is None:
             return target, target, None

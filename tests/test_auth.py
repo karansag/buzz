@@ -155,6 +155,7 @@ def test_a_node_cannot_take_over_or_remove_another_machines_agent(hub, monkeypat
 def test_a_task_from_a_node_is_delivered_in_the_agents_name_not_the_owners(hub, monkeypatch):
     delivered = []
     monkeypatch.setattr(tmux, "deliver", lambda pane, text, **k: delivered.append(text) or (True, None))
+    monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: ("❯ ", None))
     token = enrol(hub, "macbook")
     node = remote(hub, token)
     owner(hub).post("/register", json={"tmux_pane": "%1", "requested_user": "otter"})

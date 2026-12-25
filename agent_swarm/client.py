@@ -18,13 +18,14 @@ from datetime import datetime
 import uuid
 import tomllib
 from collections.abc import Container
+from contextvars import ContextVar
 from urllib.parse import quote, urlparse
 
 import httpx
 
 from pathlib import Path
 
-from . import bundle, config, handoff, harnesses, occupant, restore, rex, service_credentials, tmux
+from . import bundle, config, handoff, harnesses, nodes, occupant, restore, rex, service_credentials, tmux
 from .tmux import local_node
 
 
@@ -65,6 +66,51 @@ def _error_text(r: httpx.Response) -> str:
     return str(detail or r.text[:200])
 
 
+class _Disconnected(HubError):
+    """The hub refused before accepting the write, even after waiting."""
+
+
+class _Reconnect:
+    """One budget for the identity lookup and the write, even across retries."""
+
+    def __init__(self):
+        self.start: float | None = None
+        self.announced = False
+
+    def can_start(self, timeout: float, delay: float = 0) -> bool:
+        if self.start is None:
+            return True
+        elapsed = time.monotonic() - self.start + delay
+        return elapsed < 60 and elapsed + timeout <= 80
+
+    def wait(self, attempted: float, timeout: float, reason: str) -> None:
+        # Start at the first failed attempt. A healthy lookup followed by a
+        # slow upload or a long wait for stdin uses none of this budget.
+        if self.start is None:
+            self.start = attempted
+        if self.can_start(timeout, delay=3):
+            if not self.announced and time.monotonic() - self.start >= 5:
+                print("No answer yet, trying again", file=sys.stderr)
+                self.announced = True
+            time.sleep(3)
+            if self.can_start(timeout):
+                return
+        raise _Disconnected(f"{reason}. Message or task change NOT sent.")
+
+
+_reconnect: ContextVar[_Reconnect | None] = ContextVar("reconnect", default=None)
+
+
+def _disconnected(response: httpx.Response, node: str) -> bool:
+    if response.status_code != 503:
+        return False
+    try:
+        detail = response.json()["detail"]
+        return detail["code"] == "node_disconnected" and detail["node"] == node
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
 def hub_request(method: str, path: str, *, ok: Container[int] = (), timeout: float = 5,
                 service_token: str | None = None, **kwargs) -> httpx.Response:
     """Send one request to the hub with the selected credential.
@@ -82,12 +128,37 @@ def hub_request(method: str, path: str, *, ok: Container[int] = (), timeout: flo
         ):
             raise HubError("service credentials require HTTPS to reach a remote hub")
         headers = {"Authorization": f"Bearer {service_token}"}
-    try:
-        r = httpx.request(method, f"{hub}{path}", headers=headers, timeout=timeout, **kwargs)
-    except httpx.TimeoutException as e:
-        raise HubError(f"the hub at {hub} did not answer within {timeout:g}s") from e
-    except httpx.HTTPError as e:
-        raise HubError(f"cannot reach the hub at {hub}: {str(e) or type(e).__name__}") from e
+    retry = _reconnect.get()
+    fields = kwargs.get("json") or kwargs.get("params") or {}
+    node = fields.get("node") if retry and service_token is None else None
+    write = method != "GET" and (path == "/send" or path.startswith("/tasks"))
+    if node and method != "GET":
+        if write and headers.get("Authorization"):
+            timeout = nodes.NODE_WRITE_TIMEOUT
+        # A header keeps the request compatible with hubs whose JSON schemas
+        # forbid extra fields. Board writes already have their own client id.
+        headers["X-Buzz-Client-Id"] = fields.get("client_id") or uuid.uuid4().hex
+    if node and not retry.can_start(timeout):
+        raise _Disconnected("Reconnect time limit reached. Message or task change NOT sent.")
+    while True:
+        attempted = time.monotonic() if node else None
+        try:
+            r = httpx.request(method, f"{hub}{path}", headers=headers, timeout=timeout, **kwargs)
+        except httpx.TimeoutException as e:
+            reason = f"the hub at {hub} did not answer within {timeout:g}s"
+            # The same identity lookup can be repeated even if it completed.
+            # Never infer that a timed-out write was refused.
+            if not (node and method == "GET" and path == "/whoami"):
+                if write and retry:
+                    reason += ". It may have been sent; check before you send it again"
+                raise HubError(reason) from e
+        except httpx.HTTPError as e:
+            raise HubError(f"cannot reach the hub at {hub}: {str(e) or type(e).__name__}") from e
+        else:
+            if not node or not _disconnected(r, node):
+                break
+            reason = _error_text(r)
+        retry.wait(attempted, timeout, reason)
     if r.is_success or r.status_code in ok:
         return r
     raise HubError(f"{_error_text(r)} (HTTP {r.status_code})")
@@ -1220,6 +1291,9 @@ def _board_write(team: str, payload: dict, timeout: float = 20) -> httpx.Respons
         print("the hub did not answer; retrying once with the same client id", file=sys.stderr)
     try:
         return hub_request("POST", path, json=payload, timeout=timeout)
+    except _Disconnected:
+        # Only the retry was refused. The first answer was lost.
+        raise HubError("the board did not confirm the first post before disconnection; check the board") from None
     except HubError as e:
         if not isinstance(e.__cause__, httpx.TimeoutException):
             raise
@@ -2045,6 +2119,8 @@ def main(argv: list[str] | None = None) -> int:
     imp.set_defaults(func=cmd_import)
 
     args = p.parse_args(argv)
+    retry = args.func in (cmd_send, cmd_board_post, cmd_board_reply, cmd_task_create, cmd_task_update, cmd_task_comment)
+    token = _reconnect.set(_Reconnect() if retry else None)
     try:
         return args.func(args)
     except AmbiguousSession as e:
@@ -2053,6 +2129,8 @@ def main(argv: list[str] | None = None) -> int:
     except HubError as e:
         print(f"buzz: {e}", file=sys.stderr)
         return 1
+    finally:
+        _reconnect.reset(token)
 
 
 if __name__ == "__main__":

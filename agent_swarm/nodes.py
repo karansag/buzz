@@ -29,6 +29,9 @@ log = logging.getLogger("agent_swarm.nodes")
 # the verify-and-retry wait, so it gets the longest.
 DELIVER_TTL = 30.0
 COMMAND_TTL = 15.0
+COMMAND_GRACE = 5.0
+# Allow a remote caller's HTTP write to outlast resolve() in _call by 3 s.
+NODE_WRITE_TIMEOUT = COMMAND_TTL + COMMAND_GRACE + 3.0
 CHECK_TYPED_TTL = 25.0  # reads a whole transcript
 HANDOFF_TTL = 90.0  # the same, and may ask the machine's login shell and Codex (codex_launch)
 
@@ -118,6 +121,10 @@ class Unavailable(Exception):
     Distinct from an empty snapshot: nothing is known, so nothing may be
     treated as confirmed absent.
     """
+
+
+class ResolveInterrupted(Unavailable):
+    """The remote pane lookup lost its connection or got no answer."""
 
 
 def new_op_id() -> str:
@@ -749,7 +756,7 @@ class RemoteNode:
         frame = protocol.command(op_id, kind, ttl, **args)
         future = asyncio.run_coroutine_threadsafe(self._submit(frame), self._loop)
         try:
-            return future.result(timeout=ttl + 5.0)
+            return future.result(timeout=ttl + COMMAND_GRACE)
         except FutureTimeout:
             # Cancelling ends the submit coroutine on the loop, which drops
             # its pending entry; a result arriving later finds nothing.
@@ -809,6 +816,8 @@ class RemoteNode:
     def resolve(self, target: str) -> Resolved | None:
         r = self._call("resolve", COMMAND_TTL, target=target)
         data = r.get("data") or {}
+        if r.get("status") == "unknown":
+            raise ResolveInterrupted(r.get("error") or f"node {self.name} did not answer")
         if r.get("status") != "ok":
             raise Unavailable(r.get("error") or f"node {self.name} could not resolve {target}")
         if not data.get("pane"):

@@ -734,3 +734,157 @@ def test_switch_and_resume_send_who_is_acting(monkeypatch, capsys):
         ("/agents/vole/switch", "%5", True), ("/agents/vole/switch", "%5", True),
         ("/agents/vole/resume", "%5", True)]
     assert "vole: resumed on linux in agents:1.0 (/w)" in capsys.readouterr().out
+
+
+@pytest.fixture
+def mac_clock(monkeypatch):
+    monkeypatch.setattr(client, "local_node", lambda: "macbook")
+    monkeypatch.setattr(client, "caller", lambda pane=None: {
+        "pane": "%1", "agent_id": "my-session", "pane_verified": True, "pane_in_tree": True,
+    })
+    seconds = [0]
+    monkeypatch.setattr(client, "time", SimpleNamespace(
+        monotonic=lambda: seconds[0], sleep=lambda s: seconds.__setitem__(0, seconds[0] + s)))
+    return seconds
+
+
+DISCONNECTED = {"detail": {"code": "node_disconnected", "node": "macbook",
+                           "error": "macbook is not connected at the moment"}}
+
+
+@pytest.mark.parametrize("args", [
+    ["send", "--to", "owner", "--message", "report"],
+    ["send", "--to", "owner", "--message", "reply", "--reply-to", "42"],
+    ["board", "reply", "--team", "7", "42", "agreed"],
+    ["task-create", "new"],
+    ["task-update", "7", "--status", "picked_up"],
+    ["task-comment", "7", "--message", "report"],
+])
+def test_disconnected_write_keeps_one_id_and_identity(args, mac_clock, fake_hub):
+    def answer(method, path, kwargs):
+        if path == "/whoami":
+            return 200, {"user_id": "puffin"}
+        return (503, DISCONNECTED) if mac_clock[0] < 40 else (200, {"ok": True, "id": 1})
+
+    fake_hub.handler = answer
+    assert client.main(args) == 0
+    writes = [k for m, _, k in fake_hub.calls if m != "GET"]
+    assert len(writes) > 1 and 40 <= mac_clock[0] <= 60
+    key = writes[0]["headers"]["X-Buzz-Client-Id"]
+    assert key and all(w["headers"]["X-Buzz-Client-Id"] == key for w in writes)
+    assert all(w["json"] == writes[0]["json"] for w in writes)
+    assert writes[0]["json"]["pane_in_tree"] and writes[0]["json"]["agent_id"] == "my-session"
+    if args[0] == "board":
+        assert writes[0]["json"]["client_id"] == key
+
+
+def test_whoami_and_send_share_the_minute(mac_clock, fake_hub, capsys):
+    def answer(method, path, kwargs):
+        if path == "/whoami" and mac_clock[0] >= 36:
+            return 200, {"user_id": "puffin"}
+        return 503, DISCONNECTED
+
+    fake_hub.handler = answer
+    assert client.main(["send", "--to", "owner", "--message", "hi"]) == 1
+    assert fake_hub.calls[-1][1] == "/send"
+    assert 55 <= mac_clock[0] <= 60 and "NOT sent" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status, body", [
+    (422, DISCONNECTED), (403, DISCONNECTED), (503, {"detail": "busy"}),
+    (503, {"detail": {"code": "node_disconnected", "node": "another"}}),
+])
+def test_no_retry_on_other_refusals(status, body, mac_clock, fake_hub):
+    fake_hub.handler = lambda *args: (status, body)
+    assert client.main(["task-comment", "7", "--message", "news"]) == 1
+    assert len(fake_hub.calls) == 1 and mac_clock[0] == 0
+
+
+@pytest.mark.parametrize("args, paths", [
+    (["send", "--to", "owner", "--message", "report"], ["/whoami", "/send"]),
+    (["task-create", "new"], ["/tasks"]),
+    (["task-update", "7", "--status", "picked_up"], ["/tasks/7"]),
+    (["task-comment", "7", "--message", "news"], ["/tasks/7/comments"]),
+])
+def test_a_lost_write_answer_is_never_retried(args, paths, mac_clock, fake_hub, capsys):
+    def answer(method, path, kwargs):
+        if path == "/whoami":
+            return 200, {"user_id": "puffin"}
+        raise httpx.ReadTimeout("lost reply")
+
+    fake_hub.handler = answer
+    assert client.main(args) == 1
+    assert [p for _, p, _ in fake_hub.calls] == paths
+    err = capsys.readouterr().err
+    assert "NOT sent" not in err and "may have been sent; check before you send it again" in err
+
+
+def test_board_timeout_then_disconnect_does_not_claim_the_post_was_lost(mac_clock, fake_hub, capsys):
+    def answer(method, path, kwargs):
+        if len(fake_hub.calls) == 1:
+            raise httpx.ReadTimeout("lost reply")
+        return 503, DISCONNECTED
+
+    fake_hub.handler = answer
+    assert client.main(["board", "reply", "--team", "7", "42", "thanks"]) == 1
+    err = capsys.readouterr().err
+    assert "NOT sent" not in err and "check the board" in err
+
+
+@pytest.mark.parametrize("args, local_timeout", [
+    (["send", "--to", "owner", "--message", "x"], 10),
+    (["task-create", "new"], 5),
+    (["task-update", "7", "--status", "picked_up"], 5),
+    (["task-comment", "7", "--message", "news"], 5),
+])
+@pytest.mark.parametrize("node_token", [True, False])
+def test_only_node_writes_allow_time_for_the_hub_to_resolve_the_pane(
+        args, local_timeout, node_token, mac_clock, fake_hub, monkeypatch, capsys):
+    monkeypatch.setattr(client, "_headers", lambda: {"Authorization": "Bearer fake"} if node_token else {})
+    limits = []
+
+    def answer(method, path, kwargs):
+        if path == "/whoami":
+            assert kwargs["timeout"] == 5
+            if mac_clock[0] < 7:
+                return 503, DISCONNECTED
+            return 200, {"user_id": "puffin"}
+        limits.append(mac_clock[0] + kwargs["timeout"])
+        assert kwargs["timeout"] == (23 if node_token else local_timeout)
+        return 503, DISCONNECTED
+
+    fake_hub.handler = answer
+    assert client.main(args) == 1
+    assert max(limits) <= 80 and 54 <= mac_clock[0] <= 60
+    err = capsys.readouterr().err
+    assert err.count("No answer yet, trying again") == 1 and "NOT sent" in err
+
+
+@pytest.mark.parametrize("board", [True, False], ids=["stdin", "attachment"])
+def test_a_slow_input_before_the_first_failure_does_not_use_the_retry_budget(
+        board, mac_clock, fake_hub, monkeypatch, tmp_path):
+    def read():
+        mac_clock[0] += 61
+        return "report"
+
+    def answer(method, path, kwargs):
+        if path == "/whoami":
+            return 200, {"user_id": "puffin"}
+        if path == "/recipients":
+            return 200, {"recipients": [{"user_id": "puffin", "team_id": 7}]}
+        if path == "/attachments":
+            mac_clock[0] += 61
+            return 200, {"name": "attached"}
+        return 200, {"ok": True, "id": 42}
+
+    fake_hub.handler = answer
+    if board:
+        monkeypatch.setattr(client.sys, "stdin", SimpleNamespace(read=read))
+        assert client.main(["board", "post", "-"]) == 0
+        expected = ["/whoami", "/recipients", "/teams/7/board"]
+    else:
+        file = tmp_path / "report"
+        file.write_text("words")
+        assert client.main(["send", "--to", "owner", "--attach", str(file)]) == 0
+        expected = ["/whoami", "/attachments", "/send"]
+    assert [path for _, path, _ in fake_hub.calls] == expected and mac_clock[0] == 61

@@ -134,6 +134,7 @@ from .nodes import (  # noqa: F401
     hash_token,
     hub_id,
     list_nodes,
+    node_enrolled,
     node_for_token,
     node_snapshot,
     save_node_snapshot,

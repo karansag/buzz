@@ -9,6 +9,12 @@ Buzz runs one hub (`buzz-server`) and any number of worker machines (`buzz-node`
 - **Server-checked addressing.** Every pane command carries the expected tmux server id, so a restarted tmux server cannot reuse a pane id by mistake.
 - **Global handles.** Handles are assigned hub-wide across all machines.
 
+## Sending during a reconnect
+
+When the hub knows the sending machine but its node connection is down, it returns HTTP 503 with `detail.code=node_disconnected` before storing the message or task change. The same refusal applies when the connection drops or the node stops answering during the pane lookup that identifies the sender. An unknown machine still gets 422. With an updated CLI on the worker, `buzz send` (including `--reply-to`), board posts and replies, and task creation, updates and comments wait up to about a minute on that specific refusal. A timed-out identity lookup (`/whoami`) also retries with the same identity fields and shares that minute. If the machine stays disconnected, the CLI exits with an error saying the change was **NOT sent**. Retry it manually once connected.
+
+Retries reuse the same client id. The hub deduplicates agent messages by sender and `X-Buzz-Client-Id`, and board entries by author and their existing `client_id`. Task writes rely on refusal before any change. A node-token send or task write gets 23 seconds to allow the hub to finish its pane lookup. The CLI starts no retry whose timeout would take the total past about 80 seconds. A timed-out send or task write might have succeeded. Check before trying again. Board writes retain their separate single retry on a timeout.
+
 ## Setup
 
 On the hub (firewall port 8765 to loopback and your private network before binding `0.0.0.0`):

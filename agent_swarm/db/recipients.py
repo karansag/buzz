@@ -201,6 +201,12 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute(
         "UPDATE recipients SET user_id=? WHERE user_id=?", (new_id, old_id)
     )
+    # The destination may have earlier history with the same sender-scoped
+    # retry key. Keep both messages, as for board posts below.
+    conn.execute(
+        "UPDATE messages SET client_id=NULL WHERE sender=? AND client_id IN "
+        "(SELECT client_id FROM messages WHERE sender=? AND client_id IS NOT NULL)", (old_id, new_id),
+    )
     conn.execute("UPDATE messages SET sender=? WHERE sender=?", (new_id, old_id))
     conn.execute(
         "UPDATE messages SET recipient=? WHERE recipient=?", (new_id, old_id)
