@@ -22,7 +22,8 @@ told to wait for the owner instead of carrying on.
 
 Claude, Pi and Codex (0.177.3 on) are written as sessions they resume. agy,
 and an older Codex, are seeded instead: a fresh session is told to read the
-conversation from handoff files (see seed_parts). Either way the next switch
+conversation from handoff files (see seed_parts), or agy gets it as its first
+message (_plan_first_message). Either way the next switch
 gets back what was handed over whole: a written summary is kept in a note
 (_restore_handoff), and the seeded turns in a turns file (_expand_seed).
 
@@ -56,7 +57,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
-from . import codex_launch, config, first_message, handoff_return, harnesses, occupant, restart, restore
+from . import agy_fork, agy_return, codex_launch, config, first_message, handoff_return, harnesses, occupant, restart, restore
 
 log = logging.getLogger(__name__)
 
@@ -244,6 +245,7 @@ class Switch:
     # A switch into agy gives it the conversation as its first message, typed
     # after the start (first_delivery): how many of the turns are in it, the
     # text, how many of the files hold the older turns, and what is said of it.
+    give_message: bool = False
     given: int = 0
     message: str = field(default="", repr=False)
     older_files: int = 0
@@ -256,6 +258,8 @@ class Switch:
     # The earlier session on `to` that this switch copies, and what is said of
     # that, or of why the conversation is converted instead.
     back: handoff_return.Return | None = field(default=None, repr=False)
+    # agy: the copy that it made of that session, once there is one.
+    copied: str | None = None
     return_note: str | None = None
     # What the plan was made from (see _fingerprint); an apply names it.
     fingerprint: str | None = None
@@ -296,6 +300,7 @@ class Switch:
             "review_note": self.review_note,
             "returns": self.back is not None,
             "return_note": self.return_note,
+            "copied": self.copied,
             "given": self.given,
             "given_note": self.given_note,
             "unchecked": occupant.UNCHECKED,
@@ -845,10 +850,14 @@ def _records(path: Path, intake: Intake | None = None):
     return _of_session(records, *intake.session) if intake and intake.session else records
 
 
-def _lines(path: Path, intake: Intake | None):
+def _lines(path: Path, intake: Intake | None, end: int | None = None):
+    """With `end`, only what is in the first `end` bytes."""
     # A byte that is not UTF-8 becomes half a surrogate pair, so its turn counts as repaired.
-    with path.open("r", encoding="utf-8", errors="surrogateescape") as handle:
-        while line := handle.readline(MAX_LINE_CHARS + 1):
+    with path.open("r", encoding="utf-8", errors="surrogateescape", newline="\n") as handle:
+        read = 0
+        while (end is None or read < end) and (line := handle.readline(MAX_LINE_CHARS + 1)):
+            if end is not None:
+                read += len(line.encode("utf-8", "surrogateescape"))
             if len(line) > MAX_LINE_CHARS:
                 raise Unreadable(f"its transcript has a line over {MAX_LINE_CHARS:,} characters")
             if not line.strip():
@@ -1332,19 +1341,20 @@ def _pi_turns(records, intake: Intake) -> list[Turn]:
 def _agy_turns(path: Path, intake: Intake) -> list[Turn]:
     turns = []
     checkpoint = None
-    for record in _records(path, intake):
-        if record.get("type") == "CHECKPOINT" and record.get("status") == "DONE":
-            if summary := _summary("agy", record.get("content")):
-                turns = [replace(summary, cut="content" in (record.get("truncated_fields") or ()))]
-                intake.restart(turns)
-                checkpoint = record.get("step_index")
-            continue
-        if turn := intake.turn(_agy_turn, record):
-            turns.append(turn)
+    for log, end in agy_return.lineage(path, intake):
+        for record in _records(path, intake) if end is None else _lines(log, intake, end):
+            if record.get("type") == "CHECKPOINT" and record.get("status") == "DONE":
+                if summary := _summary("agy", record.get("content")):
+                    turns = [replace(summary, cut="content" in (record.get("truncated_fields") or ()))]
+                    intake.restart(turns)
+                    checkpoint, path_of = record.get("step_index"), log
+                continue
+            if turn := intake.turn(_agy_turn, record):
+                turns.append(turn)
     # Preserve ordinary turns from the original log. The sibling full log
     # supplies the complete checkpoint text when agy clipped it in this log.
-    full = path.with_name("transcript_full.jsonl")
-    if checkpoint is not None and path.name == "transcript.jsonl" and full.is_file():
+    full = path_of.with_name("transcript_full.jsonl") if checkpoint is not None else None
+    if full and path_of.name == "transcript.jsonl" and full.is_file():
         for record in _records(full):
             if record.get("type") == "CHECKPOINT" and record.get("step_index") == checkpoint:
                 if summary := _summary("agy", record.get("content")):
@@ -1579,7 +1589,9 @@ def _restore_handoff(turns: list[Turn], session: Path) -> list[Turn]:
     turns that switches wrote into it before. A damaged note leaves unknown
     what a switch wrote, so there a tool note never counts as typed.
     """
-    notices = [index for index, turn in enumerate(turns) if _voice(turn) == "notice"]
+    # Not a prompt that brings the conversation itself (_expand_seed): what is before that one is the harness's own.
+    notices = [index for index, turn in enumerate(turns)
+               if _voice(turn) == "notice" and not turn.text.startswith((_SEEDED, first_message.OPENING))]
     try:
         note = _read_session_note(session)
     except ValueError:
@@ -1729,7 +1741,7 @@ def _is_notice(turn: Turn) -> bool:
     text = turn.text
     return turn.role == "user" and (
         text.startswith((f"{_NOTICE} This conversation continues as the agent ", f"{_NOTICE} {WAIT}", _SEEDED,
-                         first_message.OPENING))
+                         first_message.OPENING, _NOTHING.text))
         or (text.startswith(_MOVED) and "with `buzz switch`; your earlier conversation is " in text))
 
 
@@ -2272,8 +2284,11 @@ def _plan_first_message(item: Switch, turns: list[Turn]) -> None:
 
 def _given_note(item: Switch) -> str:
     size, older = len(item.message.encode("utf-8")), item.turns - item.given
-    return ("agy gets " + (f"the newest {_count(item.given, 'turn', 'turns')}" if older else "the whole conversation")
-            + f" as its first message ({size:,} bytes)"
+    if item.back:
+        what = "what is new" if not older else f"the newest {item.given} of the {item.turns} new turns"
+    else:
+        what = f"the newest {_count(item.given, 'turn', 'turns')}" if older else "the whole conversation"
+    return (f"agy gets {what} as its first message ({size:,} bytes)"
             + (f"; it reads the {_count(older, 'older turn', 'older turns')} from "
                f"{_count(item.older_files, 'file', 'files')}" if older else ""))
 
@@ -2292,7 +2307,8 @@ def _write_seed(item: Switch, preamble_turn: Turn, turns: list[Turn]) -> Path:
     stem = item.session_path
     pages = seed_index(item)
     files = [*zip(item.parts, bodies), *((index_path(stem, page), body) for page, body in enumerate(pages, 1)),
-             (_turns_path(stem), _saved_turns(turns))]
+             (_turns_path(stem), _saved_turns(turns)),
+             (agy_return.link_path(stem), json.dumps({"from": item.origin, "copy": bool(item.back)}) + "\n")]
     if item.given:
         if (size := len(item.message.encode("utf-8"))) > first_message.LIMIT:
             raise ValueError(f"the first message has {size:,} bytes, over the {first_message.LIMIT:,} limit")
@@ -2420,6 +2436,8 @@ WAIT = ("This handoff may be incomplete, so do not act on it yet: start no work,
 
 
 _WAITING = Turn("user", f"{_NOTICE} {WAIT}", voice="notice")
+# What travels when there is nothing: agy is there for Buzz from its first turn on.
+_NOTHING = Turn("user", f"{_NOTICE} Nothing was said in between.", voice="notice")
 
 
 def _returned(switch: Switch) -> str:
@@ -2641,16 +2659,8 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
             if reason:
                 item.skip = f"{reason}; nothing was switched"
             elif to in SEED_TARGETS or item.route == "seed":
-                item.route = "seed"
-                item.session_path = handoff_path(item.handle, _stamp(_now()))
-                item.marker = _seed_marker(item.session_path, _saved_turns(kept))
-                laid = [preamble(item), *_with_labels(kept)]
-                if to == "agy" and give_message:
-                    _plan_first_message(item, laid)
-                _lay_out(item, laid)
-                if item.given:
-                    item.given_note = _given_note(item)
-                item.command = seed_command(item, model)
+                item.give_message = to == "agy" and give_message
+                _plan_seed(item)
             else:
                 if to == "codex":
                     item.session_id = _uuid7(_now())
@@ -2660,6 +2670,60 @@ def plan(recipient: dict, to: str, model: str | None = None, *,
                 _note_changes(item)
                 item.fingerprint = _fingerprint(item, recipient, force, rewrite, convert)
     return item
+
+
+def _plan_seed(item: Switch) -> None:
+    """Plan the files, the first message and the launch for the turns that
+    travel. A copy of an earlier conversation needs a first message: agy does
+    not register one, so only the message in its log shows that it runs."""
+    _plan_seed_as_carried(item)
+    if item.back and not item.given:
+        _carry(item, item.given_note or "this hub cannot give agy a first message")
+        _plan_seed_as_carried(item)
+
+
+def _plan_seed_as_carried(item: Switch) -> None:
+    item.route = "seed"
+    if item.back and not item.kept:
+        item.kept, item.turns = [_NOTHING], 1
+    item.session_path = handoff_path(item.handle, _stamp(_now()))
+    item.marker = _seed_marker(item.session_path, _saved_turns(item.kept))
+    laid = [preamble(item), *_with_labels(item.kept)]
+    item.given, item.message, item.given_note, item.older_files = 0, "", None, 0
+    if item.give_message:
+        _plan_first_message(item, laid)
+    _lay_out(item, laid)
+    if item.given:
+        item.given_note = _given_note(item)
+    item.command = seed_command(item, item.model)
+
+
+def _copy_in_agy(item: Switch) -> str | None:
+    """Let agy copy the session to return to, as the last step before its
+    launch, and put the copy's id into the command. When there is no copy, the
+    conversation is written anew, converted. Returns why nothing can be
+    launched, or None."""
+    try:
+        if agy_return.in_use(item.back.session):
+            raise agy_fork.Failed("its earlier conversation is open in another agy")
+        item.copied = agy_fork.fork(item.back.session, item.cwd, item.configured)
+        agy_return.note_fork(item.copied, item.back.path, item.written)
+        # The plan's own id stood for it.
+        item.command, item.shown, item.configured = (
+            each and each.replace(item.session_id, item.copied) for each in (item.command, item.shown, item.configured))
+        return None
+    except agy_fork.Failed as error:
+        why = str(error)
+    discard(item)
+    log.warning("%s goes to agy without a copy of its earlier conversation %s: %s", item.handle, item.back.session, why)
+    try:
+        _carry(item, why)
+        _plan_seed(item)
+        write(item)
+    except (OSError, ValueError) as error:
+        discard(item)
+        return f"could not write the {item.to} session: {error}"
+    return None
 
 
 def _codex_differs(item: Switch) -> str | None:
@@ -2927,7 +2991,12 @@ def seed_command(item: Switch, model: str | None) -> str | None:
     """Launch the target harness with one prompt: read every handoff part, to
     the end marker, and go on. Without one when it is given the conversation
     after its start: a command line can be read by every process."""
-    launch = harnesses.spawn_launch(item.to, model, allow_unlisted=True)
+    if item.back:
+        # A copy does not keep the model. The id is the plan's until there is one.
+        launch = restore.resume_launch({"flavor": item.to, "agent_id": item.session_id,
+                                        "model": model or harnesses.agy_default_model()})
+    else:
+        launch = harnesses.spawn_launch(item.to, model, allow_unlisted=True)
     if launch is None or not item.parts:
         return None
     if item.given:
@@ -3003,7 +3072,10 @@ def write(item: Switch) -> Path:
 
 def discard(item: Switch) -> None:
     """Remove the files write() made for a switch that launched nothing. A
-    file that was changed or replaced since stays."""
+    file that was changed or replaced since stays. So does a copy that agy
+    made: Buzz deletes no conversation."""
+    if item.copied:
+        log.warning("%s was not switched; agy keeps the unused copy %s of its conversation", item.handle, item.copied)
     while item.written:
         path, *made = item.written.pop()
         try:
@@ -3037,9 +3109,12 @@ def prepare(item: Switch, *, force: bool = False) -> str | None:
             discard(item)
             return (f"{item.handle}'s conversation changed while the switch was prepared; "
                     "nothing was switched, try again")
+        if item.back and item.to == "agy":
+            return _copy_in_agy(item)
     except (OSError, ValueError) as error:
         discard(item)
-        return f"could not write the {item.to} session: {error}"
+        return (f"could not write the {item.to} session: {error}"
+                + (f"; agy keeps an unused copy of its conversation, {item.copied}" if item.copied else ""))
     return None
 
 

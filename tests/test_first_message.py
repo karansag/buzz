@@ -201,7 +201,7 @@ class Given:
         message_session("claude", homes, "switch-src", SAID)
         self.agent = Switching(client, monkeypatch, tmp_path)
         self.hub, self.user, self.typed = self.agent.hub, self.agent.user, []
-        self.gives, self.sees = nodes.Result("ok"), "whole"
+        self.gives, self.sees, self.tokens = nodes.Result("ok"), "whole", []
         monkeypatch.setattr(self.hub, "FIRST_LOG_WAIT", 0.0)
         monkeypatch.setattr("agent_swarm.routes.agents.RESTART_WAIT", 0.0)
 
@@ -211,7 +211,8 @@ class Given:
                 self.typed.append(which)
             return self.gives
 
-        def check(node, pane, session, plan, which):
+        def check(node, pane, session, plan, which, token=None):
+            self.tokens.append(token)
             if isinstance(self.sees, Exception):
                 raise self.sees
             return self.sees

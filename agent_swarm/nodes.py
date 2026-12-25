@@ -69,6 +69,16 @@ class Resolved:
 HANDOFF_AGENT = ("user_id", "node", "tmux_pane", "tmux_server", "flavor", "agent_id", "lineage", "effort", "cwd")
 
 
+def _with_unused_copy(done: tuple[str, str | None], plan: dict) -> tuple[str, str | None]:
+    """Name the copy that agy made for a switch that did not happen: Buzz
+    deletes no conversation, so it stays in agy's list."""
+    if done[0] != "failed" or not plan.get("copied"):
+        return done
+    unused = f"agy keeps an unused copy of its conversation, {plan['copied']}"
+    log.warning("%s was not switched: %s", plan["handle"], unused)
+    return "failed", f"{done[1]}; {unused}"
+
+
 @dataclass
 class Planned:
     """A harness switch as the agent's node planned it."""
@@ -269,8 +279,9 @@ class Node(Protocol):
         only into the agy of the launch with `token`. "failed" means nothing
         was typed."""
         ...
-    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
+    def first_check(self, pane: str, session: str, plan_id: str, which: str, token: str | None = None) -> str:
         """"whole", "cut" or "missing", from agy's log (first_delivery.check).
+        With `token` only while the agy of that launch is in front in the pane.
         Raises Unavailable with the reason when that cannot be told."""
         ...
     def kill(self, op_id: str, pane: str, tmux_server: str | None) -> Result: ...
@@ -517,10 +528,15 @@ class LocalNode:
     def handoff_apply(self, planned: Planned, tmux_server: str, replace: Callable[[Launcher], Result], *,
                       force: bool) -> tuple[str, str | None]:
         item = planned.item
-        done = handoff.apply(item, lambda cwd, command: replace(lambda token, expected: self.respawn(
-            new_op_id(), item.pane, tmux_server, cwd, config.with_launch_token(command, token), expected)), force=force)
-        planned.plan = item.describe()  # what was written is known now
-        return done
+
+        def launch(cwd: str, command: str) -> Result:
+            planned.plan = item.describe()  # what was written is known now, also which session agy opens
+            return replace(lambda token, expected: self.respawn(
+                new_op_id(), item.pane, tmux_server, cwd, config.with_launch_token(command, token), expected))
+
+        done = handoff.apply(item, launch, force=force)
+        planned.plan = item.describe()
+        return _with_unused_copy(done, planned.plan)
 
     def gives_first_message(self) -> bool:
         return True
@@ -534,9 +550,13 @@ class LocalNode:
             return Result("unknown", str(e))
         return Result("ok" if ok else "failed", err)
 
-    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
+    def first_check(self, pane: str, session: str, plan_id: str, which: str, token: str | None = None) -> str:
         try:
+            if token:
+                return first_delivery.proven(pane, token, session, plan_id, which)
             return first_delivery.check(session, plan_id, which)
+        except first_delivery.NotLaunched as e:
+            raise Unavailable(str(e)) from e
         except (OSError, ValueError) as e:
             raise Unavailable(f"agy's log cannot be read ({type(e).__name__})") from e
 
@@ -1013,7 +1033,7 @@ class RemoteNode:
             if left.get("status") != "ok":
                 log.warning("%s did not say that it removed the files of a switch that did not happen: %s",
                             self.name, left.get("error"))
-        return done
+        return _with_unused_copy(done, planned.plan)
 
     def gives_first_message(self) -> bool:
         return "first_message" in self.features
@@ -1023,8 +1043,9 @@ class RemoteNode:
                        plan_id=plan_id, which=which)
         return Result(r.get("status", "unknown"), r.get("error"))
 
-    def first_check(self, pane: str, session: str, plan_id: str, which: str) -> str:
-        r = self._call("first_check", HANDOFF_TTL, pane=pane, session=session, plan_id=plan_id, which=which)
+    def first_check(self, pane: str, session: str, plan_id: str, which: str, token: str | None = None) -> str:
+        r = self._call("first_check", HANDOFF_TTL, pane=pane, session=session, plan_id=plan_id, which=which,
+                       token=token)
         found = (r.get("data") or {}).get("found")
         if r.get("status") != "ok" or found not in ("whole", "cut", "missing"):
             raise Unavailable(r.get("error") or f"node {self.name} gave an answer the hub cannot use")

@@ -59,6 +59,23 @@ def give(pane: str, token: str, plan_id: str, which: str) -> tuple[bool, str | N
     return tmux.deliver(pane, text, purpose="message", flavor="agy")
 
 
+class NotLaunched(ValueError):
+    """The process that Buzz launched is not surely there."""
+
+
+def proven(pane: str, token: str, session: str, plan_id: str, which: str) -> str:
+    """As check, but only while the agy of this launch is in front in its pane,
+    the same process before and after the log is read."""
+    before, why = occupant.of_launch(pane, "agy", token)
+    if why:
+        raise NotLaunched(why)
+    found = check(session, plan_id, which)
+    after, why = occupant.of_launch(pane, "agy", token)
+    if why or before != after:
+        raise NotLaunched(why or "another agy is in its pane now")
+    return found
+
+
 def check(session: str, plan_id: str, which: str) -> str:
     """What agy's own log says of it: "whole", "cut" or "missing". Raises
     handoff.Unreadable when that cannot be told."""

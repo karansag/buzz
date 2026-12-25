@@ -13,7 +13,7 @@ from tests.test_handoff import (  # noqa: F401 - fake_homes is a fixture
     CWD, agy_session, claude_session, codex_fork, codex_message, codex_session, fake_homes, pi_session, recipient)
 
 OK = nodes.Result("ok")
-TARGETS = handoff_return.TARGETS
+TARGETS = ("claude", "codex", "pi")
 # Longer than a tool note may be, so a conversion shortens it.
 OUTPUT = "crate 16: 6054 " + "y" * 5_000 + " THE END"
 
@@ -345,14 +345,15 @@ def test_another_codex_provider_converts(fake_homes):
     assert item.back is None and "another model provider (elsewhere, now " in item.return_note
 
 
-def test_a_stay_on_agy_converts_and_says_so(fake_homes):
-    origin("claude", fake_homes)
+def test_a_stay_on_agy_that_read_files_is_told_apart(fake_homes):
+    old = origin("claude", fake_homes)
     there, prompt = switch("claude", "origin", "agy")
     agy_session(fake_homes["agy"], "in-agy", [
-        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"}])
+        {"source": "USER_EXPLICIT", "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{prompt}\n</USER_REQUEST>"},
+        {"source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Read it all."}])
     item, _ = switch("agy", "in-agy", "claude")
-    assert item.back is None and "the agent was on agy since" in item.return_note
-    assert "Buzz cannot copy agy sessions yet" in handoff.plan(recipient(agent_id="origin"), "agy").return_note
+    assert item.back.path == old and texts(item.kept) == ["Read it all."]
+    assert "knows no earlier agy session" in handoff.plan(recipient(agent_id="origin"), "agy").return_note
 
 
 def test_the_owner_can_ask_for_the_conversion_and_the_plan_is_bound_to_it(fake_homes):
@@ -685,17 +686,16 @@ BEGUN = [("owner", "Count the crates."), ("tool", '[called Bash {"command": "cat
 TAGGED = "[agent-msg from otter · task #7] They go to Tellin Bay."
 
 
-def test_a_first_message_and_copies_in_one_chain_keep_the_whose(fake_homes):
-    """claude > agy (first message) > claude (converted) > codex > claude (a copy that holds the first message's turns)."""
+def test_a_first_message_and_copies_in_one_chain_keep_the_voices(fake_homes):
+    """claude > agy (first message) > claude (a copy) > codex > claude (a copy of the copy)."""
     say("claude", origin("claude", fake_homes), "origin", ("user", "[tool result] is what I typed"))
     there, _ = switch("claude", "origin", "agy", give_message=True)
     assert there.given == 5
     first = on_agy(fake_homes, "in-agy", there, ("user", TAGGED), ("assistant", "Noted."))
 
     back, prompt = switch("agy", first, "claude")
-    assert back.back is None and "the agent was on agy since" in back.return_note
     since = [("agent", TAGGED[:40]), ("self", "Noted.")]
-    assert whose(back.kept) == BEGUN + since
+    assert back.back.session == "origin" and whose(back.kept) == since
     say("claude", back.session_path, back.session_id, ("user", prompt), ("assistant", "Going on."))
 
     codex, prompt = switch("claude", back.session_id, "codex")
@@ -720,9 +720,10 @@ def test_agy_claude_agy_claude_brings_everything_back_once(fake_homes):
     assert [voice for voice, _ in said] == ["owner", "tool", "self"]
     say("claude", one.session_path, one.session_id, ("user", prompt), ("user", TAGGED), ("assistant", "Noted."))
     two, _ = switch("claude", one.session_id, "agy", give_message=True)
-    assert "Buzz cannot copy agy sessions yet" in two.return_note and "first message" in two.given_note
+    assert "its earlier agy conversation is gone" in two.return_note and "first message" in two.given_note
     said += [("agent", TAGGED[:40]), ("self", "Noted.")]
     last = on_agy(fake_homes, "second", two, ("user", "Load them."), ("assistant", "Loaded."))
     three, _ = switch("agy", last, "claude")
-    assert three.back is None and "the agent was on agy since" in three.return_note
-    assert whose(three.kept) == said + [("owner", "Load them."), ("self", "Loaded.")]
+    assert three.back.session == one.session_id
+    assert whose(three.kept) == [("owner", "Load them."), ("self", "Loaded.")]
+    assert whose(handoff.read_turns("claude", three.session_path)) == said + [("owner", "Load them."), ("self", "Loaded.")]

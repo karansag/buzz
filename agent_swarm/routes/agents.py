@@ -1355,9 +1355,6 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             launched: list[db.held.Launch] = []
             recorded: list[bool] = []
 
-            # The session its harness will register with; agy makes its own.
-            session = None if item.plan["route"] == "seed" else item.plan["session_id"]
-
             def replace(launch: nodes.Launcher) -> nodes.Result:
                 # Reading and writing a long transcript takes seconds; check the
                 # agent again right before its pane is replaced.
@@ -1365,12 +1362,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     return nodes.Result("failed", f"{reason}; nothing was switched, try again")
                 if reason := hub.still_manages(actor, role, user_id):
                     return nodes.Result("failed", f"{reason}; nothing was switched")
-                # agy takes a seed with -i and has no session id until its first
-                # turn: its messages wait for it to register like any other.
+                # The session its harness will register with. A new agy makes its
+                # own at its first turn; of a copy that agy made, the id is known.
+                copied = item.plan.get("copied")
+                session = copied if item.plan["route"] == "seed" else item.plan["session_id"]
                 started = db.held.begin_switch(
                     hub.conn, row, node=row["node"], tmux_pane=row["tmux_pane"],
                     tmux_server=row.get("tmux_server"), flavor=req.to,
                     expected_session=session,
+                    expected_argv=[harnesses.HARNESSES["agy"].resume_flag, copied] if copied else None,
                     first=item.plan["session_id"] if item.plan.get("given") else None,
                 )
                 if started is None:

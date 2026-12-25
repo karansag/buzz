@@ -1711,15 +1711,25 @@ class Hub:
         # A restarted one is known before its first turn, which is when it registers.
         if launch["state"] != "registered" and not current.get("agent_id"):
             return
+        # agy's start hook does not run for a copied conversation. Buzz made this
+        # copy for this launch and typed only into its process, so what is in the
+        # copy's log proves the launch as a registration does, while that process
+        # is there. Not after a restart: the message can be from before it.
+        proves = launch["state"] == "launching" and launch["kind"] == "switch" and launch["expected_session"]
         why = "it is not in agy's log"
         try:
             if not current.get("agent_id"):
                 raise nodes.Unavailable("agy did not name its session")
-            found = node.first_check(launch["tmux_pane"], current["agent_id"], first["plan"], first["which"])
+            found = node.first_check(launch["tmux_pane"], current["agent_id"], first["plan"], first["which"],
+                                     launch["token"] if proves else None)
         except nodes.Unavailable as error:
             found, why = "unseen", str(error)
         if found == "whole":
             log.info("%s has its conversation (%s)", user_id, first["which"])
+            if proves:
+                db.held.launch_registered(
+                    self.conn, user_id, token=launch["token"], node=launch["node"], tmux_pane=launch["tmux_pane"],
+                    tmux_server=launch["tmux_server"], flavor=launch["flavor"], agent_id=current["agent_id"])
             if first["which"] == "files":
                 return note(first["why"], state="done")
             db.held.set_first(self.conn, launch["token"], None)
@@ -1769,9 +1779,9 @@ class Hub:
         if launch and launch["state"] == "launching":
             same_pane = (launch["node"], launch["tmux_pane"], launch["tmux_server"]) == (
                 current.get("node"), current["tmux_pane"], current.get("tmux_server"))
-            if (launch["kind"] in ("restart", "resume") and launch["flavor"] == "agy" and launch["expected_argv"]
+            if (launch["flavor"] == "agy" and launch["expected_argv"]
                     and launch["respawned"] == 1 and not launch["resume_used"] and same_pane
-                    and current.get("flavor") == "agy" and not launch["first"]):
+                    and current.get("flavor") == "agy" and not self.conversation_waits(launch)):
                 expect_argv, resume_token = launch["expected_argv"], launch["token"]
             else:
                 # Some harnesses register only at their first turn, and these messages would start it.

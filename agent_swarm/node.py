@@ -375,7 +375,7 @@ class Executor:
             return protocol.result(op_id, r.status, r.error)
         if kind == "first_check":
             try:
-                found = self.local.first_check(a["pane"], a["session"], a["plan_id"], a["which"])
+                found = self.local.first_check(a["pane"], a["session"], a["plan_id"], a["which"], a.get("token"))
             except nodes.Unavailable as e:
                 return protocol.result(op_id, "failed", str(e))
             return protocol.result(op_id, "ok", found=found)

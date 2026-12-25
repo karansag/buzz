@@ -10,6 +10,7 @@ handoff._write_session_note): each names the session its switch came from,
 how that one stood then (`from`), and how much of its own file the switch
 wrote (`base`). Such a note belongs to the session file, not to the agent's
 name or pane, so a rename, a restart or a further switch loses nothing.
+agy makes its copy itself, and Buzz writes no session of it: see agy_return.
 
 The old file is only read. Whenever something is not certain, `find` says why
 and the switch converts the conversation as it always did.
@@ -24,10 +25,8 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import handoff, harnesses
+from . import agy_return, handoff, harnesses
 
-# Harnesses whose session files Buzz copies.
-TARGETS = ("claude", "codex", "pi")
 # The largest session that is copied, and what must stay free on the disk
 # after it: each return makes one more copy, and none is ever deleted.
 MAX_BYTES = 200_000_000
@@ -108,7 +107,9 @@ def _read(flavor: str, session: str, path: Path) -> tuple[list[handoff.Turn], Pa
 def _marks(flavor: str, turns: list[handoff.Turn], noted: Path) -> list[dict]:
     """A row for each turn of the session, for the note of its copy: what its
     own note says, else what the harness's record says. Or Uncertain, when a
-    switch wrote into it and nothing says what."""
+    switch wrote into it and nothing says what. None for agy: it makes the copy."""
+    if flavor == "agy":
+        return []
     try:
         note = handoff._read_session_note(noted)
     except ValueError as error:
@@ -140,36 +141,40 @@ def find(item: handoff.Switch, raw: list[handoff.Turn], intake: handoff.Intake) 
     """The session to return to, or Uncertain with the reason. `raw` are the
     turns of the session the agent is in now."""
     unknown = Uncertain(f"Buzz knows no earlier {item.to} session of this agent")
-    if item.to not in TARGETS:
-        raise Uncertain(f"Buzz cannot copy {item.to} sessions yet")
     flavor, session, path = item.from_flavor, item.from_agent_id, item.source_path
     segments: list[list[handoff.Turn]] = []
     through: list[str] = []
     seen = {session}
     try:
         while True:
-            if flavor not in TARGETS:
-                raise Uncertain(f"the agent was on {flavor} since, and Buzz cannot tell yet what is new there")
-            link = handoff.session_link(path)
-            if link is None:
-                raise unknown
             if not segments and (intake.unclear or intake.unreadable or intake.lost):
                 raise Uncertain(f"its {flavor} session does not say with certainty what is new")
-            if not _starts_with(raw, link["base"]):
-                raise Uncertain(f"its {flavor} session was compacted or taken back, so what is new there is not certain")
-            segments.insert(0, raw[link["base"]["count"]:])
+            if flavor == "agy":
+                handed = agy_return.handed_over(raw)
+                if handed is None:
+                    raise unknown if not (raw and raw[0].summary) else Uncertain(
+                        "its agy session was compacted, so what is new there is not certain")
+                source, new = handed
+            else:
+                link = handoff.session_link(path)
+                if link is None:
+                    raise unknown
+                if not _starts_with(raw, link["base"]):
+                    raise Uncertain(f"its {flavor} session was compacted or taken back, so what is new there is not certain")
+                source, new = link["from"], raw[link["base"]["count"]:]
+            segments.insert(0, new)
             through.insert(0, flavor)
-            source = link["from"]
             flavor, session = source["flavor"], source["session"]
             if session in seen:
                 raise unknown
             seen.add(session)
-            if flavor not in TARGETS:
-                continue
             path, raw, noted = _left(source)
             if flavor == item.to:
                 break
-        size = path.stat().st_size
+        try:
+            size = agy_return.size(session) if item.to == "agy" else path.stat().st_size
+        except FileNotFoundError:
+            raise Uncertain("its earlier agy conversation is gone") from None
         if size > MAX_BYTES:
             raise Uncertain(f"its earlier {item.to} session is {_megabytes(size)}, over the {_megabytes(MAX_BYTES)} "
                             "that Buzz copies")
@@ -177,14 +182,16 @@ def find(item: handoff.Switch, raw: list[handoff.Turn], intake: handoff.Intake) 
             raise Uncertain(f"a copy of {_megabytes(size)} would leave less than {_megabytes(FREE_BYTES)} free on the disk")
         rows = _marks(item.to, raw, noted)
         survey = _SURVEYS[item.to](path)
-        if survey.leaf is None and item.to != "codex":
+        if item.to == "agy" and agy_return.in_use(session) is not False:
+            raise Uncertain("its earlier agy conversation is open in another agy, or this machine cannot show that")
+        if survey.leaf is None and item.to in ("claude", "pi"):
             raise Uncertain(f"its earlier {item.to} session has no record that new turns could follow")
         if survey.unknown:
             raise Uncertain(f"its earlier {item.to} session used {survey.unknown}, and Buzz does not know whether that would "
                             "start again by itself in a copy")
         # The prompts and notes of the switches in between are answered.
         since = [turn for segment in segments for turn in segment if not handoff._is_notice(turn)]
-        return Return(session, path, size, handoff._restore_handoff(raw, noted), len(raw), since, through,
+        return Return(session, path, size, handoff._expand_seed(handoff._restore_handoff(raw, noted)), len(raw), since, through,
                       survey.provider, survey.tokens, rows, bool(survey.jobs), survey.mode == "plan",
                       item.to == "claude" and bool(item.cwd) and (Path(item.cwd) / _CLAUDE_JOB_FILE).exists())
     except (OSError, ValueError) as error:
@@ -365,7 +372,12 @@ def _survey_pi(path: Path) -> _Survey:
     return out
 
 
-_SURVEYS = {"claude": _survey_claude, "codex": _survey_codex, "pi": _survey_pi}
+def _survey_agy(path: Path) -> _Survey:
+    tokens, jobs = agy_return.survey(path)
+    return _Survey(tokens=tokens, jobs={"?": False} if jobs else {})
+
+
+_SURVEYS = {"claude": _survey_claude, "codex": _survey_codex, "pi": _survey_pi, "agy": _survey_agy}
 
 
 # ---------- the copy ----------
