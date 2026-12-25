@@ -404,6 +404,7 @@ def _claude_copy(back: Return, item: handoff.Switch, turns: list[handoff.Turn], 
                 continue
             record.pop("toolUseResult", None)
             record.pop("permissionMode", None)
+            record.pop("permissionDecision", None)
             for key in ("parentUuid", "logicalParentUuid", "leafUuid"):
                 if record.get(key) in instead:
                     record[key] = instead[record[key]]

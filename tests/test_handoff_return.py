@@ -634,7 +634,8 @@ def test_a_copy_brings_no_rights_of_the_old_session(modes, planning, fake_homes)
         records.append({"type": "attachment", "uuid": f"p{number}", "parentUuid": parent, "sessionId": "origin", "attachment": {
             "type": "command_permissions", "allowedTools": ["Bash(rm:*)"], "disallowedTools": []}})
         records.append({"type": "user", "uuid": f"m{number}", "parentUuid": f"p{number}", "sessionId": "origin",
-                        "permissionMode": mode, "message": {"role": "user", "content": f"In {mode}."}})
+                        "permissionMode": mode, "permissionDecision": "once",
+                        "message": {"role": "user", "content": f"In {mode}."}})
         parent = f"m{number}"
     records.append({"type": "attachment", "uuid": "limit", "parentUuid": parent, "sessionId": "origin", "attachment": {
         "type": "command_permissions", "allowedTools": [], "disallowedTools": ["Write"]}})
@@ -644,6 +645,7 @@ def test_a_copy_brings_no_rights_of_the_old_session(modes, planning, fake_homes)
     back, _ = switch("codex", there.session_id, "claude")
     copy = rows(back.session_path)
     assert "permissionMode" not in back.session_path.read_text()
+    assert "permissionDecision" not in back.session_path.read_text()
     assert ("that session was in plan mode" in back.return_note) == planning
     assert ("You are not in plan mode now" in handoff.preamble(back).text) == planning
     assert [each["attachment"]["disallowedTools"] for each in copy if "attachment" in each] == [["Write"]]
