@@ -195,10 +195,31 @@ def test_a_codex_draft_with_a_blank_line_is_not_empty(rules):
     assert "already holds text" in ig.refusal(view(rows, (2, 2), fg="codex", colored=colored), "codex", "command")
 
 
-def test_a_busy_pi_is_refused_as_busy():
-    rows = ["hello", "── ⠇ Working " + "─" * 40, "", RULE, "/work/agents", "↑1k ↓2k", *[""] * 6]
-    assert ig.refusal(view(rows, (0, 2), fg="pi"), "pi", "message") == \
-        "pi is busy (⠇ Working); it takes input when it is idle"
+# Pi 1.6.0 and 1.10.0 in the middle of something, as `tmux capture-pane -e` gave them.
+PI_WORKING = json.loads((Path(__file__).parent / "fixtures" / "screens" / "pi-working.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("screen", PI_WORKING, ids=lambda screen: screen["case"])
+def test_a_pi_at_work_takes_a_message_and_no_command(screen):
+    look = recorded(screen)
+    for purpose in ("message", "command"):
+        why = ig.refusal(look, "pi", purpose)
+        assert why is None if screen[purpose] is None else screen[purpose] in why, purpose
+    box = ig.composer("pi", look)
+    assert (box.text if box else None) == (None if "no pi" in (screen["message"] or "") else screen.get("holds", ""))
+    # A restart does not take it for idle.
+    assert (ig.busy(look, "pi") is not None) == ("at work" in screen["case"] and box is not None
+                                                 or screen["case"] in ("compacting", "retrying"))
+
+
+def test_a_message_typed_into_a_working_pi_is_proven_sent():
+    look = recorded(PI_WORKING[0])
+    y = look.cursor[1]
+    typed = ig.replace(look, rows=[*look.rows[:y], "hello", *look.rows[y + 1:]],
+                       colored=[*look.colored[:y], "hello", *look.colored[y + 1:]], cursor=(5, y))
+    pane = FakePane([look, typed, look])
+    assert submit(pane, "hello", flavor="pi") == (True, None)
+    assert pane.pasted == ["hello"] and len(pane.pressed) == 1
 
 
 def test_pi_box_sits_between_rules_above_its_footer():
@@ -605,7 +626,8 @@ def test_a_quoted_prompt_above_a_working_pi_or_hermes_is_not_open(quote):
     pi = view([*quote, "", "── ⠇ Working " + "─" * 40, "", RULE, "/work", "↑1k ↓2k", *[""] * 6],
               (0, len(quote) + 2), fg="pi")
     assert ig._changed(pi, pi.job, "pi", "hello") is None
-    assert "pi is busy" in ig.refusal(pi, "pi", "message")
+    assert ig.refusal(pi, "pi", "message") is None
+    assert "pi is busy" in ig.refusal(pi, "pi", "command")
     rows, (x, y) = hermes(status=" ⚕ hermes · ⏱ 4s", prompt="⚕ ❯ ")
     look = view([*[""] * 6, *quote, *rows], (x, y + 6 + len(quote)), fg="python3", argv=HERMES_ARGV)
     assert ig._changed(look, look.job, "hermes", "hello") is None

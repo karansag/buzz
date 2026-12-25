@@ -87,8 +87,11 @@ _GLYPHS = {"claude": "❯", "agy": ">", "codex": "›", "hermes": "❯"}
 _HERMES_STATUS, _HERMES_IDLE, _HERMES_BUSY = "⚕", "⏲", "⏱"
 _MENU_ROW = re.compile(r"^\s*[❯›>▸»]\s*\d+[.)]\s")
 _NBSP = "\xa0"
-# Pi at work draws its spinner and "Working" into the rule above its box.
-_PI_BUSY = re.compile(r"^[─━]{2,}\s.*\bWorking\b.*[─━]{2,}\s*$")
+# Pi at work draws its spinner and what it does into the rule above its box:
+# "── ⠙ Working ───", "── ⠧ Compacting context... (escape to cancel) ───",
+# "── ⠹ Retrying (2/3) in 3s... (escape to cancel) ───". It queues a message
+# in all three (tried on 1.6.0 and 1.10.0). A narrow pane cuts the end.
+_PI_BUSY = re.compile(r"^[─━]{2,} [\u2800-\u28ff] \S")
 # The edge of Pi's box when part of a long draft is scrolled out of it.
 _PI_SCROLLED = re.compile(r"^─+ [↑↓] \d+ more ─*\s*$")
 # The key hint of agy's command list, open under its input box while that holds a slash command.
@@ -198,7 +201,7 @@ def composer(flavor: str | None, view: View, *, strict: bool = True) -> Composer
 
     Claude Code, agy and hermes draw the box between two rules, its first
     row starting with their prompt glyph; hermes's sits under its status bar. Pi draws it between two rules with no
-    glyph and hides the terminal cursor; its menus and prompts take the box's
+    glyph (at work, its spinner is in the upper one) and hides the terminal cursor; its menus and prompts take the box's
     place between the same rules, and are not a box. Codex starts it with "›" and ends it
     at a blank row. Placeholder text (faint) is not part of what it holds.
     """
@@ -213,7 +216,8 @@ def composer(flavor: str | None, view: View, *, strict: bool = True) -> Composer
         def edge(row: str) -> bool:
             return _is_rule(row) or (flavor == "pi" and bool(_PI_SCROLLED.match(row)))
 
-        top = next((i for i in range(y - 1, max(-1, y - 40), -1) if edge(rows[i])), None)
+        top = next((i for i in range(y - 1, max(-1, y - 40), -1)
+                    if edge(rows[i]) or (flavor == "pi" and _PI_BUSY.match(rows[i]))), None)
         bottom = next((i for i in range(y + 1, min(len(rows), y + 40)) if edge(rows[i])), None)
         if (top is None and bottom is not None and flavor == "agy" and rows[0].startswith(_GLYPHS["agy"])
                 and any(row.startswith("> /") for row in rows[bottom + 1:bottom + 2])
@@ -321,13 +325,10 @@ def _prompt_over_draft(flavor: str | None, rows: list[str], box: Composer) -> st
 
 
 def _working_box(flavor: str, view: View) -> int | None:
-    """The last row of the box of a Pi or hermes at work, which composer()
-    does not take for one: Pi's has its spinner in the top edge, hermes's
-    starts with another symbol than at a prompt of its own."""
+    """The last row of the box of a hermes at work, which composer() does not
+    take for one: it starts with another symbol than at a prompt of its own."""
     rows, y = view.rows, view.cursor[1] if view.cursor else -1
-    if flavor == "pi":
-        top = next((i for i in reversed(range(len(rows))) if _PI_BUSY.match(rows[i])), None)
-    elif flavor == "hermes" and 0 < y < len(rows) and rows[y].startswith(_HERMES_STATUS) and _is_rule(rows[y - 1]):
+    if flavor == "hermes" and 0 < y < len(rows) and rows[y].startswith(_HERMES_STATUS) and _is_rule(rows[y - 1]):
         top = y - 1
     else:
         return None
@@ -498,9 +499,10 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
     if blocked := _blocking(flavor, view):
         return blocked
     box = _message_box(flavor, view) if purpose == "message" else composer(flavor, view)
-    # Working, Pi's box has this row for its top edge.
-    shown = view.rows[box.rows[0]:] if box else view.rows
-    if (flavor or "").lower() == "pi" and (busy := next((r for r in shown if _PI_BUSY.match(r)), None)):
+    # Pi queues a message at work. A command waits: Pi runs some at once.
+    shown = view.rows[box.rows[0] - 1:] if box else view.rows
+    if ((flavor or "").lower() == "pi" and purpose != "message"
+            and (busy := next((r for r in shown if _PI_BUSY.match(r)), None))):
         return f"pi is busy ({busy.strip(' ─━')}); it takes input when it is idle"
     # hermes's menus show only in its box; a resumed session's first message
     # must wait until the harness has drawn one.
