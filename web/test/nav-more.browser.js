@@ -110,10 +110,10 @@ test('More closes on an outside tap, Escape, tabbing away and a page change', as
     await page.touchscreen.tap(5, 300);
     await list(page).waitFor({ state: 'hidden' });
     assert.equal(await page.evaluate(() => location.hash), '#/');
-    // A tap inside the list but off a link keeps it open; the button toggles it.
+    // A press inside the list but off a link keeps it open; the button toggles it.
     await button(page).tap();
     const box = await list(page).boundingBox();
-    await page.touchscreen.tap(box.x + 2, box.y + 2);
+    await page.mouse.click(box.x + 2, box.y + box.height / 2); // Chrome moves a finger's tap to the nearest link
     assert.equal(await list(page).isVisible(), true);
     await button(page).tap();
     await list(page).waitFor({ state: 'hidden' });

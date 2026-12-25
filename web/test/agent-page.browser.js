@@ -1132,7 +1132,7 @@ test('the terminal button opens the panel, and closing it gives the button the f
   } finally { await page.close(); }
 });
 test('the reply box stays in the window when the usage arrives late and the header grows', async () => {
-  const { page, errors } = await setup(1100, 900, false); // here the usage needs a row of its own
+  const { page, errors } = await setup(1050, 900, false); // here the usage needs a row of its own
   let answerUsage;
   await page.route('**/api/usage-summary', async route => {
     await new Promise(resolve => { answerUsage = resolve; });

@@ -338,7 +338,7 @@ export function HistoryView({ state, refresh }) {
       setGroupLimit({}); setShut(new Set());
     };
     const onKey = (e) => {
-      if (e.key === "/" && !document.querySelector("dialog[open]")
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]")
           && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
         e.preventDefault();
         inputRef.current?.focus();

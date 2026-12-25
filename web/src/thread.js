@@ -1,5 +1,6 @@
 // One conversation thread between two parties, with focus mode, replies,
 // pins, and history loading.
+import { ariaKeys, shortcut } from "./shortcuts.js";
 import { UpdateNote } from "./page-update.js";
 import { selectionText } from "./math-copy.js";
 import { selectedReplyQuote } from "./replies.js";
@@ -7,7 +8,7 @@ import { ConversationSearchBar } from "./conversation-search.js";
 import { ChatMessage, isWaiting } from "./chat-message.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { IS_MAC, platformModifier, plural, stamp, pairKey, disp, isServiceSender } from "./shared.js";
+import { platformModifier, plural, stamp, pairKey, disp, isServiceSender } from "./shared.js";
 import { createBottomFollower } from "./scroll-follow.js";
 import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
@@ -140,7 +141,6 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   // in focus mode lands in focus mode.
   const [focused, setFocused] = useState(() => !!recipient && (savedFocus(recipient) ?? !!switchCarry?.focus));
   const threadRef = useRef(null);
-  const focusShortcut = IS_MAC ? "⌘⇧L" : "Ctrl+Shift+L";
   const [focusFont, setFocusFont] = useState(() => Number(readStored(FOCUS_FONT_KEY)) || FOCUS_FONT.start);
   // Focus mode reflows every bubble: it sets its own type size and padding,
   // and A-/A+ change that size. The scroll is therefore anchored on how much
@@ -447,7 +447,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
         <span class="n">${plural(msgs.length, "msg")}${held > 0 && html` · <span class="held-count" title="Messages waiting until the agent is ready">${held} held</span>`}${lastActive && html`${" · "}<time datetime=${new Date(lastPeerMessage.ts * 1000).toISOString()}
             title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
       </button>
-      ${search && html`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
+      ${search && html`<button type="button" class="thread-focus" aria-label="Search conversation" title=${`Search conversation (${shortcut("search")})`} aria-keyshortcuts=${ariaKeys("search")} onClick=${search.show}>⌕</button>`}
       ${focused && html`
         <button type="button" class="thread-focus" title="Smaller text" aria-label="Smaller text"
           disabled=${focusFont <= FOCUS_FONT.min} onClick=${() => stepFont(-FOCUS_FONT.step)}>A−</button>
@@ -461,8 +461,8 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
         title=${`Open ${peer}'s page`}>open ${peer} →</a>`}
       <button type="button" class="thread-focus thread-focus-toggle" aria-pressed=${focused} onClick=${toggleFocus}
         aria-label=${focused ? "Close focused conversation" : "Focus conversation"}
-        title=${focused ? `Back to the page (Esc or ${focusShortcut})` : `Fill the window${recipient ? ` (${focusShortcut})` : ""}`}>
-        <span aria-hidden="true">${focused ? "✕" : "⤢"}</span><span class="focus-label">${focused ? " close" : " focus"}</span>${recipient && html` <span class="focus-key-hint">${focusShortcut}</span>`}</button>
+        title=${focused ? `Back to the page (${shortcut("leave")} or ${shortcut("focus")})` : `Fill the window${recipient ? ` (${shortcut("focus")})` : ""}`} aria-keyshortcuts=${recipient ? ariaKeys("focus") : null}>
+        <span aria-hidden="true">${focused ? "✕" : "⤢"}</span><span class="focus-label">${focused ? " close" : " focus"}</span></button>
     </div>
     <div id=${bodyId} class="thread-body" hidden=${!expanded}>
     ${search && html`<${ConversationSearchBar} search=${search} />`}

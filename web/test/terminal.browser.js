@@ -56,7 +56,6 @@ for (const [width, height] of [[390, 844], [320, 640], [1280, 900]]) {
       assert.ok(m.empty < 5, `${m.empty} empty rows`);
       assert.ok(m.bar <= 48 && m.barOverflow <= 0 && m.spread < 6, JSON.stringify(m));
       assert.ok(m.hint >= 0, `placeholder cut off by ${-m.hint}px`);
-      assert.equal(await page.locator(".scope kbd").isVisible(), width > 1000);
       if (width === 390) assert.ok(m.sideways <= 0 && m.font < 12, JSON.stringify(m));
       if (width === 320) assert.ok(m.sideways > 0 && m.font === 9, JSON.stringify(m));
       if (width === 1280) assert.ok(m.sideways <= 0 && m.font === 12, JSON.stringify(m));

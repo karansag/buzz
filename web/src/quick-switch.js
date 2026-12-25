@@ -1,8 +1,8 @@
 import { agentPreview } from "./agent-preview.js";
 import { html } from "htm/preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Bee, IS_MAC, platformModifier } from "./shared.js";
-import { SUPERVISOR_SHORTCUT } from "./supervisor-pin.js";
+import { Bee, platformModifier } from "./shared.js";
+import { ariaKeys, shortcut } from "./shortcuts.js";
 import { Crown, queenSuffix } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { searchWords } from "./highlight.js";
@@ -63,7 +63,6 @@ export function QuickSwitcher({ state, navigate }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(null);
   const dialog = useRef(null), input = useRef(null), previous = useRef(null);
-  const shortcut = IS_MAC ? "⌘" : "Ctrl+";
   const open = next => {
     if (!state) return;
     if (!dialog.current?.open) previous.current = document.activeElement;
@@ -109,8 +108,8 @@ export function QuickSwitcher({ state, navigate }) {
     if (e.key === "Enter" && e.target === input.current) { e.preventDefault(); choose(current); }
   };
   return html`<div class="quick-switch-launchers">
-    <button type="button" class="mini" disabled=${!state} onClick=${() => open("teams")} title=${`Switch teams (${shortcut}Shift+K)`}>teams <kbd>${shortcut}⇧K</kbd></button>
-    <button type="button" class="mini" disabled=${!state} onClick=${() => open("agents")} title=${`Switch agents (${shortcut}K)`}>agents <kbd>${shortcut}K</kbd></button>
+    <button type="button" class="mini" disabled=${!state} onClick=${() => open("teams")} title=${`Switch teams (${shortcut("teams")})`} aria-keyshortcuts=${ariaKeys("teams")}>teams</button>
+    <button type="button" class="mini" disabled=${!state} onClick=${() => open("agents")} title=${`Switch agents (${shortcut("agents")})`} aria-keyshortcuts=${ariaKeys("agents")}>agents</button>
     <dialog class="quick-switch" ref=${dialog} aria-labelledby="switch-title" onKeyDown=${onKey}
       onCancel=${e => { e.preventDefault(); close(); }}>
       <div class="quick-switch-head"><h2 id="switch-title">${mode === "teams" ? "Switch team" : "Switch agent"}</h2>
@@ -130,8 +129,7 @@ export function QuickSwitcher({ state, navigate }) {
         </div>`)}
         ${!options.length && html`<p class="empty">No matches.</p>`}
       </div>
-      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close${mode === "agents"
-        ? html` · <kbd>${SUPERVISOR_SHORTCUT}</kbd> supervisor` : ""}</p>
+      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close</p>
     </dialog>
   </div>`;
 }

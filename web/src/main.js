@@ -7,11 +7,13 @@ import { api } from "./api.js";
 import { usePoll } from "./use-poll.js";
 import { noteHubClock } from "./hub-clock.js";
 import { Settings } from "./settings.js";
+import { ShortcutHelp } from "./shortcut-help.js";
+import { ariaKeys, shortcut } from "./shortcuts.js";
 import { startTheme } from "./theme.js";
 import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
 import { openLinksInSafari } from "./safari-links.js";
-import { IS_MAC, platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
+import { platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
 import { machineColor, machineList, oldBuzz } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { HiveView } from "./hive.js";
@@ -198,7 +200,6 @@ function App() {
     if (t.clientX - from.x > 60 && Math.abs(t.clientY - from.y) < (t.clientX - from.x) / 2) closeRoster();
   };
   const closeRoster = () => { updateRoster(false); requestAnimationFrame(() => toggleRef.current?.focus()); };
-  const rosterShortcut = IS_MAC ? "⌘B" : "Ctrl+B";
   useLayoutEffect(() => {
     const onKey = e => {
       if (!platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey
@@ -448,7 +449,7 @@ function App() {
       // drafts are saved as they are typed. Matched by physical key, since
       // Option+H types a character on a Mac.
       if (e.code === "KeyH" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-          && !e.isComposing && !document.querySelector(".quick-switch[open]")
+          && !e.isComposing && !document.querySelector("dialog[open]")
           && location.hash !== "#/" && location.hash !== "") {
         e.preventDefault();
         location.hash = "#/";
@@ -458,11 +459,11 @@ function App() {
       // key (Option+T types a character on a Mac); preventDefault keeps
       // Firefox from opening its Tools menu.
       if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
-          && !e.isComposing && !document.querySelector(".quick-switch[open]")) {
+          && !e.isComposing && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         const user = parseAgentRoute(location.hash)?.user;
         const recipients = taskKeys.current;
-        if (recipients.some(r => r.user_id === user) && !document.querySelector("dialog[open]"))
+        if (recipients.some(r => r.user_id === user))
           openTask({ user });
         else requestTaskFocus();
       }
@@ -471,7 +472,7 @@ function App() {
       // an installed app window pass them to the page.
       const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
       if (by && platformModifier(e) && e.shiftKey && !e.altKey && !e.isComposing
-          && !document.querySelector(".quick-switch[open]")) {
+          && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         location.hash = stepView(location.hash, viewsRef.current, by);
       }
@@ -531,8 +532,8 @@ function App() {
     ...(state?.tabs || []).map(t => ({ href: tabHash(t), label: t, on: onTab === t }))];
   const header = html`<header class="top">
     <h1 style="cursor:pointer" onClick=${() => { location.hash = "#/"; }}>Buzz</h1>
-    <nav class="views" aria-label="views" title=${`Switch views: ${IS_MAC ? "⌘⇧[ / ⌘⇧]" : "Ctrl+Shift+[ / ]"}`}>
-      <a href="#/" class=${onOverview ? "on" : ""} title=${`Overview (${IS_MAC ? "⌥H" : "Alt+H"})`} aria-keyshortcuts="Alt+h">overview</a>
+    <nav class="views" aria-label="views" title=${`Switch views: ${shortcut("views")}`}>
+      <a href="#/" class=${onOverview ? "on" : ""} title=${`Overview (${shortcut("overview")})`} aria-keyshortcuts=${ariaKeys("overview")}>overview</a>
       ${agentTab && html`<a class=${`agent-view-tab ${focusUser ? "on" : ""}`} href=${agentTabHash}
         aria-current=${focusUser ? "page" : null} title=${`Return to ${agentTab.user_id}`}>
         <span aria-hidden="true">${harnessStyle(agentTab.flavor).mark}</span>
@@ -550,12 +551,13 @@ function App() {
     }} />
     ${!(compact && onOverview) && html`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
       aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
-      title=${`Toggle agent sidebar (${rosterShortcut})`} aria-keyshortcuts=${IS_MAC ? "Meta+b" : "Control+b"}>
-      sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0} ${!compact && html`<kbd>${rosterShortcut}</kbd>`}
+      title=${`Toggle agent sidebar (${shortcut("sidebar")})`} aria-keyshortcuts=${ariaKeys("sidebar")}>
+      sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0}
     </button>`}
     <div class="right">
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
+      <${ShortcutHelp} />
       <${Settings} />
       <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"

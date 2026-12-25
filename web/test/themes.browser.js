@@ -127,6 +127,7 @@ const PAGES = {
     await page.keyboard.press('Control+KeyK');
     await page.locator('.quick-switch-option').first().waitFor();
   } },
+  shortcuts: { hash: '#/', ready: page => page.locator('.shortcuts-button').click() },
   settings: { hash: '#/', low: true, ready: page => page.locator('.settings-button').click() },
   // Texts that take a fault or a full board to see, put on the page by hand.
   'errors and mentions': { hash: '#/', ready: page => page.evaluate(() => {

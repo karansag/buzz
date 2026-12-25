@@ -1,4 +1,5 @@
 // The controls on an agent's page: copy pane, compact, stop, resume, retire.
+import { ariaKeys, shortcut } from "./shortcuts.js";
 import { confirmDialog, showNotice } from "./dialogs.js";
 import { RestartAgentButton } from "./restart-agent.js";
 import { SwitchHarnessButton } from "./switch-harness.js";
@@ -7,7 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { goBackPrompt, stopAgentPrompt } from "./shared.js";
 import { api, stopRequest } from "./api.js";
 import { agentHash } from "./agent-route.js";
-import { TERMINAL_SHORTCUT, typeInto, InterruptAgent } from "./terminal.js";
+import { typeInto, InterruptAgent } from "./terminal.js";
 import { OwnerNote } from "./owner-note.js";
 
 // The tmux command that takes you to an agent's pane, typed at tmux's command
@@ -74,7 +75,7 @@ export function AgentControls({ r, refresh, terminal, toggleTerminal, terminalBu
       ${command && html`<${CopyPaneCommand} command=${command} paneLabel=${r.pane_label} />`}
       <${CompactButton} r=${r} />
       <button type="button" ref=${terminalButton} class="mini agent-toggle" aria-expanded=${terminal}
-        title=${`${terminal ? "Hide" : "Show"} the terminal (${TERMINAL_SHORTCUT})`} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
+        title=${`${terminal ? "Hide" : "Show"} the terminal (${shortcut("terminal")})`} aria-keyshortcuts=${ariaKeys("terminal")} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
       <button type="button" ref=${moreButton} class="mini agent-toggle agent-more" aria-expanded=${more} aria-controls="agent-more-controls"
         onClick=${() => setMore(!more)}>more<span class="agent-caret" aria-hidden="true">▾</span></button>
       ${!more && result}

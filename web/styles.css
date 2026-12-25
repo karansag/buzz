@@ -1151,12 +1151,6 @@
 .supervisor-pin-name { flex: none; font-weight: 600; }
 .supervisor-pin-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
 .supervisor-pin-go { flex: none; margin-left: auto; color: var(--accent-dim); }
-.supervisor-pin-key {
-  flex: none; margin-left: auto; font: inherit; font-size: 10px; color: var(--text-dim);
-  border: 1px solid var(--line); border-radius: 4px; padding: 0 5px;
-}
-.supervisor-pin-key + .supervisor-pin-go { margin-left: 0; }
-.quick-switch-help kbd { font: inherit; }
 @media (max-width: 1100px) { .supervisor-pin { padding-left: 16px; padding-right: 16px; } }
 /* On a phone the status line takes its own row below the name. */
 @media (max-width: 600px) {
@@ -1165,7 +1159,6 @@
     align-items: center; column-gap: 8px; row-gap: 2px; padding-top: 10px; padding-bottom: 10px;
   }
   .supervisor-pin > .agent-bee, .supervisor-pin > .crown { grid-row: 1 / span 2; }
-  .supervisor-pin-key { display: none; }
   .supervisor-pin-go { justify-self: end; }
   .supervisor-pin-line {
     grid-column: 2 / -1; grid-row: 2; white-space: normal;
@@ -1282,7 +1275,6 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
 .roster-toggle { flex: none; text-transform: none; letter-spacing: 0; }
 .roster-toggle:hover, .roster-toggle:focus-visible { color: var(--text); }
 .roster-toggle[aria-pressed=true] { border-color: var(--accent-dim); background: color-mix(in srgb, var(--accent) 7%, transparent); color: var(--text); }
-.roster-toggle kbd { font-size: inherit; font: inherit; opacity: max(.75, var(--faintest)); margin-left: 4px; }
 @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) {
   /* The roster slides over the page from the right; a tap beside it closes it. */
   main.dashboard-layout, main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr); }
@@ -1493,7 +1485,7 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .fhead .model-edit { flex-wrap: wrap; max-width: 100%; }
   .status-history > summary { min-height: 32px; align-items: center; }
   .scope .bar { padding: 0 12px; }
-  .scope .bar :is(kbd, .long) { display: none; }
+  .scope .bar .long { display: none; }
   .scope pre { max-height: min(380px, 45dvh); padding: 12px; }
   .composer { padding: 12px; }
   .composer .compose-meta { flex-wrap: wrap; margin-left: 0; }
@@ -1522,7 +1514,7 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
     display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .thread.focused .thread-chevron, .thread.focused .thread-head .n,
-  .thread.focused .focus-key-hint, .thread.focused .focus-label { display: none; }
+  .thread.focused .focus-label { display: none; }
   .thread.focused .thread-focus { width: 44px; padding: 0; }
   .thread.focused .thread-focus-toggle { font-size: 18px; }
   .thread.focused .msgs { min-height: 0; padding: 10px 8px; }
@@ -1570,7 +1562,6 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
 
 /* Searchable navigation, in the top layer even above a focused conversation. */
 .quick-switch-launchers { display: flex; gap: 6px; }
-.quick-switch-launchers kbd { opacity: max(.65, var(--faintest)); font: inherit; margin-left: 6px; }
 dialog.quick-switch { margin: auto; width: min(680px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); padding: 18px; background: var(--bg); color: var(--text); border: 1px solid var(--accent-dim); border-radius: 12px; }
 .quick-switch::backdrop { background: color-mix(in srgb, var(--shade) 78%, transparent); }
 .quick-switch-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 14px; }
@@ -1940,12 +1931,12 @@ dialog.page-dialog.agent-menu { width: min(340px, calc(100vw - 32px)); }
 
 /* Low-bandwidth mode: the switch in the settings, images waiting for a tap, the
    terminal's refresh, and auto-read paused. */
-header.top .settings-button {
+header.top :is(.settings-button, .shortcuts-button) {
   min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line);
   background: none; color: var(--text-dim); font: inherit; cursor: pointer; white-space: nowrap;
 }
 header.top .settings-button.on { border-color: var(--accent-dim); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-@media (pointer: coarse) { header.top .settings-button { min-height: 44px; } }
+@media (pointer: coarse) { header.top :is(.settings-button, .shortcuts-button) { min-height: 44px; } }
 @media (max-width: 600px) { header.top .right > .settings-button { order: 1; border-radius: 22px; } }
 .image-deferred {
   display: inline-flex; align-items: center; gap: 12px; padding: 8px 10px; font-size: 12px;
@@ -1966,8 +1957,6 @@ header.top .settings-button.on { border-color: var(--accent-dim); color: var(--a
 .composer[hidden] { display: none; }
 .thread-focus.walkie-toggle.on { color: var(--accent); border-color: var(--accent-dim); }
 @media (max-width: 720px) { .thread-focus.walkie-toggle .focus-label { display: none; } }
-/* A keyboard shortcut means nothing on a phone, and the header needs the room. */
-@media (pointer: coarse) and (max-width: 720px) { .thread-head .focus-key-hint { display: none; } }
 .walkie {
   display: flex; flex-direction: column; align-items: center; gap: 10px;
   padding: 14px 12px 12px; border-top: 1px solid var(--line); background: var(--bg-2);
@@ -2035,3 +2024,24 @@ dialog.settings h2::after { content: none; }
 .low-bandwidth input { accent-color: var(--accent); width: 18px; height: 18px; flex: none; }
 /* Placeholders keep their old, fainter colours in Honey only. */
 :root[data-theme]:not([data-theme="honey"]) ::placeholder { color: color-mix(in srgb, var(--text-dim) 85%, transparent); opacity: 1; }
+
+/* Keyboard shortcuts: a button beside settings, and the window with all of them. */
+header.top .shortcuts-button { display: inline-flex; align-items: center; justify-content: center; }
+@media (pointer: coarse) { header.top .shortcuts-button { min-width: 44px; } }
+/* A phone has no keyboard, and its header needs the room. */
+@media (max-width: 600px), (pointer: coarse) and (max-height: 500px) { header.top .shortcuts-button { display: none; } }
+dialog.page-dialog.shortcuts { width: min(860px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; }
+.shortcuts-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+dialog.shortcuts h2 { display: block; margin: 0; font-size: 17px; }
+@media (max-width: 600px) { dialog.shortcuts h2 { font-size: 14px; } }
+dialog.shortcuts h2::after { content: none; }
+.shortcuts-groups { columns: 2; column-gap: 36px; }
+@media (max-width: 760px) { .shortcuts-groups { columns: 1; } }
+.shortcuts-groups section { break-inside: avoid; margin-bottom: 18px; }
+.shortcuts-groups h3 { padding-bottom: 5px; border-bottom: 1px solid var(--line); color: var(--accent-dim); font: 10px var(--mono); letter-spacing: .14em; text-transform: uppercase; }
+.shortcuts-groups dl { margin: 0; }
+.shortcuts-groups dl > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; }
+.shortcuts-groups dt { min-width: 0; font-size: 13px; }
+.shortcuts-groups small { display: block; color: var(--text-dim); font-size: 11px; }
+.shortcuts-groups dd { display: flex; flex: none; gap: 5px; margin: 0; }
+.shortcuts-groups kbd { padding: 2px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); font: 11.5px var(--mono); white-space: nowrap; }

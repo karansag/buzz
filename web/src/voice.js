@@ -3,10 +3,11 @@
 // The browser never sees the xAI key; when the hub has none, the browser's
 // own voice reads instead. When the hub has no voice routes at all, none of
 // these controls show.
+import { ariaKeys, shortcut } from "./shortcuts.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { errorText } from "./api.js";
-import { IS_MAC, platformModifier } from "./shared.js";
+import { platformModifier } from "./shared.js";
 import { readStored, writeStored } from "./storage.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
 import { hubAheadAtMost } from "./hub-clock.js";
@@ -527,7 +528,6 @@ export function useWordsAtCursor(field, setText) {
   return { cursor, insert };
 }
 
-const HOLD_SHORTCUT = IS_MAC ? "⌘⇧D" : "Ctrl+Shift+D";
 const HOLD_MIN_MS = 300; // a shorter press was a slip: nothing is transcribed
 
 // With the other keys let go first, D's repeats would type into a draft, also
@@ -766,8 +766,8 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
   return html`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
     aria-pressed=${phase === "recording"}
     aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
-    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${HOLD_SHORTCUT}` : ""})`)}
-    aria-keyshortcuts=${hold ? (IS_MAC ? "Meta+Shift+D" : "Control+Shift+D") : null} onClick=${click}>
+    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${shortcut("dictate")}` : ""})`)}
+    aria-keyshortcuts=${hold ? ariaKeys("dictate") : null} onClick=${click}>
     ${phase === "recording" ? html`<span class="rec-dot" aria-hidden="true"></span>${clock}`
       : phase === "transcribing" ? "…" : html`<span aria-hidden="true">🎤</span>`}</button>`;
 }

@@ -397,7 +397,7 @@ for (const width of [390, 1500]) {
       assert.deepEqual(patches, [{ name: 'renamed crew' }]);
       assert.equal(state.teams[0].queen, 'stoat');
       if (width >= 500) await page.waitForFunction(() => window.teamLabels.some(t => t.startsWith('renamed crew')));
-      await page.getByRole('button', { name: /^teams .*K/ }).click();
+      await page.locator('.quick-switch-launchers').getByRole('button', { name: 'teams' }).click();
       const switcher = page.getByRole('dialog', { name: 'Switch team' });
       assert.match(await switcher.getByRole('option').first().textContent(), /renamed crew/);
       await page.keyboard.press('Escape');

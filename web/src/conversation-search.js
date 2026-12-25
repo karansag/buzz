@@ -1,3 +1,4 @@
+import { shortcut } from "./shortcuts.js";
 import { html } from 'htm/preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 
@@ -106,9 +107,9 @@ export function ConversationSearchBar({search}) {
           if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); search.move(e.shiftKey ? -1 : 1); }
         }} />
       <span class="conversation-search-count" role="status">${search.busy ? 'Searching…' : search.error ? 'Search unavailable' : search.total ? `${matchNumber} of ${search.total}` : search.query.trim() ? 'No matches' : 'Full history'}</span>
-      <button type="button" aria-label="Older match" title="Older match (Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
-      <button type="button" aria-label="Newer match" title="Newer match (Shift+Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
-      <button type="button" aria-label="Close conversation search" title="Close search (Esc)" onClick=${search.close}>✕</button>
+      <button type="button" aria-label="Older match" title=${`Older match (${shortcut("older")})`} disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
+      <button type="button" aria-label="Newer match" title=${`Newer match (${shortcut("newer")})`} disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
+      <button type="button" aria-label="Close conversation search" title=${`Close search (${shortcut("leave")})`} onClick=${search.close}>✕</button>
     </div>
     ${search.error && html`<div role="alert">${search.error}</div>`}
   </div>`;

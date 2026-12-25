@@ -1,8 +1,9 @@
 // An agent's terminal: the live pane capture, typing into the pane, and
 // control keys.
+import { shortcut } from "./shortcuts.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { PEEK_MS, IS_MAC, platformModifier } from "./shared.js";
+import { PEEK_MS, platformModifier } from "./shared.js";
 import { api, controlRequest } from "./api.js";
 import { usePoll } from "./use-poll.js";
 import { UpdateNote } from "./page-update.js";
@@ -67,7 +68,6 @@ function useFit(preRef, pinned, { user, open, full, data }) {
   }, [user, open, full, !data?.error]);
 }
 
-export const TERMINAL_SHORTCUT = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
 
 // The terminal panel. Closed, it takes no room: `button` (a ref) is the button
 // on the page that opens it, and gets the focus back when the panel closes.
@@ -172,8 +172,8 @@ export function Scope({ user, open, setOpen, button }) {
       setFull(false);
       if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
     }}>
-    <summary class="bar" title=${`Hide the terminal (${TERMINAL_SHORTCUT})`}>
-      <span class="t">terminal</span><kbd>${TERMINAL_SHORTCUT}</kbd>
+    <summary class="bar" title=${`Hide the terminal (${shortcut("terminal")})`}>
+      <span class="t">terminal</span>
       <span class="pane">${data ? data.pane_label : ""}</span>
       <span class="state">${low ? html`snapshot<span class="long"> · low data</span>` : html`live<span class="long"> capture</span> · 2s`}</span>
       ${open && low && html`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"

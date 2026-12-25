@@ -875,177 +875,156 @@ function newClientId() {
 	return Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 //#endregion
-//#region web/src/dialogs.js
-var queue$1 = Promise.resolve();
-function openDialog(message, { confirmLabel, cancelLabel }) {
-	const dialog = document.createElement("dialog");
-	dialog.className = "page-dialog";
-	dialog.setAttribute("role", "alertdialog");
-	const text = document.createElement("p");
-	text.className = "page-dialog-message";
-	text.id = `page-dialog-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-	text.textContent = message;
-	dialog.setAttribute("aria-describedby", text.id);
-	dialog.setAttribute("aria-label", cancelLabel ? "Confirm" : "Notice");
-	const actions = document.createElement("div");
-	actions.className = "page-dialog-actions";
-	const button = (label, value, className) => {
-		const b = document.createElement("button");
-		b.type = "button";
-		b.className = className;
-		b.value = value;
-		b.textContent = label;
-		b.addEventListener("click", () => dialog.close(value));
-		actions.append(b);
-		return b;
-	};
-	if (cancelLabel) button(cancelLabel, "cancel", "mini");
-	const ok = button(confirmLabel, "ok", "act");
-	dialog.append(text, actions);
-	const previous = document.activeElement;
-	return new Promise((resolve) => {
-		dialog.addEventListener("keydown", (e) => {
-			if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
-			if (e.key !== "Enter" || e.isComposing || e.target.value === "cancel") return;
-			e.preventDefault();
-			dialog.close("ok");
-		});
-		dialog.addEventListener("close", () => {
-			const confirmed = dialog.returnValue === "ok";
-			dialog.remove();
-			if (previous?.isConnected) previous.focus();
-			resolve(confirmed);
-		});
-		document.body.append(dialog);
-		dialog.showModal();
-		ok.focus();
-	});
-}
-function enqueue$2(open) {
-	const result = queue$1.then(open);
-	queue$1 = result.catch(() => {});
-	return result;
-}
-/** Ask a yes/no question in the page. Resolves true only when confirmed. */
-function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
-	return enqueue$2(() => openDialog(message, {
-		confirmLabel,
-		cancelLabel
-	}));
-}
-/** Show a message in the page. Resolves when it is dismissed. */
-function showNotice(message) {
-	return enqueue$2(() => openDialog(message, {
-		confirmLabel: "OK",
-		cancelLabel: null
-	})).then(() => {});
-}
-/**
-* A modal page dialog for components. It opens as it mounts; `onClose` runs
-* when it closes, by Esc, a button, or `dialogRef.current.close()`. While
-* `locked` (a request is running), Esc does not close it. Esc, and Enter
-* with `ownEnter`, stay inside, so page shortcuts (Esc leaves focus mode or
-* closes the agents panel) do not also act on them. `closeOnBackdrop` closes
-* it on a click outside its box. Focus goes back to the element that had it
-* when the dialog goes away.
-*/
-function Dialog({ dialogRef, className = "", label = null, labelledBy = null, onClose, locked = false, ownEnter = false, closeOnBackdrop = false, children }) {
-	const own = A(null);
-	const ref = dialogRef || own;
-	_(() => {
-		const previous = document.activeElement;
-		ref.current.showModal();
-		return () => {
-			if (previous?.isConnected) previous.focus();
-		};
-	}, []);
-	return m$1`<dialog ref=${ref} class=${`page-dialog ${className}`} aria-label=${label} aria-labelledby=${labelledBy}
-      onClose=${onClose} onCancel=${(e) => {
-		if (locked) e.preventDefault();
-	}}
-      onKeyDown=${(e) => {
-		if (e.key === "Escape" || ownEnter && e.key === "Enter") e.stopPropagation();
-	}}
-      onClick=${closeOnBackdrop ? (e) => {
-		if (e.target === ref.current) ref.current.close();
-	} : void 0}>
-    ${children}
-  </dialog>`;
-}
-var EVENT = "agent-swarm:full-terminal";
-var pending = null;
-function requestFullTerminal(user, { toggle = false } = {}) {
-	pending = user;
-	dispatchEvent(new CustomEvent(EVENT, { detail: {
-		user,
-		toggle
-	} }));
-}
-function takeFullTerminal(user) {
-	if (pending !== user) return false;
-	pending = null;
-	return true;
-}
-function onFullTerminal(listener) {
-	addEventListener(EVENT, listener);
-	return () => removeEventListener(EVENT, listener);
-}
-function supervisorTarget(state) {
-	return state?.supervisor?.user_id || null;
-}
-//#endregion
-//#region web/src/supervisor-pin.js
-var SUPERVISOR_SHORTCUT = IS_MAC ? "⌘⇧S" : "Ctrl+Shift+S";
-function useSupervisorShortcut(state, route) {
-	const stateRef = A(state);
-	stateRef.current = state;
-	_(() => {
-		const onKey = (e) => {
-			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyS" || e.isComposing || document.querySelector("dialog[open]")) return;
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			if (e.repeat) return;
-			const id = supervisorTarget(stateRef.current);
-			if (!id) {
-				showNotice(`No supervisor is set, so ${SUPERVISOR_SHORTCUT} has nothing to open. Appoint one with: buzz supervisor <handle>`);
-				return;
+//#region web/src/shortcuts.js
+var SHORTCUTS = [
+	{
+		title: "Go to",
+		rows: [
+			{
+				id: "agents",
+				keys: ["Mod+K"],
+				text: "Find an agent"
+			},
+			{
+				id: "teams",
+				keys: ["Mod+Shift+K"],
+				text: "Find a team"
+			},
+			{
+				id: "overview",
+				keys: ["Alt+H"],
+				text: "Overview"
+			},
+			{
+				id: "views",
+				keys: ["Mod+Shift+[", "Mod+Shift+]"],
+				text: "Previous or next view",
+				note: "a browser may keep these for its tabs"
+			},
+			{
+				id: "supervisor",
+				keys: ["Mod+Shift+S"],
+				text: "The supervisor's terminal"
+			},
+			{
+				id: "sidebar",
+				keys: ["Mod+B"],
+				text: "Show or hide the sidebar"
+			},
+			{
+				id: "history",
+				keys: ["/"],
+				text: "Search",
+				note: "in the task history"
+			},
+			{
+				id: "help",
+				keys: ["Mod+/", "?"],
+				either: true,
+				text: "This window",
+				note: "? only outside a text field"
 			}
-			const here = parseAgentRoute(location.hash)?.user === id;
-			requestFullTerminal(id, { toggle: here });
-			if (!here) location.hash = agentHash(id);
-		};
-		addEventListener("keydown", onKey, true);
-		return () => removeEventListener("keydown", onKey, true);
-	}, []);
-	const loaded = !!state;
-	h(() => {
-		if (route !== "#/supervisor" || !loaded) return;
-		const id = supervisorTarget(stateRef.current);
-		if (id) requestFullTerminal(id);
-		history.replaceState(null, "", id ? agentHash(id) : "#/");
-		dispatchEvent(new HashChangeEvent("hashchange"));
-	}, [route, loaded]);
-}
-function SupervisorPin({ state, focusUser }) {
-	const id = state.supervisor?.user_id;
-	if (!id) return null;
-	const r = (state.recipients || []).find((a) => a.user_id === id);
-	const st = r ? STATE[agentStatus(r)] || STATE.unknown : STATE.stopped;
-	const line = r ? agentPreview(r) : "not registered";
-	const here = focusUser === id;
-	return m$1`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
-    aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
-    aria-keyshortcuts=${IS_MAC ? "Meta+Shift+S" : "Control+Shift+S"}
-    title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${SUPERVISOR_SHORTCUT} opens its terminal full-window.`}>
-    ${r ? m$1`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />` : m$1`<span class="crown supervisor" aria-hidden="true">✪</span>`}
-    <span class="supervisor-pin-label"><span aria-hidden="true">✪</span> supervisor</span>
-    <span class="supervisor-pin-name">${id}</span>
-    <span class=${`status ${st.cls}`} title=${st.word}></span>
-    ${line && m$1`<span class="supervisor-pin-line">${line}</span>`}
-    <kbd class="supervisor-pin-key">${SUPERVISOR_SHORTCUT}</kbd>
-    <span class="supervisor-pin-go" aria-hidden="true">→</span>
-  </a>`;
-}
+		]
+	},
+	{
+		title: "Voice",
+		rows: [{
+			id: "dictate",
+			keys: ["Mod+Shift+D"],
+			text: "Hold to dictate, let go to stop"
+		}]
+	},
+	{
+		title: "Tasks",
+		rows: [{
+			id: "task",
+			keys: ["Alt+T"],
+			text: "New task"
+		}]
+	},
+	{
+		title: "Agent and chat",
+		rows: [
+			{
+				id: "teammates",
+				keys: ["Alt+[", "Alt+]"],
+				text: "Previous or next agent of the team"
+			},
+			{
+				id: "focus",
+				keys: ["Mod+Shift+L"],
+				text: "Conversation in the whole window"
+			},
+			{
+				id: "terminal",
+				keys: ["Mod+Shift+Y"],
+				text: "Show or hide the terminal"
+			},
+			{
+				id: "search",
+				keys: ["Mod+F"],
+				text: "Search the conversation"
+			},
+			{
+				id: "older",
+				keys: ["Enter"],
+				text: "Older match",
+				note: "in the search"
+			},
+			{
+				id: "newer",
+				keys: ["Shift+Enter"],
+				text: "Newer match",
+				note: "in the search"
+			},
+			{
+				id: "leave",
+				keys: ["Escape"],
+				text: "Leave the search, the whole window or the sidebar"
+			}
+		]
+	},
+	{
+		title: "Writing",
+		rows: [
+			{
+				id: "send",
+				keys: ["Enter"],
+				text: "Send or save"
+			},
+			{
+				id: "line",
+				keys: ["Shift+Enter"],
+				text: "New line"
+			},
+			{
+				id: "unreply",
+				keys: ["Escape"],
+				text: "Cancel the reply"
+			}
+		]
+	}
+];
+var MAC = {
+	Mod: "⌘",
+	Shift: "⇧",
+	Alt: "⌥",
+	Enter: "↩",
+	Escape: "esc"
+};
+var OTHER$1 = {
+	Mod: "Ctrl",
+	Escape: "Esc"
+};
+var ARIA = { Mod: IS_MAC ? "Meta" : "Control" };
+var named = (key, names) => key.split("+").map((part) => names[part] ?? part);
+var rowOf = (id) => SHORTCUTS.flatMap((group) => group.rows).find((row) => row.id === id);
+/** One key as the owner reads it: "⌘⇧K" on a Mac, "Ctrl+Shift+K" elsewhere. */
+var keyText = (key) => named(key, IS_MAC ? MAC : OTHER$1).join(IS_MAC ? "" : "+");
+/** The keys of a shortcut for a tooltip: "Alt+[ / Alt+]". */
+var shortcut = (id) => rowOf(id).keys.map(keyText).join(rowOf(id).either ? " or " : " / ");
+/** The same for aria-keyshortcuts: "Control+Shift+K". */
+var ariaKeys = (id) => rowOf(id).keys.map((key) => named(key, ARIA).join("+")).join(" ");
 //#endregion
 //#region web/src/queen.js
 function queenTeam(teams, user) {
@@ -1161,7 +1140,6 @@ function QuickSwitcher({ state, navigate }) {
 	const [query, setQuery] = d("");
 	const [selected, setSelected] = d(null);
 	const dialog = A(null), input = A(null), previous = A(null);
-	const shortcut = IS_MAC ? "⌘" : "Ctrl+";
 	const open = (next) => {
 		if (!state) return;
 		if (!dialog.current?.open) previous.current = document.activeElement;
@@ -1220,8 +1198,8 @@ function QuickSwitcher({ state, navigate }) {
 		}
 	};
 	return m$1`<div class="quick-switch-launchers">
-    <button type="button" class="mini" disabled=${!state} onClick=${() => open("teams")} title=${`Switch teams (${shortcut}Shift+K)`}>teams <kbd>${shortcut}⇧K</kbd></button>
-    <button type="button" class="mini" disabled=${!state} onClick=${() => open("agents")} title=${`Switch agents (${shortcut}K)`}>agents <kbd>${shortcut}K</kbd></button>
+    <button type="button" class="mini" disabled=${!state} onClick=${() => open("teams")} title=${`Switch teams (${shortcut("teams")})`} aria-keyshortcuts=${ariaKeys("teams")}>teams</button>
+    <button type="button" class="mini" disabled=${!state} onClick=${() => open("agents")} title=${`Switch agents (${shortcut("agents")})`} aria-keyshortcuts=${ariaKeys("agents")}>agents</button>
     <dialog class="quick-switch" ref=${dialog} aria-labelledby="switch-title" onKeyDown=${onKey}
       onCancel=${(e) => {
 		e.preventDefault();
@@ -1247,7 +1225,7 @@ function QuickSwitcher({ state, navigate }) {
         </div>`)}
         ${!options.length && m$1`<p class="empty">No matches.</p>`}
       </div>
-      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close${mode === "agents" ? m$1` · <kbd>${SUPERVISOR_SHORTCUT}</kbd> supervisor` : ""}</p>
+      <p class="quick-switch-help">↑ ↓ select · Enter open · Esc close</p>
     </dialog>
   </div>`;
 }
@@ -10674,9 +10652,9 @@ function ConversationSearchBar({ search }) {
 		}
 	}} />
       <span class="conversation-search-count" role="status">${search.busy ? "Searching…" : search.error ? "Search unavailable" : search.total ? `${matchNumber} of ${search.total}` : search.query.trim() ? "No matches" : "Full history"}</span>
-      <button type="button" aria-label="Older match" title="Older match (Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
-      <button type="button" aria-label="Newer match" title="Newer match (Shift+Enter)" disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
-      <button type="button" aria-label="Close conversation search" title="Close search (Esc)" onClick=${search.close}>✕</button>
+      <button type="button" aria-label="Older match" title=${`Older match (${shortcut("older")})`} disabled=${!search.total || search.busy} onClick=${() => search.move(1)}>↑</button>
+      <button type="button" aria-label="Newer match" title=${`Newer match (${shortcut("newer")})`} disabled=${!search.total || search.busy} onClick=${() => search.move(-1)}>↓</button>
+      <button type="button" aria-label="Close conversation search" title=${`Close search (${shortcut("leave")})`} onClick=${search.close}>✕</button>
     </div>
     ${search.error && m$1`<div role="alert">${search.error}</div>`}
   </div>`;
@@ -10834,6 +10812,104 @@ function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], menti
       ${children}
     </div>
   </div>`;
+}
+//#endregion
+//#region web/src/dialogs.js
+var queue$1 = Promise.resolve();
+function openDialog(message, { confirmLabel, cancelLabel }) {
+	const dialog = document.createElement("dialog");
+	dialog.className = "page-dialog";
+	dialog.setAttribute("role", "alertdialog");
+	const text = document.createElement("p");
+	text.className = "page-dialog-message";
+	text.id = `page-dialog-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+	text.textContent = message;
+	dialog.setAttribute("aria-describedby", text.id);
+	dialog.setAttribute("aria-label", cancelLabel ? "Confirm" : "Notice");
+	const actions = document.createElement("div");
+	actions.className = "page-dialog-actions";
+	const button = (label, value, className) => {
+		const b = document.createElement("button");
+		b.type = "button";
+		b.className = className;
+		b.value = value;
+		b.textContent = label;
+		b.addEventListener("click", () => dialog.close(value));
+		actions.append(b);
+		return b;
+	};
+	if (cancelLabel) button(cancelLabel, "cancel", "mini");
+	const ok = button(confirmLabel, "ok", "act");
+	dialog.append(text, actions);
+	const previous = document.activeElement;
+	return new Promise((resolve) => {
+		dialog.addEventListener("keydown", (e) => {
+			if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
+			if (e.key !== "Enter" || e.isComposing || e.target.value === "cancel") return;
+			e.preventDefault();
+			dialog.close("ok");
+		});
+		dialog.addEventListener("close", () => {
+			const confirmed = dialog.returnValue === "ok";
+			dialog.remove();
+			if (previous?.isConnected) previous.focus();
+			resolve(confirmed);
+		});
+		document.body.append(dialog);
+		dialog.showModal();
+		ok.focus();
+	});
+}
+function enqueue$2(open) {
+	const result = queue$1.then(open);
+	queue$1 = result.catch(() => {});
+	return result;
+}
+/** Ask a yes/no question in the page. Resolves true only when confirmed. */
+function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
+	return enqueue$2(() => openDialog(message, {
+		confirmLabel,
+		cancelLabel
+	}));
+}
+/** Show a message in the page. Resolves when it is dismissed. */
+function showNotice(message) {
+	return enqueue$2(() => openDialog(message, {
+		confirmLabel: "OK",
+		cancelLabel: null
+	})).then(() => {});
+}
+/**
+* A modal page dialog for components. It opens as it mounts; `onClose` runs
+* when it closes, by Esc, a button, or `dialogRef.current.close()`. While
+* `locked` (a request is running), Esc does not close it. Esc, and Enter
+* with `ownEnter`, stay inside, so page shortcuts (Esc leaves focus mode or
+* closes the agents panel) do not also act on them. `closeOnBackdrop` closes
+* it on a click outside its box. Focus goes back to the element that had it
+* when the dialog goes away.
+*/
+function Dialog({ dialogRef, className = "", label = null, labelledBy = null, onClose, locked = false, ownEnter = false, closeOnBackdrop = false, children }) {
+	const own = A(null);
+	const ref = dialogRef || own;
+	_(() => {
+		const previous = document.activeElement;
+		ref.current.showModal();
+		return () => {
+			if (previous?.isConnected) previous.focus();
+		};
+	}, []);
+	return m$1`<dialog ref=${ref} class=${`page-dialog ${className}`} aria-label=${label} aria-labelledby=${labelledBy}
+      onClose=${onClose} onCancel=${(e) => {
+		if (locked) e.preventDefault();
+	}}
+      onKeyDown=${(e) => {
+		if (e.key === "Escape" || ownEnter && e.key === "Enter") e.stopPropagation();
+	}}
+      onClick=${closeOnBackdrop ? (e) => {
+		if (e.target === ref.current) ref.current.close();
+	} : void 0}>
+    ${children}
+  </dialog>`;
 }
 //#endregion
 //#region web/src/pins.js
@@ -11286,6 +11362,44 @@ function Settings() {
 	return m$1`<button type="button" class=${`settings-button ${low ? "on" : ""}`} aria-haspopup="dialog"
       title="Theme, low data, notifications" onClick=${() => setOpen(true)}>settings${low && m$1`<span> · low data</span>`}</button>
     ${open && m$1`<${SettingsDialog} onClose=${() => setOpen(false)} />`}`;
+}
+//#endregion
+//#region web/src/shortcut-help.js
+var TYPING = "input, select, textarea, [contenteditable], .scope";
+function ShortcutsDialog({ onClose }) {
+	const dialog = A(null);
+	return m$1`<${Dialog} dialogRef=${dialog} className="shortcuts" labelledBy="shortcuts-title" closeOnBackdrop=${true} onClose=${onClose}>
+    <div class="shortcuts-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2>
+      <button type="button" class="mini" autofocus onClick=${() => dialog.current.close()}>close</button></div>
+    <div class="shortcuts-groups">
+      ${SHORTCUTS.map((group) => m$1`<section key=${group.title}>
+        <h3>${group.title}</h3>
+        <dl>${group.rows.map((row) => m$1`<div key=${row.id}>
+          <dt>${row.text}${row.note && m$1` <small>${row.note}</small>`}</dt>
+          <dd>${row.keys.map((key) => m$1`<kbd key=${key}>${keyText(key)}</kbd>`)}</dd>
+        </div>`)}</dl>
+      </section>`)}
+    </div>
+  </${Dialog}>`;
+}
+function ShortcutHelp() {
+	const [open, setOpen] = d(false);
+	_(() => {
+		const onKey = (e) => {
+			const anywhere = e.key === "/" && platformModifier(e);
+			const outside = e.key === "?" && !e.ctrlKey && !e.metaKey && !document.activeElement?.closest(TYPING);
+			if (!(anywhere || outside) || e.altKey || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+			e.preventDefault();
+			if (!e.repeat) setOpen(true);
+		};
+		addEventListener("keydown", onKey);
+		return () => removeEventListener("keydown", onKey);
+	}, []);
+	return m$1`<button type="button" class="shortcuts-button" aria-haspopup="dialog" aria-label="Keyboard shortcuts"
+      aria-keyshortcuts=${ariaKeys("help")} title=${`Keyboard shortcuts (${shortcut("help")})`} onClick=${() => setOpen(true)}>
+      <svg viewBox="0 0 24 16" width="21" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+        <rect x="1" y="1" width="22" height="14" rx="2.5" /><path d="M5 5h.01M8.5 5h.01M12 5h.01M15.5 5h.01M19 5h.01M5 8h.01M8.5 8h.01M12 8h.01M15.5 8h.01M19 8h.01M8 11.5h8" /></svg></button>
+    ${open && m$1`<${ShortcutsDialog} onClose=${() => setOpen(false)} />`}`;
 }
 //#endregion
 //#region web/src/state-delta.js
@@ -12272,7 +12386,6 @@ function useWordsAtCursor(field, setText) {
 		insert
 	};
 }
-var HOLD_SHORTCUT = IS_MAC ? "⌘⇧D" : "Ctrl+Shift+D";
 var HOLD_MIN_MS = 300;
 function dropRepeats() {
 	const done = () => {
@@ -12563,8 +12676,8 @@ function MicButton({ status, onText, onError, disabled, onPhase, handle, what = 
 	return m$1`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
     aria-pressed=${phase === "recording"}
     aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
-    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${HOLD_SHORTCUT}` : ""})`)}
-    aria-keyshortcuts=${hold ? IS_MAC ? "Meta+Shift+D" : "Control+Shift+D" : null} onClick=${click}>
+    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${shortcut("dictate")}` : ""})`)}
+    aria-keyshortcuts=${hold ? ariaKeys("dictate") : null} onClick=${click}>
     ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
 }
 function readTranscription(res, body) {
@@ -15841,7 +15954,7 @@ function HistoryView({ state, refresh }) {
 			setShut(/* @__PURE__ */ new Set());
 		};
 		const onKey = (e) => {
-			if (e.key === "/" && !document.querySelector("dialog[open]") && ![
+			if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey && !document.querySelector("dialog[open]") && ![
 				"INPUT",
 				"SELECT",
 				"TEXTAREA"
@@ -17497,6 +17610,27 @@ function returnTo({ y, past }) {
 	});
 	size.observe(document.body);
 }
+var EVENT = "agent-swarm:full-terminal";
+var pending = null;
+function requestFullTerminal(user, { toggle = false } = {}) {
+	pending = user;
+	dispatchEvent(new CustomEvent(EVENT, { detail: {
+		user,
+		toggle
+	} }));
+}
+function takeFullTerminal(user) {
+	if (pending !== user) return false;
+	pending = null;
+	return true;
+}
+function onFullTerminal(listener) {
+	addEventListener(EVENT, listener);
+	return () => removeEventListener(EVENT, listener);
+}
+function supervisorTarget(state) {
+	return state?.supervisor?.user_id || null;
+}
 //#endregion
 //#region web/src/terminal-fit.js
 var MIN_FONT = 9;
@@ -17717,7 +17851,6 @@ function useFit(preRef, pinned, { user, open, full, data }) {
 		!data?.error
 	]);
 }
-var TERMINAL_SHORTCUT = IS_MAC ? "⌘⇧Y" : "Ctrl+Shift+Y";
 function Scope({ user, open, setOpen, button }) {
 	const [full, setFull] = d(false);
 	const fullRef = A(false);
@@ -17821,8 +17954,8 @@ function Scope({ user, open, setOpen, button }) {
 		setFull(false);
 		if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
 	}}>
-    <summary class="bar" title=${`Hide the terminal (${TERMINAL_SHORTCUT})`}>
-      <span class="t">terminal</span><kbd>${TERMINAL_SHORTCUT}</kbd>
+    <summary class="bar" title=${`Hide the terminal (${shortcut("terminal")})`}>
+      <span class="t">terminal</span>
       <span class="pane">${data ? data.pane_label : ""}</span>
       <span class="state">${low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
       ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
@@ -17991,7 +18124,7 @@ function AgentControls({ r, refresh, terminal, toggleTerminal, terminalButton })
       ${command && m$1`<${CopyPaneCommand} command=${command} paneLabel=${r.pane_label} />`}
       <${CompactButton} r=${r} />
       <button type="button" ref=${terminalButton} class="mini agent-toggle" aria-expanded=${terminal}
-        title=${`${terminal ? "Hide" : "Show"} the terminal (${TERMINAL_SHORTCUT})`} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
+        title=${`${terminal ? "Hide" : "Show"} the terminal (${shortcut("terminal")})`} aria-keyshortcuts=${ariaKeys("terminal")} onClick=${toggleTerminal}>terminal<span class="agent-caret" aria-hidden="true">▾</span></button>
       <button type="button" ref=${moreButton} class="mini agent-toggle agent-more" aria-expanded=${more} aria-controls="agent-more-controls"
         onClick=${() => setMore(!more)}>more<span class="agent-caret" aria-hidden="true">▾</span></button>
       ${!more && result}
@@ -20081,7 +20214,6 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const [expanded, setExpanded] = d(() => returnState?.expanded ?? (!!recipient || isServiceSender(page || "")));
 	const [focused, setFocused] = d(() => !!recipient && (savedFocus(recipient) ?? !!switchCarry?.focus));
 	const threadRef = A(null);
-	const focusShortcut = IS_MAC ? "⌘⇧L" : "Ctrl+Shift+L";
 	const [focusFont, setFocusFont] = d(() => Number(readStored(FOCUS_FONT_KEY)) || FOCUS_FONT.start);
 	const scrollAnchor = A(null);
 	const holdUntil = A(0);
@@ -20393,7 +20525,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
         <span class="n">${plural(msgs.length, "msg")}${held > 0 && m$1` · <span class="held-count" title="Messages waiting until the agent is ready">${held} held</span>`}${lastActive && m$1`${" · "}<time datetime=${(/* @__PURE__ */ new Date(lastPeerMessage.ts * 1e3)).toISOString()}
             title=${`Last active ${lastActive.full}`}>${lastActive.short}</time>`}</span>
       </button>
-      ${search && m$1`<button type="button" class="thread-focus" aria-label="Search conversation" title="Search conversation (Cmd/Ctrl+F)" onClick=${search.show}>⌕</button>`}
+      ${search && m$1`<button type="button" class="thread-focus" aria-label="Search conversation" title=${`Search conversation (${shortcut("search")})`} aria-keyshortcuts=${ariaKeys("search")} onClick=${search.show}>⌕</button>`}
       ${focused && m$1`
         <button type="button" class="thread-focus" title="Smaller text" aria-label="Smaller text"
           disabled=${focusFont <= FOCUS_FONT.min} onClick=${() => stepFont(-FOCUS_FONT.step)}>A−</button>
@@ -20407,8 +20539,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
         title=${`Open ${peer}'s page`}>open ${peer} →</a>`}
       <button type="button" class="thread-focus thread-focus-toggle" aria-pressed=${focused} onClick=${toggleFocus}
         aria-label=${focused ? "Close focused conversation" : "Focus conversation"}
-        title=${focused ? `Back to the page (Esc or ${focusShortcut})` : `Fill the window${recipient ? ` (${focusShortcut})` : ""}`}>
-        <span aria-hidden="true">${focused ? "✕" : "⤢"}</span><span class="focus-label">${focused ? " close" : " focus"}</span>${recipient && m$1` <span class="focus-key-hint">${focusShortcut}</span>`}</button>
+        title=${focused ? `Back to the page (${shortcut("leave")} or ${shortcut("focus")})` : `Fill the window${recipient ? ` (${shortcut("focus")})` : ""}`} aria-keyshortcuts=${recipient ? ariaKeys("focus") : null}>
+        <span aria-hidden="true">${focused ? "✕" : "⤢"}</span><span class="focus-label">${focused ? " close" : " focus"}</span></button>
     </div>
     <div id=${bodyId} class="thread-body" hidden=${!expanded}>
     ${search && m$1`<${ConversationSearchBar} search=${search} />`}
@@ -20547,7 +20679,7 @@ function useTeammateKeys(members) {
 	current.current = members;
 	h(() => {
 		const onKey = (e) => {
-			if (!e.altKey || e.ctrlKey || e.metaKey || document.querySelector(".quick-switch[open]")) return;
+			if (!e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]")) return;
 			const members = current.current;
 			const here = parseAgentRoute(location.hash)?.user ?? null;
 			const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
@@ -20579,7 +20711,7 @@ function TeamStrip({ crew, user, unreadFor }) {
 		const here = m.user_id === user;
 		return m$1`<a key=${m.user_id} href=${agentHash(m.user_id)}
         class=${`team-mate ${here ? "here" : ""}`} aria-current=${here ? "page" : null}
-        title=${`${m.user_id} · ${st.word}\nAlt+[ / Alt+] go through the team`}>
+        title=${`${m.user_id} · ${st.word}\n${shortcut("teammates")} go through the team`}>
         <${TeamMate} r=${m} team=${crew.team} unread=${unreadFor(m.user_id)} />
       </a>`;
 	})}
@@ -20747,6 +20879,57 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
     ${myTasks.length === 0 ? m$1`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>` : myTasks.map((t) => m$1`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
           agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}`}
   </div>`;
+}
+//#endregion
+//#region web/src/supervisor-pin.js
+function useSupervisorShortcut(state, route) {
+	const stateRef = A(state);
+	stateRef.current = state;
+	_(() => {
+		const onKey = (e) => {
+			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyS" || e.isComposing || document.querySelector("dialog[open]")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (e.repeat) return;
+			const id = supervisorTarget(stateRef.current);
+			if (!id) {
+				showNotice(`No supervisor is set, so ${shortcut("supervisor")} has nothing to open. Appoint one with: buzz supervisor <handle>`);
+				return;
+			}
+			const here = parseAgentRoute(location.hash)?.user === id;
+			requestFullTerminal(id, { toggle: here });
+			if (!here) location.hash = agentHash(id);
+		};
+		addEventListener("keydown", onKey, true);
+		return () => removeEventListener("keydown", onKey, true);
+	}, []);
+	const loaded = !!state;
+	h(() => {
+		if (route !== "#/supervisor" || !loaded) return;
+		const id = supervisorTarget(stateRef.current);
+		if (id) requestFullTerminal(id);
+		history.replaceState(null, "", id ? agentHash(id) : "#/");
+		dispatchEvent(new HashChangeEvent("hashchange"));
+	}, [route, loaded]);
+}
+function SupervisorPin({ state, focusUser }) {
+	const id = state.supervisor?.user_id;
+	if (!id) return null;
+	const r = (state.recipients || []).find((a) => a.user_id === id);
+	const st = r ? STATE[agentStatus(r)] || STATE.unknown : STATE.stopped;
+	const line = r ? agentPreview(r) : "not registered";
+	const here = focusUser === id;
+	return m$1`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
+    aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
+    aria-keyshortcuts=${ariaKeys("supervisor")}
+    title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${shortcut("supervisor")} opens its terminal full-window.`}>
+    ${r ? m$1`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />` : m$1`<span class="crown supervisor" aria-hidden="true">✪</span>`}
+    <span class="supervisor-pin-label"><span aria-hidden="true">✪</span> supervisor</span>
+    <span class="supervisor-pin-name">${id}</span>
+    <span class=${`status ${st.cls}`} title=${st.word}></span>
+    ${line && m$1`<span class="supervisor-pin-line">${line}</span>`}
+    <span class="supervisor-pin-go" aria-hidden="true">→</span>
+  </a>`;
 }
 //#endregion
 //#region web/src/idle-compact.js
@@ -21080,7 +21263,6 @@ function App() {
 		updateRoster(false);
 		requestAnimationFrame(() => toggleRef.current?.focus());
 	};
-	const rosterShortcut = IS_MAC ? "⌘B" : "Ctrl+B";
 	_(() => {
 		const onKey = (e) => {
 			if (!platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey || e.isComposing || e.defaultPrevented || document.activeElement?.isContentEditable || document.querySelector("dialog[open], .thread.focused")) return;
@@ -21338,18 +21520,18 @@ function App() {
 			].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable && !document.querySelector("dialog[open]")) {
 				if (rosterOpenRef.current) closeRoster();
 			}
-			if (e.code === "KeyH" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector(".quick-switch[open]") && location.hash !== "#/" && location.hash !== "") {
+			if (e.code === "KeyH" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector("dialog[open]") && location.hash !== "#/" && location.hash !== "") {
 				e.preventDefault();
 				location.hash = "#/";
 			}
-			if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector(".quick-switch[open]")) {
+			if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector("dialog[open]")) {
 				e.preventDefault();
 				const user = parseAgentRoute(location.hash)?.user;
-				if (taskKeys.current.some((r) => r.user_id === user) && !document.querySelector("dialog[open]")) openTask({ user });
+				if (taskKeys.current.some((r) => r.user_id === user)) openTask({ user });
 				else requestTaskFocus();
 			}
 			const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
-			if (by && platformModifier(e) && e.shiftKey && !e.altKey && !e.isComposing && !document.querySelector(".quick-switch[open]")) {
+			if (by && platformModifier(e) && e.shiftKey && !e.altKey && !e.isComposing && !document.querySelector("dialog[open]")) {
 				e.preventDefault();
 				location.hash = stepView(location.hash, viewsRef.current, by);
 			}
@@ -21406,8 +21588,8 @@ function App() {
     <h1 style="cursor:pointer" onClick=${() => {
 		location.hash = "#/";
 	}}>Buzz</h1>
-    <nav class="views" aria-label="views" title=${`Switch views: ${IS_MAC ? "⌘⇧[ / ⌘⇧]" : "Ctrl+Shift+[ / ]"}`}>
-      <a href="#/" class=${onOverview ? "on" : ""} title=${`Overview (${IS_MAC ? "⌥H" : "Alt+H"})`} aria-keyshortcuts="Alt+h">overview</a>
+    <nav class="views" aria-label="views" title=${`Switch views: ${shortcut("views")}`}>
+      <a href="#/" class=${onOverview ? "on" : ""} title=${`Overview (${shortcut("overview")})`} aria-keyshortcuts=${ariaKeys("overview")}>overview</a>
       ${agentTab && m$1`<a class=${`agent-view-tab ${focusUser ? "on" : ""}`} href=${agentTabHash}
         aria-current=${focusUser ? "page" : null} title=${`Return to ${agentTab.user_id}`}>
         <span aria-hidden="true">${harnessStyle(agentTab.flavor).mark}</span>
@@ -21428,12 +21610,13 @@ function App() {
 	}} />
     ${!(compact && onOverview) && m$1`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
       aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
-      title=${`Toggle agent sidebar (${rosterShortcut})`} aria-keyshortcuts=${IS_MAC ? "Meta+b" : "Control+b"}>
-      sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0} ${!compact && m$1`<kbd>${rosterShortcut}</kbd>`}
+      title=${`Toggle agent sidebar (${shortcut("sidebar")})`} aria-keyshortcuts=${ariaKeys("sidebar")}>
+      sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0}
     </button>`}
     <div class="right">
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
+      <${ShortcutHelp} />
       <${Settings} />
       <${Clock} />
       ${STANDALONE && m$1`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"

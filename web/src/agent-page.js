@@ -1,5 +1,6 @@
 // An agent's page: its status, controls, conversations, and tasks.
 import { oldBuzz } from "./machines.js";
+import { shortcut } from "./shortcuts.js";
 import { contextChip } from "./context.js";
 import { OwnerNote } from "./owner-note.js";
 import { useAgentHistory } from "./agent-history.js";
@@ -71,7 +72,7 @@ export function useTeammateKeys(members) {
   current.current = members;
   useEffect(() => {
     const onKey = (e) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || document.querySelector(".quick-switch[open]")) return;
+      if (!e.altKey || e.ctrlKey || e.metaKey || document.querySelector("dialog[open]")) return;
       const members = current.current;
       const here = parseAgentRoute(location.hash)?.user ?? null;
       const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
@@ -105,7 +106,7 @@ function TeamStrip({ crew, user, unreadFor }) {
       const here = m.user_id === user;
       return html`<a key=${m.user_id} href=${agentHash(m.user_id)}
         class=${`team-mate ${here ? "here" : ""}`} aria-current=${here ? "page" : null}
-        title=${`${m.user_id} · ${st.word}\nAlt+[ / Alt+] go through the team`}>
+        title=${`${m.user_id} · ${st.word}\n${shortcut("teammates")} go through the team`}>
         <${TeamMate} r=${m} team=${crew.team} unread=${unreadFor(m.user_id)} />
       </a>`;
     })}

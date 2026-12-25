@@ -5,13 +5,12 @@
 // the key then says so in a notice.
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
-import { Bee, IS_MAC, STATE, agentStatus, focusHash, platformModifier } from "./shared.js";
+import { Bee, STATE, agentStatus, focusHash, platformModifier } from "./shared.js";
 import { agentPreview } from "./agent-preview.js";
+import { ariaKeys, shortcut } from "./shortcuts.js";
 import { showNotice } from "./dialogs.js";
 import { agentHash, parseAgentRoute } from "./agent-route.js";
 import { requestFullTerminal, SUPERVISOR_ROUTE, supervisorTarget } from "./full-terminal.js";
-
-export const SUPERVISOR_SHORTCUT = IS_MAC ? "⌘⇧S" : "Ctrl+Shift+S";
 
 // Cmd+Shift+S opens the supervisor's page with its terminal filling the
 // window; pressed there, it toggles the full terminal. #/supervisor (the Mac
@@ -28,7 +27,7 @@ export function useSupervisorShortcut(state, route) {
       if (e.repeat) return;
       const id = supervisorTarget(stateRef.current);
       if (!id) {
-        showNotice(`No supervisor is set, so ${SUPERVISOR_SHORTCUT} has nothing to open. `
+        showNotice(`No supervisor is set, so ${shortcut("supervisor")} has nothing to open. `
           + "Appoint one with: buzz supervisor <handle>");
         return;
       }
@@ -58,15 +57,14 @@ export function SupervisorPin({ state, focusUser }) {
   const here = focusUser === id;
   return html`<a class=${`supervisor-pin ${here ? "on" : ""}`} href=${focusHash(id)}
     aria-current=${here ? "page" : null} aria-label=${`Open supervisor ${id}`}
-    aria-keyshortcuts=${IS_MAC ? "Meta+Shift+S" : "Control+Shift+S"}
-    title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${SUPERVISOR_SHORTCUT} opens its terminal full-window.`}>
+    aria-keyshortcuts=${ariaKeys("supervisor")}
+    title=${`${line ? `${id} (${st.word}): ${line}` : `${id} (${st.word})`}. ${shortcut("supervisor")} opens its terminal full-window.`}>
     ${r ? html`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />`
         : html`<span class="crown supervisor" aria-hidden="true">✪</span>`}
     <span class="supervisor-pin-label"><span aria-hidden="true">✪</span> supervisor</span>
     <span class="supervisor-pin-name">${id}</span>
     <span class=${`status ${st.cls}`} title=${st.word}></span>
     ${line && html`<span class="supervisor-pin-line">${line}</span>`}
-    <kbd class="supervisor-pin-key">${SUPERVISOR_SHORTCUT}</kbd>
     <span class="supervisor-pin-go" aria-hidden="true">→</span>
   </a>`;
 }

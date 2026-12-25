@@ -139,18 +139,13 @@ test('the supervisor key works from inside a tab page', async () => {
   } finally { await page.close(); }
 });
 
-test('the supervisor key shows on the pin and in the agent switcher', async () => {
+test('the pin names the supervisor key in its tooltip', async () => {
   const { page, state, errors } = await openMocked(browser, 1280, 900, false);
+  state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
   try {
     await page.goto(base + '#/');
-    // With no supervisor the pin is hidden, but the switcher still lists the key.
-    await page.locator('.quick-switch-launchers').getByRole('button', { name: /agents/ }).click();
-    const help = page.locator('dialog.quick-switch[open] .quick-switch-help');
-    assert.match(await help.textContent(), /Ctrl\+Shift\+S supervisor/);
-    await page.keyboard.press('Escape');
-    state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
     await pin(page).waitFor();
-    assert.equal(await pin(page).locator('kbd.supervisor-pin-key').textContent(), 'Ctrl+Shift+S');
+    assert.match(await pin(page).getAttribute('title'), /Ctrl\+Shift\+S opens its terminal/);
     assert.equal(await pin(page).getAttribute('aria-keyshortcuts'), 'Control+Shift+S');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

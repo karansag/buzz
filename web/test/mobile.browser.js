@@ -253,7 +253,6 @@ test('phone: the sidebar slides over the page and closes by tap, swipe, link and
       document.querySelector('#agent-sidebar').getBoundingClientRect().left >= innerWidth);
     assert.equal(await drawer.isVisible(), false);
     assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
-    assert.equal(await toggle.locator('kbd').count(), 0);
     assert.ok((await toggle.boundingBox()).height >= 44);
 
     await toggle.tap();

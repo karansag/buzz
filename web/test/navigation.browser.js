@@ -327,7 +327,7 @@ test('switchers support arrows, touch, team fallback, and small viewports', asyn
   state.recipients.find(a => a.user_id === 'stoat').pane_alive = false;
   try {
     await page.goto(base + '#/');
-    await page.getByRole('button', {name:/^teams .*K/}).click();
+    await page.locator('.quick-switch-launchers').getByRole('button', {name:'teams'}).click();
     const dialog = page.getByRole('dialog', {name:'Switch team'});
     await dialog.waitFor();
     await dialog.getByRole('option').first().click();
@@ -407,7 +407,7 @@ for (const platform of ['MacIntel', 'Linux x86_64']) {
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
       await page.setViewportSize({width:390,height:844});
       // At phone width the shortcut opens the slide-over and leaves the desktop choice alone.
-      await page.waitForSelector('.roster-toggle kbd', {state:'detached'});
+      await page.waitForFunction(() => document.querySelector('.roster-toggle').getAttribute('aria-expanded') === 'false');
       await page.keyboard.press(`${modifier}+b`);
       await page.waitForSelector('.roster-toggle[aria-expanded="true"]');
       assert.equal(await page.evaluate(() => localStorage.getItem('swarm-roster-open')), 'false');
