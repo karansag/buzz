@@ -4,6 +4,7 @@ transcript, writes the new session and launches it, on its own files."""
 import json
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -61,7 +62,7 @@ class Mac:
 
     def respawned(self, pane, cwd, launch):
         self.launched.append(launch)
-        self.front = "pi"
+        self.front = "claude" if "claude --" in launch else "pi"
         return self.respawn
 
     def kinds(self):
@@ -324,6 +325,32 @@ def test_an_older_node_is_not_asked_and_the_reason_says_to_update_it(far):
     assert far.mac.asked == []
     [row] = [r for r in far.owner.get("/api/state").json()["recipients"] if r["user_id"] == "puffin"]
     assert "update Buzz on macbook" in row["no_switch"]
+
+
+@pytest.mark.parametrize("far", [protocol.FEATURES, tuple(f for f in protocol.FEATURES if f != "handoff_return")],
+                         indirect=True, ids=["new", "older"])
+def test_an_older_node_that_always_converts_is_not_told_the_option(far, request):
+    r = far.ask(dry_run=True, convert=True)
+    assert r.status_code == 200, r.text
+    asked = next(each for each in far.mac.asked if each["kind"] == "handoff_plan")
+    assert ("convert" in asked["args"]["options"]) == ("new" in request.node.name)
+
+
+def test_the_node_continues_the_earlier_session_there(far):
+    source = json.dumps({**json.loads(line(SECRET)), "uuid": "u", "parentUuid": None}) + "\n"
+    far.mac.source.write_text(source)
+    there = far.switch().json()["plan"]
+    db.register(far.conn, "puffin", "%1", there["session_id"], flavor="pi", tmux_server=SERVER, node="macbook",
+                harness_process=PROCESS.key)
+    seen = far.ask(to="claude", dry_run=True)
+    assert seen.status_code == 200, seen.text
+    seen = seen.json()["plan"]
+    assert seen["returns"] and seen["return_note"].startswith("it was on claude before and continues a copy of that session")
+    r = far.switch(to="claude")
+    assert r.status_code == 200, r.text
+    copy = Path(r.json()["plan"]["session_path"])
+    assert SECRET in copy.read_text() and far.mac.source.read_text() == source and SECRET not in r.text
+    assert (far.row["flavor"], far.row["agent_id"]) == ("claude", r.json()["plan"]["session_id"])
 
 
 def test_the_dashboard_can_offer_the_switch_for_a_node_that_can(far):

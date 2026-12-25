@@ -124,7 +124,7 @@ def test_what_starts_must_be_what_the_plan_showed(seen, monkeypatch, what):
 
 @pytest.mark.parametrize("fingerprint, why", [
     (None, "none was sent"), ("", "none was sent"), ("x", "not the fingerprint of a plan"),
-    ("a.b.c.d.e.f", "registration changed")])
+    ("a.b.c.d.e.f.g", "registration changed")])
 def test_a_switch_without_a_plan_is_refused(seen, fingerprint, why):
     refused(seen, why, fingerprint=fingerprint)
 

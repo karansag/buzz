@@ -924,7 +924,7 @@ def test_a_handoff_from_before_call_ids_were_kept_is_still_read(to, fake_homes, 
         turns = handoff._seeded_turns(_prompt(item))
     else:
         note = handoff._session_note(item.session_path)
-        about, rows = note.read_text().splitlines()
+        about, rows, _ = note.read_text().splitlines()
         rows = [{k: row[k] for k in ("digest", "voice", "summary")} for row in json.loads(rows)]
         note.write_text(f"{about}\n{json.dumps(rows)}\n")
         turns = handoff.read_turns("claude", item.session_path)
@@ -989,7 +989,7 @@ def test_the_pi_model_of_the_plan_is_the_one_that_is_written(fake_homes, monkeyp
     # Nor does a change in the middle of a plan matter.
     pi_shortlist(fake_homes, "first/same")
     carry = handoff._carry
-    monkeypatch.setattr(handoff, "_carry", lambda item: (carry(item), pi_shortlist(fake_homes, "a/same", "b/same"))[0])
+    monkeypatch.setattr(handoff, "_carry", lambda item, convert: (carry(item, convert), pi_shortlist(fake_homes, "a/same", "b/same"))[0])
     assert handoff.plan(recipient(), "pi", "same").pi_model == ("first", "same")
 
 
@@ -1103,7 +1103,7 @@ def test_a_damaged_note_takes_no_words_away(damage, fake_homes):
     whole = handoff.plan(onward, "claude")
     assert whole.review_note is None and "[tool result] NOT PASSED" in [turn.text for turn in whole.kept]
     note = handoff._session_note(item.session_path)
-    about, rows = map(json.loads, note.read_text().splitlines())
+    about, rows, _ = map(json.loads, note.read_text().splitlines())
     damage({"result": rows[-1], "order": next(row for row in rows if row["digest"] == handoff._digest(handoff.Turn("user", "DO NOT DEPLOY")))})
     note.write_text(f"{json.dumps(about)}\n{json.dumps(rows)}\n")
     damaged = handoff.plan(onward, "claude")
@@ -1121,7 +1121,7 @@ def test_a_note_that_lost_its_ids_makes_the_agent_wait(name, key, fake_homes):
     item = handoff.plan(recipient(flavor="codex", agent_id="one-call"), "pi")
     assert handoff.apply(item, lambda cwd, command: OK)[0] == "ok"
     note = handoff._session_note(item.session_path)
-    about, rows = map(json.loads, note.read_text().splitlines())
+    about, rows, _ = map(json.loads, note.read_text().splitlines())
     next(row for row in rows if row[key])[key] = []
     note.write_text(f"{json.dumps(about)}\n{json.dumps(rows)}\n")
     for max_chars in (32, None):
@@ -2241,7 +2241,7 @@ def test_a_long_summary_survives_a_native_round_trip_whole_and_first(middle, fak
     middle_turns = handoff.read_turns(middle, there.session_path)
     same = middle_turns[0] == original
     assert same and middle_turns[-1].text == "carry on"
-    back = handoff.plan(recipient(flavor=middle, agent_id=there.session_id), "claude", max_chars=21_000)
+    back = handoff.plan(recipient(flavor=middle, agent_id=there.session_id), "claude", max_chars=21_000, convert=True)
     assert back.skip is None and handoff.apply(back, lambda cwd, command: OK)[0] == "ok"
     # The session written back starts with the handoff note; read again, the
     # summary is first, whole and marked, so a third switch keeps it too.
@@ -2320,10 +2320,10 @@ def carried(item) -> str:
 
 
 def switched(**over):
-    """Plan and apply a switch; returns it with the prompt it launched with."""
+    """Plan and apply a switch that converts; returns it with the prompt it launched with."""
     to = over.pop("to")
     max_chars = over.pop("max_chars", None)
-    item = handoff.plan(recipient(**over), to, max_chars=max_chars, rewrite=True)
+    item = handoff.plan(recipient(**over), to, max_chars=max_chars, rewrite=True, convert=True)
     assert item.skip is None
     calls = []
     assert handoff.apply(item, lambda cwd, command: calls.append(command) or OK)[0] == "ok"
@@ -2839,7 +2839,7 @@ def test_a_wait_outlives_its_note(middle, damage, fake_homes):
         note.unlink()
     else:
         whole = note.read_text()
-        about, rows, _ = whole.split("\n")
+        about, rows, *_ = whole.split("\n")
         foreign = json.dumps([{**row, "digest": "0" * 64} for row in json.loads(rows)])
         note.write_text({"cut": "{", "other": "[]\n[]\n", "partial": about + "\n[{",
                          "empty": json.dumps({**json.loads(about), "turns": 0}) + "\n[]\n",

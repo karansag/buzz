@@ -5,10 +5,10 @@ import { Dialog } from "./dialogs.js";
 
 const TARGETS = ["claude", "codex", "pi", "agy"];
 
-async function switchRequest(user, { to, model }, fingerprint, signal) {
+async function switchRequest(user, { to, model, convert }, fingerprint, signal) {
   const dryRun = fingerprint === null;
   const res = await api(`/agents/${encodeURIComponent(user)}/switch`, {
-    json: { to, ...(model && { model }), dry_run: dryRun, ...(!dryRun && { fingerprint }) }, signal,
+    json: { to, ...(model && { model }), ...(convert && { convert }), dry_run: dryRun, ...(!dryRun && { fingerprint }) }, signal,
   });
   if (!res.status) throw new Error(dryRun ? "Could not get a switch plan." : "Switch not confirmed. Check the agent before retrying.");
   if (res.status < 200 || res.status >= 300) {
@@ -118,12 +118,22 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       ${error || reason || currentPreview?.error}
     </p>`}
     ${changed && html`<p class="switch-harness-warning" role="alert">${changed}.</p>`}
-    ${plan && html`<p class="switch-harness-plan" aria-live="polite">
+    ${(plan?.returns || choice.convert) && html`<label class="switch-harness-convert">
+      <input type="checkbox" disabled=${busy} checked=${!!choice.convert}
+        onChange=${event => changeChoice({ ...choice, convert: event.currentTarget.checked })} />
+      Convert the conversation instead
+    </label>`}
+    ${plan?.returns && html`<p class="switch-harness-plan" aria-live="polite">
+      ${user}: ${plan.return_note}.${plan.cwd && html` Folder: <code>${plan.cwd}</code>.`}
+      ${plan.dropped > 0 && html`${" "}<span class="switch-harness-warning">${plan.dropped} of the turns since then dropped</span> to fit ${plan.max_chars} chars.`}
+    </p>`}
+    ${plan && !plan.returns && html`<p class="switch-harness-plan" aria-live="polite">
       Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
       ${plan.cwd && html` in <code>${plan.cwd}</code>`}.${" "}
       <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped</span>
       ${" "}to fit ${plan.max_chars} chars.
     </p>`}
+    ${plan?.return_note && !plan.returns && html`<p>Note: ${plan.return_note}.</p>`}
     ${plan?.copy_note && html`<p>Note: ${plan.copy_note}.</p>`}
     ${plan?.access_note && html`<p class="switch-harness-warning">${plan.access_note}.</p>`}
     ${plan?.model_note && html`<p class="switch-harness-warning">${plan.model_note}.</p>`}

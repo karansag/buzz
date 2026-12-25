@@ -1834,6 +1834,8 @@ dialog.page-dialog.restart-dialog { width: min(700px, calc(100vw - 24px)); }
 .switch-harness-dialog h2 { display: block; margin: 0; font-size: 17px; overflow-wrap: anywhere; }
 .switch-harness-dialog h2::after { content: none; }
 .switch-harness-dialog label { display: grid; gap: 5px; }
+.switch-harness-dialog label.switch-harness-convert { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.switch-harness-dialog label.switch-harness-convert input { flex: none; width: 20px; height: 20px; margin: 0; }
 .switch-harness-dialog select { width: 100%; min-height: 44px; font-size: 16px; }
 .switch-harness-dialog p { margin: 0; overflow-wrap: anywhere; }
 .switch-harness-dialog .switch-harness-plan { padding: 10px; background: var(--panel); border-radius: 6px; }

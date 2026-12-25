@@ -16758,12 +16758,13 @@ var TARGETS = [
 	"pi",
 	"agy"
 ];
-async function switchRequest(user, { to, model }, fingerprint, signal) {
+async function switchRequest(user, { to, model, convert }, fingerprint, signal) {
 	const dryRun = fingerprint === null;
 	const res = await api(`/agents/${encodeURIComponent(user)}/switch`, {
 		json: {
 			to,
 			...model && { model },
+			...convert && { convert },
 			dry_run: dryRun,
 			...!dryRun && { fingerprint }
 		},
@@ -16886,12 +16887,25 @@ function SwitchHarnessDialog({ r, reason, onClose, onApplied }) {
       ${error || reason || currentPreview?.error}
     </p>`}
     ${changed && m$1`<p class="switch-harness-warning" role="alert">${changed}.</p>`}
-    ${plan && m$1`<p class="switch-harness-plan" aria-live="polite">
+    ${(plan?.returns || choice.convert) && m$1`<label class="switch-harness-convert">
+      <input type="checkbox" disabled=${busy} checked=${!!choice.convert}
+        onChange=${(event) => changeChoice({
+		...choice,
+		convert: event.currentTarget.checked
+	})} />
+      Convert the conversation instead
+    </label>`}
+    ${plan?.returns && m$1`<p class="switch-harness-plan" aria-live="polite">
+      ${user}: ${plan.return_note}.${plan.cwd && m$1` Folder: <code>${plan.cwd}</code>.`}
+      ${plan.dropped > 0 && m$1`${" "}<span class="switch-harness-warning">${plan.dropped} of the turns since then dropped</span> to fit ${plan.max_chars} chars.`}
+    </p>`}
+    ${plan && !plan.returns && m$1`<p class="switch-harness-plan" aria-live="polite">
       Moves ${plan.turns} turns (${plan.chars} chars) from ${plan.from_flavor} to ${plan.to}
       ${plan.cwd && m$1` in <code>${plan.cwd}</code>`}.${" "}
       <span class=${plan.dropped > 0 ? "switch-harness-warning" : null}>${plan.dropped} older turns dropped</span>
       ${" "}to fit ${plan.max_chars} chars.
     </p>`}
+    ${plan?.return_note && !plan.returns && m$1`<p>Note: ${plan.return_note}.</p>`}
     ${plan?.copy_note && m$1`<p>Note: ${plan.copy_note}.</p>`}
     ${plan?.access_note && m$1`<p class="switch-harness-warning">${plan.access_note}.</p>`}
     ${plan?.model_note && m$1`<p class="switch-harness-warning">${plan.model_note}.</p>`}

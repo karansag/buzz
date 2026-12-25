@@ -944,6 +944,8 @@ class RemoteNode:
                      fingerprint: str | None) -> Planned:
         if why := self.no_handoff():
             raise Unavailable(why)
+        if "handoff_return" not in self.features:  # it always converts, and does not know the option
+            options = {key: value for key, value in options.items() if key != "convert"}
         r = self._call("handoff_plan", HANDOFF_TTL, pane=agent["tmux_pane"],
                        agent={k: agent.get(k) for k in (*HANDOFF_AGENT, "status")}, options=options,
                        expected=expected.to_wire(), dry_run=dry_run, fingerprint=fingerprint,

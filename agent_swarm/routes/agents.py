@@ -147,6 +147,8 @@ class SwitchReq(ActorFields):
     rewrite: bool = Field(default=False, description="Allow the harness it is already on: its session is written again.")
     over_window: bool = Field(default=False, description="Switch even when the conversation would fill more "
                                                          "than half of the target model's window.")
+    convert: bool = Field(default=False, description="Convert the conversation even when the agent could continue "
+                                                     "a copy of its earlier session on that harness.")
     dry_run: bool = Field(default=False, description="Report the plan without writing or launching.")
     fingerprint: str | None = Field(default=None, max_length=200, description=(
         "`plan.fingerprint` of the dry run this switch applies. Required without dry_run: the switch is refused "
@@ -1325,7 +1327,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 item = node.handoff_plan(
                     {**row, "cwd": cwd, "status": status},
                     {"to": req.to, "model": req.model, "max_chars": req.max_chars, "force": req.force,
-                     "rewrite": req.rewrite, "over_window": req.over_window},
+                     "rewrite": req.rewrite, "over_window": req.over_window, "convert": req.convert},
                     _expected(row, req.force), dry_run=req.dry_run, fingerprint=req.fingerprint)
             except nodes.Unavailable as error:
                 raise HTTPException(status_code=409, detail={"error": str(error)}) from error

@@ -128,6 +128,15 @@ def test_over_window_is_sent_apart_from_force(switch_hub):
     assert client.main(["switch", "stoat", "--to", "pi", "--over-window"]) == 0
     assert [(p["over_window"], p["force"]) for _, p in switch_hub.posts] == [(True, False)]
 
+
+def test_the_conversion_is_asked_for_and_stays_in_the_command_that_applies_the_plan(switch_hub, capsys):
+    assert client.main(["switch", "stoat", "--to", "pi"]) == 0
+    assert client.main(["switch", "stoat", "--to", "pi", "--convert"]) == 0
+    assert [p.get("convert") for _, p in switch_hub.posts] == [None, True]
+    said = capsys.readouterr().err.strip().splitlines()
+    assert "--convert" not in said[0] and "--convert --apply --plan" in said[-1]
+
+
 def test_an_applied_switch_says_the_agent_waits_and_why(switch_hub, fake_hub, capsys):
     answer = fake_hub.handler
 

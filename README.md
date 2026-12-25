@@ -112,6 +112,18 @@ A switch, like a restart, kills only the agent's own harness process. That must 
 
 `buzz switch` reads the source transcript (read-only), preserves the latest compaction summary if present, and launches the target harness in the same pane under the same handle. Claude, Pi and Codex (0.177.3 or later) resume a session Buzz writes for them. agy, and an older Codex, start fresh and read the conversation from handoff files in `~/.agent-swarm/handoffs`, in parts small enough for one read each. The plan, the dialog and the command say that the conversation is copied to the other harness and its model provider, and when that harness runs commands without asking (Codex `--yolo`, agy `--dangerously-skip-permissions`, Pi always). A Pi model that Buzz cannot resolve is refused. `--force` allows a busy agent; `--rewrite` allows the harness it is already on. A tool result that the source marks as failed says so in its note (Codex does not mark them). Images stay behind: after one in a message the agent waits for you; for those in tool results, the plan and the handoff note give the number. Turns that were taken back (a rewind, another branch, a Codex rollback) stay behind; where the transcript does not say which branch is active, the text travels and the agent waits for you. A forked Codex session only points to the session it came from. Buzz reads that one too, up to the fork, also when it is archived; if it cannot, the plan says so and the agent waits for you.
 
+An agent that comes back to Claude, Codex or Pi continues its own earlier session there, with its full tool output and thinking. Buzz makes a copy of that session under a new id and adds only the turns since, also when the agent was on several other harnesses in between. The old file is only read. The first new turn tells the agent where it was, and that files may have changed. Nothing starts by itself in the copy: scheduled jobs of a Claude session do not run again, and the agent is told to set up those it still needs. (Jobs in a project's `.claude/scheduled_tasks.json` belong to the project; the plan names the file.) The copy does not enter a worktree again and has no goal or stop hook of the old session. It brings no permission mode and no allowed tools from before: the agent has the rights that the switch starts Claude with. If the old session was in plan mode, the plan and the first message say so. Buzz converts the conversation as described above, and the plan's `return_note` says why, when:
+
+- it knows no earlier session: the agent was never there, or left it before Buzz kept track of this;
+- its own note of what a switch wrote into the old session is gone or damaged;
+- the old session has changed since, is gone, or is over 200 MB, or its copy would leave less than 5 GB free on the disk (Buzz never deletes old sessions);
+- it is not certain what is new, for example because a Claude or Pi session in between was compacted, or because the agent was on agy in between;
+- the old session and the new turns would fill more than three quarters of the target's window (`--over-window` allows it);
+- the old Claude session used a tool to schedule or watch something that this Buzz does not know;
+- the old Codex session is with another model provider than Codex uses now.
+
+`--convert`, or the checkbox in the dialog, asks for the conversion.
+
 An agent on another machine is switched by its own node, which needs a Buzz with this feature. The node reads the transcript, chooses the files it writes, and launches the harness with the command configured on the hub, as a restart does; only the plan goes to the hub. It does this only for an agent that is registered on that machine and runs in its pane, writes only new files, and removes them when nothing was launched.
 
 A switch is bound to its plan. The plan has a fingerprint of the agent's registration and session, its conversation, the options, and what will be launched. The hub refuses a switch when one of these is different now, says which, and returns the new plan; the dashboard then shows that one before you can switch. With `--force` the conversation may have gone on since the plan, but it must still begin with what the plan showed. The switch writes the conversation that it checked. If the agent's transcript changes while that happens, nothing is switched, unless forced.
@@ -265,6 +277,7 @@ npm run test:browser         # desktop, tablet, and phone browser tests
 
 - Dashboard source lives in `web/` (Preact + HTM + Vite). Commit rebuilt `agent_swarm/portal.html` and `agent_swarm/static/` assets so running the hub requires only Python.
 - Verify live changes against a scratch server (`AGENT_SWARM_DB=./scratch.sqlite AGENT_SWARM_PORT=8799 buzz-server`), never against your production hub on port 8765.
+- After a big Claude Code update, run `uv run python tests/manual/claude_copy_jobs.py FOLDER` by hand. It checks with the real Claude that a scheduled job does not start again in the copy that Buzz makes when an agent comes back.
 - Keep commit messages plain, with no AI attribution footers.
 - Regenerate README screenshots and GIFs via [demo/README.md](demo/README.md).
 

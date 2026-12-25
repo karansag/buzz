@@ -64,7 +64,7 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #                 like a restart, and not with the node's own.
 #   send_now: send_key knows the purpose "send_now" (queued messages).
 FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed", "handoff",
-            "hub_commands", "send_now")
+            "hub_commands", "send_now", "handoff_return")
 
 
 def hello(

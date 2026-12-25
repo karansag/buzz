@@ -318,3 +318,59 @@ for (const open of [true, false]) {
     } finally { await page.close(); }
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`an agent that was on the harness before continues there, or is converted on request, at ${width}px`, async () => {
+    const { page, errors } = await openPage(browser, {
+      viewport: { width, height: 800 }, isMobile: width === 390, hasTouch: width === 390,
+    });
+    const state = await mock(page);
+    state.recipients.find(row => row.user_id === "stoat").flavor = "codex";
+    const requests = [];
+    await page.route("**/agents/stoat/switch", async route => {
+      const request = route.request().postDataJSON();
+      requests.push(request);
+      const returns = request.to === "claude" && !request.convert;
+      await route.fulfill({ json: { ok: true, applied: !request.dry_run, plan: {
+        from_flavor: "codex", to: request.to, turns: 14, chars: 3200, cwd: "/tmp/fictional-project", dropped: 0, max_chars: 150000,
+        returns, fingerprint: `${request.to}-${returns}`,
+        return_note: returns ? "it was on claude before and continues a copy of that session (12.3 MB), plus the 14 turns since then"
+          : `the conversation is converted for ${request.to}, because ${request.convert ? "that is what was asked for"
+            : "Buzz knows no earlier pi session of this agent"}`,
+      } } });
+    });
+    try {
+      await page.goto(base + "#/agent/stoat");
+      const controls = page.locator(".agent-controls");
+      await controls.getByRole("button", { name: "more", exact: true }).click();
+      await controls.getByRole("button", { name: "switch harness" }).click();
+      const dialog = page.getByRole("dialog", { name: "Switch harness for stoat" });
+      const target = dialog.getByRole("combobox", { name: "Target harness" });
+      const convert = dialog.getByRole("checkbox", { name: "Convert the conversation instead" });
+      // Never there before: nothing to choose, and the reason is said.
+      await target.selectOption("pi");
+      await dialog.getByText("Note: the conversation is converted for pi, because Buzz knows no earlier pi session of this agent.", { exact: true }).waitFor();
+      assert.equal(await dialog.getByRole("checkbox").count(), 0);
+      await target.selectOption("claude");
+      await dialog.getByText("stoat: it was on claude before and continues a copy of that session (12.3 MB), plus the 14 turns since then. Folder: /tmp/fictional-project.", { exact: true }).waitFor();
+      assert.equal(await dialog.getByText(/^Moves 14 turns/).count(), 0);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/return-${width}.png` });
+      await convert.check();
+      await dialog.getByText("Note: the conversation is converted for claude, because that is what was asked for.", { exact: true }).waitFor();
+      await dialog.getByText(/^Moves 14 turns/).waitFor();
+      assert.equal(await convert.isChecked(), true);
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/convert-${width}.png` });
+      await convert.uncheck();
+      await dialog.getByText(/^stoat: it was on claude before/).waitFor();
+      await dialog.getByRole("button", { name: "switch", exact: true }).click();
+      await dialog.waitFor({ state: "detached" });
+      assert.deepEqual(requests.map(request => [request.to, request.convert, request.dry_run]), [
+        ["pi", undefined, true], ["claude", undefined, true], ["claude", true, true], ["claude", undefined, true],
+        ["claude", undefined, false]]);
+      assert.equal(requests.at(-1).fingerprint, "claude-true");
+      assert.deepEqual(errors, []);
+    } finally {
+      await page.close();
+    }
+  });
+}
