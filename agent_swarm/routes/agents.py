@@ -189,6 +189,7 @@ class TerminalReq(BaseModel):
 
     text: str | None = Field(default=None, max_length=4000)
     key: str | None = None
+    send_queued: bool = False
 
 
 class ResumeReq(ActorFields):
@@ -1422,10 +1423,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         `text` is pasted and submitted, like a line typed at the prompt
         (`/fast`, `/model sonnet`). `key` presses one key, for menu navigation,
         or one of the harness's control keys (harnesses.ControlKey). Neither is a message: no prefix, no envelope,
-        no message row.
+        no message row. `send_queued` presses the key that makes this harness
+        take its queued messages at once, only while its screen shows one.
         """
-        if (req.text is None) == (req.key is None):
-            raise HTTPException(status_code=422, detail={"error": "send exactly one of text or key"})
+        if [req.text is not None, req.key is not None, req.send_queued].count(True) != 1:
+            raise HTTPException(status_code=422, detail={"error": "send exactly one of text, key or send_queued"})
         if req.text is not None and not req.text.strip():
             raise HTTPException(status_code=422, detail={"error": "text is empty"})
         recipient = hub.agent_or_404(user_id)
@@ -1439,12 +1441,21 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                     status_code=422,
                     detail={"error": f"unknown key {req.key}", "keys": allowed},
                 )
+        flavor = recipient.get("flavor")
+        send_now = harnesses.send_now_for_flavor(flavor)
+        if req.send_queued and send_now is None:
+            raise HTTPException(status_code=422, detail={"error": f"{flavor or 'this harness'} has no key for this"})
         node = hub.node_of(recipient)
         reason = hub.offline(recipient, node, hub.try_snapshot(node))
         if reason is not None:
             raise HTTPException(status_code=409, detail={"error": reason})
         pane, server = recipient["tmux_pane"], recipient.get("tmux_server")
-        if req.key is not None:
+        if req.send_queued:
+            sent = hub.type_into(recipient, node, lambda: node.send_key(
+                nodes.new_op_id(), pane, server, send_now.key, purpose="send_now", flavor=flavor), by_owner=True)
+            if sent.status == "failed":
+                raise HTTPException(status_code=409, detail={"error": sent.error})
+        elif req.key is not None:
             sent = hub.type_into(recipient, node, lambda: node.send_key(nodes.new_op_id(), pane, server, req.key,
                                                                         purpose="owner"), by_owner=True)
         else:

@@ -1645,6 +1645,43 @@ def test_state_reports_control_keys_by_flavor(client):
     assert [k["key"] for k in rows["pi"]] == ["Escape"]
 
 
+def test_send_queued_presses_the_harness_key_with_the_screen_check(client, monkeypatch):
+    user = register(client, "0:0.0", flavor="claude")
+    asked = []
+    answer = nodes.Result("ok")
+    monkeypatch.setattr(nodes.LocalNode, "send_key", lambda self, op, pane, server, key, literal=False, **kw:
+                        asked.append((key, kw)) or answer)
+    url = f"/agents/{user}/terminal"
+    assert client.post(url, json={"send_queued": True}).status_code == 200
+    assert asked == [("C-x C-s", {"purpose": "send_now", "flavor": "claude"})]
+    # A refusal says why, for the page to show; an unclear end is told apart.
+    answer = nodes.Result("failed", "nothing is queued on its screen")
+    r = client.post(url, json={"send_queued": True})
+    assert r.status_code == 409 and r.json()["detail"] == {"error": answer.error}
+    answer = nodes.Result("unknown", "the node did not answer")
+    r = client.post(url, json={"send_queued": True})
+    assert r.status_code == 502 and r.json()["detail"]["status"] == "unknown"
+
+
+def test_send_queued_is_only_for_a_harness_with_such_a_key(client):
+    for pane, flavor, has in (("0:0.0", "claude", True), ("0:1.0", "codex", False)):
+        user = register(client, pane, flavor=flavor)
+        row = next(r for r in client.get("/api/state").json()["recipients"] if r["user_id"] == user)
+        assert row["send_now"] is has
+        if not has:
+            assert client.post(f"/agents/{user}/terminal", json={"send_queued": True}).status_code == 422
+        assert client.post(f"/agents/{user}/terminal", json={"send_queued": True, "key": "Up"}).status_code == 422
+
+
+def test_an_older_node_is_not_asked_to_send_now(monkeypatch):
+    from agent_swarm import protocol
+    remote = nodes.RemoteNode("old-mac", 1, None, None, None, 1.0)
+    remote.hello(protocol.hello("old-mac", "0.1", "srv-1", ["codex"], features=("key_chords", "input_guard")))
+    monkeypatch.setattr(remote, "_call", lambda *a, **k: pytest.fail("asked an old node"))
+    r = remote.send_key("op", "%1", "srv-1", "M-m", purpose="send_now", flavor="agy")
+    assert r.status == "failed" and "update Buzz" in r.error
+
+
 def test_terminal_rejects_bad_requests_and_dead_panes(client):
     user = register(client, "0:0.0")
     for body in ({}, {"text": "x", "key": "Up"}, {"text": "  "}, {"key": "C-z"}):

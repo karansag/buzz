@@ -62,8 +62,9 @@ def result(op_id: str, status: str, error: str | None = None, **data) -> dict:
 #            handoff_launch, handoff_discard).
 #   hub_commands: a switch starts the harness with the hub's configured command,
 #                 like a restart, and not with the node's own.
+#   send_now: send_key knows the purpose "send_now" (queued messages).
 FEATURES = ("key_chords", "input_guard", "launch_token", "respawn_check", "check_typed", "handoff",
-            "hub_commands")
+            "hub_commands", "send_now")
 
 
 def hello(

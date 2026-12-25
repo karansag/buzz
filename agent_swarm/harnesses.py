@@ -293,6 +293,35 @@ DEFAULT_KEYS = (
 
 
 @dataclass(frozen=True)
+class SendNow:
+    """How a busy harness is made to take its queued messages at once.
+
+    `key` is pressed only while the screen shows the harness's own `queued`
+    row above an empty input box, with only `between` rows from there to the
+    box (input_guard, purpose "send_now"): with a draft in the box the key
+    sends that too. Each key and row was tried on the version named.
+
+    Codex has none. Its key is Esc, which stops the turn when nothing is
+    queued, and an answer can look like its queue row.
+    """
+
+    key: str
+    queued: re.Pattern[str]
+    between: re.Pattern[str] | None = None
+
+
+# 2.1.358. Under the last queued message; while a tool runs, the progress row
+# and what hangs under it (a tip, the task list) come next.
+CLAUDE_SEND_NOW = SendNow(
+    "C-x C-s",
+    re.compile(r"^  ⎿  Queued · ctrl\+x ctrl\+s to send now$"),
+    re.compile(r"^(?:[·✢✳✶✻✽∗*] [^…]+…|\s)"),
+)
+# 1.6.4. The end of the last queued message's row.
+AGY_SEND_NOW = SendNow("M-m", re.compile(r"^▸ .*\(alt\+m to send immediately\)$"))
+
+
+@dataclass(frozen=True)
 class Harness:
     binary: str
     model_flag: str
@@ -349,6 +378,8 @@ class Harness:
     resume_takes_effort: bool = False
     # The agent page's Keys buttons.
     control_keys: tuple[ControlKey, ...] = DEFAULT_KEYS
+    # The "send now" button on the owner's last message. None: no button.
+    send_now: SendNow | None = None
 
     @property
     def models(self) -> list[str]:
@@ -381,6 +412,7 @@ HARNESSES: dict[str, Harness] = {
         # Checked on 2.1.341: a resumed session starts at the default again.
         resume_takes_effort=True,
         control_keys=CLAUDE_KEYS,
+        send_now=CLAUDE_SEND_NOW,
     ),
     "codex": Harness(
         "codex",
@@ -467,6 +499,7 @@ HARNESSES: dict[str, Harness] = {
         # So Buzz changes the id and never passes --effort.
         efforts=("none", "low", "medium", "high", "xhigh", "max"),
         control_keys=AGY_KEYS,
+        send_now=AGY_SEND_NOW,
     ),
     "hermes": Harness(
         "hermes",
@@ -504,6 +537,12 @@ def control_keys_for_flavor(flavor: str | None) -> tuple[ControlKey, ...]:
     """The keys the agent page offers for this harness."""
     harness = get(flavor)
     return harness.control_keys if harness else DEFAULT_KEYS
+
+
+def send_now_for_flavor(flavor: str | None) -> SendNow | None:
+    """How this harness takes its queued messages at once, or None."""
+    harness = get(flavor)
+    return harness.send_now if harness else None
 
 
 def submit_delay_for_flavor(flavor: str | None) -> float:

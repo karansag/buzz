@@ -1,0 +1,154 @@
+[
+ {
+  "case": "claude-q1",
+  "flavor": "claude",
+  "cursor": [
+   2,
+   16
+  ],
+  "rows": [
+   "  In January, the coast office sent a letter. The light would be switched off in March. A new buoy would take its place.",
+   "  The buoy had a solar panel and a radio beacon. It cost less, and it needed no keeper.",
+   "",
+   "  The letter came to Ines Varga, who had kept the light for thirty-one years. She read it twice at her kitchen table.",
+   "  Then she folded it and put it in the drawer with the batteries and the old birthday cards.",
+   "",
+   "  \"They can't just turn it off,\" said her neighbor, Joe, when he heard. He ran the bakery and talked loudly about most",
+   "  things.",
+   "",
+   "  \"They can,\" Ines said. \"They already have.\"",
+   "",
+   "",
+   "\u001b[38;5;248m\u001b[48;5;236m❯ queued A: answer with the word APPLE\u001b[39m",
+   "\u001b[49m  \u001b[38;5;248m⎿  Queued · ctrl+x ctrl+s to send now\u001b[39m",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[38;5;248m❯ \u001b[2m\u001b[39mPress up to edit queued messages\u001b[0m",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/tmp  \u001b[38;5;248m[Haiku 5.5\u001b[39m \u001b[38;5;248m| ctx:12% | wk:21%]\u001b[39m",
+   "\u001b[38;5;244m  \u001b[38;5;248m⏸ manual mode on\u001b[39m \u001b[38;5;248m· esc to interrupt\u001b[39m"
+  ]
+ },
+ {
+  "case": "claude-tool",
+  "flavor": "claude",
+  "cursor": [
+   2,
+   16
+  ],
+  "rows": [
+   "\u001b[38;5;248m✻ Churned for 0s · done 10:39 PM\u001b[39m",
+   "",
+   "\u001b[38;5;248m\u001b[48;5;236m❯ \u001b[38;5;231mRun this one shell command in the foreground: sleep 40 . Then answer DONE.\u001b[39m",
+   "",
+   "\u001b[38;5;248m\u001b[49m● \u001b[39mSleeping for 40 seconds in the foreground \u001b[38;5;248m· 4s\u001b[39m",
+   "  \u001b[38;5;248m⎿  $ sleep 40 (5s)\u001b[39m",
+   "\u001b[38;5;248m     (ctrl+b to run in background)\u001b[39m",
+   "",
+   "\u001b[38;5;248m\u001b[48;5;236m❯ queued A: answer with the word APPLE\u001b[39m",
+   "",
+   "\u001b[38;5;248m❯ queued B: answer with the word PEAR\u001b[39m",
+   "\u001b[49m  \u001b[38;5;248m⎿  Queued · ctrl+x ctrl+s to send now\u001b[39m",
+   "",
+   "\u001b[38;5;174m✽ \u001b[38;5;180mBeaming…\u001b[39m \u001b[38;5;248m(5s · ↓ 87 tokens)\u001b[39m",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[38;5;248m❯ \u001b[2m\u001b[39mPress up to edit queued messages\u001b[0m",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/tmp  \u001b[38;5;248m[Haiku 5.5\u001b[39m \u001b[38;5;248m| ctx:12% | wk:21%]\u001b[39m",
+   "\u001b[38;5;244m  \u001b[38;5;248m⏸ manual mode on\u001b[39m \u001b[38;5;248m· \u001b[38;5;44m1 shell\u001b[39m \u001b[38;5;248m· esc to interrupt · ↓ to manage\u001b[39m"
+  ]
+ },
+ {
+  "case": "claude-draft",
+  "flavor": "claude",
+  "cursor": [
+   12,
+   16
+  ],
+  "rows": [
+   "  But Bridget kept looking at the horizon. The light had gone strange, a thin yellow color with no warmth in it. Callum",
+   "  stopped throwing pebbles and came to stand by her.",
+   "",
+   "  \"Is Grandad's boat out there?\" he asked.",
+   "",
+   "  \"No,\" said Bridget. \"His boat is in the shed. It has been for years.\"",
+   "",
+   "  \"Then who is out there?\"",
+   "",
+   "  \"Your uncle Angus. And Mr. Hale. And the Morrison brothers. And some others.\"",
+   "",
+   "",
+   "\u001b[38;5;248m\u001b[48;5;236m❯ queued C: answer with the word PLUM\u001b[39m",
+   "\u001b[49m  \u001b[38;5;248m⎿  Queued · ctrl+x ctrl+s to send now\u001b[39m",
+   "",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[38;5;248m❯ \u001b[39mhalf a dra",
+   "\u001b[38;5;244m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[39m  \u001b[36m/tmp  \u001b[38;5;248m[Haiku 5.5\u001b[39m \u001b[38;5;248m| ctx:12% | wk:21%]\u001b[39m",
+   "\u001b[38;5;244m  \u001b[38;5;248m⏸ manual mode on\u001b[39m \u001b[38;5;248m· \u001b[38;5;44m1 shell\u001b[39m"
+  ]
+ },
+ {
+  "case": "agy-tool",
+  "flavor": "agy",
+  "cursor": [
+   2,
+   16
+  ],
+  "rows": [
+   "",
+   "  When the \u001b[3mOsprey\u001b[0m pulled away from Heron Skerry, Martin stood by the stern rail beside Henrik, watching the white",
+   "  octagonal tower grow smaller against the open water. It looked just as it always had—solid, plain, and patient on",
+   "  its shelf of dark rock—waiting quietly for evening to come and bring the light back on.",
+   "",
+   "  APPLE",
+   "  PEAR",
+   "",
+   "\u001b[90m────────────────────────────────────────────────────────────",
+   "\u001b[1m\u001b[34m> Run this one shell command in the foreground: sleep 40 . Then answer DONE.\u001b[0m",
+   "",
+   "\u001b[33m○\u001b[39m \u001b[1m\u001b[33mRunning\u001b[0m \u001b[37m(sleep 40)\u001b[39m \u001b[37m(ctrl+o to expand)\u001b[39m",
+   "⢿ Running command... 2s",
+   "\u001b[90m▸ queued A: answer with the word APPLE\u001b[39m",
+   "\u001b[90m▸ queued B: answer with the word PEAR (alt+m to send immediately)\u001b[39m",
+   "\u001b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[94m>\u001b[39m",
+   "\u001b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "  Press up to edit queued messages\u001b[39m                                                                  \u001b[2mGemini Neon · medium",
+   "  footer"
+  ]
+ },
+ {
+  "case": "agy-draft",
+  "flavor": "agy",
+  "cursor": [
+   12,
+   16
+  ],
+  "rows": [
+   "\u001b[1m\u001b[34m> Run this one shell command in the foreground: sleep 40 . Then answer DONE.\u001b[0m",
+   "",
+   "\u001b[33m●\u001b[39m \u001b[1m\u001b[33mRunning\u001b[0m \u001b[37m(sleep 40)\u001b[39m \u001b[37m(ctrl+o to expand)\u001b[39m",
+   "",
+   "\u001b[90m────────────────────────────────────────────────────────────",
+   "\u001b[1m\u001b[34m> queued A: answer with the word APPLE\u001b[0m",
+   "\u001b[1m\u001b[34m  queued B: answer with the word PEAR\u001b[0m",
+   "",
+   "  APPLE",
+   "  PEAR",
+   "",
+   "\u001b[90m────────────────────────────────────────────────────────────",
+   "\u001b[1m\u001b[34m> Without any tool, write a plain story of about 700 words about a harbour.\u001b[0m",
+   "⣻ Working...",
+   "\u001b[90m▸ queued C: answer with the word PLUM (alt+m to send immediately)\u001b[39m",
+   "\u001b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[94m>\u001b[39m half a dra",
+   "\u001b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "  footer",
+   "  footer",
+   "  Press up to edit queued messages\u001b[39m                                             \u001b[2mGemini Neon · medium · 1 task(s) · /tasks",
+   "  footer"
+  ]
+ }
+]

@@ -1788,6 +1788,7 @@ class Hub:
                 {"key": k.key, "label": k.label, "title": k.title}
                 for k in harnesses.control_keys_for_flavor(r.get("flavor"))
             ]
+            r["send_now"] = harnesses.send_now_for_flavor(r.get("flavor")) is not None
             row = self.registry.get(r["user_id"])
             if row and row.get("flavor", r["flavor"]) != r["flavor"]:
                 row = None  # A capture started before the pane switched harnesses.

@@ -197,7 +197,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
       returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
       newTask=${pairKey(a, b) === ownerThread ? newTask : null}
-      working=${pairKey(a, b) === ownerThread && status === "working"} />`;
+      working=${pairKey(a, b) === ownerThread && status === "working"} sendNow=${!!r?.send_now} />`;
   };
   return html`<div class="agent-page">
     <div class="focus-top">

@@ -838,3 +838,43 @@ def test_a_codex_menu_without_numbers_is_held_by_its_keys():
             "  space/enter toggle · esc back", *[""] * 4]
     for y in range(len(rows)):
         assert ig.refusal(view(rows, (0, y), fg="codex"), "codex", "message"), y
+
+
+# ---- "send now": the key that makes a busy harness take its queued messages ----
+
+# Screens of real sessions with a message queued, taken right before the key
+# was pressed and the message was read at once.
+SEND_NOW = {s["case"]: s for s in json.loads(
+    (Path(__file__).parent / "fixtures" / "screens" / "send-now.json").read_text(encoding="utf-8"))}
+
+
+@pytest.mark.parametrize("case", SEND_NOW)
+def test_send_now_on_a_recorded_screen(case):
+    why = ig.refusal(recorded(SEND_NOW[case]), SEND_NOW[case]["flavor"], "send_now")
+    # Claude and agy send the draft too.
+    assert "holds a draft" in why if case.endswith("-draft") else why is None
+
+
+@pytest.mark.parametrize("case, mark", [
+    ("claude-q1", "ctrl+x ctrl+s"), ("claude-tool", "ctrl+x ctrl+s"), ("agy-tool", "alt+m"),
+])
+def test_send_now_needs_the_queue_row_itself_above_the_box(case, mark):
+    look = recorded(SEND_NOW[case])
+    y = next(i for i, row in enumerate(look.rows) if mark in row)
+    row, look.rows[y] = look.rows[y], ""
+    flavor = SEND_NOW[case]["flavor"]
+    assert ig.refusal(look, flavor, "send_now") == ig.NOTHING_QUEUED
+    # The same row higher up, with an answer under it, is the conversation.
+    look.rows[0], look.rows[y] = row, "● Done."
+    assert ig.refusal(look, flavor, "send_now") == ig.NOTHING_QUEUED
+
+
+@pytest.mark.parametrize("change, why", [({"foreground": "vim"}, "vim is in front"), ({"in_mode": True}, "copy mode")])
+def test_send_now_keeps_the_other_checks(change, why):
+    assert why in ig.refusal(ig.replace(recorded(SEND_NOW["claude-q1"]), **change), "claude", "send_now")
+
+
+@pytest.mark.parametrize("flavor", ["codex", "hermes", "pi", None])
+def test_send_now_is_refused_for_a_harness_without_a_proven_key(flavor):
+    from agent_swarm import harnesses
+    assert harnesses.send_now_for_flavor(flavor) is None

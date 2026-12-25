@@ -29,6 +29,11 @@ def test_control_keys_are_owner_only(hub, key):
     assert remote(hub, token).post("/agents/otter/terminal", json={"key": key}).status_code == 403
 
 
+def test_send_queued_is_owner_only(hub):
+    token = enrol(hub, "macbook")
+    assert remote(hub, token).post("/agents/otter/terminal", json={"send_queued": True}).status_code == 403
+
+
 def test_a_request_from_the_tailnet_needs_a_token(hub):
     assert remote(hub).get("/health").status_code == 200
     r = remote(hub).get("/recipients")

@@ -19,6 +19,8 @@ Purposes:
   submit_text    Enter for text Buzz typed: the input box holds exactly it.
   dialog         a key inside a harness dialog Buzz opened (the model
                  picker, its confirmation, the effort slider, Pi's picker).
+  send_now       the key that makes a busy harness take its queued messages:
+                 the screen shows such a message, and the input box is empty.
   shell_command  agy's resume after Buzz quit it: a shell in front.
   owner          the owner typing from the dashboard: no screen rule.
 """
@@ -38,7 +40,7 @@ from . import activity, harnesses
 
 log = logging.getLogger(__name__)
 
-PURPOSES = ("message", "command", "composer_text", "submit_text", "dialog", "shell_command", "owner")
+PURPOSES = ("message", "command", "composer_text", "submit_text", "dialog", "send_now", "shell_command", "owner")
 _COMPOSER_PURPOSES = ("message", "command", "composer_text")
 
 SHELL_COMMANDS = frozenset({"bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh", "csh", "login", "-bash", "-zsh"})
@@ -513,11 +515,33 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
         if len(view.rows) < SMALL_PANE_ROWS:
             return f"pane too small to see the input box ({len(view.rows)} rows); enlarge it"
         return f"no {flavor or 'harness'} input box is under the cursor"
+    if purpose == "send_now" and not _queued(flavor, view, box):
+        return NOTHING_QUEUED
     if purpose == "submit_text":
         return None if box.text == (expect or "").strip() else "the input box does not hold exactly the typed text"
     if box.text:
-        return "its input box already holds text"
+        return ("its input box holds a draft; send or clear that first" if purpose == "send_now"
+                else "its input box already holds text")
     return None
+
+
+NOTHING_QUEUED = "Buzz sees no queued message on its screen, so it has probably read this"
+
+
+def _queued(flavor: str | None, view: View, box: Composer) -> bool:
+    """Whether the harness shows a queued message right above its input box.
+
+    Read upwards from the box, so the same words further up, in the
+    conversation, do not count."""
+    send = harnesses.send_now_for_flavor(flavor)
+    if send is None:
+        return False
+    for row in reversed(view.rows[:box.rows[0]]):
+        if send.queued.search(row.rstrip()):
+            return True
+        if row.strip() and not _RULE.match(row) and not (send.between and send.between.search(row)):
+            return False
+    return False
 
 
 def argv_of(pid: int | str) -> tuple[list[str], bool]:

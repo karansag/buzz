@@ -519,7 +519,7 @@ class LocalNode:
         term = rex.terminal_for(pane)
         if purpose != "owner" and (why := input_guard.check_key(term.BACKEND, pane, flavor=flavor, purpose=purpose,
                                                               expect=expect)):
-            return Result("failed", f"{why}; nothing was typed")
+            return Result("failed", why if purpose == "send_now" else f"{why}; nothing was typed")
         try:
             ok, err = term.send_key(pane, key, literal=True) if literal else term.send_key(pane, key)
         except tmux.Uncertain as e:
@@ -981,6 +981,9 @@ class RemoteNode:
         if purpose != "owner" and "input_guard" not in self.features:
             return Result("failed", f"node {self.name} runs an older Buzz that types without checking the "
                                     "screen first; update Buzz on that machine")
+        if purpose == "send_now" and purpose not in self.features:
+            return Result("failed", f"node {self.name} runs an older Buzz that cannot see queued messages; "
+                                    "update Buzz on that machine")
         if not literal and " " in key and "key_chords" not in self.features:
             return Result("failed", f"node {self.name} runs an older Buzz that cannot press the key chord "
                                     f"{key}; update Buzz on that machine")
