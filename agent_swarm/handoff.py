@@ -25,9 +25,10 @@ gets back what was handed over whole: a written summary is kept in a note
 
 Claude, Pi and agy are read from their latest compaction, whose summary is
 plain text. Codex encrypts its summaries, so a Codex rollout is read whole:
-the file still holds every item from before each compaction, except in a
-forked rollout, whose earlier history exists only in a compaction's
-replacement history.
+the file still holds every item from before each compaction. A forked rollout
+only points to the one it came from, which is read up to the fork (see
+_codex_records); in an older one the earlier history can exist only in a
+compaction's replacement history.
 
 Turns the owner took back do not travel: a rewound branch in Claude, another
 branch of a Pi session, what a Codex rollback withdrew, and the side
@@ -194,6 +195,7 @@ class Switch:
     image_note: str | None = None
     unreadable: int = 0  # transcript lines that are not records
     unclear: bool = False  # which branch of the conversation is active is not certain
+    lost: str | None = None  # why the part from before a Codex fork is missing
     chars: int = 0
     route: str = "native"
     max_chars: int = MAX_BUDGET_CHARS
@@ -345,6 +347,10 @@ def find_source(flavor: str, agent_id: str | None) -> Path | None:
         pattern = {"claude": f"*/{agent_id}.jsonl", "codex": f"**/rollout-????-??-??T??-??-??-{agent_id}.jsonl",
                    "pi": f"**/*_{agent_id}.jsonl"}[flavor]
         found = [path for path in root.glob(pattern) if path.is_file()]
+    return _the_one(flavor, agent_id, found)
+
+
+def _the_one(flavor: str, agent_id: str, found: list[Path]) -> Path | None:
     if any(_through_link(harnesses.home(flavor), path) for path in found):
         raise Unreadable(f"the {flavor} transcript for session {agent_id} is behind a symbolic link")
     named = [path for path in found if _names_session(flavor, path, agent_id)]
@@ -779,6 +785,7 @@ class Intake:
         self.session = session
         self.unreadable = 0
         self.unclear = False  # turns were kept that may have been taken back
+        self.lost: str | None = None  # why the part from before a fork is missing
         self.chars = 0
         self.records = 0
 
@@ -834,6 +841,70 @@ def _lines(path: Path, intake: Intake | None):
                 yield record
             elif intake is not None:
                 intake.unreadable += 1
+
+
+def _codex_base(path: Path) -> dict | None:
+    """Where a forked rollout's history begins: the thread it came from and
+    the first record there that is not part of it. None for a rollout that
+    holds its whole history. Codex writes such pointers from 0.177.4 on."""
+    meta = next(_lines(path, None), {}).get("payload")
+    base = meta.get("history_base") if isinstance(meta, dict) else None
+    return base if base is None or isinstance(base, dict) else {}
+
+
+def _codex_parent(thread: str) -> Path | None:
+    # Codex follows the pointer also to a session that was archived since.
+    if parent := find_source("codex", thread):
+        return parent
+    folder = harnesses.home("codex") / "archived_sessions"
+    return _the_one("codex", thread, [path for path in folder.glob(f"**/rollout-*-{thread}.jsonl") if path.is_file()])
+
+
+def _codex_lineage(path: Path, intake: Intake) -> list[tuple[Path, str | None, int | None]]:
+    """The rollouts that hold this one's history, oldest first: the file, its
+    thread, and the number of the first record that is not part of it (both
+    None for `path` itself). Sets intake.lost when the pointers do not lead
+    to the start."""
+    out: list[tuple[Path, str | None, int | None]] = [(path, None, None)]
+    seen = {path.resolve()}
+    try:
+        while (base := _codex_base(out[0][0])) is not None:
+            thread, end = base.get("thread_id"), base.get("end_ordinal_exclusive")
+            if not isinstance(thread, str) or not _SESSION_ID.fullmatch(thread) or type(end) is not int or end < 1:
+                intake.lost = "its record of the fork is not in a form Buzz knows"
+            elif (parent := _codex_parent(thread)) is None:
+                intake.lost = "that session was not found"
+            elif parent.resolve() in seen:
+                intake.lost = "the sessions name each other as the older one"
+            else:
+                seen.add(parent.resolve())
+                out.insert(0, (parent, thread, end))
+                continue
+            break
+    except (OSError, ValueError):
+        intake.lost = "that session cannot be read"
+    return out
+
+
+def _codex_records(lineage: list[tuple[Path, str | None, int | None]], intake: Intake):
+    """The records of a rollout, after those of the rollouts it was forked
+    from, each up to the fork."""
+    for path, thread, end in lineage:
+        if end is None:
+            yield from _records(path, intake)
+            continue
+        last = None
+        try:
+            for record in _of_session(_lines(path, intake), "codex", thread):
+                number = record.get("ordinal")
+                if type(number) is not int or number >= end:
+                    break
+                last = number
+                yield record
+        except (OSError, Unreadable):
+            last = None
+        if last != end - 1:
+            intake.lost = "that session cannot be read up to the fork"
 
 
 _NOWHERE = ""  # no record has this id
@@ -1482,7 +1553,8 @@ def received_turns(flavor: str, path: Path, session: str) -> list[Turn]:
     intake = Intake((flavor, session))
     turns = []
     delivered = set()
-    for record in _records(path, intake):
+    records = _codex_records(_codex_lineage(path, intake), intake) if flavor == "codex" else _records(path, intake)
+    for record in records:
         if record.get("isSidechain") or record.get("isCompactSummary"):
             continue
         if (key := _delivery(record)) is not None:
@@ -1496,6 +1568,8 @@ def received_turns(flavor: str, path: Path, session: str) -> list[Turn]:
             turns.append(turn)
         else:
             intake.release(turn)
+    if intake.lost:
+        raise Unreadable(f"it was forked from an older Codex session, and {intake.lost}")
     return turns
 
 
@@ -1505,10 +1579,13 @@ def read_turns(flavor: str, path: Path, intake: Intake | None = None) -> list[Tu
     handed over. Messages come back whole; `intake` counts the records that
     cannot be used. Raises ValueError for a transcript over the read limits."""
     intake = intake or Intake()
+    first = path  # the file a switch may have written turns into
     if flavor == "claude":
         turns = _claude_turns(_claude_active(path, intake), intake)
     elif flavor == "codex":
-        turns = _codex_turns(_records(path, intake), intake)
+        lineage = _codex_lineage(path, intake)
+        first = lineage[0][0]
+        turns = _codex_turns(_codex_records(lineage, intake), intake)
     elif flavor == "pi":
         turns = _pi_turns(_records(path, intake), intake)
     elif flavor == "agy":
@@ -1516,7 +1593,7 @@ def read_turns(flavor: str, path: Path, intake: Intake | None = None) -> list[Tu
     else:
         raise ValueError(f"cannot read {flavor} transcripts")
     intake.unreadable += sum(turn.repaired for turn in turns)
-    return _expand_seed(_restore_handoff(turns, path))
+    return _expand_seed(_restore_handoff(turns, first))
 
 
 _NOTE_PREFIXES = ("[called ", *_RESULTS, "[message from ")
@@ -2242,6 +2319,8 @@ def _review(item: Switch, turns: list[Turn], kept: list[Turn]) -> str | None:
     ) if number]
     if item.unclear:
         reasons.append("it may hold turns that were taken back: its transcript does not say for certain which")
+    if item.lost:
+        reasons.append(f"the older part of the conversation is missing: it was forked from another Codex session, and {item.lost}")
     last = last_messages(turns)
     owner = last.get("owner", -1)
     newest = [turns[index] for index in (owner, last.get("agent", -1), last.get("tagged", -1)) if index >= max(owner, 0)]
@@ -2551,6 +2630,7 @@ def _carry(item: Switch) -> list[Turn]:
     kept, item.dropped, item.chars = _fit_written(turns, item.max_chars)
     item.kept, item.progress = kept, _progress(turns)
     item.turns, item.unreadable, item.unclear = len(kept), intake.unreadable, intake.unclear
+    item.lost = intake.lost
     item.clipped = sum(turn.cut and _voice(turn) != "tool" for turn in kept)
     item.images = sum(turn.images for turn in kept)
     seen = sum(len(_TOOL_IMAGE.findall(turn.text)) for turn in kept if turn.role == "user")

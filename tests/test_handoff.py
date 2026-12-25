@@ -1230,6 +1230,123 @@ def test_codex_keeps_history_found_only_in_a_forked_rollouts_compaction(tmp_path
         "[agent-msg from owner] the parent's task", "ok", "ok", "fork work", "done"]
 
 
+def codex_fork(codex, session_id, base, items, first=0):
+    """A rollout as Codex 0.177.4 writes a fork: only what came after it, numbered on from the
+    parent, and a pointer to the first record there that is not part of it."""
+    path = codex_session(codex, session_id, "/work", items)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    for number, row in enumerate(rows, first):
+        row["ordinal"] = number
+    rows[0]["payload"].update(forked_from_id=(base or {}).get("thread_id"), history_mode="paginated", history_base=base)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    return path
+
+
+def base(thread, end):
+    return {"thread_id": thread, "end_ordinal_exclusive": end, "end_byte_offset": 1}
+
+
+def fork_plan(session="child"):
+    return handoff.plan({"user_id": "otter", "flavor": "codex", "agent_id": session, "cwd": "/work", "tmux_pane": "%1",
+                         "activity": {"status": "idle"}}, "claude")
+
+
+def test_a_forked_codex_session_is_read_with_the_ones_it_came_from(fake_homes):
+    codex = fake_homes["codex"]
+    codex_session(codex, "root", "/work", [codex_message("one"), codex_message("r1", "assistant"), codex_message("not in the fork")])
+    codex_fork(codex, "middle", base("root", 3), [codex_message("two"), codex_message("later in the middle")], first=3)
+    path = codex_fork(codex, "child", base("middle", 5), [codex_message("three")], first=5)
+    texts = ["one", "r1", "two", "three"]
+    assert [t.text for t in handoff.read_turns("codex", path)] == texts
+    assert [t.text for t in handoff.received_turns("codex", path, "child")] == ["one", "two", "three"]
+    item = fork_plan()
+    assert item.skip is None and item.review_note is None and [t.text for t in item.kept] == texts
+    # Codex finds a parent that was archived since, and so does Buzz.
+    archive = codex / "archived_sessions"
+    archive.mkdir()
+    parent = handoff.find_source("codex", "root")
+    parent.rename(archive / parent.name)
+    assert [t.text for t in handoff.read_turns("codex", path)] == texts
+
+
+def test_a_rollback_in_a_codex_fork_reaches_the_older_session(fake_homes):
+    codex = fake_homes["codex"]
+    codex_session(codex, "root", "/work", [codex_message("one"), codex_message("two")])
+    path = codex_fork(codex, "child", base("root", 3), [codex_message("three")], first=3)
+    with path.open("a") as f:
+        f.write(json.dumps(rollback(2)) + "\n")
+    assert [t.text for t in handoff.read_turns("codex", path)] == ["one"]
+
+
+def test_a_codex_fork_of_a_session_a_switch_wrote_keeps_its_note(fake_homes, monkeypatch):
+    monkeypatch.setattr(handoff, "_resolve_codex", lambda item: None)
+    claude_session(fake_homes["home"], "src", "/work", [
+        {"type": "user", "sessionId": "src", "message": {"role": "user", "content": "[agent-msg from owner] go"}},
+        {"type": "assistant", "sessionId": "src", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}])
+    item = handoff.plan({"user_id": "otter", "flavor": "claude", "agent_id": "src", "cwd": "/work", "tmux_pane": "%1",
+                         "activity": {"status": "idle"}}, "codex")
+    item.provider = "openai"
+    handoff.write(item)
+    # Codex points only into a numbered rollout; the history of any other it copies into the fork.
+    rows = [json.loads(line) for line in item.session_path.read_text().splitlines()]
+    item.session_path.write_text("".join(json.dumps({**row, "ordinal": n}) + "\n" for n, row in enumerate(rows)))
+    count = len(rows)
+    direct = handoff.read_turns("codex", item.session_path)
+    path = codex_fork(fake_homes["codex"], "child", base(item.session_id, count), [codex_message("more")], first=count)
+    turns = handoff.read_turns("codex", path)
+    assert turns[:-1] == direct and turns[-1].text == "more"
+    assert [t.voice for t in turns if t.text.startswith("[called")] == ["tool"]
+
+
+@pytest.mark.parametrize("broken, why", [
+    ("gone", "that session was not found"),
+    ("short", "that session cannot be read up to the fork"),
+    ("unnumbered", "that session cannot be read up to the fork"),
+    ("link", "that session cannot be read"),
+    ("other", "that session cannot be read"),
+    ("twice", "that session cannot be read"),
+    ("circle", "the sessions name each other as the older one"),
+    ("itself", "the sessions name each other as the older one"),
+    ("path", "its record of the fork is not in a form Buzz knows"),
+    ("no end", "its record of the fork is not in a form Buzz knows"),
+    ("text", "its record of the fork is not in a form Buzz knows"),
+])
+def test_a_codex_fork_without_its_older_part_says_so_and_waits(broken, why, fake_homes, tmp_path):
+    codex = fake_homes["codex"]
+    parent = codex_session(codex, "root", "/work", [codex_message("one"), codex_message("two")])
+    pointer = {"itself": base("child", 3), "path": base("../root", 3), "no end": {"thread_id": "root"}, "text": "root",
+               "short": base("root", 9)}.get(broken, base("root", 3))
+    path = codex_fork(codex, "child", pointer, [codex_message("three")], first=3) if isinstance(pointer, dict) else \
+        codex_session(codex, "child", "/work", [codex_message("three")])
+    if broken == "gone":
+        parent.unlink()
+    elif broken == "unnumbered":
+        parent.write_text("".join(json.dumps({k: v for k, v in json.loads(line).items() if k != "ordinal"}) + "\n"
+                                  for line in parent.read_text().splitlines()))
+    elif broken == "link":
+        parent.rename(tmp_path / "elsewhere")
+        parent.symlink_to(tmp_path / "elsewhere")
+    elif broken == "other":
+        parent.write_text(parent.read_text().replace('"id": "root"', '"id": "someone"'))
+    elif broken == "twice":
+        (codex / "sessions" / "2026" / parent.name).write_text(parent.read_text())
+    elif broken == "circle":
+        codex_fork(codex, "root", base("child", 5), [codex_message("one"), codex_message("two")])
+    elif broken == "text":
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[0]["payload"]["history_base"] = pointer
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    item = fork_plan()
+    assert item.skip is None and item.kept[-1].text == "three"
+    assert item.review_note == ("the older part of the conversation is missing: "
+                                f"it was forked from another Codex session, and {why}")
+    assert handoff.WAIT in handoff.preamble(item).text
+    # What is missing cannot prove that a message never arrived.
+    with pytest.raises(handoff.Unreadable, match="forked from an older Codex session"):
+        handoff.received_turns("codex", path, "child")
+
+
 def test_a_plain_text_codex_summary_replaces_what_came_before(tmp_path):
     item = lambda payload: {"type": "response_item", "payload": payload}
     path = compact_fixture(tmp_path, [
