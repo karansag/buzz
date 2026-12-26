@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, stuck, tmux, undelivered
+from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, stuck, tmux, unblock_monitor, undelivered
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -450,6 +450,7 @@ class Hub:
         self.sightings_lock = threading.Lock()
         # Agents whose pane was gone at the previous tick.
         self.gone_before: set[str] = set()
+        self.unblock = unblock_monitor.Monitor(self)
         self.idle_compactor = idle_compact.IdleCompactor(self)
 
         if monitor:
@@ -618,6 +619,7 @@ class Hub:
                 self._save_screen(agents[user_id], now)
 
         new = sorted((r for r in now_stuck.values() if r["told_at"] is None), key=lambda r: (-r["blocked"], r["user_id"]))
+        new = self.unblock.due(agents, new, now)
         if not new or new[0]["blocked"] < stuck.PUSH_AFTER:
             return
         due = [r for r in new if r["blocked"] >= stuck.PUSH_AFTER - stuck.TOGETHER]
@@ -1555,6 +1557,8 @@ class Hub:
                         "error": f"{user_id}'s registration changed; reload the page and try again"})
                 self.pressing.add(user_id)
             try:
+                if by_owner:
+                    self.unblock.owner_input(recipient)
                 if not by_owner and (reason := self.pending_launch(user_id)):
                     raise HTTPException(status_code=409, detail={"error": reason})
                 if check and (reason := check()):

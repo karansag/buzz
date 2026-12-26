@@ -220,6 +220,33 @@ When an agent with an open task loses its pane, the hub tells the owner (in that
 - **Mac app:** [mac/README.md](mac/README.md) builds a native Tauri wrapper with a menu-bar icon, Dock badge, and macOS notifications.
 - **Extensions:** mount local web pages as extra tabs via `AGENT_SWARM_TABS="name=url,..."` (they open from the header's **More** menu, which also holds Task history and Boards on a phone) and show weekly quota bars via `AGENT_SWARM_USAGE_URL` (schema in `agent_swarm/routes/usage.py`).
 
+### Automatic help for stuck agents
+
+This is off by default. On the overview, open **stuck agents** to see recent
+decisions or turn it on. Put your policy in `~/.agent-swarm/unblock-policy.org`
+on the hub. Use a regular file owned by the hub user, at most 32 KiB, with
+no group or other write permissions. Keep secrets out of the policy.
+
+After ten observed minutes, a blocked agent appears on the page. Buzz asks
+you then if it cannot safely judge the question, including when the policy
+is missing, a node is too old, or a login or secret is detected. Otherwise,
+at twenty minutes it sends the policy, a public model name if known and
+up to 12 rows (2 KiB) of the question to Haiku through your Claude login.
+If that service is unavailable it can try Pi’s Codex provider once with
+your existing OpenAI login. Each provider has a limit of 12 starts per hour
+and 20 seconds per call. Neither gets tools. The checks for sensitive
+content are heuristic. Leave this off if no terminal text may leave the hub.
+
+Buzz checks the choice independently. Unfamiliar questions require a
+completed turn in a supported session log and one clear way to dismiss
+the offer. Permissions, trust, authentication, purchases, destructive
+actions and terms stay with you. The node checks the screen again before
+typing. Only the Claude cache confirmation can take two keys, with a fresh
+check of the highlighted choice between them. A changed screen, uncertain
+result or messages still blocked after 30 seconds brings the question to
+you. Buzz also tells you when it chooses to stop at a usage limit. It never
+tries another choice for the same blockage, even after a hub restart.
+
 ## Tasks, teams, boards, and supervisor
 
 - **Tasks:** track work across `open`, `picked_up`, and `done` with dependencies (`--depends-on`), git worktree paths (`task/<id>`), file attachments, and required close notes (`--note`) explaining how to verify finished work. Assigning a task pastes it into the assignee's pane. Each task also has a comment thread (`buzz task-comment N --message ...`, `buzz task-comments N`, or the task's detail dialog). The owner's comments are pasted into the assignee's pane, which answers on the thread; in the dialog the owner can also pick everyone in the thread, the whole team, or nobody; agents' comments only show on the dashboard.

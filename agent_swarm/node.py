@@ -357,6 +357,14 @@ class Executor:
             r = self.local.respawn(op_id, a["pane"], a["tmux_server"], a["cwd"], a["command"],
                                    occupant.Expected(**a["expected"]))
             return protocol.result(op_id, r.status, r.error)
+        if kind in ("unblock_offer", "unblock_choose"):
+            try:
+                if kind == "unblock_offer":
+                    return protocol.result(op_id, "ok", offer=vars(self.local.unblock_offer(**a)))
+                return protocol.result(op_id, "ok" if self.local.unblock_choose(**a) else "failed")
+            except Exception:
+                # The error may contain terminal text. No replay on lost proof.
+                return protocol.result(op_id, "unknown", "could not confirm the choice")
         if kind == "check_respawn":
             refused = self.local.check_respawn(
                 a["pane"], a["tmux_server"], occupant.Expected(**a["expected"]))

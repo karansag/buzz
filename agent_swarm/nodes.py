@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol
 
-from . import activity, agy_session, config, ending, first_delivery, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check
+from . import activity, agy_session, config, ending, first_delivery, handoff, harnesses, input_guard, loaded_code, occupant, protocol, rex, tmux, transcript_check, unblock
 
 log = logging.getLogger("agent_swarm.nodes")
 
@@ -240,6 +240,10 @@ class Node(Protocol):
         """Each terminal in TERMINALS, with why a spawn there cannot work now
         (None when it can)."""
         ...
+    def unblock_offer(self, pane: str, tmux_server: str, flavor: str, session: str | None,
+                      model: str | None) -> unblock.Offer: ...
+    def unblock_choose(self, pane: str, tmux_server: str, flavor: str, session: str | None,
+                       model: str | None, stamp: str, rule: str, key: str) -> bool: ...
     def check_respawn(self, pane: str, tmux_server: str, expected: occupant.Expected) -> occupant.Refusal | None:
         """Why respawn would refuse the pane's process now, or None."""
         ...
@@ -503,6 +507,16 @@ class LocalNode:
         if created is None:
             return Spawned(status, None, err)
         return Spawned(status, created.pane, err, label=created.label, tmux_server=created.tmux_server)
+
+    def unblock_offer(self, pane, tmux_server, flavor, session, model):
+        if not tmux_server or _stale_server(tmux_server, pane):
+            return unblock.Offer()
+        return unblock.look(rex.terminal_for(pane).BACKEND, pane, flavor, session, model)
+
+    def unblock_choose(self, pane, tmux_server, flavor, session, model, stamp, rule, key):
+        if not tmux_server or _stale_server(tmux_server, pane):
+            return False
+        return unblock.choose(rex.terminal_for(pane).BACKEND, pane, flavor, session, model, stamp, rule, key)
 
     def check_respawn(self, pane: str, tmux_server: str, expected: occupant.Expected) -> occupant.Refusal | None:
         if stale := _stale_server(tmux_server, pane):
@@ -988,6 +1002,22 @@ class RemoteNode:
             return None
         return (f"node {self.name} runs an older Buzz that would replace the pane without checking which program "
                 "runs in it; update Buzz on that machine first")
+
+    def unblock_offer(self, pane, tmux_server, flavor, session, model):
+        if "unblock" not in self.features:
+            return unblock.Offer("an older node that cannot check this question")
+        r = self._call("unblock_offer", COMMAND_TTL, pane=pane, tmux_server=tmux_server,
+                       flavor=flavor, session=session, model=model)
+        if r.get("status") == "ok":
+            return unblock.from_wire(r.get("data", {}).get("offer"))
+        return unblock.Offer()
+
+    def unblock_choose(self, pane, tmux_server, flavor, session, model, stamp, rule, key):
+        if "unblock" not in self.features:
+            return False
+        r = self._call("unblock_choose", COMMAND_TTL, pane=pane, tmux_server=tmux_server,
+                       flavor=flavor, session=session, model=model, stamp=stamp, rule=rule, key=key)
+        return r.get("status") == "ok"
 
     def check_respawn(self, pane: str, tmux_server: str, expected: occupant.Expected) -> occupant.Refusal | None:
         if why := self._no_respawn():

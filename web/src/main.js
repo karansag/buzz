@@ -38,6 +38,7 @@ import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { StuckAgents } from "./stuck.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { IdleCompactPanel } from "./idle-compact.js";
+import { UnblockPanel } from "./unblock.js";
 import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
@@ -77,6 +78,7 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
       compactBody=${html`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
     <${Kanban} state=${state} refresh=${refresh} />
     <${IdleCompactPanel} />
+    <${UnblockPanel} />
   </div>`;
 }
 

@@ -296,6 +296,16 @@ CREATE TABLE IF NOT EXISTS blockages (
     screen_saved INTEGER NOT NULL DEFAULT 0
 );
 
+-- One decision per stable blockage id. Never store terminal or model text.
+CREATE TABLE IF NOT EXISTS unblock_looks (
+    id INTEGER PRIMARY KEY, agent TEXT NOT NULL, started REAL NOT NULL,
+    question TEXT NOT NULL, rule TEXT, key TEXT, result TEXT NOT NULL,
+    updated REAL NOT NULL, called REAL, fallback REAL, failures TEXT
+);
+CREATE TABLE IF NOT EXISTS unblock_input (
+    pane TEXT PRIMARY KEY, touched REAL NOT NULL
+);
+
 -- The newest snapshot each node posted, so a machine that lost its disk, or
 -- never saved one, can still be restored from the hub (#546).
 CREATE TABLE IF NOT EXISTS node_snapshots (

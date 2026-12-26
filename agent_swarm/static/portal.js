@@ -21147,6 +21147,53 @@ function IdleCompactPanel() {
   </details>`;
 }
 //#endregion
+//#region web/src/unblock.js
+function UnblockPanel() {
+	const [open, setOpen] = d(false);
+	const [view, setView] = d(null);
+	const [error, setError] = d("");
+	const [saving, setSaving] = d(false);
+	const sequence = A(0);
+	const show = (res) => {
+		if (res.ok) {
+			setView(res.body);
+			setError("");
+		} else setError(res.error || "Could not read the current setting.");
+	};
+	usePoll(async (signal) => {
+		const current = ++sequence.current;
+		const res = await api("/unblock", { signal });
+		if (!signal.aborted && current === sequence.current) show(res);
+	}, open && !saving ? 15e3 : null, [open, saving]);
+	const change = async (enabled) => {
+		sequence.current++;
+		setSaving(true);
+		const res = await api("/unblock", {
+			method: "PUT",
+			json: { enabled }
+		});
+		setSaving(false);
+		show(res);
+	};
+	return m$1`<details class="unblock" onToggle=${(e) => setOpen(e.currentTarget.open)}>
+    <summary>stuck agents${view ? view.enabled ? " · automatic help on" : " · automatic help off" : ""}</summary>
+    <div class="idle-compact-body">
+      <p>After 20 minutes, Buzz can send the question and your unblock policy to a model and try one choice.
+         You get a notification if it needs you or the choice didn’t help. Questions that need you from the start still notify after 10 minutes.</p>
+      ${error && m$1`<p role="alert">${error}</p>`}
+      ${view && m$1`<label><input type="checkbox" disabled=${saving} checked=${view.enabled}
+          onChange=${(e) => change(e.currentTarget.checked)} /> Automatic help for stuck agents</label>
+        <p>Policy on the hub in <code>~/.agent-swarm/unblock-policy.org</code></p>
+        ${view.looks.length ? m$1`<ol class="idle-compact-recent">
+          ${view.looks.map((r) => m$1`<li key=${r.id}>
+            <time>${(/* @__PURE__ */ new Date(r.started * 1e3)).toLocaleString()}</time> · <b>${r.agent}</b>
+            · ${r.question} · ${r.rule || "no rule"} · ${r.key || "no key"} · ${r.result}
+          </li>`)}
+        </ol>` : m$1`<p>No decisions yet.</p>`}`}
+    </div>
+  </details>`;
+}
+//#endregion
 //#region \0vite/preload-helper.js
 var scriptRel = "modulepreload";
 var assetsURL = function(dep) {
@@ -21276,6 +21323,7 @@ function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onC
       compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
     <${Kanban} state=${state} refresh=${refresh} />
     <${IdleCompactPanel} />
+    <${UnblockPanel} />
   </div>`;
 }
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;

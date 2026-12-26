@@ -13,12 +13,13 @@ from pathlib import Path
 import anyio
 import httpx
 import orjson
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import boards, db, stuck
+from ..db import unblock
 from ..hub import extra_tabs, Hub, json_bytes, OWNER
 
 PORTAL_PATH = Path(__file__).parent.parent / "portal.html"
@@ -142,6 +143,10 @@ def _etag_matches(header: str, etag: str) -> bool:
     return etag in (token.strip() for token in header.split(","))
 
 
+class UnblockReq(BaseModel):
+    enabled: StrictBool
+
+
 class IdleCompactReq(BaseModel):
     enabled: bool | None = None
     min_tokens: int | None = Field(default=None, ge=1_000)
@@ -153,6 +158,15 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     # Changes on every start: a page that saw another boot takes a full snapshot.
     boot = secrets.token_hex(4)
     landing = Landing()
+
+    @app.get("/unblock")
+    def unblock_view(_: None = Depends(hub.require_owner)):
+        return {"enabled": bool(unblock.setting(hub.conn)), "looks": unblock.history(hub.conn)}
+
+    @app.put("/unblock")
+    def unblock_change(req: UnblockReq, _: None = Depends(hub.require_owner)):
+        unblock.enable(hub.conn, req.enabled)
+        return unblock_view(None)
 
     @app.get("/idle-compact")
     def idle_compact_view(_: None = Depends(hub.require_owner)):

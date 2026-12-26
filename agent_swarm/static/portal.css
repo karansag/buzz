@@ -2069,3 +2069,7 @@ dialog.shortcuts h2::after { content: none; }
 .stuck-screen pre { margin: 0; padding: 10px 14px; overflow-x: auto; color: var(--term-fg); font: 12px/1.45 var(--mono); }
 @media (max-width: 1100px) { .stuck li, .stuck-many > summary { padding-inline: 16px; } }
 @media (pointer: coarse) { .stuck .mini { min-height: 44px; min-width: 44px; } .stuck-many > summary { padding-block: 13px; } }
+
+.unblock { margin: 1rem 0; overflow-wrap: anywhere; }
+.unblock summary { cursor: pointer; font-weight: 600; }
+.unblock label { display: flex; align-items: center; gap: .5rem; min-height: 44px; }
