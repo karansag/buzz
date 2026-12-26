@@ -128,6 +128,7 @@ def test_no_automatic_switch_without_a_capture(tmp_path, flag):
     "Go to example.com/device and enter ABCD-1234", "Your code is AB12-CD34",
     "  ❯ 1. Sign in with Google", "Paste your API key", "hf_" + "A"*36,
     "sk-te\x1b[33mstthiskey", "auth_token=abc", "Bearer fake-secret",
+    "postgres://bee:honey@db.example.com/hive", "redis://:honey@db.example.com", "https://bee:ho:ney@example.com",
 ])
 def test_private_value_anywhere(private):
     assert u.screen_privacy.secret_value(private) or u.screen_privacy.login_screen(private)
@@ -169,7 +170,8 @@ def test_unknown_question_must_not_hide_a_warning(text, monkeypatch):
 @pytest.mark.parametrize("talk", [
     "Error: exit code: 1", "status code: 404", "● Open the code in your editor",
     "● Copy the new token test", "● Visit the docs for the token count", "max_token=512",
-    "  Open the code in your editor",
+    "  Open the code in your editor", "ssh://git@github.com/bee/hive", "http://localhost:8765",
+    "http://localhost:8765/@bee/hive", "ssh://git@example.com:22/hive",
 ])
 def test_conversation_is_not_a_login(talk):
     assert u.inspect(view(talk + "\n" + SURVEY, "agy"), "agy", None, None).key == "0"

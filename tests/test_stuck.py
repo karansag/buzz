@@ -349,11 +349,46 @@ def test_a_known_prompt_is_not_saved(crew):
     assert not crew.hub.screens_root.exists()
 
 
-@pytest.mark.parametrize("text", ["Open https://example.com/x to go on", "Enter the \x1b[1mverification\x1b[0m code",
+@pytest.mark.parametrize("text", ["Open https://example.com/device to go on", "Enter the \x1b[1mverification\x1b[0m code",
                                   "Sign\x1b[2m in\x1b[0m again", "Your code: AB-12", "Paste your API key"])
 def test_a_login_screen_is_never_saved(tmp_path, text):
     assert stuck.save_screen(tmp_path / "screens", "otter", "agy", f"above\n{text}\nbelow", 1_000_000) is None
     assert not (tmp_path / "screens").exists()
+
+
+KEY = "sk-ant-" + "a1B2c3" * 8
+SURVEY = ("\x1b[2m" + "─" * 60 + "\x1b[0m\n How's the CLI experience so far? Help us improve:\n"
+          " \x1b[36m[1]\x1b[0m Good  [2] Fine  [3] Bad  [0] Skip\n" + "─" * 60 + "\n? for shortcuts        Gemini 3.8 Pro")
+
+
+def saved(tmp_path, screen):
+    path = stuck.save_screen(tmp_path / "screens", "otter", "agy", screen, 1_000_000)
+    return path and path.read_text()
+
+
+@pytest.mark.parametrize("link", [
+    "https://example.com/notes/7", "ssh://git@github.com/bee/hive", "http://localhost:8765", "http://localhost:8765/@bee/hive"])
+def test_a_screen_with_a_plain_link_is_kept_whole(tmp_path, link):
+    screen = f"● The notes are at {link} now.\n  max tokens: 4096\n\n{SURVEY}"
+    assert saved(tmp_path, screen) == screen
+
+
+@pytest.mark.parametrize("above", [
+    f"● The key is {KEY}", f"● The key is {KEY[:30]}\n{KEY[30:]}\n  and it works", f"{KEY}\n\nmore talk\n\npassword:\n  hunter22",
+    f"\x1b[31msk-\x1b[0m{KEY[3:]}", "postgres://bee:honey@db.example.com/hive", "redis://:honey@db.example.com"])
+def test_of_a_screen_with_a_secret_only_the_question_is_kept(tmp_path, above):
+    assert saved(tmp_path, f"first\n{above}\n{SURVEY}\n\n") == SURVEY
+
+
+@pytest.mark.parametrize("question", [f"Use this key? {KEY}\n1. Yes  2. No", f"Use this key?\n1. Yes  2. No\n{KEY}"])
+def test_a_secret_in_the_question_keeps_nothing(tmp_path, question):
+    assert saved(tmp_path, f"talk\n\n{question}\n\n") is None
+    assert not (tmp_path / "screens").exists()
+
+
+def test_what_the_screen_does_not_show_is_not_kept(tmp_path):
+    link = f"\x1b]8;;https://example.com/x?key={KEY}\x1b\\notes\x1b]8;;\x1b\\"
+    assert saved(tmp_path, f"\x1b[1mSee\x1b[0m {link}\n\n{SURVEY}") == f"\x1b[1mSee\x1b[0m notes\n\n{SURVEY}"
 
 
 def test_old_screens_go(tmp_path):

@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass, replace
 
 import orjson
 
-from . import activity, handoff, input_guard as ig, screen_privacy, stuck
+from . import activity, handoff, input_guard as ig, screen_privacy
 
 KEYS = frozenset((*"0123456789yn", "Enter", "Escape", "Up", "Down"))
 UNKNOWN = "a question that Buzz does not know"
@@ -194,7 +194,7 @@ def inspect(view: ig.View, flavor: str, session: str | None, model: str | None) 
     if update:
         rows = [r for r in rows if r != _RELEASE]
     text = "\n".join(rows)
-    if stuck._LOGIN.search(text) or _SECRET.search(text):
+    if screen_privacy.login_word(text) or _SECRET.search(text):
         return Offer(PRIVATE)
     if not rows or len(rows) > 12 or len(text.encode()) > 2048:
         return Offer()
@@ -310,6 +310,6 @@ def from_wire(fields) -> Offer:
         return Offer(PRIVATE if o.question == PRIVATE else UNKNOWN)
     if (o.key not in KEYS or o.rule not in LABELS or not re.fullmatch("[0-9a-f]{64}", o.stamp)
             or not o.prompt or len(o.prompt.encode()) > 2048 or len(o.prompt.splitlines()) > 12
-            or stuck._LOGIN.search(o.prompt) or _SECRET.search(o.prompt)):
+            or screen_privacy.login_word(o.prompt) or _SECRET.search(o.prompt)):
         return Offer()
     return replace(o, question=LABELS[o.rule])

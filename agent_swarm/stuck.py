@@ -13,6 +13,8 @@ import re
 import time
 from pathlib import Path
 
+from . import screen_privacy
+
 CONTEXT = "cannot take messages"
 # Two steps, in seconds that the agent was seen blocked: the line on the page,
 # then the owner's notification and the queen's message.
@@ -97,18 +99,15 @@ SCREEN_ROWS = 30
 SCREEN_BYTES = 8192
 SCREENS_KEPT = 50
 SCREEN_DAYS = 14
-# A login screen can show a code or a link that lets others in: never keep one.
-_LOGIN = re.compile(r"\b(?:log|sign)[ -]?(?:in|on)\b|\blogin|authenticat|authoriz|\boauth|verification|one-time|\bcode:|"
-                    r"\bapi key|password|passphrase|\btoken\b(?!s)|https?://", re.I)
-_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)")
 
 
 def save_screen(folder: Path, user_id: str, flavor: str | None, colored: str, now: float) -> Path | None:
     """Keep the bottom of a screen without a known input box, with its colors,
     so that the next unknown prompt can be learned from what was really there.
-    It can hold parts of the conversation: only this user may read it. None:
-    not kept, because it may be a login screen."""
-    if _LOGIN.search(_ESCAPES.sub("", colored)):
+    It can hold parts of the conversation: only this user may read it. Of a
+    screen with a secret value only the question under it is kept. None:
+    nothing is kept, because it is a login screen or no such question is there."""
+    if screen_privacy.login_screen(colored) or not (colored := screen_privacy.without_secrets(colored)).strip():
         return None
     folder.mkdir(mode=0o700, exist_ok=True)
     folder.chmod(0o700)

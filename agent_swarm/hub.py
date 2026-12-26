@@ -649,7 +649,7 @@ class Hub:
                 path = stuck.save_screen(self.screens_root, r["user_id"], r.get("flavor"), text, now)
                 db.screen_saved(self.conn, r["user_id"])
                 log.warning("%s: Buzz sees no input box; its screen is %s", r["user_id"],
-                            f"in {path}" if path else "not kept: it may be a login screen")
+                            f"in {path}" if path else "not kept: it is a login screen or shows a secret value")
         except Exception:  # noqa: BLE001 - the report matters more
             log.exception("the screen of %s could not be saved", r["user_id"])
 
