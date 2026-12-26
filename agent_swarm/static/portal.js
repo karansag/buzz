@@ -896,6 +896,13 @@ var SHORTCUTS = [
 				text: "Overview"
 			},
 			{
+				id: "place",
+				keys: ["Mod+1", "Mod+9"],
+				range: true,
+				text: "The view at that place in the header",
+				note: `hold ${IS_MAC ? "⌘" : "Ctrl"} to see the numbers`
+			},
+			{
 				id: "views",
 				keys: ["Mod+Shift+[", "Mod+Shift+]"],
 				text: "Previous or next view",
@@ -1023,8 +1030,9 @@ var rowOf = (id) => SHORTCUTS.flatMap((group) => group.rows).find((row) => row.i
 var keyText = (key) => named(key, IS_MAC ? MAC : OTHER$1).join(IS_MAC ? "" : "+");
 /** The keys of a shortcut for a tooltip: "Alt+[ / Alt+]". */
 var shortcut = (id) => rowOf(id).keys.map(keyText).join(rowOf(id).either ? " or " : " / ");
-/** The same for aria-keyshortcuts: "Control+Shift+K". */
-var ariaKeys = (id) => rowOf(id).keys.map((key) => named(key, ARIA).join("+")).join(" ");
+/** One key for aria-keyshortcuts: "Control+Shift+K". */
+var ariaKey = (key) => named(key, ARIA).join("+");
+var ariaKeys = (id) => rowOf(id).keys.map(ariaKey).join(" ");
 //#endregion
 //#region web/src/queen.js
 function queenTeam(teams, user) {
@@ -11376,7 +11384,7 @@ function ShortcutsDialog({ onClose }) {
         <h3>${group.title}</h3>
         <dl>${group.rows.map((row) => m$1`<div key=${row.id}>
           <dt>${row.text}${row.note && m$1` <small>${row.note}</small>`}</dt>
-          <dd>${row.keys.map((key) => m$1`<kbd key=${key}>${keyText(key)}</kbd>`)}</dd>
+          <dd>${row.keys.map((key, i) => m$1`${i > 0 && row.range && "–"}<kbd key=${key}>${keyText(key)}</kbd>`)}</dd>
         </div>`)}</dl>
       </section>`)}
     </div>
@@ -11400,6 +11408,64 @@ function ShortcutHelp() {
       <svg viewBox="0 0 24 16" width="21" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
         <rect x="1" y="1" width="22" height="14" rx="2.5" /><path d="M5 5h.01M8.5 5h.01M12 5h.01M15.5 5h.01M19 5h.01M5 8h.01M8.5 8h.01M12 8h.01M15.5 8h.01M19 8h.01M8 11.5h8" /></svg></button>
     ${open && m$1`<${ShortcutsDialog} onClose=${() => setOpen(false)} />`}`;
+}
+//#endregion
+//#region web/src/views.js
+var TAB_ROUTE = "#/tab/";
+var tabHash = (name) => `${TAB_ROUTE}${encodeURIComponent(name)}`;
+/** Whether the page at `hash` is this view, whatever it shows of it. */
+var atView = (hash, view) => (hash || "#/") === view || hash.startsWith(`${view}?`);
+function stepView(hash, views, by) {
+	return views[(Math.max(0, views.findIndex((v) => atView(hash, v))) + by + views.length) % views.length];
+}
+//#endregion
+//#region web/src/view-keys.js
+var MODIFIER = IS_MAC ? "Meta" : "Control";
+var HOLD_MS$2 = 500;
+var dialogOpen = () => !!document.querySelector("dialog[open]");
+function digitOf(e) {
+	const [, pad, digit] = /^(Digit|Numpad)([1-9])$/.exec(e.code) || [];
+	return digit && (pad === "Digit" || e.key === digit) ? Number(digit) : 0;
+}
+/** `views` is the header in order, null for a place that is empty now. Returns whether to show the numbers. */
+function useViewKeys(views) {
+	const now = A(views);
+	now.current = views;
+	const [shown, setShown] = d(false);
+	h(() => {
+		let timer;
+		const hide = () => {
+			clearTimeout(timer);
+			setShown(false);
+		};
+		const down = (e) => {
+			if (e.key === MODIFIER && e.repeat) return;
+			hide();
+			if (!platformModifier(e) || e.shiftKey || e.altKey || e.isComposing || dialogOpen()) return;
+			if (e.key === MODIFIER) {
+				timer = setTimeout(() => setShown(!dialogOpen()), HOLD_MS$2);
+				return;
+			}
+			const digit = digitOf(e);
+			if (!digit) return;
+			e.preventDefault();
+			const view = now.current[digit - 1];
+			if (view && !atView(location.hash, view.href)) location.hash = view.href;
+		};
+		const up = (e) => {
+			if (e.key === MODIFIER) hide();
+		};
+		addEventListener("keydown", down);
+		addEventListener("keyup", up);
+		addEventListener("blur", hide);
+		return () => {
+			hide();
+			removeEventListener("keydown", down);
+			removeEventListener("keyup", up);
+			removeEventListener("blur", hide);
+		};
+	}, []);
+	return shown;
 }
 //#endregion
 //#region web/src/state-delta.js
@@ -14488,6 +14554,13 @@ function forwardShortcuts(frame) {
 		});
 		if (!window.dispatchEvent(copy)) e.preventDefault();
 	});
+	win.addEventListener("keyup", (e) => {
+		if (e.key === "Control" || e.key === "Meta") window.dispatchEvent(new KeyboardEvent("keyup", {
+			key: e.key,
+			code: e.code
+		}));
+	});
+	win.addEventListener("blur", () => window.dispatchEvent(new Event("blur")));
 }
 function TabView({ name, tabs }) {
 	if (!tabs.includes(name)) return m$1`<div class="empty">No tab named <b>${name}</b>. Tabs come from the hub's
@@ -14500,12 +14573,14 @@ function TabView({ name, tabs }) {
 }
 //#endregion
 //#region web/src/nav-more.js
+var Place = ({ n }) => n ? m$1`<span class="view-place" aria-hidden="true">${n}</span>` : null;
 function MoreMenu({ items }) {
 	const [open, setOpen] = d(false);
 	const wrap = A(null);
 	const button = A(null);
 	const id = g();
 	const active = items.find((i) => i.on);
+	const places = items.map((i) => i.n).filter(Boolean);
 	_(() => {
 		if (!open) return;
 		const outside = (e) => {
@@ -14542,22 +14617,16 @@ function MoreMenu({ items }) {
       aria-label=${active ? `More views, showing ${active.label}` : "More views"}
       onClick=${() => setOpen(!open)}>
       ${active ? m$1`<span class="nav-more-word">more ·</span><span class="nav-more-current">${active.label}</span>` : "more"}<span class="nav-more-caret" aria-hidden="true">▾</span>
+      ${places.length > 0 && m$1`<${Place} n=${[.../* @__PURE__ */ new Set([places[0], places.at(-1)])].join("–")} />`}
     </button>
     <div class="nav-more-list" id=${id} hidden=${!open}>
       ${items.map((i) => m$1`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}
-        aria-current=${i.on ? "page" : null}
+        aria-current=${i.on ? "page" : null} ...${i.keys}
         onClick=${(e) => {
 		if (!(e.ctrlKey || e.metaKey || e.shiftKey)) setOpen(false);
-	}}>${i.label}</a>`)}
+	}}>${i.label}<${Place} n=${i.n} /></a>`)}
     </div>
   </div>`;
-}
-//#endregion
-//#region web/src/views.js
-var TAB_ROUTE = "#/tab/";
-var tabHash = (name) => `${TAB_ROUTE}${encodeURIComponent(name)}`;
-function stepView(hash, views, by) {
-	return views[(Math.max(0, views.findIndex((v) => v !== "#/" && (hash === v || hash.startsWith(`${v}?`)))) + by + views.length) % views.length];
 }
 //#endregion
 //#region web/src/usage-summary.js
@@ -21222,7 +21291,6 @@ function App() {
 	}, [taskNotice]);
 	const [machine, setMachine] = d(before?.machine ?? null);
 	const [harness, setHarness] = d(before?.harness ?? null);
-	const viewsRef = A([]);
 	const [rosterPinned, setRosterPinned] = d(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
 	const [rosterOver, setRosterOver] = d(false);
 	const rosterOpen = compact ? rosterOver : rosterPinned;
@@ -21344,14 +21412,51 @@ function App() {
 	})() : null;
 	const agentTab = currentAgent || savedAgent || recentChat;
 	const agentTabHash = agentTab ? focusHash(agentTab.user_id) : null;
-	viewsRef.current = [
-		"#/",
-		...agentTabHash ? [agentTabHash] : [],
-		CHATS_ROUTE,
-		HISTORY_ROUTE,
-		BOARD_ROUTE,
-		...(state?.tabs || []).map(tabHash)
+	const views = [
+		{
+			href: "#/",
+			label: "overview",
+			on: onOverview
+		},
+		agentTab ? {
+			href: agentTabHash,
+			label: `Return to ${agentTab.user_id}`,
+			on: !!focusUser
+		} : null,
+		{
+			href: CHATS_ROUTE,
+			label: "chats",
+			on: onChats
+		},
+		{
+			href: HISTORY_ROUTE,
+			label: "task history",
+			on: onHistory
+		},
+		{
+			href: BOARD_ROUTE,
+			label: "boards",
+			on: !!boardRoute
+		},
+		...(state?.tabs || []).map((t) => ({
+			href: tabHash(t),
+			label: t,
+			on: onTab === t
+		}))
 	];
+	const viewsRef = A(null);
+	viewsRef.current = views;
+	const numbered = useViewKeys(views);
+	views.forEach((view, i) => {
+		if (!view || i > 8) return;
+		const key = `Mod+${i + 1}`;
+		if (numbered) view.n = i + 1;
+		const also = i === 0 && "overview";
+		view.keys = {
+			title: `${view.label[0].toUpperCase() + view.label.slice(1)} (${keyText(key)}${also ? ` or ${shortcut(also)}` : ""})`,
+			"aria-keyshortcuts": `${ariaKey(key)}${also ? ` ${ariaKeys(also)}` : ""}`
+		};
+	});
 	_(() => {
 		if (!currentAgent) return;
 		const next = {
@@ -21549,7 +21654,7 @@ function App() {
 			const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
 			if (by && platformModifier(e) && e.shiftKey && !e.altKey && !e.isComposing && !document.querySelector("dialog[open]")) {
 				e.preventDefault();
-				location.hash = stepView(location.hash, viewsRef.current, by);
+				location.hash = stepView(location.hash, viewsRef.current.filter(Boolean).map((v) => v.href), by);
 			}
 		};
 		addEventListener("hashchange", onHash);
@@ -21586,34 +21691,22 @@ function App() {
 		const since = seen.current.byAgent[u] ?? seen.current.maxId;
 		return state.messages.some((m) => m.id > since && m.sender === u && m.recipient === "owner");
 	};
-	const builtIns = [{
-		href: HISTORY_ROUTE,
-		label: "task history",
-		on: onHistory
-	}, {
-		href: BOARD_ROUTE,
-		label: "boards",
-		on: !!boardRoute
-	}];
-	const moreItems = [...compact ? builtIns : [], ...(state?.tabs || []).map((t) => ({
-		href: tabHash(t),
-		label: t,
-		on: onTab === t
-	}))];
+	const [overview, agentView, ...others] = views;
+	const inBar = others.splice(0, compact ? 1 : 3);
+	const viewLink = (v) => m$1`<a key=${v.href} href=${v.href} class=${v.on ? "on" : ""} ...${v.keys}>${v.label}<${Place} n=${v.n} /></a>`;
 	const header = m$1`<header class="top">
     <h1 style="cursor:pointer" onClick=${() => {
 		location.hash = "#/";
 	}}>Buzz</h1>
     <nav class="views" aria-label="views" title=${`Switch views: ${shortcut("views")}`}>
-      <a href="#/" class=${onOverview ? "on" : ""} title=${`Overview (${shortcut("overview")})`} aria-keyshortcuts=${ariaKeys("overview")}>overview</a>
-      ${agentTab && m$1`<a class=${`agent-view-tab ${focusUser ? "on" : ""}`} href=${agentTabHash}
-        aria-current=${focusUser ? "page" : null} title=${`Return to ${agentTab.user_id}`}>
+      ${viewLink(overview)}
+      ${agentView && m$1`<a class=${`agent-view-tab ${focusUser ? "on" : ""}`} href=${agentTabHash}
+        aria-current=${focusUser ? "page" : null} ...${agentView.keys}>
         <span aria-hidden="true">${harnessStyle(agentTab.flavor).mark}</span>
-        <span class="agent-view-label">${agentTab.user_id}</span>
+        <span class="agent-view-label">${agentTab.user_id}</span><${Place} n=${agentView.n} />
       </a>`}
-      <a href=${CHATS_ROUTE} class=${onChats ? "on" : ""}>chats</a>
-      ${!compact && builtIns.map((i) => m$1`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}>${i.label}</a>`)}
-      ${moreItems.length > 0 && m$1`<${MoreMenu} key=${route} items=${moreItems} />`}
+      ${inBar.map(viewLink)}
+      ${others.length > 0 && m$1`<${MoreMenu} key=${route} items=${others} />`}
     </nav>
     <${QuickSwitcher} state=${state} navigate=${(user, previous) => {
 		if (location.hash === focusHash(user)) return;

@@ -376,7 +376,8 @@ pub fn run() {
                 "dashboard",
                 "Open dashboard",
                 true,
-                Some("CmdOrCtrl+1"),
+                // No key: Cmd+1 belongs to the page, which opens its first view.
+                None::<&str>,
             )?;
             // Another app may already hold the hotkey; the menu item still works.
             {

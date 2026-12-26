@@ -1,8 +1,12 @@
 import { html } from "htm/preact";
 import { useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 
+// The number of a view, on its link while the numbers show.
+export const Place = ({ n }) => n ? html`<span class="view-place" aria-hidden="true">${n}</span>` : null;
+
 // The header's "More" button: views that do not fit in the bar. `items` are
-// {href, label, on}. The entries stay real links, so middle-click and "open
+// {href, label, on, n, keys}: `n` is the place in the header while the numbers
+// show, `keys` the tooltip. The entries stay real links, so middle-click and "open
 // in new tab" still work. When the open view is one of them, the button
 // names it and is highlighted like an active link.
 //
@@ -18,6 +22,7 @@ export function MoreMenu({ items }) {
   const button = useRef(null);
   const id = useId();
   const active = items.find(i => i.on);
+  const places = items.map(i => i.n).filter(Boolean);
 
   // Attached as soon as it opens, so a press right after still closes it.
   useLayoutEffect(() => {
@@ -53,11 +58,12 @@ export function MoreMenu({ items }) {
       ${active
         ? html`<span class="nav-more-word">more ·</span><span class="nav-more-current">${active.label}</span>`
         : "more"}<span class="nav-more-caret" aria-hidden="true">▾</span>
+      ${places.length > 0 && html`<${Place} n=${[...new Set([places[0], places.at(-1)])].join("–")} />`}
     </button>
     <div class="nav-more-list" id=${id} hidden=${!open}>
       ${items.map(i => html`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}
-        aria-current=${i.on ? "page" : null}
-        onClick=${e => { if (!(e.ctrlKey || e.metaKey || e.shiftKey)) setOpen(false); }}>${i.label}</a>`)}
+        aria-current=${i.on ? "page" : null} ...${i.keys}
+        onClick=${e => { if (!(e.ctrlKey || e.metaKey || e.shiftKey)) setOpen(false); }}>${i.label}<${Place} n=${i.n} /></a>`)}
     </div>
   </div>`;
 }

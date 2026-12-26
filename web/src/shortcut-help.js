@@ -19,7 +19,7 @@ function ShortcutsDialog({ onClose }) {
         <h3>${group.title}</h3>
         <dl>${group.rows.map(row => html`<div key=${row.id}>
           <dt>${row.text}${row.note && html` <small>${row.note}</small>`}</dt>
-          <dd>${row.keys.map(key => html`<kbd key=${key}>${keyText(key)}</kbd>`)}</dd>
+          <dd>${row.keys.map((key, i) => html`${i > 0 && row.range && "–"}<kbd key=${key}>${keyText(key)}</kbd>`)}</dd>
         </div>`)}</dl>
       </section>`)}
     </div>

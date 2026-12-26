@@ -327,8 +327,15 @@
   nav.views a, .nav-more-button {
     color: var(--text-dim); text-decoration: none; font: inherit; font-size: 11px; letter-spacing: .12em;
     text-transform: uppercase; padding: 3px 10px; border: 1px solid transparent; border-radius: 20px;
-    white-space: nowrap; flex: none;
+    white-space: nowrap; flex: none; position: relative;
   }
+  /* The number that opens a view, while Cmd or Ctrl is held. It covers the corner and moves nothing. */
+  .view-place {
+    position: absolute; top: -9px; right: -5px; min-width: 16px; padding: 0 4px; box-sizing: border-box;
+    border: 1px solid var(--accent-dim); border-radius: 8px; background: var(--panel); color: var(--text);
+    font: 10px/14px var(--mono); letter-spacing: 0; text-align: center; pointer-events: none;
+  }
+  .nav-more-list .view-place { top: 50%; right: 8px; translate: 0 -50%; }
   nav.views .agent-view-tab { display: inline-flex; align-items: center; gap: 4px; min-width: 0; flex: 0 1 auto; }
   nav.views .agent-view-label { max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nav-more { position: relative; flex: 0 1 auto; min-width: 0; }
@@ -2045,5 +2052,5 @@ dialog.shortcuts h2::after { content: none; }
 .shortcuts-groups dl > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; }
 .shortcuts-groups dt { min-width: 0; font-size: 13px; }
 .shortcuts-groups small { display: block; color: var(--text-dim); font-size: 11px; }
-.shortcuts-groups dd { display: flex; flex: none; gap: 5px; margin: 0; }
+.shortcuts-groups dd { display: flex; align-items: center; flex: none; gap: 5px; margin: 0; }
 .shortcuts-groups kbd { padding: 2px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); font: 11.5px var(--mono); white-space: nowrap; }

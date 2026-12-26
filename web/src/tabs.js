@@ -2,7 +2,8 @@ import { html } from "htm/preact";
 
 // Keys pressed inside the page would otherwise never reach the dashboard,
 // so shortcuts with a modifier (Alt+H, Alt+T, Cmd/Ctrl+K, Cmd/Ctrl+B,
-// Cmd/Ctrl+Shift+S) are passed up.
+// Cmd/Ctrl+Shift+S, Cmd/Ctrl+1) are passed up. So is the end of a held Cmd or
+// Ctrl: its release, or the window losing the keyboard.
 function forwardShortcuts(frame) {
   let win;
   try { win = frame.contentWindow; win.document; } catch { return; } // another origin
@@ -14,6 +15,10 @@ function forwardShortcuts(frame) {
     });
     if (!window.dispatchEvent(copy)) e.preventDefault();
   });
+  win.addEventListener("keyup", e => {
+    if (e.key === "Control" || e.key === "Meta") window.dispatchEvent(new KeyboardEvent("keyup", { key: e.key, code: e.code }));
+  });
+  win.addEventListener("blur", () => window.dispatchEvent(new Event("blur")));
 }
 
 export function TabView({ name, tabs }) {

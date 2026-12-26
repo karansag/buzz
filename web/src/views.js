@@ -6,10 +6,13 @@
 export const TAB_ROUTE = "#/tab/";
 export const tabHash = name => `${TAB_ROUTE}${encodeURIComponent(name)}`;
 
+/** Whether the page at `hash` is this view, whatever it shows of it. */
+export const atView = (hash, view) => (hash || "#/") === view || hash.startsWith(`${view}?`);
+
 // Cmd/Ctrl+Shift+[ and ] step through the header's views in order, wrapping.
 // `views` is that order, overview ("#/") first; any page not in it (an
 // agent's page) counts as the overview.
 export function stepView(hash, views, by) {
-  const at = Math.max(0, views.findIndex(v => v !== "#/" && (hash === v || hash.startsWith(`${v}?`))));
+  const at = Math.max(0, views.findIndex(v => atView(hash, v)));
   return views[(at + by + views.length) % views.length];
 }

@@ -1,7 +1,8 @@
 // Every keyboard shortcut of the page, in the order of the "Keyboard shortcuts"
 // window. The window, the tooltips and aria-keyshortcuts all read this table.
 // Mod is Cmd on a Mac and Ctrl elsewhere; two keys are a pair
-// (previous, next), or with `either` do the same.
+// (previous, next), with `either` do the same, and with `range` are the first
+// and the last of a row.
 // Left out: the usual keys of a control that has the focus, such as arrows in
 // a list. web/test/shortcuts.browser.js presses every key here.
 import { IS_MAC } from "./shared.js";
@@ -11,6 +12,7 @@ export const SHORTCUTS = [
     { id: "agents", keys: ["Mod+K"], text: "Find an agent" },
     { id: "teams", keys: ["Mod+Shift+K"], text: "Find a team" },
     { id: "overview", keys: ["Alt+H"], text: "Overview" },
+    { id: "place", keys: ["Mod+1", "Mod+9"], range: true, text: "The view at that place in the header", note: `hold ${IS_MAC ? "⌘" : "Ctrl"} to see the numbers` },
     { id: "views", keys: ["Mod+Shift+[", "Mod+Shift+]"], text: "Previous or next view", note: "a browser may keep these for its tabs" },
     { id: "supervisor", keys: ["Mod+Shift+S"], text: "The supervisor's terminal" },
     { id: "sidebar", keys: ["Mod+B"], text: "Show or hide the sidebar" },
@@ -49,5 +51,6 @@ const rowOf = id => SHORTCUTS.flatMap(group => group.rows).find(row => row.id ==
 export const keyText = key => named(key, IS_MAC ? MAC : OTHER).join(IS_MAC ? "" : "+");
 /** The keys of a shortcut for a tooltip: "Alt+[ / Alt+]". */
 export const shortcut = id => rowOf(id).keys.map(keyText).join(rowOf(id).either ? " or " : " / ");
-/** The same for aria-keyshortcuts: "Control+Shift+K". */
-export const ariaKeys = id => rowOf(id).keys.map(key => named(key, ARIA).join("+")).join(" ");
+/** One key for aria-keyshortcuts: "Control+Shift+K". */
+export const ariaKey = key => named(key, ARIA).join("+");
+export const ariaKeys = id => rowOf(id).keys.map(ariaKey).join(" ");

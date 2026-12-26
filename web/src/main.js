@@ -8,7 +8,8 @@ import { usePoll } from "./use-poll.js";
 import { noteHubClock } from "./hub-clock.js";
 import { Settings } from "./settings.js";
 import { ShortcutHelp } from "./shortcut-help.js";
-import { ariaKeys, shortcut } from "./shortcuts.js";
+import { ariaKey, ariaKeys, keyText, shortcut } from "./shortcuts.js";
+import { useViewKeys } from "./view-keys.js";
 import { startTheme } from "./theme.js";
 import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
@@ -18,7 +19,7 @@ import { machineColor, machineList, oldBuzz } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { HiveView } from "./hive.js";
 import { TabView } from "./tabs.js";
-import { MoreMenu } from "./nav-more.js";
+import { MoreMenu, Place } from "./nav-more.js";
 import { UsageSummary } from "./usage-summary.js";
 import { BOARD_ROUTE, BoardView, parseBoardRoute } from "./board.js";
 import { TAB_ROUTE, stepView, tabHash } from "./views.js";
@@ -147,7 +148,6 @@ function App() {
   }, [taskNotice]);
   const [machine, setMachine] = useState(before?.machine ?? null);
   const [harness, setHarness] = useState(before?.harness ?? null);
-  const viewsRef = useRef([]);
   // On a desktop the sidebar sits beside the page and its state is kept. On
   // a phone it slides over the page, so it starts closed on every load.
   const [rosterPinned, setRosterPinned] = useState(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
@@ -269,8 +269,31 @@ function App() {
   })() : null;
   const agentTab = currentAgent || savedAgent || recentChat;
   const agentTabHash = agentTab ? focusHash(agentTab.user_id) : null;
-  viewsRef.current = ["#/", ...(agentTabHash ? [agentTabHash] : []), CHATS_ROUTE, HISTORY_ROUTE, BOARD_ROUTE,
-    ...(state?.tabs || []).map(tabHash)];
+  // The header in order. Its links, Cmd/Ctrl+number and Cmd/Ctrl+Shift+[ ] all
+  // read this list. The agent keeps its place while there is none, so that no
+  // number ever moves.
+  const views = [
+    { href: "#/", label: "overview", on: onOverview },
+    agentTab ? { href: agentTabHash, label: `Return to ${agentTab.user_id}`, on: !!focusUser } : null,
+    { href: CHATS_ROUTE, label: "chats", on: onChats },
+    { href: HISTORY_ROUTE, label: "task history", on: onHistory },
+    { href: BOARD_ROUTE, label: "boards", on: !!boardRoute },
+    ...(state?.tabs || []).map(t => ({ href: tabHash(t), label: t, on: onTab === t })),
+  ];
+  const viewsRef = useRef(null);
+  viewsRef.current = views;
+  const numbered = useViewKeys(views);
+  views.forEach((view, i) => {
+    if (!view || i > 8) return;
+    const key = `Mod+${i + 1}`;
+    if (numbered) view.n = i + 1;
+    const also = i === 0 && "overview"; // its own key works too
+    const name = view.label[0].toUpperCase() + view.label.slice(1);
+    view.keys = {
+      title: `${name} (${keyText(key)}${also ? ` or ${shortcut(also)}` : ""})`,
+      "aria-keyshortcuts": `${ariaKey(key)}${also ? ` ${ariaKeys(also)}` : ""}`,
+    };
+  });
   useLayoutEffect(() => {
     if (!currentAgent) return;
     const next = { user: focusUser, retirement: currentRetirement };
@@ -474,7 +497,7 @@ function App() {
       if (by && platformModifier(e) && e.shiftKey && !e.altKey && !e.isComposing
           && !document.querySelector("dialog[open]")) {
         e.preventDefault();
-        location.hash = stepView(location.hash, viewsRef.current, by);
+        location.hash = stepView(location.hash, viewsRef.current.filter(Boolean).map(v => v.href), by);
       }
     };
     addEventListener("hashchange", onHash);
@@ -524,24 +547,20 @@ function App() {
   // Task history and boards stay in the bar on a wide screen; on a phone
   // they join the hub's extra tabs (AGENT_SWARM_TABS) under "More", so the
   // bar keeps to one row.
-  const builtIns = [
-    { href: HISTORY_ROUTE, label: "task history", on: onHistory },
-    { href: BOARD_ROUTE, label: "boards", on: !!boardRoute },
-  ];
-  const moreItems = [...(compact ? builtIns : []),
-    ...(state?.tabs || []).map(t => ({ href: tabHash(t), label: t, on: onTab === t }))];
+  const [overview, agentView, ...others] = views;
+  const inBar = others.splice(0, compact ? 1 : 3);
+  const viewLink = v => html`<a key=${v.href} href=${v.href} class=${v.on ? "on" : ""} ...${v.keys}>${v.label}<${Place} n=${v.n} /></a>`;
   const header = html`<header class="top">
     <h1 style="cursor:pointer" onClick=${() => { location.hash = "#/"; }}>Buzz</h1>
     <nav class="views" aria-label="views" title=${`Switch views: ${shortcut("views")}`}>
-      <a href="#/" class=${onOverview ? "on" : ""} title=${`Overview (${shortcut("overview")})`} aria-keyshortcuts=${ariaKeys("overview")}>overview</a>
-      ${agentTab && html`<a class=${`agent-view-tab ${focusUser ? "on" : ""}`} href=${agentTabHash}
-        aria-current=${focusUser ? "page" : null} title=${`Return to ${agentTab.user_id}`}>
+      ${viewLink(overview)}
+      ${agentView && html`<a class=${`agent-view-tab ${focusUser ? "on" : ""}`} href=${agentTabHash}
+        aria-current=${focusUser ? "page" : null} ...${agentView.keys}>
         <span aria-hidden="true">${harnessStyle(agentTab.flavor).mark}</span>
-        <span class="agent-view-label">${agentTab.user_id}</span>
+        <span class="agent-view-label">${agentTab.user_id}</span><${Place} n=${agentView.n} />
       </a>`}
-      <a href=${CHATS_ROUTE} class=${onChats ? "on" : ""}>chats</a>
-      ${!compact && builtIns.map(i => html`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}>${i.label}</a>`)}
-      ${moreItems.length > 0 && html`<${MoreMenu} key=${route} items=${moreItems} />`}
+      ${inBar.map(viewLink)}
+      ${others.length > 0 && html`<${MoreMenu} key=${route} items=${others} />`}
     </nav>
     <${QuickSwitcher} state=${state} navigate=${(user, previous) => {
       if (location.hash === focusHash(user)) return;

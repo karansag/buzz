@@ -11,7 +11,7 @@ let browser, base;
 launch(started => ({ browser, base } = started));
 
 const ROWS = SHORTCUTS.flatMap(group => group.rows);
-const CODES = { '[': 'BracketLeft', ']': 'BracketRight' };
+const CODES = { 1: 'Digit1', 9: 'Digit9', '[': 'BracketLeft', ']': 'BracketRight' };
 const dialog = page => page.locator('dialog.shortcuts');
 const button = page => page.getByRole('button', { name: 'Keyboard shortcuts' });
 const box = page => page.getByRole('textbox', { name: 'Message stoat as owner' });
@@ -47,6 +47,11 @@ const DOES = {
   async agents({ page, press }) { await press('agents'); await page.getByRole('dialog', { name: 'Switch agent' }).waitFor(); },
   async teams({ page, press }) { await press('teams'); await page.getByRole('dialog', { name: 'Switch team' }).waitFor(); },
   async overview({ page, press }) { await press('overview'); await hash(page, '#/'); },
+  async place({ page, press }) {
+    await press('place', 0); await hash(page, '#/');
+    await press('place', 1); // nothing is configured there
+    assert.equal(await page.evaluate(() => location.hash), '#/');
+  },
   async views({ page, press }) {
     await press('overview'); await hash(page, '#/');
     await press('views', 1); await hash(page, '#/agent/stoat'); // the open agent's tab
@@ -157,6 +162,7 @@ for (const mac of [false, true]) {
       const row = text => dialog(page).locator('dl > div').filter({ hasText: text }).locator('kbd').allTextContents();
       assert.deepEqual(await row('Find a team'), [mac ? '⌘⇧K' : 'Ctrl+Shift+K']);
       assert.deepEqual(await row('Previous or next agent'), mac ? ['⌥[', '⌥]'] : ['Alt+[', 'Alt+]']);
+      assert.deepEqual(await row('The view at that place'), mac ? ['⌘1', '⌘9'] : ['Ctrl+1', 'Ctrl+9']);
       await page.keyboard.press('Escape');
       await dialog(page).waitFor({ state: 'detached' });
       assert.equal(await button(page).evaluate(el => el === document.activeElement), true);
@@ -222,7 +228,7 @@ test('no key changes the page behind an open window', async () => {
     await page.keyboard.press('Control+/');
     await dialog(page).waitFor();
     for (const key of ['Alt+KeyH', 'Alt+KeyT', 'Alt+BracketRight', 'Alt+BracketLeft', 'Control+Shift+BracketRight',
-      'Control+KeyB', 'Control+Shift+KeyL', 'Control+Shift+KeyY', 'Control+Shift+KeyS', 'Control+KeyF']) {
+      'Control+KeyB', 'Control+Shift+KeyL', 'Control+Shift+KeyY', 'Control+Shift+KeyS', 'Control+KeyF', 'Control+Digit1', 'Control+Digit3']) {
       await page.keyboard.press(key);
       assert.deepEqual(await page.evaluate(() => [location.hash, document.querySelectorAll('dialog[open]').length,
         !!document.querySelector('.thread.focused, .scope[open], .conversation-search'),

@@ -38,7 +38,7 @@ test('Alt+H goes back to the overview from any page, keeping the draft', async (
     await page.waitForSelector('.quick-switch[open]');
     await page.keyboard.press('Alt+KeyH');
     assert.equal(await page.evaluate(() => location.hash), '#/agent/stoat');
-    assert.equal(await page.locator('nav.views a[href="#/"]').getAttribute('title'), 'Overview (Alt+H)');
+    assert.equal(await page.locator('nav.views a[href="#/"]').getAttribute('title'), 'Overview (Ctrl+1 or Alt+H)');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
