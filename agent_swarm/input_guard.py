@@ -13,6 +13,7 @@ the screen is read is caught.
 Purposes:
   message        a Buzz message: the harness in front, no menu or prompt.
                  Text already in the box is sent along; a small pane is fine.
+                 agy's feedback question is no prompt: a paste closes it.
   command        a slash command typed and submitted (/model, /compact): an
                  empty input box too; its caller checks the command's result.
   composer_text  text typed without submitting (Pi's /thinking): as command.
@@ -107,6 +108,16 @@ _CLAUDE_PROMPT_OVER_DRAFT = re.compile(r"(?i)^\s*send or clear (?:your message t
 _CODEX_MENU_KEYS = re.compile(r"(?:· |\bor )esc (?:to )?(?:go )?(?:back|cancel|close)\s*$")
 # The key hint of agy's own panels (/model, /settings, /resume, ...), drawn under its old, empty input box.
 _AGY_PANEL = re.compile(r"^Keyboard: ")
+# agy's feedback question, which takes the place of its input box after some turns, and the footer under it. A pasted
+# text closes it without a rating and lands in the box (agy 1.5.32 and later); a typed digit is a rating.
+_AGY_SURVEY = (re.compile(r"^ How's the CLI experience so far\? Help us improve:\s*$"),
+               re.compile(r"^ \[1\] Good  \[2\] Fine  \[3\] Bad  \[0\] Skip\s*$"))
+_AGY_FOOTER = re.compile(r"^\? for shortcuts\b")
+AGY_SURVEY = "agy asks for feedback; press 0 in its pane"
+# How agy's box shows a long paste.
+_AGY_PASTED = re.compile(r"\[Pasted text #\d+ ")
+# How long agy may take to close the question and show the pasted text.
+SURVEY_CLOSE = 3.0
 
 
 # A turn in progress, on the row above the input box that shows its progress:
@@ -335,6 +346,22 @@ def _working_box(flavor: str, view: View) -> int | None:
     return None if top is None else next((i for i in range(top + 1, len(rows)) if _is_rule(rows[i])), None)
 
 
+def _survey(flavor: str | None, view: View) -> int | None:
+    """The last row of agy's feedback question, or None when it does not
+    stand in the place of the input box: right above the footer. The same
+    words in the conversation have the box, or a prompt, under them."""
+    if (flavor or "").lower() != "agy" or _message_box(flavor, view):
+        return None
+    title, keys = _AGY_SURVEY
+    for y, row in enumerate(view.rows):
+        # A small pane can cut the title off.
+        if keys.match(row) and (title.match(view.rows[y - 1]) if y else len(view.rows) < SMALL_PANE_ROWS):
+            below = next((r for r in view.rows[y + 1:] if r.strip()), "")
+            if _AGY_FOOTER.match(below):
+                return y
+    return None
+
+
 def _blocking(flavor: str | None, view: View) -> str | None:
     """A prompt or menu on screen that a typed Enter would answer.
 
@@ -345,7 +372,7 @@ def _blocking(flavor: str | None, view: View) -> str | None:
     """
     flavor = (flavor or "generic").lower()
     box = composer(flavor, view)
-    last = box.rows[1] if box else _working_box(flavor, view)
+    last = box.rows[1] if box else _survey(flavor, view) if flavor == "agy" else _working_box(flavor, view)
     rows = view.rows if last is None else view.rows[last + 1:]
     if box and (above := _prompt_over_draft(flavor, view.rows, box)):
         return f"waiting at a prompt ({above.strip()[:60]})"
@@ -498,6 +525,9 @@ def refusal(view: View, flavor: str | None, purpose: str, *, expect: str | None 
         return None if _dialog_open(flavor, view.rows) else "no dialog Buzz opened is on screen"
     if blocked := _blocking(flavor, view):
         return blocked
+    if _survey(flavor, view) is not None:
+        # A draft can be under it, unseen: a message is sent along with that, but a restart would lose it.
+        return None if purpose == "message" else AGY_SURVEY
     box = _message_box(flavor, view) if purpose == "message" else composer(flavor, view)
     # Pi queues a message at work. A command waits: Pi runs some at once.
     shown = view.rows[box.rows[0] - 1:] if box else view.rows
@@ -631,7 +661,9 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     view, err = steady_look(backend, pane)
     if view is None:
         return False, f"cannot read the pane: {err}"
-    if why := refusal(view, flavor, purpose, expect_argv=expect_argv):
+    survey = _survey(flavor, view) is not None
+    why = refusal(view, flavor, purpose, expect_argv=expect_argv)
+    if why and not (why == AGY_SURVEY and purpose == "command"):  # a command is pasted too
         return False, why
     # Only where a command is typed: a restart asks refusal() for an idle screen, and types nothing.
     if purpose == "command" and (flavor or "").lower() == "agy" and len(view.rows) < _AGY_COMMAND_ROWS:
@@ -650,6 +682,8 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     if purpose in ("shell_command", "owner"):
         backend.press(pane, submit_key)
         return True, None
+    if survey and (why := _survey_stays(backend, pane, job, flavor, text)):
+        raise Uncertain(f"pasted, but not submitted: {why}")
     after, err = steady_look(backend, pane)
     if after is None:
         raise Uncertain(f"pasted, then could not read the pane, so it was not submitted: {err}")
@@ -678,6 +712,34 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     if outcome == "text":
         raise Uncertain("pasted and submitted twice, but the input box did not clear")
     raise Uncertain(f"pasted and submitted, but {outcome}")
+
+
+def _survey_stays(backend: Backend, pane: str, job: str, flavor: str | None, text: str) -> str | None:
+    """None once agy's feedback question has made way for the input box with
+    `text` in it, or why no key may follow: Enter would go to the question."""
+    deadline = time.monotonic() + SURVEY_CLOSE
+    while True:
+        view, err = steady_look(backend, pane)
+        if view is None:
+            return f"the pane could not be read ({err})"
+        if view.job != job:
+            return "the program in front changed"
+        box = _message_box(flavor, view)
+        if box is not None and _shows(box, text):
+            return None
+        if time.monotonic() >= deadline:
+            return AGY_SURVEY if _survey(flavor, view) is not None else "its input box does not show the text"
+        time.sleep(POLL)
+
+
+def _shows(box: Composer, text: str) -> bool:
+    """Whether agy's box holds the pasted `text`: after a draft, cut at the
+    end by the box, scrolled to its end in a high box, or as its short sign for a long paste."""
+    shown, pasted = "".join(box.text.split()), "".join(text.split())
+    if not shown:
+        return False
+    return (shown.endswith(pasted) or pasted.startswith(shown) or bool(_AGY_PASTED.search(box.text))
+            or (box.rows[1] - box.rows[0] >= 5 and pasted.endswith(shown)))
 
 
 def _take_back(backend: Backend, pane: str, job: str, flavor: str | None, command: str) -> bool:

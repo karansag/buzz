@@ -900,3 +900,106 @@ def test_send_now_keeps_the_other_checks(change, why):
 def test_send_now_is_refused_for_a_harness_without_a_proven_key(flavor):
     from agent_swarm import harnesses
     assert harnesses.send_now_for_flavor(flavor) is None
+
+
+# ---- agy's feedback question in the place of its input box (#1220) ----
+
+# agy 1.6.4 at 132 columns, with the terminal cursor hidden at the end of its status line. The conversation is made up.
+AGY_STATUS = ["", "? for shortcuts                     Gemini Neon · high", "ctx [███░░░░░░░] 28.1% (142k / 1.0M)"]
+AGY_QUESTION = [" How's the CLI experience so far? Help us improve:", " [1] Good  [2] Fine  [3] Bad  [0] Skip"]
+AGY_TALK = ["● Ran 2 commands (ctrl+o to expand)", "", "  The page is live and checked.", "", "  Standing by."]
+
+
+def asking(*above, question=AGY_QUESTION, below=AGY_STATUS):
+    rows = [*(above or [*AGY_TALK, ""]), *question, *below]
+    return view(rows, (15, len(rows) - 1), fg="agy")
+
+
+def agy_box(text="", above=AGY_TALK):
+    first, *more = text.split("\n")
+    rows = [*above, "", RULE, f"\x1b[94m>\x1b[39m {first}", *(f"  {row}" for row in more), RULE, *AGY_STATUS[1:]]
+    return view([activity.strip_colors(row) for row in rows], (2, len(above) + 2), fg="agy", colored=rows)
+
+
+@pytest.mark.parametrize("text, shown", [
+    ("[agent-msg from otter] 1 2 3", "[agent-msg from otter] 1 2 3"),
+    ("1", "1"),
+    ("one\n\ntwo", "one\n\ntwo"),
+    ("x " * 900, "[Pasted text #1 1800 chars]"),
+    ("sent along", "a draft sent along"),
+    ("\n".join("abcdefghi"), "\n".join("defghi")),  # scrolled to its end
+])
+def test_a_message_is_pasted_over_agys_feedback_question_and_no_key_answers_it(text, shown):
+    # The question may stay for a moment after the paste.
+    pane = FakePane([asking(), asking(), asking(), agy_box(shown), agy_box(shown), agy_box()])
+    assert submit(pane, text, flavor="agy") == (True, None)
+    assert pane.pasted == [text.rstrip("\n")] and pane.pressed == ["C-m"]
+
+
+@pytest.mark.parametrize("after, why", [
+    (asking(), "press 0 in its pane"),  # an agy before 1.5.32 drops the paste
+    (agy_box(), "does not show the text"),
+    (agy_box("other words"), "does not show the text"),
+    (view([*AGY_TALK, *AGY_STATUS, *[""] * 4], (15, 7), fg="agy"), "does not show the text"),
+    (view(["$ "], (2, 0), fg="bash", job="2"), "the program in front changed"),
+    ("tmux timed out", "could not be read"),
+])
+def test_no_key_follows_when_the_question_does_not_make_way_for_the_message(monkeypatch, after, why):
+    monkeypatch.setattr(ig, "SURVEY_CLOSE", 0.0)
+    pane = FakePane([asking(), after])
+    with pytest.raises(ig.Uncertain, match=why):
+        submit(pane, "1 is my answer", flavor="agy")
+    assert pane.pressed == []
+
+
+def test_a_command_is_pasted_over_the_question_too():
+    pane = FakePane([asking(), agy_box("/compact")])
+    pane.screens[1].cursor = (10, len(AGY_TALK) + 2)
+    assert submit(pane, "/compact", purpose="command", flavor="agy") == (True, None)
+    assert pane.pasted == ["/compact"] and pane.pressed == ["C-m"]
+
+
+@pytest.mark.parametrize("purpose", ["command", "composer_text", "submit_text", "send_now"])
+def test_a_key_or_a_restart_waits_for_the_question_and_says_what_to_do(purpose):
+    """refusal() is what a restart, a switch and a first message ask: a draft under the question is not on screen."""
+    assert ig.refusal(asking(), "agy", purpose, expect="x") == "agy asks for feedback; press 0 in its pane"
+
+
+def test_only_the_question_in_the_place_of_the_box_is_agys_question():
+    quoted = [f" {row}" for row in AGY_QUESTION]
+    more = [""] * 4
+    prompt = ["", "Requesting permission for:", "   touch x", "", "Run this command?", "> 1. Yes, run command", "  2. No"]
+    for screen in (
+        asking(question=quoted),  # indented as the conversation is
+        asking(below=[*prompt, *AGY_STATUS]),
+        asking(below=["", "Do you trust the contents of this project?", "> Yes, I trust this folder", "  No, exit"]),
+        asking(below=["", "Sign in to continue", *AGY_STATUS]),
+        asking(question=AGY_QUESTION[:1], below=[*more, *AGY_STATUS]),
+        asking(question=AGY_QUESTION[1:], below=[*more, *AGY_STATUS]),
+        asking(question=[" May Google use your data?", " [1] Yes  [0] No"], below=[*more, *AGY_STATUS]),
+    ):
+        pane = FakePane([screen])
+        ok, why = submit(pane, flavor="agy")
+        assert not ok and why and pane.pasted == [] and pane.pressed == [], screen.rows
+    # With the box under it, the same rows are the conversation, and a draft there still holds a command.
+    assert ig.refusal(agy_box(above=[*AGY_TALK, *AGY_QUESTION]), "agy", "command") is None
+    screen = [*AGY_TALK, *AGY_QUESTION, *AGY_STATUS]
+    assert "holds text" in ig.refusal(agy_box("draft", above=screen), "agy", "command")
+    # A prompt that the conversation quotes above the question is not open.
+    assert ig.refusal(asking(*prompt, ""), "agy", "message") is None
+
+
+def test_a_small_pane_that_cuts_the_questions_title_waits_for_the_box_too(monkeypatch):
+    monkeypatch.setattr(ig, "SURVEY_CLOSE", 0.0)
+    small = view([AGY_QUESTION[1], *AGY_STATUS], (15, 3), fg="agy")
+    pane = FakePane([small])
+    with pytest.raises(ig.Uncertain, match="press 0"):
+        submit(pane, "1", flavor="agy")
+    assert pane.pasted == ["1"] and pane.pressed == []
+
+
+def test_claudes_feedback_question_stands_above_its_box_and_holds_nothing():
+    rows, cursor = claude(above=("● done", "", "● How is Claude doing this session? (optional)",
+                                 "  1: Bad    2: Fine   3: Good   0: Dismiss", ""))
+    assert ig.refusal(view(rows, cursor), "claude", "message") is None
+    assert ig.refusal(view(rows, cursor), "claude", "command") is None
