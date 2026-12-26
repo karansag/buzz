@@ -215,3 +215,32 @@ def request(policy_text: str, screen: str, model: str | None) -> bytes:
     current = model if model and re.fullmatch(
         r"(?i)(?:claude-)?opus[- ][0-9.-]+|(?:gpt-[0-9.]+-)?(?:sol|astra)|gemini[- ][a-z0-9.-]{1,32}", model) else None
     return json.dumps(dict(policy=policy_text, screen=screen, current=current), ensure_ascii=False).encode()
+
+
+def pi(data: bytes) -> str | Failure:
+    """Only Pi's existing paid OpenAI Codex login. No API-key or refresh path."""
+    program = shutil.which("pi")
+    if not program:
+        return Failure("no program")
+    try:
+        cli = Path(program)
+        package = cli.resolve().parents[2]
+        adapter = package / "node_modules/@earendil-works/pi-ai/dist"
+        node = cli.with_name("node")
+        if package.name != "pi-coding-agent" or not adapter.is_dir() or not node.is_file():
+            return Failure("no program")
+        auth = json.loads((Path.home() / ".pi/agent/auth.json").read_bytes())["openai-codex"]
+        if (auth["type"] != "oauth" or not isinstance(auth["access"], str) or not auth["access"]
+                or type(auth["expires"]) is not int or auth["expires"] <= (time.time() + 900) * 1000):
+            return Failure("login")
+        argv = [str(node), str(Path(__file__).with_name("unblock_pi.mjs")), str(adapter)]
+        payload = json.dumps(dict(access=auth["access"], system=SYSTEM, data=data.decode())).encode()
+        with tempfile.TemporaryDirectory(prefix="buzz-look-") as folder:
+            code, output = _run(argv, Path(folder), payload, {"PI_OFFLINE": "1", "PI_TELEMETRY": "0"})
+        return output.decode() if not code else _failure(code, output)
+    except (TimeoutError, subprocess.TimeoutExpired):
+        return Failure("timeout")
+    except FileNotFoundError:
+        return Failure("login")
+    except (KeyError, TypeError, IndexError, ValueError, OSError, subprocess.SubprocessError):
+        return Failure("login")

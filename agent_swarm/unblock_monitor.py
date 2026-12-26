@@ -138,6 +138,12 @@ class Monitor:
             answer = judge.Failure("timeout")
         if isinstance(answer, judge.Failure):
             store.failed(conn, ident, "Claude", answer.category)
+            if not (current() and policy == judge.policy() and node.unblock_offer(*target) == offer
+                    and current() and store.reserve(conn, ident, fallback=True)):
+                return finish("ask: judge unavailable")
+            answer = judge.pi(data)
+        if isinstance(answer, judge.Failure):
+            store.failed(conn, ident, "Pi", answer.category)
             return finish("ask: judge unavailable")
         if answer is None:
             return finish("ask: judge unavailable")

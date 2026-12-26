@@ -151,6 +151,17 @@ def test_settings_are_owner_only(client):
     assert client.put("/unblock", json={"enabled": "true"}).status_code == 422
 
 
+@pytest.mark.parametrize("first,expected", [(unblock_judge.Failure("timeout"), True), ("", False), (ANSWER, False),
+                                            ('{"rule":"ask","key":null,"why":"No."}', False)])
+def test_only_provider_failure_falls_back(watch, monkeypatch, first, expected):
+    tried = []
+    monkeypatch.setattr(unblock_judge, "claude", lambda data: first)
+    monkeypatch.setattr(unblock_judge, "pi", lambda data: tried.append(data) or ANSWER)
+    watch.minutes(21)
+    assert len(tried) == int(expected)
+    assert watch.keys == (["n"] if expected or first == ANSWER else [])
+
+
 def test_wait_at_usage_limit_always_notifies(watch, monkeypatch):
     monkeypatch.setattr(tmux, "look", lambda _: (view("Usage limit reached\n[1] Stop and wait"), None))
     monkeypatch.setattr(unblock_judge, "claude", lambda _: '{"rule":"wait","key":"1","why":"Limit."}')
@@ -160,3 +171,28 @@ def test_wait_at_usage_limit_always_notifies(watch, monkeypatch):
     watch.tick(5)
     [notice] = watch.told("owner")
     assert "Stop and wait" in notice["content"]
+
+
+def test_changed_screen_no_fallback(watch, monkeypatch):
+    def lost(_):
+        monkeypatch.setattr(tmux, "look", lambda _: (view("Sign in with this code"), None))
+        return unblock_judge.Failure("timeout")
+    monkeypatch.setattr(unblock_judge, "claude", lost)
+    monkeypatch.setattr(unblock_judge, "pi", lambda _: pytest.fail("called fallback"))
+    watch.minutes(22)
+    assert not watch.keys and len(watch.told("owner")) == 1
+
+
+def test_both_providers_down_one_push(watch, monkeypatch, caplog):
+    caplog.set_level("INFO", logger="agent_swarm.unblock")
+    calls = []
+    def down(name, label):
+        return lambda data: calls.append(name) or unblock_judge.Failure(label)
+    monkeypatch.setattr(unblock_judge, "claude", down("Claude", "timeout"))
+    monkeypatch.setattr(unblock_judge, "pi", down("Pi", "login"))
+    watch.minutes(30)
+    assert calls == ["Claude", "Pi"] and not watch.keys
+    assert len(watch.told("owner")) == 1
+    [event] = watch.client.get("/unblock").json()["looks"]
+    for label in ("Claude: timeout", "Pi: login"):
+        assert label in caplog.text and label in event["result"]
