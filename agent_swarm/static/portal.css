@@ -2054,3 +2054,18 @@ dialog.shortcuts h2::after { content: none; }
 .shortcuts-groups small { display: block; color: var(--text-dim); font-size: 11px; }
 .shortcuts-groups dd { display: flex; align-items: center; flex: none; gap: 5px; margin: 0; }
 .shortcuts-groups kbd { padding: 2px 7px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; background: var(--panel); font: 11.5px var(--mono); white-space: nowrap; }
+
+/* Agents that cannot take messages (stuck.js): under the header until it is solved. */
+.stuck { margin: 0; padding: 0; list-style: none; border-bottom: 1px solid var(--accent-dim); background: color-mix(in srgb, var(--state-attention) 9%, transparent); font-size: 13px; }
+.stuck li { padding: 7px 34px; }
+.stuck-many > summary { padding: 9px 34px; border-bottom: 1px solid var(--accent-dim); background: color-mix(in srgb, var(--state-attention) 9%, transparent); color: var(--state-attention); font-size: 13px; font-weight: 600; cursor: pointer; }
+.answer-keys { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.stuck li + li { border-top: 1px solid var(--line); }
+.stuck p { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 0; }
+.stuck a { color: var(--state-attention); font-weight: 600; }
+.stuck-count { color: var(--text-dim); white-space: nowrap; }
+.stuck-buttons { display: inline-flex; gap: 8px; }
+.stuck-screen { max-width: 900px; margin: 8px 0 6px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--term-bg); }
+.stuck-screen pre { margin: 0; padding: 10px 14px; overflow-x: auto; color: var(--term-fg); font: 12px/1.45 var(--mono); }
+@media (max-width: 1100px) { .stuck li, .stuck-many > summary { padding-inline: 16px; } }
+@media (pointer: coarse) { .stuck .mini { min-height: 44px; min-width: 44px; } .stuck-many > summary { padding-block: 13px; } }

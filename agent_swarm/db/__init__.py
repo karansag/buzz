@@ -142,6 +142,17 @@ from .nodes import (  # noqa: F401
     set_node_token,
     touch_node,
 )
+from .blockages import (  # noqa: F401
+    blockages,
+    end_blockage,
+    held_heads,
+    note_blockage,
+    pause_blockage,
+    report_blockages,
+    screen_saved,
+    stuck_agents,
+    went_in,
+)
 from .sightings import (  # noqa: F401
     forget_sighting,
     list_sightings,

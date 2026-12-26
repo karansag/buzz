@@ -18069,6 +18069,7 @@ var TERMINAL_KEYS = [
 	["Enter", "⏎"],
 	["Tab", "tab"]
 ];
+var ANSWER_KEYS = [..."1234567890yn"];
 var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
 var typeInto = (user, body) => api(terminalUrl(user), { json: body });
 function InterruptAgent({ r, report }) {
@@ -18146,6 +18147,8 @@ function TerminalInput({ user, onSent }) {
       <span>keys</span>
       ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
         disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
+      <span class="answer-keys" role="group" aria-label="Answer with one key, without Enter">${ANSWER_KEYS.map((key) => m$1`<button key=${key} type="button" class="mini"
+        disabled=${busy} title=${`Press ${key} in ${user}'s pane, without Enter`} onClick=${() => send({ key })}>${key}</button>`)}</span>
       ${status && m$1`<span class="err">${status}</span>`}
     </div>
   </form>`;
@@ -20966,6 +20969,54 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
   </div>`;
 }
 //#endregion
+//#region web/src/stuck.js
+var lasted = (minutes) => minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+function Screen({ user }) {
+	const [data, setData] = d(null);
+	const [asked, setAsked] = d(0);
+	const low = useLowBandwidth();
+	const look = async (signal) => {
+		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
+		if (!signal.aborted && body) setData(body);
+	};
+	usePoll(look, low ? null : PEEK_MS, [user]);
+	h(() => {
+		if (!low) return;
+		const controller = new AbortController();
+		look(controller.signal);
+		return () => controller.abort();
+	}, [low, asked]);
+	const text = data?.text && trimAnsiEnd(data.text).split("\n").slice(-12).join("\n");
+	return m$1`<div class="stuck-screen">
+    ${data?.error ? m$1`<p class="err">could not capture pane: ${data.error}</p>` : m$1`<pre aria-label=${`The last lines of ${user}'s screen`}>${data ? terminalRuns(text || "") : "capturing pane…"}</pre>`}
+    <${TerminalInput} user=${user} onSent=${() => setTimeout(() => setAsked((n) => n + 1), 400)} />
+  </div>`;
+}
+function Line({ agent, here }) {
+	const [open, setOpen] = d(here);
+	h(() => {
+		if (here) setOpen(true);
+	}, [here]);
+	const user = agent.user_id;
+	return m$1`<li>
+    <p><span role="status"><a href=${focusHash(user)}>${user}</a> has not taken messages for ${lasted(agent.minutes)}: ${agent.why}. <span class="stuck-count">${agent.waiting} waiting</span></span>
+      <span class="stuck-buttons"><button type="button" class="mini" aria-expanded=${open} aria-label=${`${open ? "Hide" : "Show"} ${user}'s screen`} onClick=${() => setOpen(!open)}>${open ? "hide screen" : "show screen"}</button>
+      <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
+		location.hash = focusHash(user);
+		requestFullTerminal(user);
+	}}>terminal</button></span></p>
+    ${open && m$1`<${Screen} user=${user} />`}
+  </li>`;
+}
+function StuckAgents({ stuck, focusUser }) {
+	if (!stuck?.length) return null;
+	const list = m$1`<ul class="stuck" aria-label="Agents that cannot take messages">
+    ${stuck.map((agent) => m$1`<${Line} key=${agent.user_id} agent=${agent} here=${agent.user_id === focusUser} />`)}
+  </ul>`;
+	return stuck.length < 3 ? list : m$1`<details class="stuck-many">
+    <summary role="status">${stuck.length} agents cannot take messages</summary>${list}</details>`;
+}
+//#endregion
 //#region web/src/supervisor-pin.js
 function useSupervisorShortcut(state, route) {
 	const stateRef = A(state);
@@ -21732,7 +21783,8 @@ function App() {
         onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
   </header>
-  <div class="update-bar"><${UpdateNote} /></div>`;
+  <div class="update-bar"><${UpdateNote} /></div>
+  <${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`;
 	const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
 	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
 	const view = outboxView(state, outbox);

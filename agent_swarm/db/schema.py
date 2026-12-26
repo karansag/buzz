@@ -283,6 +283,17 @@ CREATE TABLE IF NOT EXISTS pane_sightings (
     seen_at     REAL NOT NULL
 );
 
+-- Agents that cannot take their held messages now (see db/blockages.py).
+CREATE TABLE IF NOT EXISTS blockages (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,  -- one blockage, also after a rename; never used again
+    user_id      TEXT NOT NULL UNIQUE,
+    blocked      REAL NOT NULL DEFAULT 0,     -- seconds it was seen blocked
+    head         INTEGER NOT NULL,            -- the oldest message that waits
+    why          TEXT,                        -- NULL: its machine is away, or it does not run now
+    told_at      REAL,                        -- when the owner was told
+    screen_saved INTEGER NOT NULL DEFAULT 0
+);
+
 -- The newest snapshot each node posted, so a machine that lost its disk, or
 -- never saved one, can still be restored from the hub (#546).
 CREATE TABLE IF NOT EXISTS node_snapshots (

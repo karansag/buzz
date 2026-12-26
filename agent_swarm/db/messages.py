@@ -99,6 +99,7 @@ def record_message(
     lineage: str | None = None,
     sender_lineage: str | None = None,
     sender_session: str | None = None,
+    notify: int = 0,
 ) -> int:
     """Store a message. `status` is one of MESSAGE_STATUSES. `lineage` is
     the recipient's when a held message is sent (db.held); `sender_lineage`
@@ -128,8 +129,8 @@ def record_message(
     cur = conn.execute(
         "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
         "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage, "
-        "sender_lineage, sender_session) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "sender_lineage, sender_session, notify) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
             recipient,
@@ -148,6 +149,7 @@ def record_message(
             lineage,
             sender_lineage,
             sender_session,
+            notify,
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)

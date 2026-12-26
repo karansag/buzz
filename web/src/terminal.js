@@ -14,7 +14,7 @@ import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
 
 // The pane's text with its terminal colors, as text nodes: nothing from the
 // pane is parsed as HTML.
-function terminalRuns(text) {
+export function terminalRuns(text) {
   const runs = parseAnsi(trimAnsiEnd(text));
   if (!runs.some(r => r.text.trim())) return "(pane is blank)";
   return runs.map(r => {
@@ -194,6 +194,8 @@ export function Scope({ user, open, setOpen, button }) {
 // tmux key names the server accepts for every agent (tmux.TERMINAL_KEYS),
 // for menus a command opens, such as Codex's /model picker.
 const TERMINAL_KEYS = [["Escape", "esc"], ["Up", "↑"], ["Down", "↓"], ["Enter", "⏎"], ["Tab", "tab"]];
+// For a question that takes one key. Typed text gets an Enter after it.
+const ANSWER_KEYS = [..."1234567890yn"];
 
 const terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
 export const typeInto = (user, body) => api(terminalUrl(user), { json: body });
@@ -242,7 +244,7 @@ export function InterruptAgent({ r, report }) {
 // Types straight into the agent's pane, as if at its keyboard: `/fast`,
 // `/model sonnet`. Unlike the conversation thread, nothing is wrapped as a
 // message and no reply is expected.
-function TerminalInput({ user, onSent }) {
+export function TerminalInput({ user, onSent }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -273,6 +275,8 @@ function TerminalInput({ user, onSent }) {
       <span>keys</span>
       ${TERMINAL_KEYS.map(([key, label]) => html`<button key=${key} type="button" class="mini"
         disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
+      <span class="answer-keys" role="group" aria-label="Answer with one key, without Enter">${ANSWER_KEYS.map(key => html`<button key=${key} type="button" class="mini"
+        disabled=${busy} title=${`Press ${key} in ${user}'s pane, without Enter`} onClick=${() => send({ key })}>${key}</button>`)}</span>
       ${status && html`<span class="err">${status}</span>`}
     </div>
   </form>`;

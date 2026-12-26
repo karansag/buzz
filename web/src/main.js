@@ -35,6 +35,7 @@ import { showNotice } from "./dialogs.js";
 import { heads, observe, onKept, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
 import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
+import { StuckAgents } from "./stuck.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { IdleCompactPanel } from "./idle-compact.js";
 import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
@@ -583,7 +584,8 @@ function App() {
         onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
     </div>
   </header>
-  <div class="update-bar"><${UpdateNote} /></div>`;
+  <div class="update-bar"><${UpdateNote} /></div>
+  <${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`;
 
   // The same columns while connecting, so the page does not slide into place.
   const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;

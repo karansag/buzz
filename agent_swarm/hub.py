@@ -28,7 +28,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, tmux, undelivered
+from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, stuck, tmux, undelivered
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -371,6 +371,9 @@ class Hub:
         # Every machine whose tmux this server can drive. The local one is always
         # here; others come and go with their connection.
         self.attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
+        self.screens_root = self.attachments_root.with_name("unknown-screens")
+        self.held_seen_at: float | None = None  # watch_held's last look, monotonic
+        self.drop_screens_at = 0.0
         self.fleet = nodes.NodeRegistry(nodes.LocalNode(tmux.local_node(), self.attachments_root))
         # Nothing is in flight at startup, so a pending message was dispatched
         # by a server that stopped before recording its result: unknown. This
@@ -571,6 +574,67 @@ class Hub:
             except HTTPException as exc:
                 log.warning("lost panes not reported to %s: %s", team["queen"], exc.detail)
 
+    def watch_held(self, recipients: list[dict], alive: set[str], now: float) -> None:
+        """Tell the owner and the queens, once, about each agent that has not
+        been able to take its messages for a while (stuck.py)."""
+        mono = time.monotonic()
+        step = min(mono - self.held_seen_at, stuck.LONGEST_STEP) if self.held_seen_at is not None else 0.0
+        self.held_seen_at = mono
+        if mono >= self.drop_screens_at:
+            self.drop_screens_at = mono + 3600
+            stuck.drop_old_screens(self.screens_root, now)
+        agents = {r["user_id"]: r for r in recipients}
+        heads = db.held_heads(self.conn)
+        for user_id, row in db.blockages(self.conn).items():
+            if user_id not in heads or user_id not in agents or db.went_in(self.conn, row["head"]):
+                db.end_blockage(self.conn, user_id)
+        for user_id, head in heads.items():
+            if user_id not in agents or stuck.says_nothing(head["reason"]):
+                continue
+            if stuck.away(head["reason"]):
+                db.pause_blockage(self.conn, user_id)
+            else:
+                db.note_blockage(self.conn, user_id, head["head"], stuck.why(head["reason"]), step)
+        now_stuck = {user_id: {**row, "waiting": heads[user_id]["waiting"]}
+                     for user_id, row in db.blockages(self.conn).items() if row["why"] and user_id in heads}
+        for user_id, row in now_stuck.items():
+            if row["why"] == stuck.UNKNOWN_SCREEN and not row["screen_saved"] and row["blocked"] >= stuck.SAVE_AFTER:
+                self._save_screen(agents[user_id], now)
+
+        new = sorted((r for r in now_stuck.values() if r["told_at"] is None), key=lambda r: (-r["blocked"], r["user_id"]))
+        if not new or new[0]["blocked"] < stuck.PUSH_AFTER:
+            return
+        due = [r for r in new if r["blocked"] >= stuck.PUSH_AFTER - stuck.TOGETHER]
+        # In the agent's own thread, like a lost pane: a click on the notification opens its page.
+        db.report_blockages(self.conn, [r["user_id"] for r in due], now, {
+            "sender": due[0]["user_id"], "recipient": OWNER, "context": stuck.CONTEXT,
+            "content": stuck.message(due), "status": "delivered", "notify": stuck.FROM_HUB})
+        queens = {t["id"]: t["queen"] for t in db.list_teams(self.conn)}
+        supervisor = (db.get_supervisor(self.conn) or {}).get("user_id")
+        told: dict[str, list[dict]] = {}
+        for r in due:
+            queen = queens.get(agents[r["user_id"]].get("team_id"))
+            reader = supervisor if queen == r["user_id"] else queen
+            if reader in alive and reader not in now_stuck:
+                told.setdefault(reader, []).append(r)
+        for reader, rows in told.items():
+            try:
+                self.deliver_as(HUB, reader, stuck.message(rows), stuck.CONTEXT)
+            except HTTPException as exc:
+                log.warning("stuck agents not reported to %s: %s", reader, exc.detail)
+
+    def _save_screen(self, r: dict, now: float) -> None:
+        node = self.node_of(r)
+        try:
+            text, err = node.capture(r["tmux_pane"], r.get("tmux_server"), True) if node else (None, "not connected")
+            if err is None and text:
+                path = stuck.save_screen(self.screens_root, r["user_id"], r.get("flavor"), text, now)
+                db.screen_saved(self.conn, r["user_id"])
+                log.warning("%s: Buzz sees no input box; its screen is %s", r["user_id"],
+                            f"in {path}" if path else "not kept: it may be a login screen")
+        except Exception:  # noqa: BLE001 - the report matters more
+            log.exception("the screen of %s could not be saved", r["user_id"])
+
     def _model_seen(self, r: dict, node: nodes.Node, capture: str | None) -> str | None:
         """The model an agent runs now, from its screen or its session log.
 
@@ -702,6 +766,7 @@ class Hub:
         # subprocesses) or waits on this very loop (a remote node's send).
         alive = set(seen_on)
         await asyncio.to_thread(self.watch_panes, recipients, snaps, alive, now)
+        await asyncio.to_thread(self.watch_held, recipients, alive, now)
         await asyncio.to_thread(self.nudge_supervisor, now, alive)
 
     def cleanup(self) -> dict:

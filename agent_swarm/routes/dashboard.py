@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .. import boards, db
+from .. import boards, db, stuck
 from ..hub import extra_tabs, Hub, json_bytes, OWNER
 
 PORTAL_PATH = Path(__file__).parent.parent / "portal.html"
@@ -236,6 +236,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "task_counts": db.task_counts(hub.conn),
             "teams": teams,
             "supervisor": db.get_supervisor(hub.conn),
+            "stuck": db.stuck_agents(hub.conn, stuck.LINE_AFTER),
             "tabs": [t["name"] for t in extra_tabs()],
         }
         encoded = {key: json_bytes(value) for key, value in sections.items()}

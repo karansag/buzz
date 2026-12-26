@@ -526,8 +526,9 @@ def kill_pane(pane: str) -> tuple[bool, str | None]:
 
 # Keys the dashboard's terminal panel can press in any agent's pane, as tmux
 # key names, for menus. Each harness adds its own control keys
-# (harnesses.ControlKey).
-TERMINAL_KEYS = ("Escape", "Up", "Down", "Enter", "Tab")
+# (harnesses.ControlKey). The digits and letters answer a question that takes
+# one key: typed text gets an Enter, which could answer the next screen.
+TERMINAL_KEYS = ("Escape", "Up", "Down", "Enter", "Tab", *"0123456789", "y", "n")
 
 
 def send_key(pane: str, key: str, literal: bool = False) -> tuple[bool, str | None]:
