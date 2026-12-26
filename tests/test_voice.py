@@ -344,12 +344,34 @@ def test_odd_whisper_answers_are_502(hub, upstream, answer):
     assert r.status_code == 502
 
 
-@pytest.mark.parametrize("said", ["", "[BLANK_AUDIO]", "  "])
+@pytest.mark.parametrize("said", ["", "[BLANK_AUDIO]", "  ", "(beep)", " >> ", "-", ">> [BLANK_AUDIO]"])
 def test_explicit_silence_is_an_empty_transcript(hub, upstream, said):
     upstream["answers"]["whisper"] = httpx.Response(200, json={"text": said})
     r = owner(hub).post("/voice/transcribe", content=b"audio", headers={"content-type": "audio/webm"})
     assert r.status_code == 200
     assert r.json() == {"text": ""}
+
+
+@pytest.mark.parametrize("said, words", [
+    (" >> Yeah, go ahead and start it.", "Yeah, go ahead and start it."),
+    ("It was restarted\n >> Have the team look.\n", "It was restarted Have the team look."),
+    ("Done.>>Next one.", "Done. Next one."),
+    (">> >> Yes.", "Yes."),
+    ("[BLANK_AUDIO] >> Yes.", "Yes."),
+    ("- A good candidate", "A good candidate"),
+    (">> - Yes.", "Yes."),
+    ("(beep) Call me.", "Call me."),
+    # Words, and marks that may be meant, stay.
+    ("It is -5 outside - really.", "It is -5 outside - really."),
+    ("-5 degrees", "-5 degrees"),
+    ("- 5 degrees", "- 5 degrees"),
+    ("If a > b, go (or stop).", "If a > b, go (or stop)."),
+    ("It isn't [INAUDIBLE] going to change.", "It isn't [INAUDIBLE] going to change."),
+])
+def test_whispers_own_marks_are_not_words(hub, upstream, said, words):
+    upstream["answers"]["whisper"] = httpx.Response(200, json={"text": said})
+    r = owner(hub).post("/voice/transcribe", content=b"audio", headers={"content-type": "audio/webm"})
+    assert r.json() == {"text": words}
 
 
 def test_whisper_answers_are_bounded(hub, upstream, monkeypatch):

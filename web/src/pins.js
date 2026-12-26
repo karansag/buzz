@@ -3,7 +3,7 @@
 // so the chat keeps its place. The chats page lists every pin, and a pin
 // there goes to the message in its chat.
 import { html } from "htm/preact";
-import { useRef } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { disp, pairKey, rel } from "./shared.js";
 import { api } from "./api.js";
 import { agentHash } from "./agent-route.js";
@@ -31,13 +31,32 @@ export const pinHref = (m) => agentHash(pinPage(m), m.id);
 
 export const pinsOf = (pins, a, b) => (pins || []).filter(m => pairKey(m.sender, m.recipient) === pairKey(a, b));
 
+// The pins scroll sideways; a side with more pins fades out. An agent's name
+// is left out in the owner's own chat with it, where it would only repeat.
 export function PinStrip({ pins, open }) {
+  const row = useRef(null);
+  const [more, setMore] = useState("");
+  const measure = () => {
+    const el = row.current;
+    if (!el) return;
+    setMore(`${el.scrollLeft > 1 ? " more-left" : ""}${el.scrollLeft + el.clientWidth < el.scrollWidth - 1 ? " more-right" : ""}`);
+  };
+  useLayoutEffect(() => {
+    if (!row.current) return;
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(row.current);
+    return () => sizes.disconnect();
+  }, [pins.map(m => m.id).join()]);
   if (!pins.length) return null;
-  return html`<div class="pin-strip" role="list" aria-label="Pinned messages">
-    ${pins.map(m => html`<button type="button" role="listitem" key=${m.id} class="pin-chip" onClick=${() => open(m)}
-        title="Open the pinned message">
-      <span aria-hidden="true">📌</span> <b>${disp(m.sender)}</b> <span class="pin-text">${flat(m.content, 140) || "(attachment)"}</span>
-    </button>`)}
+  return html`<div class="pin-strip">
+    <span class="pin-count" title=${`${pins.length} pinned`}><span aria-hidden="true">📌</span>${pins.length > 1 && html` ${pins.length}`}</span>
+    <div class=${`pin-row${more}`} ref=${row} role="list" aria-label="Pinned messages" onScroll=${measure}>
+      ${pins.map(m => html`<div role="listitem" key=${m.id}><button type="button" class="pin-chip" onClick=${() => open(m)}
+          title=${`Open the pinned message from ${disp(m.sender)}`}>
+        ${m.recipient !== "owner" && html`<b>${disp(m.sender)}</b> `}<span class="pin-text">${flat(m.content, 140) || "(attachment)"}</span>
+      </button></div>`)}
+    </div>
   </div>`;
 }
 

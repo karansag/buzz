@@ -13283,12 +13283,29 @@ var pinPage = (m) => m.sender === "owner" ? m.recipient : m.recipient === "owner
 var pinHref = (m) => agentHash(pinPage(m), m.id);
 var pinsOf = (pins, a, b) => (pins || []).filter((m) => pairKey(m.sender, m.recipient) === pairKey(a, b));
 function PinStrip({ pins, open }) {
+	const row = A(null);
+	const [more, setMore] = d("");
+	const measure = () => {
+		const el = row.current;
+		if (!el) return;
+		setMore(`${el.scrollLeft > 1 ? " more-left" : ""}${el.scrollLeft + el.clientWidth < el.scrollWidth - 1 ? " more-right" : ""}`);
+	};
+	_(() => {
+		if (!row.current) return;
+		measure();
+		const sizes = new ResizeObserver(measure);
+		sizes.observe(row.current);
+		return () => sizes.disconnect();
+	}, [pins.map((m) => m.id).join()]);
 	if (!pins.length) return null;
-	return m$1`<div class="pin-strip" role="list" aria-label="Pinned messages">
-    ${pins.map((m) => m$1`<button type="button" role="listitem" key=${m.id} class="pin-chip" onClick=${() => open(m)}
-        title="Open the pinned message">
-      <span aria-hidden="true">📌</span> <b>${disp(m.sender)}</b> <span class="pin-text">${flat(m.content, 140) || "(attachment)"}</span>
-    </button>`)}
+	return m$1`<div class="pin-strip">
+    <span class="pin-count" title=${`${pins.length} pinned`}><span aria-hidden="true">📌</span>${pins.length > 1 && m$1` ${pins.length}`}</span>
+    <div class=${`pin-row${more}`} ref=${row} role="list" aria-label="Pinned messages" onScroll=${measure}>
+      ${pins.map((m) => m$1`<div role="listitem" key=${m.id}><button type="button" class="pin-chip" onClick=${() => open(m)}
+          title=${`Open the pinned message from ${disp(m.sender)}`}>
+        ${m.recipient !== "owner" && m$1`<b>${disp(m.sender)}</b> `}<span class="pin-text">${flat(m.content, 140) || "(attachment)"}</span>
+      </button></div>`)}
+    </div>
   </div>`;
 }
 function PinDialog({ m, now, close, refresh, messages, right, inChat = null }) {

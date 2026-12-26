@@ -994,10 +994,18 @@
   .msg-menu button { font: inherit; font-size: 13px; text-align: left; padding: 6px 10px; background: transparent; border: none; border-radius: 4px; color: var(--text); cursor: pointer; }
   .msg-menu button:hover, .msg-menu button:focus-visible { background: var(--bg); color: var(--accent); }
   /* Pinned messages: a thin strip above a chat's messages, one line per pin. */
-  .pin-strip { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0 6px; scrollbar-width: thin; }
+  .pin-strip { display: flex; flex: none; align-items: center; gap: 6px; padding-left: 8px; }
+  .pin-count { flex: none; font-size: 12px; color: var(--text-dim); white-space: nowrap; }
+  .pin-row { --fade-left: 0px; --fade-right: 0px; display: flex; flex: 1; min-width: 0; gap: 6px; overflow-x: auto; padding: 4px 2px 6px; scrollbar-width: thin; }
+  .pin-row.more-left { --fade-left: 28px; }
+  .pin-row.more-right { --fade-right: 28px; }
+  .pin-row.more-left, .pin-row.more-right { mask-image: linear-gradient(to right, transparent, #000 var(--fade-left), #000 calc(100% - var(--fade-right)), transparent); }
+  /* Never squeezed, and narrower than the row, so the next pin shows. */
+  .pin-row > div { flex: none; max-width: min(420px, 78%); }
+  .pin-row > div:only-child { max-width: 100%; }
   .pin-chip {
-    flex: 0 1 auto; max-width: min(420px, 80%); min-width: 0; display: flex; align-items: baseline; gap: 4px;
-    padding: 2px 10px; font: inherit; font-size: 12px; line-height: 1.6; white-space: nowrap;
+    display: flex; align-items: center; gap: 6px; min-width: 44px; max-width: 100%; box-sizing: border-box;
+    padding: 2px 12px; font: inherit; font-size: 12px; line-height: 1.6; white-space: nowrap;
     background: var(--bg-2); color: var(--text-dim); border: 1px solid var(--accent-dim); border-radius: 999px; cursor: pointer;
   }
   .pin-chip:hover, .pin-chip:focus-visible { color: var(--text); border-color: var(--accent); }

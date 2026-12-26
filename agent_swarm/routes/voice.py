@@ -69,7 +69,14 @@ FORMATS = {
     "audio/x-wav": ("wav", "audio/wav"),
 }
 DEFAULT_FORMAT = FORMATS["audio/webm"]
-NON_SPEECH = ("[BLANK_AUDIO]", "[ Silence ]", "[silence]")
+# What this Whisper writes that nobody said. Each was seen in its answers.
+# "[INAUDIBLE]" stays: it says that words are missing there.
+NON_SPEECH = ("[BLANK_AUDIO]", "[ Silence ]", "[silence]", "(beep)")
+# As in subtitles, it marks a new speaker with ">>", or with a dash in front.
+# Markdown would show those as a quote and as a list. A dash before a number
+# may be a minus, so it stays.
+NEW_SPEAKER = re.compile(r">{2,}")
+FIRST_SPEAKER = re.compile(r"^(?:[-–—](?:\s+(?!\d)|$))+")
 
 
 # The HTTP client libraries log request lines, response reason phrases and
@@ -245,6 +252,14 @@ async def _whisper_up() -> bool:
         return False
 
 
+def spoken_words(text: str) -> str:
+    """Whisper's text on one line, without its own marks."""
+    for marker in NON_SPEECH:
+        text = text.replace(marker, " ")
+    text = " ".join(NEW_SPEAKER.sub(" ", text).split())
+    return FIRST_SPEAKER.sub("", text)
+
+
 async def _transcribe(audio: bytes, name: str, mime: str) -> str:
     _quiet.set(True)  # this task only
     try:
@@ -272,10 +287,7 @@ async def _transcribe(audio: bytes, name: str, mime: str) -> str:
     # again, so a missing field must never pass for it.
     if not isinstance(body, dict) or not isinstance(body.get("text"), str):
         raise _error("speech to text sent an unreadable answer", 502)
-    text = body["text"]
-    for marker in NON_SPEECH:
-        text = text.replace(marker, "")
-    return " ".join(text.split())
+    return spoken_words(body["text"])
 
 
 async def _speak(text: str, voice: str, key: str) -> bytes:

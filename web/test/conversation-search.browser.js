@@ -96,7 +96,7 @@ test('pinned messages: pin from the menu, open from the strip, list on the chats
     const chip = page.locator('.thread .pin-strip .pin-chip');
     await chip.waitFor();
     assert.deepEqual(posts, [[501, true]]);
-    assert.match(await chip.textContent(), /stoat\s+The pinned plan: - step one - step two/);
+    assert.match(await chip.textContent(), /^\s*The pinned plan: - step one - step two\s*$/);
     assert.equal(await message.locator('.pin-mark').count(), 1);
     // The pin opens on its own; the chat stays where it was.
     const box = page.locator('.thread .msgs').first();
