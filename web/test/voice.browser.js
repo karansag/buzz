@@ -96,14 +96,13 @@ for (const width of [390, 1280]) {
       assert.equal(await submit.isEnabled(), true);
       assert.equal(await submit.getAttribute("title"), "Stop dictation and send");
       await submit.click();
-      await page.locator(".mic.transcribing").waitFor();
-      assert.equal(await submit.textContent().then(t => t.trim()), "transcribing…");
+      await page.locator(".outbox-state").filter({ hasText: "transcribing, then sending" }).waitFor();
+      assert.equal(await composer.locator("textarea").inputValue(), "");
       assert.equal(await submit.isEnabled(), false);
-      assert.match(await composer.locator(".compose-status").textContent(), /transcribing, then sending/);
       await submit.click({ force: true }); // a second tap is ignored
       await later(100);
       held.answer({ json: { text: "please land it" } });
-      await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "");
+      await until(() => calls.send.length === 1);
       await later(200);
       assert.equal(calls.transcribe.length, 1);
       assert.equal(calls.send.length, 1);
@@ -128,67 +127,22 @@ test("Send is live while recording with an empty draft, and Enter also sends", a
   } finally { await page.close(); }
 });
 
-test("a failed transcription shows the error, sends nothing and keeps the typed text", async () => {
-  const { page, errors, calls, control } = await setup(390);
-  control.transcribe = async () => ({ status: 502, json: { detail: "speech to text failed" } });
-  try {
-    const { composer, submit } = await dictate(page, "Typed first");
-    await submit.click();
-    await composer.locator(".compose-status.error").waitFor();
-    assert.match(await composer.locator(".compose-status.error").textContent(), /Could not transcribe/);
-    await later(200);
-    assert.deepEqual(calls.send, []);
-    assert.equal(await composer.locator("textarea").inputValue(), "Typed first");
-    assert.equal(await submit.textContent().then(t => t.trim()), "send");
-    assert.equal(await submit.isEnabled(), true);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
 // A 200 whose body is not {text: string} is a failure, not silence.
-for (const [what, answer] of [
-  ["broken JSON", { body: "{not json", contentType: "application/json" }],
-  ["a non-string text", { json: { text: 42 } }],
-  ["no text field", { json: { result: "ok" } }],
-]) {
-  test(`a 200 with ${what} is an error and sends nothing`, async () => {
-    const { page, errors, calls, control } = await setup(390);
-    control.transcribe = async () => answer;
-    try {
-      const { composer, submit } = await dictate(page, "Typed first");
-      await submit.click();
-      await composer.locator(".compose-status.error").waitFor();
-      assert.match(await composer.locator(".compose-status.error").textContent(), /could not be read/);
-      await later(200);
-      assert.deepEqual(calls.send, []);
-      assert.equal(await composer.locator("textarea").inputValue(), "Typed first");
-      assert.deepEqual(errors, []);
-    } finally { await page.close(); }
-  });
-}
-
-test("a held Enter across a failed transcription sends nothing", async () => {
+test("a held Enter that sends a recording sends nothing more", async () => {
   const { page, errors, calls, control } = await setup(1280);
-  const held = holdTranscription(control);
+  control.transcribe = async () => ({ status: 502, json: { detail: "speech to text failed" } });
   try {
     const { composer } = await dictate(page, "Typed first");
     const box = composer.locator("textarea");
     await box.focus();
     await page.keyboard.down("Enter");
-    await page.locator(".mic.transcribing").waitFor();
-    held.answer({ status: 502, json: { detail: "speech to text failed" } });
-    await composer.locator(".compose-status.error").waitFor();
-    const repeats = await box.evaluate(el => {
-      let seen = 0;
-      el.addEventListener("keydown", e => { if (e.repeat) seen++; });
-      return seen;
-    });
-    assert.equal(repeats, 0);
+    await page.locator(".outbox-state.failed").waitFor();
     for (let i = 0; i < 3; i++) await page.keyboard.down("Enter"); // the key is still held: these repeat
     await page.keyboard.up("Enter");
     await later(200);
     assert.deepEqual(calls.send, []);
-    assert.equal(await box.inputValue(), "Typed first");
+    assert.equal(await page.locator(".outbox-state").count(), 1);
+    assert.equal(await box.inputValue(), "");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -268,39 +222,30 @@ for (const how of ["Send", "Enter"]) for (const answer of ["granted", "denied"])
 
 const contents = calls => calls.send.map(m => m.content);
 
-// With typed text, silence still sends it once (as before); that is no error.
-for (const [how, twice] of Object.entries(TWICE)) for (const [what, typed, sent, arrange] of [
-  ["a transcription that fails at once", "Typed first", [], c => { c.transcribe = async () => ({ status: 502, json: { detail: "down" } }); }],
-  ["empty words after typed text", "Typed first", ["Typed first"], c => { c.transcribe = async () => ({ json: { text: "" } }); }],
-  ["empty words alone", "", [], c => { c.transcribe = async () => ({ json: { text: "" } }); }],
-  ["a recorder whose stop() throws", "Typed first", [], (c, page) => page.evaluate(() => { window.__stopThrow = true; })],
+// Never sent without its words; the typed text stays with it.
+for (const [how, twice] of Object.entries(TWICE)) for (const [what, typed, arrange, says] of [
+  ["a transcription that fails at once", "Typed first", c => { c.transcribe = async () => ({ status: 422, json: { detail: "down" } }); }, /could not transcribe: /],
+  ["empty words after typed text", "Typed first", c => { c.transcribe = async () => ({ json: { text: "" } }); }, /no speech heard/],
+  ["empty words alone", "", c => { c.transcribe = async () => ({ json: { text: "" } }); }, /no speech heard/],
+  ["a recorder whose stop() throws", "Typed first", (c, page) => page.evaluate(() => { window.__stopThrow = true; }), /Nothing was recorded/],
 ]) {
-  test(`${how} on Send after ${what} sends ${sent.length ? "once" : "nothing"}`, async () => {
+  test(`${how} on Send after ${what} sends nothing and keeps one message`, async () => {
     const { page, errors, calls, control } = await setup(how === "double tap" ? 390 : 1280);
     try {
       const { composer, submit } = await dictate(page, typed);
       const box = composer.locator("textarea");
       await arrange(control, page);
       await twice(page, submit, box);
-      // Wait for the outcome the page shows, not a fixed time: a send ends
-      // in "delivered", no send in an error. Then watch a while longer, so a
-      // duplicate sent late is still counted.
-      const delivered = composer.locator(".compose-status", { hasText: /^delivered$/ });
-      const DUPLICATE_WINDOW_MS = 300;
-      if (sent.length) await delivered.waitFor();
-      else await composer.locator(".compose-status.error").waitFor();
-      await later(DUPLICATE_WINDOW_MS);
-      assert.deepEqual(contents(calls), sent);
-      if (!sent.length) {
-        assert.equal(await box.inputValue(), typed);
-        // A later, separate press sends the draft, once.
-        await later(RETRY_MS);
-        if (!typed) await box.fill("Typed after");
-        await submit.click();
-        await delivered.waitFor();
-        await later(DUPLICATE_WINDOW_MS);
-        assert.deepEqual(contents(calls), [typed || "Typed after"]);
-      }
+      await page.locator(".outbox-state.failed").filter({ hasText: says }).waitFor();
+      await later(300);
+      assert.deepEqual(contents(calls), []);
+      assert.equal(await page.locator(".outbox-state").count(), 1);
+      assert.equal(await box.inputValue(), "");
+      // The message box is free: a new text goes at once.
+      await box.fill("Typed after");
+      await submit.click();
+      await composer.locator(".compose-status", { hasText: /^delivered$/ }).waitFor();
+      assert.deepEqual(contents(calls), ["Typed after"]);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -310,7 +255,7 @@ for (const [how, twice] of Object.entries(TWICE)) for (const [what, typed, sent,
 for (const [edit, press] of [["new text", "Enter"], ["new text", "click"], ["a file added", "click"], ["a file removed", "click"], ["a reply", "click"], ["the reply dropped", "click"]]) {
   test(`Send after a failed dictation and ${edit} goes at once: ${press}`, async () => {
     const { page, errors, calls, control } = await setup(1280);
-    control.transcribe = async () => ({ status: 502, json: { detail: "down" } });
+    control.transcribe = async () => ({ status: 422, json: { detail: "down" } });
     const file = "c".repeat(64) + ".file.notes.txt";
     await page.route("**/attachments", r => (r.request().method() === "POST" ? r.fulfill({ json: { name: file } }) : r.fallback()));
     if (edit === "a file removed") await page.addInitScript(img => localStorage.setItem("agent-swarm:draft:stoat:thread",
@@ -319,8 +264,8 @@ for (const [edit, press] of [["new text", "Enter"], ["new text", "click"], ["a f
       const { composer, submit } = await dictate(page, "Typed first");
       const box = composer.locator("textarea");
       if (edit === "the reply dropped") await page.getByRole("button", { name: "Reply to message 3" }).click();
-      await submit.click();
-      await composer.locator(".compose-status.error").waitFor();
+      await composer.getByRole("button", { name: "Stop dictation" }).click();
+      await composer.locator(".kept-recording").waitFor();
       if (edit === "new text") await box.fill("New message");
       if (edit === "a file added") {
         await composer.locator("input[type=file]").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
@@ -341,21 +286,23 @@ for (const [edit, press] of [["new text", "Enter"], ["new text", "click"], ["a f
   });
 }
 
-test("Enter held on the Send button past the pause after a failure sends nothing", async () => {
+test("Enter held on the Send button sends a recording once, also past the pause after a failure", async () => {
   const { page, errors, calls, control } = await setup(1280);
-  control.transcribe = async () => ({ status: 502, json: { detail: "down" } });
+  control.transcribe = async () => ({ status: 422, json: { detail: "down" } });
   try {
     const { composer, submit } = await dictate(page, "Typed first");
     await submit.focus();
     await page.keyboard.down("Enter");
-    await composer.locator(".compose-status.error").waitFor();
+    await page.locator(".outbox-state.failed").waitFor();
+    await composer.locator("textarea").fill("Typed after");
     await later(RETRY_MS);
     await submit.focus();
     for (let i = 0; i < 5; i++) await page.keyboard.down("Enter"); // still held: these repeat
     await page.keyboard.up("Enter");
     await later(200);
     assert.deepEqual(calls.send, []);
-    assert.equal(await composer.locator("textarea").inputValue(), "Typed first");
+    assert.equal(await page.locator(".outbox-state").count(), 1);
+    assert.equal(await composer.locator("textarea").inputValue(), "Typed after");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -383,89 +330,53 @@ for (const [how, twice] of Object.entries(TWICE)) {
   });
 }
 
-test("the draft is locked while it waits to send", async () => {
+test("the message box is free while a recording is transcribed, and its message goes first", async () => {
   const { page, errors, calls, control } = await setup(1280);
   const held = holdTranscription(control);
+  const file = "c".repeat(64) + ".file.notes.txt";
+  await page.route("**/attachments", r => (r.request().method() === "POST" ? r.fulfill({ json: { name: file } }) : r.fallback()));
   try {
     const { composer, submit } = await dictate(page, "Typed first");
     await submit.click();
-    await page.locator(".mic.transcribing").waitFor();
-    const clear = composer.getByRole("button", { name: "clear" });
-    assert.equal(await clear.isEnabled(), false);
-    await clear.click({ force: true });
+    await page.locator(".outbox-state").filter({ hasText: "transcribing, then sending" }).waitFor();
     const box = composer.locator("textarea");
-    assert.equal(await box.getAttribute("readonly"), "");
-    await box.focus();
-    await page.keyboard.type(" extra");
-    assert.equal(await box.inputValue(), "Typed first");
+    await box.fill("Second");
+    await composer.locator("input[type=file]").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("notes") });
+    await composer.locator(".compose-image").waitFor();
+    await submit.click();
+    await until(() => calls.send.length === 1);
     held.answer({ json: { text: "please land it" } });
-    await page.waitForFunction(() => document.querySelector(".compose-status")?.textContent === "delivered");
-    assert.equal(calls.send.length, 1);
-    assert.equal(calls.send[0].content, "Typed first please land it");
-    assert.equal(await box.getAttribute("readonly"), null);
+    await until(() => calls.send.length === 2);
+    assert.deepEqual(contents(calls), ["Second", "Typed first please land it"]);
+    assert.deepEqual(calls.send.map(m => m.attachments), [[file], []]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
 
 // While a send waits on Whisper, no file can join or leave the draft and
 // no second recording can start: the picker, paste and drop are all off.
-test("no uploads and no second recording while waiting to send", async () => {
-  const { page, errors, calls, control } = await setup(1280);
-  const held = holdTranscription(control);
-  const uploads = [];
-  await page.route("**/attachments", r => {
-    if (r.request().method() !== "POST") return r.fallback();
-    uploads.push(r.request().url());
-    return r.fulfill({ json: { name: "c".repeat(64) + ".file.notes.txt" } });
-  });
-  try {
-    const { composer, submit } = await dictate(page, "Typed first");
-    await submit.click();
-    await page.locator(".mic.transcribing").waitFor();
-    assert.equal(await composer.getByRole("button", { name: "+ attach files" }).isEnabled(), false);
-    assert.equal(await composer.locator("input[type=file]").isDisabled(), true);
-    await composer.locator("textarea").evaluate(el => {
-      const data = new DataTransfer();
-      data.items.add(new File(["notes"], "notes.txt", { type: "text/plain" }));
-      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
-      el.closest("form").dispatchEvent(new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }));
-    });
-    held.answer({ json: { text: "please land it" } });
-    await page.waitForFunction(() => document.querySelector(".compose-status")?.textContent === "delivered");
-    assert.deepEqual(uploads, []);
-    assert.equal(calls.send.length, 1);
-    assert.deepEqual(calls.send[0].attachments, []);
-    assert.equal(await page.evaluate(() => window.__recStarts), 1);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
-test("a recorder whose stop() throws leaves Send usable", async () => {
+test("a recorder whose stop() throws gives the typed text back on edit", async () => {
   const { page, errors, calls } = await setup(390);
   try {
     const { composer, submit } = await dictate(page, "Typed first");
     await page.evaluate(() => { window.__stopThrow = true; });
     await submit.click();
-    await composer.locator(".compose-status.error").waitFor();
-    assert.match(await composer.locator(".compose-status.error").textContent(), /Recording stopped unexpectedly/);
-    assert.equal(await submit.textContent().then(t => t.trim()), "send");
-    assert.equal(await submit.isEnabled(), true);
-    assert.equal(await composer.locator("textarea").getAttribute("readonly"), null);
+    await page.locator(".outbox-state.failed").filter({ hasText: "Nothing was recorded" }).waitFor();
     assert.equal(await page.evaluate(() => window.__micStops), 1);
-    await later(RETRY_MS); // a retry is a new press, after the pause
+    await page.locator(".outbox-actions").getByRole("button", { name: "edit" }).click();
+    await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "Typed first");
+    await later(RETRY_MS);
     assert.deepEqual(calls.send, []);
-    await page.evaluate(() => { window.__stopThrow = false; });
     await submit.click();
-    await page.waitForFunction(() => document.querySelector(".compose-status")?.textContent === "delivered");
-    assert.equal(calls.send.length, 1);
-    assert.equal(calls.send[0].content, "Typed first");
+    await composer.locator(".compose-status", { hasText: /^delivered$/ }).waitFor();
+    assert.deepEqual(contents(calls), ["Typed first"]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
 
 // The reply shown when Send was pressed is the one the message answers.
 for (const change of ["none", "another reply", "Escape"]) {
-  test(`reply while waiting to send: ${change}`, async () => {
+  test(`the reply is fixed when Send is pressed: ${change} after`, async () => {
     const { page, errors, calls, control } = await setup(1280);
     const held = holdTranscription(control);
     try {
@@ -475,64 +386,25 @@ for (const change of ["none", "another reply", "Escape"]) {
       await composer.getByRole("button", { name: "Dictate a message" }).click();
       await composer.getByRole("button", { name: "Stop dictation" }).waitFor();
       await composer.locator("button[type=submit]").click();
-      await page.locator(".mic.transcribing").waitFor();
+      await page.locator(".outbox-state").waitFor();
       if (change === "another reply") await page.getByRole("button", { name: "Reply to message 6" }).click();
       if (change === "Escape") await composer.locator("textarea").press("Escape");
       held.answer({ json: { text: "please land it" } });
-      if (change === "none") {
-        await page.waitForFunction(() => document.querySelector(".compose-status")?.textContent === "delivered");
-        assert.equal(calls.send.length, 1);
-        assert.equal(calls.send[0].reply_to, 3);
-        assert.match(calls.send[0].content, /please land it$/);
-      } else {
-        await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "please land it");
-        await later(300);
-        assert.deepEqual(calls.send, []);
-        assert.match(await composer.locator(".compose-status").textContent(), /reply changed, so nothing was sent/);
-        assert.equal(await composer.locator("button[type=submit]").isEnabled(), true);
-      }
+      await until(() => calls.send.length === 1);
+      assert.equal(calls.send[0].reply_to, 3);
+      assert.match(calls.send[0].content, /please land it$/);
+      assert.equal(await composer.locator(".compose-reply").count(), change === "another reply" ? 1 : 0);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
 }
 
-test("no speech and no typed text shows a notice instead of an empty send", async () => {
-  const { page, errors, calls, control } = await setup(390);
-  control.transcribe = async () => ({ json: { text: "" } });
-  try {
-    const { composer, submit } = await dictate(page);
-    await submit.click();
-    await composer.locator(".compose-status.error").waitFor();
-    assert.match(await composer.locator(".compose-status.error").textContent(), /No speech heard. Nothing sent/);
-    await later(200);
-    assert.deepEqual(calls.send, []);
-    assert.equal(await composer.getByRole("button", { name: "Dictate a message" }).isEnabled(), true);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
-test("no speech with typed text sends the typed text", async () => {
-  const { page, errors, calls, control } = await setup(390);
-  control.transcribe = async () => ({ json: { text: "" } });
-  try {
-    const { submit } = await dictate(page, "Just this");
-    await submit.click();
-    await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "");
-    await later(200);
-    assert.equal(calls.send.length, 1);
-    assert.equal(calls.send[0].content, "Just this");
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
 // stoat and ferret have threads; smew and tapir have no messages, so their
 // page shows the lone composer, which stays mounted across agents.
 for (const [from, to] of [["stoat", "ferret"], ["smew", "tapir"]]) {
-  test(`switching from ${from} to ${to} while transcribing to send sends nothing anywhere`, async () => {
+  test(`switching from ${from} to ${to} while transcribing to send still sends to ${from}`, async () => {
     const { page, errors, calls, control } = await setup(1280);
     const held = holdTranscription(control);
-    const failed = [];
-    page.on("requestfailed", r => { if (r.url().includes("/voice/transcribe")) failed.push(r.url()); });
     const box = who => page.locator(".composer").filter({ has: page.locator(`textarea[aria-label="Message ${who} as owner"]`) });
     try {
       await page.goto(base + `#/agent/${from}`);
@@ -541,20 +413,15 @@ for (const [from, to] of [["stoat", "ferret"], ["smew", "tapir"]]) {
       await composer.getByRole("button", { name: "Dictate a message" }).click();
       await composer.getByRole("button", { name: "Stop dictation" }).click({ trial: true });
       await composer.locator("button[type=submit]").click();
-      await page.locator(".mic.transcribing").waitFor();
       await page.evaluate(who => { location.hash = `#/agent/${who}`; }, to);
       const next = box(to);
       await next.waitFor();
-      held.answer({ json: { text: "too late" } });
+      held.answer({ json: { text: "in time" } });
+      await until(() => calls.send.length === 1);
       await later(300);
-      assert.deepEqual(calls.send, []);
-      assert.equal(failed.length, 1, "the transcription request was aborted");
+      assert.deepEqual(calls.send.map(m => [m.recipient, m.content]), [[from, `For ${from} in time`]]);
       assert.equal(await next.locator("textarea").inputValue(), "");
-      assert.equal(await next.locator("button[type=submit]").textContent().then(t => t.trim()), "send");
       assert.equal(await next.getByRole("button", { name: "Dictate a message" }).isEnabled(), true);
-      assert.equal(await page.locator(".compose-status").count(), 0);
-      await page.evaluate(who => { location.hash = `#/agent/${who}`; }, from);
-      await page.waitForFunction(who => document.querySelector(`textarea[aria-label="Message ${who} as owner"]`)?.value === `For ${who}`, from);
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -569,9 +436,9 @@ test("Send during a transcription started by the mic sends it when it lands", as
     await page.locator(".mic.transcribing").waitFor();
     assert.equal(await submit.isEnabled(), true);
     await submit.click();
-    assert.equal(await submit.isEnabled(), false);
+    assert.equal(await composer.locator("textarea").inputValue(), "");
     held.answer({ json: { text: "please land it" } });
-    await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "");
+    await until(() => calls.send.length === 1);
     await later(200);
     assert.equal(calls.send.length, 1);
     assert.equal(calls.send[0].content, "Hi, please land it");
@@ -763,26 +630,25 @@ for (const where of ["ctor", "start"]) {
   });
 }
 
-test("leaving during transcription aborts the upload", async () => {
-  const { page, errors } = await setup(390);
-  const failed = [];
-  page.on("requestfailed", r => { if (r.url().includes("/voice/transcribe")) failed.push(r.failure()?.errorText); });
-  let release;
-  await page.route("**/voice/transcribe", async r => {
-    await new Promise(resolve => { release = resolve; });
-    try { await r.fulfill({ json: { text: "too late" } }); } catch { /* aborted */ }
-  });
+test("the words of a dictation wait for its agent when the owner leaves", async () => {
+  const { page, errors, calls, control } = await setup(390);
+  const held = holdTranscription(control);
   try {
     await page.goto(base + "#/agent/stoat");
+    await page.locator(".thread .composer textarea").fill("Hi,");
     await page.getByRole("button", { name: "Dictate a message" }).click();
     await page.getByRole("button", { name: "Stop dictation" }).click();
     await page.locator(".mic.transcribing").waitFor();
-    await page.evaluate(() => { location.hash = "#/"; });
-    await page.waitForFunction(() => !document.querySelector(".thread .composer .mic"));
-    await later(200);
-    release?.();
-    await later(200);
-    assert.equal(failed.length, 1, "the transcription request was aborted");
+    await page.evaluate(() => { location.hash = "#/agent/ferret"; });
+    const other = page.locator('textarea[aria-label="Message ferret as owner"]');
+    await other.waitFor();
+    held.answer({ json: { text: "please land it" } });
+    await later(400);
+    assert.equal(await other.inputValue(), "");
+    await page.evaluate(() => { location.hash = "#/agent/stoat"; });
+    await page.waitForFunction(() => document.querySelector('textarea[aria-label="Message stoat as owner"]')?.value === "Hi, please land it");
+    assert.deepEqual(calls.send, []);
+    assert.equal(calls.transcribe.length, 1);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -1345,31 +1211,29 @@ test("walkie: entering stops a dictation in progress, and every mic is released"
     await page.locator(".walkie").waitFor({ state: "detached" });
     await later(500);
     assert.deepEqual(await page.evaluate(() => [window.__recStarts, window.__micStops]), [2, 2], "every started mic stopped");
-    assert.equal(calls.transcribe.length, 0, "the dictation's words were dropped");
+    assert.equal(calls.transcribe.length, 1, "only the dictation, not what walkie dropped");
     assert.equal(calls.send.length, 0);
-    assert.equal(await composer.locator("textarea").inputValue(), "typed first");
+    assert.equal(await composer.locator("textarea").inputValue(), "typed first please land it");
     assert.match(await composer.locator(".compose-status").innerText(), /Dictation stopped for walkie-talkie mode/);
     assert.equal(await composer.getByRole("button", { name: "Dictate a message" }).isEnabled(), true);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
 
-test("walkie: entering during Send while recording drops the send", async () => {
+test("walkie: entering leaves a recording that was sent on its way", async () => {
   const { page, errors, state, calls, control } = await setup(390);
   await walkieHub(page, state, calls);
   const held = holdTranscription(control);
   try {
     const { composer, submit } = await dictate(page, "typed first");
     await submit.click();
-    await page.locator(".mic.transcribing").waitFor();
     await page.getByRole("button", { name: "Walkie-talkie mode" }).click();
     await page.locator(".walkie").waitFor();
     held.answer({ json: { text: "late dictated words" } });
-    await later(800);
-    assert.equal(calls.send.length, 0, "nothing was sent");
+    await until(() => calls.send.length === 1);
+    assert.equal(calls.send[0].content, "typed first late dictated words");
     await page.getByRole("button", { name: "✕ back to chat" }).click();
-    assert.equal(await composer.locator("textarea").inputValue(), "typed first", "the late words stayed out");
-    assert.equal(await composer.locator("textarea").evaluate(el => el.readOnly), false, "the draft is editable again");
+    assert.equal(await composer.locator("textarea").inputValue(), "");
     assert.deepEqual(await page.evaluate(() => [window.__recStarts, window.__micStops]), [1, 1]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -1440,26 +1304,23 @@ test("walkie: another tab sending the message still moves on to the reply", asyn
   } finally { await page.close(); }
 });
 
-test("walkie: leaving while the recorder's stop is slow frees the mic at once", async () => {
+test("walkie: leaving while the recorder's stop is slow frees the mic at once, and the recording still goes", async () => {
   const { page, errors, state, calls } = await setup(390);
   await walkieHub(page, state, calls);
   try {
     await openWalkie(page);
     await page.evaluate(() => { window.__holdStop = true; });
     await press(page); await later(450); await lift(page);
-    await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Sending… (transcribing)"));
-    assert.equal(await page.evaluate(() => window.__micStops), 0);
-    await page.getByRole("button", { name: "✕ back to chat" }).click();
     await page.waitForFunction(() => window.__micStops === 1);
-    await page.evaluate(() => window.__releaseStop()); // the late stop event changes nothing
-    await later(400);
-    assert.equal(calls.transcribe.length, 0);
-    assert.equal(calls.send.length, 0);
+    await page.getByRole("button", { name: "✕ back to chat" }).click();
+    await page.evaluate(() => window.__releaseStop());
+    await until(() => calls.send.length === 1);
+    assert.equal(calls.send[0].content, "please land it");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
 
-for (const withError of [true, false]) test(`walkie: a recorder that ${withError ? "fails" : "stops"} by itself sends nothing`, async () => {
+for (const withError of [true, false]) test(`walkie: a recorder that ${withError ? "fails" : "stops"} by itself sends nothing, and its words go into the message box`, async () => {
   const { page, errors, state, calls } = await setup(390);
   await walkieHub(page, state, calls);
   try {
@@ -1477,10 +1338,12 @@ for (const withError of [true, false]) test(`walkie: a recorder that ${withError
     assert.match(await page.locator(".walkie-note").innerText(),
       withError ? /Recording failed\. Nothing was sent\./ : /Recording stopped unexpectedly\. Nothing was sent\./);
     assert.equal(await page.evaluate(() => window.__micStops), 1, "the mic is released");
-    // The next tap records afresh; the partial audio is never sent.
+    await until(() => calls.transcribe.length === 1);
+    await page.waitForFunction(() => document.querySelector(".composer textarea").value === "please land it");
+    // The next tap records afresh; the partial audio is never sent by itself.
     await press(page); await lift(page);
     await page.waitForFunction(() => document.querySelector(".walkie-status").textContent.startsWith("Listening… tap to send"));
-    assert.equal(calls.transcribe.length, 0);
+    assert.equal(calls.transcribe.length, 1);
     assert.equal(calls.send.length, 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

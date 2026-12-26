@@ -109,7 +109,7 @@ def recording_note(request: Request, size: int, outcome: str) -> str:
     kind = "".join(c for c in request.headers.get("content-type", "")[:60] if c.isprintable()) or "?"
     return (f"transcribe: {size} bytes {kind}, recorded {_header_number(request, 'x-recording-ms')} ms"
             f" in {_header_number(request, 'x-recording-chunks')} chunks,"
-            f" mic muted {_header_number(request, 'x-recording-muted')}x; {outcome}")
+            f" mic muted {_header_number(request, 'x-recording-muted')}x, try {_header_number(request, 'x-recording-try')}; {outcome}")
 
 
 def whisper_url() -> str:
@@ -185,11 +185,18 @@ async def _read_capped(stream, cap: int, error: str, status: int = 413) -> bytes
     return bytes(data)
 
 
-async def _read_body(request: Request, cap: int, seconds: float, what: str) -> bytes:
-    """The request's body, with a limit on its size and on the time it takes."""
+async def _counted(stream, seen: list[int]):
+    async for chunk in stream:
+        seen[0] += len(chunk)
+        yield chunk
+
+
+async def _read_body(request: Request, cap: int, seconds: float, what: str, seen: list[int] | None = None) -> bytes:
+    """The request's body, with a limit on its size and on the time it takes.
+    `seen`, a list of one number, gets the bytes that came, also when it fails."""
     try:
         async with asyncio.timeout(seconds):
-            return await _read_capped(request.stream(), cap, f"{what} too large")
+            return await _read_capped(_counted(request.stream(), seen if seen is not None else [0]), cap, f"{what} too large")
     except TimeoutError:
         raise _error(f"the {what} took too long to upload", 408) from None
     except ClientDisconnect:
@@ -261,8 +268,8 @@ async def _transcribe(audio: bytes, name: str, mime: str) -> str:
         body = json.loads(raw)
     except ValueError:
         body = None
-    # Only a present string is an answer: "" is real silence, which can send a
-    # typed draft, so a missing field must never pass for it.
+    # Only a present string is an answer: "" is real silence, which is not tried
+    # again, so a missing field must never pass for it.
     if not isinstance(body, dict) or not isinstance(body.get("text"), str):
         raise _error("speech to text sent an unreadable answer", 502)
     text = body["text"]
@@ -330,11 +337,19 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     async def voice_transcribe(request: Request, _: None = Depends(hub.require_owner)):
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > MAX_AUDIO_BYTES:
+            server_log.info("%s", recording_note(request, 0, f"not taken: too large ({int(declared)} bytes)"))
             raise _error("recording too large", 413)
         if whisper_turn.locked():
+            server_log.info("%s", recording_note(request, 0, "not taken: another one is being transcribed"))
             raise _error("another recording is being transcribed; try again in a moment", 429)
         async with whisper_turn:
-            audio = await _read_body(request, MAX_AUDIO_BYTES, UPLOAD_TIMEOUT, "recording")
+            began, seen = time.monotonic(), [0]
+            try:
+                audio = await _read_body(request, MAX_AUDIO_BYTES, UPLOAD_TIMEOUT, "recording", seen)
+            except HTTPException as exc:
+                server_log.info("%s", recording_note(
+                    request, seen[0], f"upload ended early after {time.monotonic() - began:.1f} s (HTTP {exc.status_code})"))
+                raise
             if not audio:
                 raise _error("empty recording", 422)
             ext, mime = audio_format(request.headers.get("content-type", ""))

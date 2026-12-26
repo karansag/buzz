@@ -5,7 +5,7 @@ import { ENTER_HINT, useTextForm } from "./text-form.js";
 
 function VerificationForm({ taskId, complete, cancel }) {
   const [note, setNote] = useState("");
-  const text = useTextForm({
+  const text = useTextForm({ place: `verify:${taskId}`,
     fields: [{ value: note, set: setNote, what: "the verification note" }],
     ready: live => !!note.trim() || live === 0, submit: () => complete(note.trim()),
     waiting: "Transcribing, then completing the task…", failed: "Task not completed; note kept.",
@@ -17,6 +17,7 @@ function VerificationForm({ taskId, complete, cancel }) {
         placeholder="How to use or verify the result, and where to look." ...${text.field(0)} />
       ${text.mic(0)}
     </div>
+    ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
       <button type="button" class="mini" disabled=${text.locked} onClick=${cancel}>cancel</button>

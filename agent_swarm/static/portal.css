@@ -969,6 +969,7 @@
   .msg .outbox-state.failed { color: var(--alert); }
   .msg .outbox-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 4px; vertical-align: middle; }
   .msg .outbox-actions .mini { font-size: 10px; padding: 0 6px; min-height: 0; }
+  .msg .voice-note { color: var(--text-dim); font-size: 12px; }
   @media (pointer: coarse) { .msg .outbox-actions .mini, .msg .resend { min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 12px; } }
   .msg .msg-reply { font: inherit; font-size: 11px; padding: 0 6px; margin-left: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text-dim); cursor: pointer; opacity: max(.55, var(--faintest)); }
   .msg:hover .msg-reply, .msg .msg-reply:focus-visible { opacity: 1; border-color: var(--line); color: var(--accent); }
@@ -1225,6 +1226,9 @@ button:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
 @media (pointer: coarse) { :is(.composer, .text-form) .mic { min-width:44px; height:44px; border-radius:22px; } .text-form button { min-height:44px; } }
 .text-form-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:8px; }
 .text-form-hint { flex:1 1 100%; color:var(--text-dim); font-size:11px; }
+.kept-recording { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px; margin-top:8px; padding:6px 10px; border:1px solid var(--line); border-radius:8px; color:var(--state-attention); font-size:12px; overflow-wrap:anywhere; }
+.kept-recording-actions { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; }
+@media (pointer: coarse) { .kept-recording .mini { min-height:44px; min-width:44px; } }
 .text-form-status { margin:8px 0 0; color:var(--text-dim); font-size:11px; }
 .task-compose-actions { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-top:12px; }
 .task-compose-actions label { display:flex; align-items:center; gap:10px; min-width:0; max-width:100%; color:var(--text-dim); font-size:11px; }

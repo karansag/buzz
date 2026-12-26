@@ -260,7 +260,7 @@ for (const where of ["on the wire", "at the hub", "on the wire in another tab", 
         });
         await other.page.goto(base + "#/agent/stoat");
       }
-      if (onWire) await until(async () => sender.held.length === 1 && (await outbox(page))[0]?.state === "sending", "the retry");
+      if (onWire) await until(async () => sender.held.length === 1 && (await outbox(page))[0]?.state === "sending", "the retry", 8000);
       else await until(() => gone(page), "the hub to have it", 8000);
       await answer(page, "OK");
       await later(200);
@@ -769,7 +769,7 @@ test("a hub row whose answer was lost hides behind its outbox entry by client id
   } finally { await page.close(); }
 });
 
-test("edit during a send that waits on the mic calls the send off", async () => {
+test("edit of a failed message leaves a recording that was sent on its way", async () => {
   const { page, errors, hub } = await setup({ width: 390 });
   hub.answer = body => (body.content === "DO NOT SEND" ? offline : { json: { ok: true, status: "delivered" } });
   let transcribed;
@@ -793,14 +793,14 @@ test("edit during a send that waits on the mic calls the send off", async () => 
     await composer.getByRole("button", { name: "Dictate a message" }).click();
     await composer.getByRole("button", { name: "Stop dictation" }).waitFor();
     await composer.locator("button[type=submit]").click();
-    await page.locator(".mic.transcribing").waitFor();
+    await until(() => transcribed, "the upload");
     await bubble(page, "DO NOT SEND").getByRole("button", { name: "edit" }).click();
-    await composer.locator(".compose-status", { hasText: "nothing was sent" }).waitFor();
+    await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value === "DO NOT SEND");
     transcribed();
-    await page.waitForFunction(() => document.querySelector(".thread .composer textarea").value.includes("spoken"));
+    await until(() => hub.posts.some(p => p.content === "spoken"), "the recording's message");
     await later(500);
-    assert.deepEqual(hub.posts.map(p => p.content), ["DO NOT SEND"]);
-    assert.match(await composer.locator("textarea").inputValue(), /DO NOT SEND/);
+    assert.equal(hub.posts.filter(p => p.content !== "DO NOT SEND").length, 1);
+    assert.equal(await composer.locator("textarea").inputValue(), "DO NOT SEND");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

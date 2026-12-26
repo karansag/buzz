@@ -7,6 +7,8 @@ import { ariaKeys, shortcut } from "./shortcuts.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { errorText } from "./api.js";
+import { find, outboxEvents, record, recordingNote, sendRecording, underWay, withdraw } from "./outbox.js";
+import { insertWords } from "./recordings.js";
 import { platformModifier } from "./shared.js";
 import { readStored, writeStored } from "./storage.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
@@ -16,6 +18,8 @@ import { speechParts, speechText } from "./speech-text.js";
 const STATUS_TTL_MS = 60_000;
 const CACHE_LIMIT = 16;
 export const MAX_RECORD_SECONDS = 120;
+// How long the last sound of a recording may take to come after its end.
+const STOP_MS = 30_000;
 const VOICE_KEY = "agent-swarm:voice";
 const autoReadKey = recipient => `agent-swarm:auto-read:${recipient}`;
 
@@ -472,11 +476,6 @@ function recordingStats(stream) {
   return stats;
 }
 
-function recordingHeaders(blob) {
-  const r = blob.recording;
-  return r ? { "x-recording-ms": String(r.ms), "x-recording-chunks": String(r.chunks), "x-recording-muted": String(r.muted) } : {};
-}
-
 function labelled(blob, stats) {
   blob.recording = { ms: stats.ms, chunks: stats.chunks, muted: stats.muted };
   return blob;
@@ -493,16 +492,6 @@ export function pickMime() {
 // A dictation does not start while another recording runs: on iOS the second
 // one would silence the first.
 const openMics = new Set();
-
-// Put dictated words into a draft at the cursor (null or past the end: at the
-// end), with a space on each side where one is missing. Returns the new text
-// and where the cursor goes, just after the words.
-export function insertWords(text, cursor, words) {
-  const at = cursor !== null && cursor <= text.length ? cursor : text.length;
-  const before = text.slice(0, at), after = text.slice(at);
-  const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
-  return { text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`, cursor: joined.length };
-}
 
 // Dictated words for a text field: insert(words) puts them at its cursor, and a
 // field that still has the cursor keeps it, after the words. The field's blur
@@ -525,7 +514,9 @@ export function useWordsAtCursor(field, setText) {
       return next.text;
     });
   };
-  return { cursor, insert };
+  // Where the next words go: null is the end.
+  const at = () => (document.activeElement === field.current ? field.current.selectionEnd : cursor.current);
+  return { cursor, insert, at };
 }
 
 const HOLD_MIN_MS = 300; // a shorter press was a slip: nothing is transcribed
@@ -580,42 +571,63 @@ function useHoldToRecord(enabled, mic) {
   }, [enabled]);
 }
 
-// Tap to record, tap again to stop; the words go to onText. Every way out
-// (stop, an error, leaving the page) stops the mic tracks, clears the timer
-// and puts the button back, and nothing reports to a composer that is gone.
-// onText(words, send): send is true when the owner pressed Send during this
-// recording; words is then "" when no speech was heard. onPhase reports the
-// phase to the composer. handle.current.finish() stops the recording (or
-// waits for the transcription under way) and marks the result for sending;
-// it returns false when there is nothing to finish. cancelSend() unmarks it.
-// phase() is the phase at this moment; onPhase reports it only after a paint.
+// Tap to record, tap again to stop. The recording is in the outbox from the
+// moment it ends (record in outbox.js), for the text field `into`; its words
+// go to that field's receiver. Every way out (stop, an error, leaving the
+// page) stops the mic tracks, clears the timer and puts the button back.
+// onPhase reports the phase; it is "transcribing" while the first try for this
+// field's recording runs. onError(message): the mic failed, or that first try
+// did. handle.current: phase() is the phase at this moment, which onPhase
+// reports only after a paint. send(message) ends the recording, or takes the
+// one under way, as this outbox message; false when there is none. finish()
+// marks its words for sending instead (a form), and takeSend(id) says so once,
+// with the words.
+// keep: leaving the page while it records keeps what was said; else it is dropped.
 // what: what the button dictates, for its accessible name.
 // hold: Cmd+Shift+D held down also records with this button. A function says at
 // each press whether the keys are for this button, where a form has two.
-export function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
-  const [phase, showPhase] = useState("idle"); // idle | starting | recording | transcribing
-  const now = useRef("idle"); // the same, up to date before the next render
+export function MicButton({ status, into, keep = false, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
+  const mine = useRef(null); // the recording this button waits for
+  if (mine.current === null) mine.current = underWay(into)?.client_id ?? "";
+  const [phase, showPhase] = useState(mine.current ? "transcribing" : "idle"); // idle | starting | recording | transcribing
+  const now = useRef(phase); // the same, up to date before the next render
   const setPhase = next => { now.current = next; showPhase(next); };
   const [seconds, setSeconds] = useState(0);
-  const rec = useRef(null); // {recorder, stream, timer, cancelled}
+  const rec = useRef(null); // {recorder, stream, timer, cancelled, ended}
   const claim = useRef(null); // this button's entry in openMics
   const attempt = useRef(0); // bumped by unmount: late results are dropped
-  const upload = useRef(null); // AbortController of the transcription fetch
   const mounted = useRef(true);
   const sendAfter = useRef(false);
   const button = useRef(null);
   const holdMic = useRef(null);
+  const tell = useRef(onError);
+  tell.current = onError;
   useHoldToRecord(hold && !!status, holdMic);
   useEffect(() => { onPhase?.(phase); }, [phase]);
   const closeMic = (r) => {
     clearInterval(r.timer);
     r.stream.getTracks().forEach(t => t.stop()); // clears the phone's mic indicator
     openMics.delete(r.claim);
-  };
-  const release = (r) => {
-    if (!r) return;
-    closeMic(r);
     if (rec.current === r) rec.current = null;
+  };
+  // The recording is over: into the outbox, for this field or as `message`,
+  // before its last sound is here. That can take long on a hidden page.
+  const end = (r, message = null) => {
+    r.ended = true;
+    r.stats.ms = Math.round(performance.now() - r.stats.began);
+    mine.current = record(message ?? { into }, new Promise(resolve => { r.resolve = resolve; })).client_id;
+    if (message) mine.current = "";
+    let quick = false;
+    try { if (r.recorder.state !== "inactive") r.recorder.stop(); else quick = true; } catch { quick = true; }
+    setTimeout(() => deliver(r), quick ? 1000 : STOP_MS);
+    closeMic(r);
+    if (mounted.current) setPhase(message ? "idle" : "transcribing");
+  };
+  const deliver = r => {
+    if (!r.resolve || r.delivered) return;
+    r.delivered = true;
+    const blob = labelled(new Blob(r.chunks, { type: (r.recorder.mimeType || r.type || "audio/webm").split(";")[0] }), r.stats);
+    r.resolve(blob.size ? { blob } : { error: "Nothing was recorded." });
   };
   // Drop the recording, or the wait for the mic, and transcribe nothing.
   const discard = () => {
@@ -625,15 +637,32 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
     if (!r) return;
     r.cancelled = true;
     try { if (r.recorder.state !== "inactive") r.recorder.stop(); } catch { /* released below */ }
-    release(r);
+    closeMic(r);
   };
+  useEffect(() => {
+    // The recording under way has its words, was sent or discarded, or failed.
+    const watch = () => {
+      if (now.current !== "transcribing") return;
+      const item = find(mine.current);
+      if (item && item.into === into && item.words === undefined && item.state !== "failed") return;
+      setPhase("idle");
+      if (item?.state !== "failed" || item.into !== into) return;
+      sendAfter.current = false;
+      const why = recordingNote(item);
+      if (item.kind === "lost") withdraw(item); // nothing to keep
+      tell.current(`${why[0].toUpperCase()}${why.slice(1)}`, item.kind !== "lost");
+    };
+    outboxEvents.addEventListener("change", watch);
+    watch();
+    return () => outboxEvents.removeEventListener("change", watch);
+  }, [into]);
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
       onPhase?.("idle");
       if (handle) handle.current = null;
-      upload.current?.abort();
+      if (keep && rec.current && now.current === "recording") end(rec.current);
       discard();
     };
   }, []);
@@ -642,44 +671,10 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
   const why = !status.stt ? "Speech to text is not running on the hub"
     : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
   const fail = (message) => { sendAfter.current = false; if (mounted.current) { setPhase("idle"); onError(message); } };
-  const stop = () => {
-    const r = rec.current;
-    if (!r || r.stopping) return; // a second tap before onstop is not a failure
-    r.stopping = true;
-    r.stats.ms = Math.round(performance.now() - r.stats.began);
-    try {
-      if (r.recorder.state !== "inactive") {
-        setPhase("transcribing");
-        r.recorder.stop();
-        closeMic(r); // now: a hidden page may get onstop, with the last chunk, much later
-      } else { release(r); fail("Recording stopped unexpectedly."); }
-    } catch {
-      release(r);
-      fail("Recording stopped unexpectedly.");
-    }
-  };
-  const transcribe = async (blob, mine) => {
-    setPhase("transcribing");
-    const controller = new AbortController();
-    upload.current = controller;
-    let res = null, body = null;
-    try {
-      res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm", ...recordingHeaders(blob) }, body: blob, signal: controller.signal });
-      body = await res.json().catch(() => null);
-    } catch { /* below */ }
-    if (upload.current === controller) upload.current = null;
-    if (!mounted.current || mine !== attempt.current) return;
-    setPhase("idle");
-    const send = sendAfter.current;
-    sendAfter.current = false;
-    const result = readTranscription(res, body);
-    if (result.error) onError(result.error);
-    else if (!result.text.trim()) { if (send) onText("", true); else onError("No speech heard."); }
-    else onText(result.text, send);
-  };
+  const stop = () => { if (rec.current && !rec.current.ended) end(rec.current); };
   const start = async () => {
     if (openMics.size) { onError("Another recording is running on this page. Stop it first."); return; }
-    const mine = ++attempt.current;
+    const turn = ++attempt.current;
     const held = claim.current = {};
     openMics.add(held);
     sendAfter.current = false;
@@ -689,31 +684,31 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
       stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     } catch (error) {
       openMics.delete(held);
-      if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+      if (turn === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
       return;
     }
     // The composer went away while the phone asked for permission.
-    if (!mounted.current || mine !== attempt.current) { stream.getTracks().forEach(t => t.stop()); return; }
-    const r = { recorder: null, stream, claim: held, timer: null, cancelled: false, stats: recordingStats(stream) };
-    const chunks = [];
+    if (!mounted.current || turn !== attempt.current) { stream.getTracks().forEach(t => t.stop()); return; }
+    const r = { recorder: null, stream, claim: held, timer: null, cancelled: false, ended: false, chunks: [], type: pickMime(), stats: recordingStats(stream) };
     try {
-      const mimeType = pickMime();
-      r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-      r.recorder.ondataavailable = e => { if (e.data?.size) { chunks.push(e.data); r.stats.chunks++; } };
-      r.recorder.onerror = () => { if (rec.current !== r) return; r.cancelled = true; release(r); fail("Recording failed."); };
+      r.recorder = new MediaRecorder(stream, r.type ? { mimeType: r.type } : undefined);
+      r.recorder.ondataavailable = e => { if (e.data?.size) { r.chunks.push(e.data); r.stats.chunks++; } };
+      // What was said until then is kept, also when the phone ends it.
+      r.recorder.onerror = () => {
+        if (r.cancelled) return;
+        if (!r.ended) { end(r); tell.current("The recording stopped early. What was recorded is kept."); }
+        setTimeout(() => deliver(r), 1000);
+      };
       r.recorder.onstop = () => {
-        release(r);
-        if (r.cancelled || !mounted.current || mine !== attempt.current) return;
-        const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
-        const blob = labelled(new Blob(chunks, { type }), r.stats);
-        if (!blob.size) { fail("Nothing was recorded."); return; }
-        transcribe(blob, mine);
+        if (r.cancelled) return;
+        if (!r.ended) end(r);
+        deliver(r);
       };
       rec.current = r;
       r.recorder.start(1000);
       r.stats.began = performance.now();
     } catch {
-      release(r);
+      closeMic(r);
       fail("Could not start recording.");
       return;
     }
@@ -728,18 +723,26 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
   };
   if (handle) {
     handle.current = {
+      send(message) {
+        if (now.current === "recording") { end(rec.current, message); return true; }
+        return now.current === "transcribing" && sendRecording(mine.current, message);
+      },
       finish() {
         if (now.current !== "recording" && now.current !== "transcribing") return false;
         sendAfter.current = true;
         if (now.current === "recording") stop();
         return true;
       },
-      cancelSend() { sendAfter.current = false; },
+      takeSend(id) {
+        const send = sendAfter.current && id === mine.current;
+        if (send) sendAfter.current = false;
+        return send;
+      },
       phase: () => now.current,
     };
   }
   // A recording the button, Send or the time limit has already ended is not the key's to end.
-  const holding = recording => recording === attempt.current && !rec.current?.stopping
+  const holding = recording => recording === attempt.current
     && (now.current === "starting" || now.current === "recording");
   const cancelHold = recording => { if (holding(recording)) { discard(); setPhase("idle"); } };
   holdMic.current = {
@@ -772,34 +775,12 @@ export function MicButton({ status, onText, onError, disabled, onPhase, handle, 
       : phase === "transcribing" ? "…" : html`<span aria-hidden="true">🎤</span>`}</button>`;
 }
 
-// What a /voice/transcribe answer says: {text} or {error}. Only a string is
-// an answer; "" is real silence. Anything else (bad JSON, a missing or odd
-// field) is a failure, never a reason to send.
-export function readTranscription(res, body) {
-  if (!res) return { error: "Transcription not confirmed: the hub did not answer." };
-  if (!res.ok) return { error: `Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}` };
-  if (typeof body?.text !== "string") return { error: "Could not transcribe: the hub's answer could not be read." };
-  return { text: body.text };
-}
-
-// Send one recording to the hub's Whisper route: {text}, {error}, or
-// {aborted} when the signal called it off.
-export async function transcribeAudio(blob, signal) {
-  let res = null, body = null;
-  try {
-    res = await fetch("/voice/transcribe", { method: "POST", headers: { "content-type": blob.type || "audio/webm", ...recordingHeaders(blob) }, body: blob, signal });
-    body = await res.json().catch(() => null);
-  } catch { /* below */ }
-  if (signal?.aborted) return { aborted: true };
-  return readTranscription(res, body);
-}
-
 // Open the mic and start recording, for walkie-talkie mode. Resolves to
 // {stop() -> Promise<Blob | null>, cancel()}. Rejects with a message to show.
 // The tracks are released exactly once, however it ends. An end nobody
-// asked for (a recorder error, or the recorder stopping by itself) discards
-// the audio, releases the mic and calls onFail(message): such audio is
-// never sent. cancel() also works while a stop is under way, so leaving
+// asked for (a recorder error, or the recorder stopping by itself) releases the
+// mic and calls onFail(message, blob) with what there is: such audio is never
+// sent by itself. cancel() also works while a stop is under way, so leaving
 // never waits on a stop event that is slow to come. Aborting `signal` gives
 // up while the browser still asks for the mic: another recording can start
 // at once, and a mic granted later is closed before anything records.
@@ -826,22 +807,33 @@ export async function openRecording(onFail = () => {}, signal = null) {
   let settle = null;       // resolves the promise stop() returned
   let stopped = null;
   const end = blob => { phase = "done"; release(); settle?.(blob); };
-  const lost = message => {
-    const unasked = phase === "recording";
-    chunks.length = 0;
-    end(null);
-    if (unasked) onFail(message);
+  const type = pickMime();
+  const sound = () => labelled(new Blob(chunks, { type: (recorder?.mimeType || type || "audio/webm").split(";")[0] }), stats);
+  // Its last sound comes after an error event, with the stop event if there is one.
+  let broke = "";
+  const lost = () => {
+    if (phase === "done") return;
+    const blob = sound();
+    const asked = !!settle;
+    end(blob.size ? blob : null);
+    if (!asked) onFail(broke, blob.size ? blob : null);
+  };
+  const breakOff = message => {
+    if (broke || phase === "done") return;
+    broke = message;
+    if (phase === "recording") stats.ms = Math.round(performance.now() - stats.began);
+    release();
+    setTimeout(lost, 1000);
   };
   let recorder;
   try {
-    const mimeType = pickMime();
-    recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
     recorder.ondataavailable = e => { if (phase !== "done" && e.data?.size) { chunks.push(e.data); stats.chunks++; } };
-    recorder.onerror = () => { if (phase !== "done") lost("Recording failed. Nothing was sent."); };
+    recorder.onerror = () => { breakOff("Recording failed. Nothing was sent."); };
     recorder.onstop = () => {
       if (phase === "done") return;
-      if (phase === "recording") { lost("Recording stopped unexpectedly. Nothing was sent."); return; }
-      const blob = labelled(new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] }), stats);
+      if (phase === "recording") { breakOff("Recording stopped unexpectedly. Nothing was sent."); lost(); return; }
+      const blob = sound();
       end(blob.size ? blob : null);
     };
     recorder.start(1000);
@@ -857,7 +849,9 @@ export async function openRecording(onFail = () => {}, signal = null) {
       phase = "stopping";
       stats.ms = Math.round(performance.now() - stats.began);
       stopped = new Promise(resolve => { settle = resolve; });
-      try { if (recorder.state !== "inactive") recorder.stop(); else recorder.onstop(); } catch { end(null); }
+      try { if (recorder.state !== "inactive") recorder.stop(); else recorder.onstop(); } catch { lost(); }
+      release(); // now: the stop event can come much later
+      setTimeout(lost, STOP_MS); // or never
       return stopped;
     },
     cancel() {

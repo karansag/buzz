@@ -1,6 +1,6 @@
 // Walkie-talkie mode in a conversation with an agent: one big talk button
-// in place of the message box. Speech goes through the hub's Whisper route
-// and the outbox like a typed message; the agent's replies are read aloud
+// in place of the message box. A recording goes through the outbox, which
+// transcribes and sends it (outbox.js); the agent's replies are read aloud
 // through the hub's voice route, as a short summary when the hub can make
 // one in time. The state machine is in walkie-machine.js.
 //
@@ -9,12 +9,13 @@
 // up to 10 s longer to arrive.
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { VOICE_CONTEXT, newClientId } from "./shared.js";
-import { enqueue as queueMessage, onSettled } from "./outbox.js";
+import { VOICE_CONTEXT } from "./shared.js";
+import { onSettled, onWords, record } from "./outbox.js";
+import { draftKeyFor } from "./composer.js";
 import { createWalkie } from "./walkie-machine.js";
 import {
   MAX_RECORD_SECONDS, canRecord, enqueue as queueSpeech, onSpeech, openRecording, resumeBlocked,
-  speakInFull, speakNow, speechState, stopConversation, stopSpeaking, transcribeAudio, unlockAudio,
+  speakInFull, speakNow, speechState, stopConversation, stopSpeaking, unlockAudio,
 } from "./voice.js";
 
 export const walkieAvailable = voice => !!voice?.stt && canRecord();
@@ -68,13 +69,13 @@ function session(recipient) {
   const owner = speechKey(recipient);
   walkie = createWalkie({
     agent: recipient, owner,
-    open: openRecording,
-    transcribe: transcribeAudio,
-    send(text) {
-      const clientId = newClientId();
-      queueMessage({ client_id: clientId, recipient, content: text, context: VOICE_CONTEXT, attachments: [], text });
-      return clientId;
-    },
+    // One that ended by itself is not sent: its words go into the message box.
+    open: (onFail, signal) => openRecording((message, blob) => {
+      if (blob) record({ into: draftKeyFor(recipient) }, Promise.resolve({ blob }));
+      onFail(blob ? `${message} What was recorded goes into the message box.` : message);
+    }, signal),
+    send: blob => record({ recipient, context: VOICE_CONTEXT },
+      blob.then(b => (b ? { blob: b } : { error: "Nothing was recorded." }))).client_id,
     // Start now, unless a walkie reply is still loading, playing or waiting
     // for a tap: then queue behind it, so a reply is never cut off by the next.
     speak(list) {
@@ -129,8 +130,9 @@ export function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
     const offState = walkie.subscribe(setS);
     setS(walkie.state());
     const offSettled = onSettled(e => walkie.settled(e.detail));
+    const offWords = onWords(e => walkie.words(e));
     const offSpeech = onSpeech(() => walkie.speech(speechState()));
-    return () => { offState(); offSettled(); offSpeech(); letGo(recipient); };
+    return () => { offState(); offSettled(); offWords(); offSpeech(); letGo(recipient); };
   }, []);
   useEffect(() => { walkie.messages(msgs); }, [msgs]);
   useEffect(() => {

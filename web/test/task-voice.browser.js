@@ -169,7 +169,8 @@ for (const [what, answer, message] of [
     const { page, errors, calls, control } = await setup();
     const held = holdTranscription(control);
     try {
-      const { button, title, submit, note } = await openForm(page);
+      const { form, button, title, submit } = await openForm(page);
+      const note = form.locator(".task-compose-status");
       await title.fill("Typed first");
       await button(TITLE).click();
       await button(STOP).waitFor();
@@ -195,7 +196,7 @@ for (const [what, answer, message] of [
 }
 
 for (const phase of ["starting", "recording", "transcribing", "waiting to create"]) for (const how of ["Escape", "close"]) {
-  test(`${how} while ${phase} frees the mic and drops the words`, async () => {
+  test(`${how} while ${phase} frees the mic, creates nothing and keeps the words of a recording that has ended`, async () => {
     const { page, errors, calls, control } = await setup();
     const held = holdTranscription(control);
     try {
@@ -214,13 +215,15 @@ for (const phase of ["starting", "recording", "transcribing", "waiting to create
       else await page.locator("dialog.task-dialog").getByRole("button", { name: "close" }).click();
       await closed(page);
       if (phase === "starting") await page.evaluate(() => { window.__holdMic = false; window.__releaseMic(); });
+      const spoken = /transcribing|waiting/.test(phase);
       held.answer?.({ json: { text: "too late" } });
       await later(300);
       assert.deepEqual(await mics(page), { opened: 1, closed: 1 });
       assert.deepEqual(calls.tasks, []);
       // The typed draft is kept, and the mic works again.
       const again = await openForm(page);
-      assert.equal(await again.title.inputValue(), "Typed first");
+      if (spoken) await page.waitForFunction(() => document.querySelector("dialog .task-title").value === "Typed first too late");
+      else assert.equal(await again.title.inputValue(), "Typed first");
       await again.button(TITLE).click();
       await again.button(STOP).waitFor();
       assert.deepEqual(errors, []);
@@ -262,7 +265,7 @@ test("leaving the board while recording frees the mic", async () => {
 for (const [how, twice] of Object.entries(TWICE)) for (const [what, posts, text, arrange] of [
   ["a transcription that fails at once", 0, /Could not transcribe.*not created/, c => { c.transcribe = async () => ({ status: 502, json: { detail: "down" } }); }],
   ["empty words", 0, /No speech heard.*not created/, c => { c.transcribe = async () => ({ json: { text: "" } }); }],
-  ["a recorder whose stop() throws", 0, /stopped unexpectedly.*not created/, (c, page) => page.evaluate(() => { window.__stopThrow = true; })],
+  ["a recorder whose stop() throws", 0, /Nothing was recorded.*not created/, (c, page) => page.evaluate(() => { window.__stopThrow = true; })],
   ["a hub error on create", 1, /not confirmed \(HTTP 500\)\. Check the board before retrying; draft kept/, c => { c.create = async () => ({ status: 500, json: { detail: "boom" } }); }],
   ["a refused create", 1, /Task not created: no such team\. Draft kept/, c => { c.create = async () => ({ status: 422, json: { detail: { error: "no such team" } } }); }],
 ]) {
@@ -380,7 +383,7 @@ async function openThenBack(page) {
 }
 
 for (const phase of ["starting", "recording", "waiting to create", "only typed"]) {
-  test(`Back while ${phase} closes the popup, frees the mic and keeps the draft`, async () => {
+  test(`Back while ${phase} closes the popup, frees the mic and keeps the draft, and the words of a recording that has ended`, async () => {
     const { page, errors, calls, control } = await setup(390);
     const held = holdTranscription(control);
     try {
@@ -400,7 +403,8 @@ for (const phase of ["starting", "recording", "waiting to create", "only typed"]
       assert.deepEqual(await mics(page), talked ? { opened: 1, closed: 1 } : { opened: 0, closed: 0 });
       assert.deepEqual(calls.tasks, []);
       const again = await openForm(page);
-      assert.equal(await again.title.inputValue(), "Typed first");
+      if (phase === "waiting to create") await page.waitForFunction(() => document.querySelector("dialog .task-title").value === "Typed first too late");
+      else assert.equal(await again.title.inputValue(), "Typed first");
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -622,7 +626,7 @@ test("the hold keys work on the board after a dictation without speech", async (
     const keys = await keysFrom(page);
     await button(TITLE).click();
     await button(STOP).click();
-    await page.waitForFunction(() => document.querySelector(".task-composer").textContent.includes("No speech heard."));
+    await page.waitForFunction(() => document.querySelector(".task-composer").textContent.includes("no speech heard"));
     assert.equal(await focused(page), "Task title");
     await keys.hold();
     await button(STOP).waitFor();

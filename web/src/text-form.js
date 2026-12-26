@@ -5,6 +5,8 @@
 // keeps its own code; it leaves the keys to these forms (keysForm).
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
+import { receive } from "./outbox.js";
+import { Recordings } from "./recording-controls.js";
 import { MicButton, canRecord, useVoiceStatus, useWordsAtCursor } from "./voice.js";
 import { heldEnter, useRetryPause } from "./one-press.js";
 
@@ -47,6 +49,8 @@ function useDictation(setText) {
 }
 
 /**
+ * place: names this form, so a recording made here keeps its field and its words
+ *   come to no other one, also after the form was closed or the page reloaded.
  * fields: [{ value, set, what, oneLine, optional }], always the same ones.
  *   `what` is what its mic dictates; the keys skip an `optional` field.
  * ready(i): whether the form can be submitted, with the words for field i still
@@ -57,10 +61,10 @@ function useDictation(setText) {
  * popup: the form is a dialog of its own. It has the keys wherever the focus is,
  *   and after a dictation they go on to the next empty field.
  *
- * Returns { props, field(i), mic(i), submit, canSubmit, active, busy, pending,
+ * Returns { props, field(i), mic(i), recordings(), submit, canSubmit, active, busy, pending,
  * locked, note, edit(set) }. Spread `props` on the <form class="text-form …">.
  */
-export function useTextForm({ fields, ready, submit: send, waiting, failed, popup = false }) {
+export function useTextForm({ place, fields, ready, submit: send, waiting, failed, popup = false }) {
   const formRef = useRef(null);
   const voice = useVoiceStatus();
   const mics = fields.map(f => useDictation(f.set));
@@ -113,20 +117,27 @@ export function useTextForm({ fields, ready, submit: send, waiting, failed, popu
     run();
   }, [pending]);
 
-  const micFailed = (m, message) => {
+  const micFailed = (m, message, listed = false) => {
     if (!popup && !underway.current) m.refocus();
-    setNote(underway.current ? `${message.replace(/\.?$/, ".")} ${failed}` : message);
+    // One that is listed under the form says why itself.
+    setNote(underway.current ? `${message.replace(/\.?$/, ".")} ${failed}` : listed ? "" : message);
     underway.current = false;
     pause.start();
     setPending(null);
   };
   const dictated = (i, words, thenSend) => {
-    if (!words.trim()) { micFailed(mics[i], "No speech heard."); return; }
     if (!popup && !thenSend) mics[i].refocus(); // before the words, so the cursor ends up after them
     mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
     setNote("");
     if (thenSend) setPending("send");
   };
+  const into = i => `form:${place}:${i}`;
+  const latest = useRef(null);
+  latest.current = (i, words, id) => dictated(i, words, !!mics[i].mic.current?.takeSend(id));
+  useEffect(() => {
+    const off = fields.map((_, i) => receive(into(i), { take: (words, id) => latest.current(i, words, id) }));
+    return () => off.forEach(end => end());
+  }, [place]);
   // Which mic Cmd+Shift+D records with: the focused field's. With the focus on
   // anything else, the first empty field's, or the last one's.
   const holdMic = () => {
@@ -137,10 +148,12 @@ export function useTextForm({ fields, ready, submit: send, waiting, failed, popu
     return empty >= 0 ? empty : mics.length - 1;
   };
 
-  const mic = i => voice?.stt && canRecord() && html`<${MicButton} status=${voice} what=${fields[i].what} hold=${() => holdMic() === i}
+  const mic = i => voice?.stt && canRecord() && html`<${MicButton} key=${into(i)} into=${into(i)} status=${voice} what=${fields[i].what} hold=${() => holdMic() === i}
     disabled=${locked || (active >= 0 && active !== i)} handle=${mics[i].mic}
     onPhase=${phase => { mics[i].setPhase(phase); if (phase === "starting") setNote(""); }}
-    onText=${(words, thenSend) => dictated(i, words, thenSend)} onError=${message => micFailed(mics[i], message)} />`;
+    onError=${(message, listed) => micFailed(mics[i], message, listed)} />`;
+  // Recordings of this form that have no words yet.
+  const recordings = () => html`<${Recordings} into=${fields.map((_, i) => into(i))} />`;
   // Read-only and not switched off while it is sent, so that it keeps the focus.
   const field = i => ({
     ref: mics[i].field, value: fields[i].value, readOnly: locked, onBlur: mics[i].onBlur,
@@ -148,7 +161,7 @@ export function useTextForm({ fields, ready, submit: send, waiting, failed, popu
     // In a one-line field the browser submits by itself.
     ...(!fields[i].oneLine && { onKeyDown: e => { if (e.key === "Enter" && !e.repeat && !e.shiftKey && !e.isComposing) submit(e); } }),
   });
-  return { props: { ref: formRef, onSubmit: submit, onKeyDown: heldEnter }, field, mic, submit, canSubmit,
+  return { props: { ref: formRef, onSubmit: submit, onKeyDown: heldEnter }, field, mic, recordings, submit, canSubmit,
     active, recording: ["recording", "transcribing"].includes(mics[active]?.phase), starting: mics[active]?.phase === "starting",
     busy, pending, locked, note, edit: pause.edit };
 }

@@ -6,19 +6,15 @@ import { HOLD_MS, createWalkie } from "../src/walkie-machine.js";
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
 // Fake effects. Every call is logged in order in `log`; the test resolves
-// the mic grant and the transcription when it chooses.
+// the mic grant and has the outbox answer (words) when it chooses.
 function rig() {
   const log = [];
   const r = { log, clock: 1000, mic: null, words: null, sent: [], spoken: [] };
-  r.recording = { stop: async () => { log.push("stop"); return r.blob === undefined ? new Blob(["x"]) : r.blob; }, cancel: () => log.push("cancel") };
+  r.recording = { stop: async () => { log.push("stop"); return new Blob(["x"]); }, cancel: () => log.push("cancel") };
   r.walkie = createWalkie({
     agent: "stoat", owner: "owner|stoat",
     open: (onFail, signal) => { log.push("open"); r.fail = onFail; r.signal = signal; return new Promise((resolve, reject) => { r.mic = { resolve: () => resolve(r.recording), reject }; }); },
-    transcribe: (blob, signal) => { log.push("transcribe"); return new Promise(resolve => {
-      r.words = resolve;
-      signal.addEventListener("abort", () => { log.push("abort"); resolve({ aborted: true }); });
-    }); },
-    send: text => { log.push(`send:${text}`); r.sent.push(text); return `c${r.sent.length}`; },
+    send: blob => { log.push("send"); r.sent.push(blob); return `c${r.sent.length}`; },
     speak: list => { log.push(`speak:${list.map(m => m.id).join(",")}`); r.spoken.push(...list.map(m => m.id)); },
     readFull: m => log.push(`full:${m.id}`),
     resume: () => log.push("resume"),
@@ -26,6 +22,12 @@ function rig() {
     stopOwn: () => log.push("stopOwn"),
     now: () => r.clock,
   });
+  // The outbox answers for the last recording.
+  r.words = ({ text, error, kind = "transient" }) => {
+    const clientId = `c${r.sent.length}`;
+    if (error) r.walkie.settled({ clientId, ok: false, kind, reason: error });
+    else r.walkie.words({ clientId, text });
+  };
   r.phase = () => r.walkie.state().phase;
   // Hold the button for ms, then let go.
   r.hold = async (ms = HOLD_MS + 100) => {
@@ -51,8 +53,8 @@ test("hold: record, transcribe, outbox, wait, speak, then idle", async () => {
   assert.equal(r.phase(), "transcribing");
   r.words({ text: "  please land it " }); await tick();
   assert.equal(r.phase(), "sending");
-  assert.deepEqual(r.sent, ["please land it"]);
-  assert.equal(r.walkie.state().transcript, "please land it");
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.walkie.state().transcript.trim(), "please land it");
   r.walkie.settled({ clientId: "c1", ok: true, status: "delivered", messageId: 3 });
   assert.equal(r.phase(), "waiting");
   r.walkie.messages([agent(1), own(2), own(3, "please land it")]);
@@ -82,7 +84,8 @@ test("tap: a short press keeps listening until the next press", async () => {
   r.walkie.release(); // the second press's own release changes nothing
   await tick();
   r.words({ text: "hello" }); await tick();
-  assert.deepEqual(r.sent, ["hello"]);
+  assert.equal(r.sent.length, 1);
+  assert.equal(r.walkie.state().transcript, "hello");
 });
 
 test("a release while the mic is still opening switches to tap", async () => {
@@ -167,7 +170,7 @@ test("a reply already in the thread when the outbox reports is read", async () =
   assert.deepEqual(r.spoken, [8]);
 });
 
-test("exit drops the recording, the transcription and the reply", async () => {
+test("exit drops the recording and the reply, but not a recording that was sent", async () => {
   const listening = rig();
   listening.walkie.press(); listening.mic.resolve(); await tick();
   listening.walkie.exit();
@@ -181,9 +184,10 @@ test("exit drops the recording, the transcription and the reply", async () => {
   await transcribing.hold();
   transcribing.walkie.exit();
   await tick();
-  assert.ok(transcribing.log.includes("abort"));
+  assert.equal(transcribing.sent.length, 1);
+  assert.equal(transcribing.log.includes("cancel"), false);
   transcribing.words({ text: "late words" }); await tick();
-  assert.deepEqual(transcribing.sent, []);
+  assert.equal(transcribing.phase(), "off");
 
   const opening = rig();
   opening.walkie.press();
@@ -204,24 +208,23 @@ test("exit drops the recording, the transcription and the reply", async () => {
   assert.deepEqual(speaking.spoken, [2], "nothing is read after exit");
 });
 
-test("silence, a failed transcription and an empty recording send nothing", async () => {
+test("silence, a failed transcription and an empty recording end the wait with a note", async () => {
   const silent = rig();
   await silent.hold();
-  silent.words({ text: "   " }); await tick();
-  assert.deepEqual(silent.sent, []);
+  silent.words({ error: "no speech heard", kind: "silent" }); await tick();
   assert.equal(silent.phase(), "idle");
-  assert.match(silent.walkie.state().note, /No speech heard/);
+  assert.match(silent.walkie.state().note, /no speech heard/);
 
   const failed = rig();
   await failed.hold();
   failed.words({ error: "Could not transcribe: HTTP 503" }); await tick();
-  assert.deepEqual(failed.sent, []);
+  assert.equal(failed.phase(), "idle");
   assert.match(failed.walkie.state().note, /HTTP 503/);
 
   const empty = rig();
-  empty.blob = null;
   await empty.hold();
-  assert.deepEqual(empty.sent, []);
+  empty.words({ error: "Nothing was recorded.", kind: "lost" });
+  assert.equal(empty.phase(), "idle");
   assert.match(empty.walkie.state().note, /Nothing was recorded/);
 
   const denied = rig();
@@ -300,7 +303,7 @@ test("the hub's row for our message settles it, whichever tab sent it", async ()
   assert.deepEqual(r.spoken, [8]);
 });
 
-test("leaving while the stop is still under way cancels the recording", async () => {
+test("leaving while the stop is still under way keeps the recording that was sent", async () => {
   const r = rig();
   let release;
   r.recording.stop = () => { r.log.push("stop"); return new Promise(resolve => { release = resolve; }); };
@@ -309,9 +312,9 @@ test("leaving while the stop is still under way cancels the recording", async ()
   r.walkie.release(); await tick();
   assert.equal(r.phase(), "transcribing");
   r.walkie.exit();
-  assert.ok(r.log.includes("cancel"), "the mic is released without waiting for the stop");
-  release(new Blob(["late"])); await tick();
-  assert.equal(r.log.includes("transcribe"), false);
+  assert.equal(r.log.includes("cancel"), false);
+  release(new Blob(["late"]));
+  assert.equal((await r.sent[0]).size, 4);
 });
 
 test("a recording that ends by itself is dropped, and the next press starts afresh", async () => {

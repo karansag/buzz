@@ -1,6 +1,6 @@
 // Walkie-talkie mode's state machine, kept free of the browser so it can be
 // tested on its own. The panel (walkie.js) passes in the real effects: the
-// mic, the hub's Whisper route, the outbox and the shared audio player.
+// mic, the outbox (which transcribes too) and the shared audio player.
 //
 // One talk button. A press opens the mic. Released after HOLD_MS or more,
 // it was press-and-hold: the recording stops and goes. Released sooner, it
@@ -8,7 +8,7 @@
 // away (pointercancel, as iOS does on some long presses) also switches to
 // tap, so speech is never cut off or sent early.
 //
-// The words go through the outbox like a typed message. Once the hub has
+// The recording goes through the outbox, which makes a message of it. Once the hub has
 // it, every message the agent sends after it is read aloud, until the mode
 // is left. A press while a reply is playing stops it first (barge-in).
 
@@ -22,8 +22,8 @@ export const HOLD_MS = 350;
 //   open(onFail, signal)  -> Promise<{stop() -> Promise<Blob|null>, cancel()}>;
 //                            onFail(message) when the recording ends unasked;
 //                            signal aborts when the press is called off first
-//   transcribe(blob, signal) -> Promise<{text} | {error} | {aborted}>
-//   send(text)            -> client id of the outbox message
+//   send(blob)            the recording, a Promise<Blob|null>, goes to the
+//                         outbox -> client id of its message
 //   speak(messages)       read these agent messages aloud, in order
 //   readFull(message)     read this message in full, in place of its summary
 //   resume()              play a reply the browser held back for a tap
@@ -38,8 +38,6 @@ export function createWalkie(deps) {
   let s = { phase: "idle", mode: null, since: 0, transcript: "", reply: null, note: "", summary: null, more: 0 };
   let opening = null;   // AbortController of a mic still being opened
   let rec = null;       // the open recording
-  let stopping = null;  // a recording being stopped: still cancelable
-  let upload = null;    // AbortController of the transcription
   let attempt = 0;      // bumped by discard and exit: late results are dropped
   let pressedAt = 0;
   // The last message sent: {clientId, sent, failed, ownId, floor, answered}.
@@ -94,30 +92,17 @@ export function createWalkie(deps) {
     });
   }
 
-  async function finish() {
+  function finish() {
     const r = rec;
     if (!r) return;
     rec = null;
-    stopping = r;
-    const mine = attempt;
-    set({ phase: "transcribing" });
-    const blob = await r.stop();
-    if (stopping === r) stopping = null;
-    if (mine !== attempt) return;
-    if (!blob) { set({ phase: rest(), mode: null, note: "Nothing was recorded." }); return; }
-    const controller = new AbortController();
-    upload = controller;
-    const result = await deps.transcribe(blob, controller.signal);
-    if (upload === controller) upload = null;
-    if (mine !== attempt || result.aborted) return;
-    if (result.error) { set({ phase: rest(), mode: null, note: result.error }); return; }
-    const text = (result.text || "").trim();
-    if (!text) { set({ phase: rest(), mode: null, note: "No speech heard. Nothing sent." }); return; }
+    // Sent from here on: the outbox transcribes it and sends it, whatever
+    // happens to this panel.
     const floor = Math.max(0, ...latest.filter(m => typeof m.id === "number").map(m => m.id));
-    pending = { clientId: deps.send(text), sent: false, failed: false, ownId: null, floor, answered: false };
+    pending = { clientId: deps.send(r.stop()), sent: false, failed: false, ownId: null, floor, answered: false };
     heard = Math.max(heard, floor);
     newest = null;
-    set({ phase: "sending", mode: null, transcript: text, note: "", ...shown() });
+    set({ phase: "transcribing", mode: null, transcript: "", note: "", ...shown() });
   }
 
   const api = {
@@ -172,6 +157,13 @@ export function createWalkie(deps) {
       set({ phase: rest(), mode: null, note: "Recording discarded. Nothing sent." });
     },
 
+    // The outbox has the words of our recording, and sends them now.
+    words({ clientId, text }) {
+      if (off() || clientId !== pending?.clientId) return;
+      pending.failed = false;
+      set({ transcript: text, note: "", phase: ["transcribing", "idle"].includes(s.phase) ? "sending" : s.phase });
+    },
+
     // What the outbox reported for a message.
     settled({ clientId, ok, status, kind, reason, messageId }) {
       if (off() || !pending || clientId !== pending.clientId) return;
@@ -190,10 +182,10 @@ export function createWalkie(deps) {
         // The outbox refreshes before it reports, so a reply may already be here.
         api.messages(latest);
       } else if (kind === "transient") {
-        set({ note: `Not sent yet: ${reason}. The outbox will try again.` });
+        set({ note: `Not sent yet: ${reason}. The outbox will try again.`, phase: s.phase === "transcribing" ? "idle" : s.phase });
       } else {
         pending.failed = true;
-        set({ note: `Not sent: ${reason}. It waits in the outbox.`, phase: s.phase === "sending" ? "idle" : s.phase });
+        set({ note: `Not sent: ${reason}. It waits in the outbox.`, phase: ["sending", "transcribing"].includes(s.phase) ? "idle" : s.phase });
       }
     },
 
@@ -268,8 +260,8 @@ export function createWalkie(deps) {
       else if (s.phase === "speaking" || s.phase === "blocked") set({ phase: rest() });
     },
 
-    // Leave the mode: drop the recording and the transcription, stop the
-    // reply. A message already in the outbox still goes.
+    // Leave the mode: drop a recording that still runs, stop the reply. One
+    // that has ended is in the outbox and still goes.
     exit() {
       if (off()) return;
       attempt++;
@@ -277,10 +269,6 @@ export function createWalkie(deps) {
       opening = null;
       rec?.cancel();
       rec = null;
-      stopping?.cancel(); // a stop still waiting on the recorder
-      stopping = null;
-      upload?.abort();
-      upload = null;
       deps.stopOwn();
       set({ phase: "off" });
     },

@@ -119,7 +119,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   const targetExists = !assignee || (assignee.startsWith("t:")
     ? teams.some(t => `t:${t.id}` === assignee) : agents.some(r => r.user_id === assignee));
   const attachments = useAttachments(files, next => text.edit(setFiles)(next), setStatus, draftKey);
-  const text = useTextForm({
+  const text = useTextForm({ place: `${draftKey}`,
     fields: [{ value: title, set: setTitle, what: "the title", oneLine: true },
       { value: description, set: setDescription, what: "the details" }],
     // A title still being dictated counts: its words are on the way.
@@ -194,6 +194,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
         ...${text.field(1)} onPaste=${locked ? undefined : attachments.onPaste} />
       ${text.mic(1)}
     </div>
+    ${text.recordings()}
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${locked} />
     <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${e => text.edit(setAssignee)(e.target.value)}>
       <option value="">Unassigned</option>

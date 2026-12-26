@@ -6,10 +6,12 @@ import { highlightSearch } from "./conversation-search.js";
 import { renderMarkdown } from "./markdown.js";
 import { shellNewlines } from "./newlines.js";
 import { ReplyPreview } from "./reply-preview.js";
+import { recordingLabel, recordingLength } from "./recording-controls.js";
 import { contextLabel, disp, rel } from "./shared.js";
 
 // Where an outbox message stands, in a few words.
 export function outboxLabel(item) {
+  if (item.recording) return recordingLabel(item);
   if (item.wish === "discard") return item.error ? `not discarded yet: ${item.error} (asking again by itself)` : "discarding…";
   if (item.wish === "edit") return item.error ? `not taken back yet: ${item.error}. It is not sent meanwhile` : "taking it back…";
   if (item.state === "sending") return "sending…";
@@ -47,6 +49,7 @@ export function ChatMessage({
       ].join(" ")}>
     <div class="bubble">
       <${ReplyPreview} message=${m} messages=${messages} />
+      ${m.outbox?.recording && html`<div class="voice-note">🎤 voice message${m.outbox.recording.ms ? ` · ${recordingLength(m.outbox.recording)}` : ""}</div>`}
       ${m.content && html`<div class="md" dangerouslySetInnerHTML=${{
         __html: highlightBoardMentions(markup, mentions),
       }} />`}

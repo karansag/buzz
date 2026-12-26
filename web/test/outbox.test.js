@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { compact, classify, due, heads, hiddenIds, liveness, outboxMessage, parseItems, neverSent, retryDelay, RETRY_DELAYS_MS, withdrawal } from "../src/outbox.js";
+import { RECORDING_PREFIX, OUTBOX_PREFIX, compact, classify, due, dueRecording, heads, messagesIn, recordingNote, hiddenIds, liveness, outboxMessage, parseItems, neverSent, retryDelay, RETRY_DELAYS_MS, withdrawal } from "../src/outbox.js";
 import { isWaiting, outboxLabel } from "../src/chat-message.js";
 
 test("only a stored message leaves the outbox", () => {
@@ -146,4 +146,33 @@ test("the thread shows outbox messages in place of their failed attempts", () =>
   assert.equal(outboxLabel(m.outbox), "failed: offline (retrying when the agent is back)");
   assert.equal(outboxLabel({ state: "queued", isHead: false }), "queued behind an earlier message");
   assert.equal(outboxLabel({ state: "sending" }), "sending…");
+});
+
+const spoken = (id, state, more = {}) => ({ ...item(id, "a", state), recording: { ready: true }, ...more });
+
+test("a recording is no message until it has its words, and holds none back", () => {
+  const items = [spoken("r", "queued"), item("m", "a", "queued"), spoken("d", "queued", { into: "form", recipient: "" })];
+  assert.deepEqual([...heads(items).values()].map(i => i.client_id), ["m"]);
+  assert.deepEqual(messagesIn(items).map(i => i.client_id), ["m", "r"]);
+  assert.equal(neverSent(spoken("r", "failed", { attempts: 3 })), true);
+  // A page from before recordings reads only its own keys.
+  assert.equal(RECORDING_PREFIX.startsWith(OUTBOX_PREFIX), false);
+});
+
+test("the oldest recording without a try goes first, then those whose time has come", () => {
+  const next = (...items) => dueRecording(items, 1000)?.client_id;
+  assert.equal(next(spoken("a", "failed", { kind: "transient", nextAt: 900 }), spoken("b", "queued"), spoken("c", "queued")), "b");
+  assert.equal(next(spoken("a", "failed", { kind: "transient", nextAt: 900 })), "a");
+  assert.equal(next(spoken("a", "failed", { kind: "transient", nextAt: 1100 })), undefined);
+  for (const kind of ["paused", "refused", "silent", "lost"]) assert.equal(next(spoken("a", "failed", { kind, nextAt: 0 })), undefined);
+  assert.equal(next(spoken("a", "queued", { recording: { ready: false } })), undefined);
+  assert.equal(next(spoken("a", "queued", { words: "said" })), undefined);
+  // The hub had no time for "a": it keeps its turn.
+  assert.equal(next(spoken("a", "queued", { nextAt: 1500 }), spoken("b", "queued")), undefined);
+});
+
+test("a recording says why it has no words", () => {
+  assert.equal(recordingNote({ kind: "transient", error: "HTTP 503" }), "could not transcribe yet: HTTP 503");
+  assert.equal(recordingNote({ kind: "refused", error: "too large" }), "could not transcribe: too large");
+  assert.equal(recordingNote({ kind: "silent", error: "" }), "no speech heard");
 });

@@ -145,7 +145,7 @@ test("a recording started with the button is not the key's to stop", async () =>
   } finally { await page.close(); }
 });
 
-test("leaving the agent while holding frees the mic", async () => {
+test("leaving the agent while holding frees the mic and keeps what was said", async () => {
   const { page, errors, calls, press, recording, mics } = await setup();
   try {
     await ready(page);
@@ -156,7 +156,7 @@ test("leaving the agent while holding frees the mic", async () => {
     await page.keyboard.up("KeyD");
     await later(200);
     assert.deepEqual(await mics(), { started: 1, closed: 1 });
-    assert.equal(calls.transcribe, 0);
+    assert.equal(calls.transcribe, 1);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

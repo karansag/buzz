@@ -9,7 +9,7 @@ function NoteForm({ agent, save, cancel }) {
   const [note, setNote] = useState(agent.owner_note || "");
   const [clearing, setClearing] = useState(false);
   const tooLong = note.length > NOTE_LIMIT; // dictated words are not held to maxLength
-  const text = useTextForm({
+  const text = useTextForm({ place: `note:${agent.user_id}`,
     fields: [{ value: note, set: setNote, what: "your note" }],
     ready: () => !clearing && !tooLong, submit: () => save(note),
     waiting: "Transcribing, then saving the note…", failed: "Note not saved; draft kept.",
@@ -22,6 +22,7 @@ function NoteForm({ agent, save, cancel }) {
         placeholder=${`Enter to save · ${ENTER_HINT}`} ...${text.field(0)} />
       ${text.mic(0)}
     </div>
+    ${text.recordings()}
     <div class="owner-note-actions"><button class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save note"}</button>
       <button type="button" class="mini" disabled=${locked} onClick=${cancel}>cancel</button>
       ${agent.owner_note && html`<button type="button" class="mini" disabled=${locked}

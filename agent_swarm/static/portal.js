@@ -10773,54 +10773,1058 @@ function ReplyPreview({ message, messages }) {
   </div>`;
 }
 //#endregion
-//#region web/src/chat-message.js
-function outboxLabel(item) {
-	if (item.wish === "discard") return item.error ? `not discarded yet: ${item.error} (asking again by itself)` : "discarding…";
-	if (item.wish === "edit") return item.error ? `not taken back yet: ${item.error}. It is not sent meanwhile` : "taking it back…";
-	if (item.state === "sending") return "sending…";
-	if (item.state === "queued") return item.isHead ? "queued" : "queued behind an earlier message";
-	const when = item.kind === "transient" ? " (retrying by itself)" : item.kind === "offline" ? " (retrying when the agent is back)" : "";
-	return `failed: ${item.error || "not delivered"}${when}`;
+//#region web/src/outcome.js
+function structured(body) {
+	return body !== null && typeof body === "object" && !Array.isArray(body);
 }
-var isWaiting = (m) => !m.outbox && (m.status === "held" || m.status === "pending");
-function waitingLabel(m) {
-	if (m.cancel_wanted) return "cancelling: the hub is typing it now";
-	const reason = m.held_reason || m.delivery_error;
-	if (m.status === "pending" && (!reason || reason === FIRST_IN_QUEUE)) return "delivering…";
-	return reason || "held";
+function deliveryOutcome(httpOk, body) {
+	if (!structured(body)) return {
+		status: "uncertain",
+		reason: "the server's answer could not be read"
+	};
+	const b = body;
+	if (b.status === "delivered") return {
+		status: "delivered",
+		reason: null
+	};
+	if (b.status === "unknown") return {
+		status: "unknown",
+		reason: b.delivery_error || "result lost"
+	};
+	if (b.status === "held" || b.status === "pending") return {
+		status: "held",
+		reason: b.delivery_error || "waiting for the agent"
+	};
+	if (b.status === "cancelled") return {
+		status: "cancelled",
+		reason: b.delivery_error || "cancelled"
+	};
+	if (b.status === "failed") return {
+		status: "failed",
+		reason: b.delivery_error || "delivery failed"
+	};
+	const detail = structured(b.detail) ? b.detail : {};
+	if (detail.status === "unknown") return {
+		status: "unknown",
+		reason: detail.error || detail.detail || "result lost"
+	};
+	if (!httpOk && (detail.error || b.error)) return {
+		status: "failed",
+		reason: detail.error || b.error
+	};
+	return {
+		status: "uncertain",
+		reason: "the server's answer was not recognised"
+	};
 }
-var FIRST_IN_QUEUE = "held: not typed yet";
-function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], mentions, historyId, onContextMenu, children }) {
-	const markup = m.content && highlightSearch(renderMarkdown(shellNewlines(m.content)), words);
-	return m$1`<div data-message-id=${historyId} tabindex=${historyId === void 0 ? null : "-1"}
-      onAnimationEnd=${(e) => e.currentTarget.classList.remove("reply-highlight")}
-      onContextMenu=${onContextMenu} class=${[
-		"msg",
-		right ? "right" : "",
-		fresh ? "fresh" : "",
-		m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : isWaiting(m) ? "held" : m.status === "cancelled" ? "cancelled" : "",
-		m.sender === "owner" ? "from-owner" : "",
-		m.pending ? "pending" : ""
-	].join(" ")}>
-    <div class="bubble">
-      <${ReplyPreview} message=${m} messages=${messages} />
-      ${m.content && m$1`<div class="md" dangerouslySetInnerHTML=${{ __html: highlightBoardMentions(markup, mentions) }} />`}
-      ${m.attachments?.length > 0 && m$1`<div class=${`msg-images ${m.content ? "" : "only"}`}>
-        ${m.attachments.map((name) => m$1`<${AttachmentLink} key=${name} name=${name} />`)}
-      </div>`}
-    </div>
-    <div class="tag">${pinned && m$1`<span class="pin-mark" role="img" aria-label="pinned" title="Pinned">📌</span> `}
-      ${!!m.notify && m$1`<span class="notification-mark" role="img" aria-label="notification" title="Agent notification">🔔</span> `}
-      ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${contextLabel(m.context)}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
-      ${m.status === "failed" && !m.outbox && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
-      ${m.status === "unknown" && m$1` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
-      ${isWaiting(m) && m$1` · <span class="ctx" role="status">${waitingLabel(m)}</span>`}
-      ${!!m.cancel_wanted && ["delivered", "unknown"].includes(m.status) && m$1` · <span class="ctx">too late to cancel</span>`}
-      ${m.status === "cancelled" && m$1` · <span class="ctx">cancelled, not delivered</span>`}
-      ${children}
-    </div>
-  </div>`;
+function unansweredOutcome(err) {
+	return {
+		status: "uncertain",
+		reason: err && err.message || "no answer from the server"
+	};
 }
+function spawnTarget(nodes, selected, harnesses) {
+	const all = Array.isArray(nodes) ? nodes : [];
+	const dirsOf = (n) => n && Array.isArray(n.spawn_dirs) ? n.spawn_dirs : [];
+	const here = {
+		ok: true,
+		remote: false,
+		node: null,
+		harnesses,
+		dirs: dirsOf(all.find((n) => n.local) || null),
+		reason: null
+	};
+	if (!selected) return here;
+	const n = all.find((x) => x.name === selected);
+	const blocked = (reason) => ({
+		ok: false,
+		remote: true,
+		node: selected,
+		harnesses: [],
+		dirs: [],
+		reason
+	});
+	if (!n) return blocked(`${selected} is no longer enrolled`);
+	if (n.local) return here;
+	if (!n.connected) return blocked(`${selected} is not connected`);
+	const offered = (harnesses || []).filter((h) => (n.harnesses || []).includes(h.flavor));
+	if (offered.length === 0) return blocked(`${selected} reports no spawnable harness`);
+	return {
+		ok: true,
+		remote: true,
+		node: selected,
+		harnesses: offered,
+		dirs: dirsOf(n),
+		reason: null
+	};
+}
+function spawnOutcome(httpOk, body) {
+	if (!structured(body)) return {
+		status: "uncertain",
+		reason: "the server's answer could not be read"
+	};
+	const b = body;
+	if (b.launch === "ok" && b.user_id) return {
+		status: "ok",
+		reason: null,
+		user: b.user_id
+	};
+	if (b.launch === "unknown") return {
+		status: "unknown",
+		reason: b.launch_error || "the launch command did not report back",
+		user: b.user_id
+	};
+	const detail = structured(b.detail) ? b.detail : {};
+	if (detail.status === "unknown") return {
+		status: "unknown",
+		reason: detail.detail || detail.error || "no report"
+	};
+	if (!httpOk && (detail.status === "failed" || detail.error || detail.detail || b.error)) return {
+		status: "failed",
+		reason: detail.detail || detail.error || b.error || "spawn failed"
+	};
+	return {
+		status: "uncertain",
+		reason: "the server's answer was not recognised"
+	};
+}
+//#endregion
+//#region web/src/recordings.js
+var DB = "agent-swarm-recordings";
+var STORE = "sound";
+var ANSWER_MS = 5e3;
+var ORPHAN_MS = 24 * 3600 * 1e3;
+var TRANSCRIBE_MS = 75e3;
+var memory = /* @__PURE__ */ new Map();
+var opening = null;
+function open() {
+	opening ??= new Promise((resolve, reject) => {
+		const request = indexedDB.open(DB, 1);
+		const late = setTimeout(() => reject(/* @__PURE__ */ new Error("the storage did not open")), ANSWER_MS);
+		request.onupgradeneeded = () => request.result.createObjectStore(STORE, { keyPath: "id" });
+		request.onerror = () => {
+			clearTimeout(late);
+			reject(request.error);
+		};
+		request.onsuccess = () => {
+			clearTimeout(late);
+			const db = request.result;
+			db.onversionchange = () => {
+				opening = null;
+				db.close();
+			};
+			db.onclose = () => {
+				opening = null;
+			};
+			resolve(db);
+		};
+	});
+	return opening;
+}
+async function transact(mode, act) {
+	for (let again = false;; again = true) {
+		let silent = false;
+		try {
+			const db = await open();
+			return await new Promise((resolve, reject) => {
+				const late = setTimeout(() => {
+					silent = true;
+					reject(/* @__PURE__ */ new Error("the storage did not answer"));
+				}, ANSWER_MS);
+				const done = (settle) => () => {
+					clearTimeout(late);
+					settle();
+				};
+				const tx = db.transaction(STORE, mode);
+				const request = act(tx.objectStore(STORE));
+				tx.oncomplete = done(() => resolve(request?.result));
+				tx.onabort = tx.onerror = done(() => reject(tx.error || /* @__PURE__ */ new Error("not stored")));
+			});
+		} catch (error) {
+			opening = null;
+			if (again || silent || error?.name === "QuotaExceededError") throw error;
+		}
+	}
+}
+var unstored = () => memory.size > 0;
+async function keepSound(id, blob, used = 0) {
+	const sound = {
+		id,
+		data: await blob.arrayBuffer(),
+		type: blob.type || "audio/webm",
+		made: blob.recording,
+		ts: Date.now(),
+		words: null
+	};
+	memory.set(id, sound);
+	if (used + blob.size > 104857600) return false;
+	try {
+		await transact("readwrite", (store) => store.put(sound));
+		memory.delete(id);
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function readSound(id) {
+	return memory.get(id) ?? await transact("readonly", (store) => store.get(id)) ?? null;
+}
+async function keepWords(id, words) {
+	const sound = await readSound(id);
+	if (!sound) return;
+	sound.words = words;
+	if (!memory.has(id)) await transact("readwrite", (store) => store.put(sound));
+}
+async function dropSound(id) {
+	memory.delete(id);
+	try {
+		await transact("readwrite", (store) => store.delete(id));
+	} catch {}
+}
+async function sweep(named) {
+	try {
+		await transact("readwrite", (store) => {
+			const request = store.openCursor();
+			request.onsuccess = () => {
+				const at = request.result;
+				if (!at) return;
+				if (!named.has(at.key) && at.value.ts < Date.now() - ORPHAN_MS) at.delete();
+				at.continue();
+			};
+		});
+	} catch {}
+}
+function insertWords(text, cursor, words) {
+	const at = cursor !== null && cursor <= text.length ? cursor : text.length;
+	const before = text.slice(0, at), after = text.slice(at);
+	const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
+	return {
+		text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`,
+		cursor: joined.length
+	};
+}
+function readTranscription(status, body) {
+	if (!status) return {
+		error: "the hub did not answer",
+		kind: "transient"
+	};
+	if (status === 200) return typeof body?.text === "string" ? { text: body.text } : {
+		error: "the hub's answer could not be read",
+		kind: "transient"
+	};
+	const kind = status === 429 ? "busy" : status >= 500 || [
+		408,
+		425,
+		499
+	].includes(status) ? "transient" : "refused";
+	return {
+		error: errorText(body) || `HTTP ${status}`,
+		kind
+	};
+}
+async function transcribe(sound, meta, signal) {
+	const limit = new AbortController();
+	const stop = () => limit.abort();
+	signal?.addEventListener("abort", stop, { once: true });
+	const late = setTimeout(stop, TRANSCRIBE_MS);
+	let status = 0, body = null;
+	try {
+		const res = await fetch("/voice/transcribe", {
+			method: "POST",
+			signal: limit.signal,
+			body: sound.data,
+			headers: {
+				"content-type": sound.type,
+				"x-recording-ms": String(meta.ms),
+				"x-recording-chunks": String(meta.chunks),
+				"x-recording-muted": String(meta.muted),
+				"x-recording-try": String(meta.tried + 1)
+			}
+		});
+		body = await res.json().catch(() => null);
+		status = limit.signal.aborted ? 0 : res.status;
+	} catch {} finally {
+		clearTimeout(late);
+		signal?.removeEventListener("abort", stop);
+	}
+	return readTranscription(status, body);
+}
+//#endregion
+//#region web/src/outbox.js
+var OUTBOX_PREFIX = "agent-swarm:outbox:";
+var RECORDING_PREFIX = "agent-swarm:recording:";
+var LOCK_PREFIX = "agent-swarm-outbox:";
+var RETRY_DELAYS_MS = [
+	2e3,
+	5e3,
+	15e3,
+	3e4,
+	6e4
+];
+var REQUEST_TIMEOUT_MS = 3e4;
+var TICK_MS = 1e3;
+var TRANSCRIBE_TRIES = RETRY_DELAYS_MS.length + 1;
+var HUB_BUSY_MS = 2e3;
+var LOST_MS = 12e4;
+var KEEP_RECORDING_MS = 168 * 3600 * 1e3;
+function classify(httpStatus, body) {
+	const messageId = body?.message_id ?? body?.detail?.message_id ?? null;
+	if (httpStatus === 0) return {
+		done: false,
+		kind: "transient",
+		reason: NO_ANSWER,
+		messageId
+	};
+	const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
+	if ([
+		"delivered",
+		"unknown",
+		"held",
+		"cancelled"
+	].includes(outcome.status)) return {
+		done: true,
+		status: outcome.status,
+		reason: outcome.reason,
+		messageId
+	};
+	const why = outcome.status === "failed" ? outcome.reason : detailText(body) || `HTTP ${httpStatus}`;
+	if (httpStatus === 409) return {
+		done: false,
+		kind: "offline",
+		reason: why,
+		messageId
+	};
+	if (httpStatus >= 400 && httpStatus < 500 && ![
+		408,
+		425,
+		429
+	].includes(httpStatus)) return {
+		done: false,
+		kind: "refused",
+		reason: why,
+		messageId
+	};
+	return {
+		done: false,
+		kind: "transient",
+		reason: outcome.status === "uncertain" && httpStatus >= 500 ? `HTTP ${httpStatus}` : why,
+		messageId
+	};
+}
+function detailText(body) {
+	const d = body?.detail;
+	if (typeof d === "string") return d;
+	if (d && typeof d === "object" && !Array.isArray(d)) return d.error || d.detail || "";
+	if (Array.isArray(d)) return d.map((e) => e?.msg).filter(Boolean).join("; ");
+	return "";
+}
+var retryDelay = (attempts) => RETRY_DELAYS_MS[Math.min(Math.max(attempts, 1), RETRY_DELAYS_MS.length) - 1];
+function liveness(recipient) {
+	if (!recipient) return {
+		alive: false,
+		sign: "gone"
+	};
+	return {
+		alive: !!recipient.pane_alive,
+		sign: [
+			recipient.pane_alive,
+			recipient.registered_at,
+			recipient.tmux_pane,
+			recipient.node
+		].join("|")
+	};
+}
+function heads(items) {
+	const seen = /* @__PURE__ */ new Map();
+	for (const item of items) if (!item.recording && !seen.has(item.recipient)) seen.set(item.recipient, item);
+	return seen;
+}
+var NO_ANSWER = "no answer from the hub";
+var retried = (item) => item.state === "failed" && (item.wish ? item.wish === "discard" : item.kind === "transient");
+function due(items, now, busy = /* @__PURE__ */ new Set()) {
+	return [...heads(items).values()].filter((item) => {
+		if (busy.has(item.recipient)) return false;
+		if (item.state === "queued" || item.state === "sending") return true;
+		return retried(item) && (item.nextAt ?? 0) <= now;
+	});
+}
+function parseItems(raw) {
+	let list;
+	try {
+		list = JSON.parse(raw || "[]");
+	} catch {
+		return [];
+	}
+	if (!Array.isArray(list)) return [];
+	return list.filter((i) => i && typeof i === "object" && typeof i.client_id === "string" && typeof i.recipient === "string" && typeof i.content === "string").map((i) => ({
+		error: "",
+		kind: null,
+		attempts: 0,
+		nextAt: 0,
+		messageIds: [],
+		text: i.content,
+		...i
+	}));
+}
+var isOurs = (key) => key.startsWith("agent-swarm:outbox:") || key.startsWith("agent-swarm:recording:");
+var keyOf = (item) => (item.recording ? RECORDING_PREFIX : OUTBOX_PREFIX) + item.client_id;
+var events$1 = new EventTarget();
+var unsaved$1 = /* @__PURE__ */ new Map();
+var trimmed = /* @__PURE__ */ new Map();
+var busy = /* @__PURE__ */ new Set();
+var refresh = null;
+var timer = null;
+var lastSigns = /* @__PURE__ */ new Map();
+var seq = 0;
+function stored() {
+	const items = [];
+	try {
+		for (let i = 0; i < localStorage.length; i++) {
+			const key = localStorage.key(i);
+			if (!key || !isOurs(key)) continue;
+			const found = parseItems(`[${localStorage.getItem(key)}]`);
+			if (key.startsWith("agent-swarm:outbox:")) items.push(...found);
+			else items.unshift(...found);
+		}
+	} catch {}
+	return items;
+}
+function read() {
+	const byId = new Map(stored().map((i) => [i.client_id, i]));
+	for (const [id, item] of trimmed) {
+		const kept = byId.get(id);
+		if (kept && kept.state === item.state && (kept.wish ?? null) === (item.wish ?? null) && (item.wish || kept.kind === item.kind)) byId.set(id, item);
+		else trimmed.delete(id);
+	}
+	for (const [id, item] of unsaved$1) byId.set(id, item);
+	return [...byId.values()].sort((a, b) => (a.order ?? a.ts) - (b.order ?? b.ts) || (a.client_id < b.client_id ? -1 : 1));
+}
+function compact(item) {
+	const { error, nextAt, messageIds, offlineSign, reply_preview, text, attempts, ...kept } = item;
+	if (kept.wish) delete kept.kind;
+	else delete kept.wish;
+	const small = text === void 0 || text === item.content ? kept : {
+		...kept,
+		text
+	};
+	return item.state === "failed" || attempts === void 0 ? small : {
+		...small,
+		attempts
+	};
+}
+function save(item) {
+	const key = keyOf(item);
+	trimmed.delete(item.client_id);
+	try {
+		localStorage.setItem(key, JSON.stringify(item));
+		unsaved$1.delete(item.client_id);
+	} catch {
+		try {
+			localStorage.setItem(key, JSON.stringify(compact(item)));
+			unsaved$1.delete(item.client_id);
+			trimmed.set(item.client_id, item);
+		} catch {
+			unsaved$1.set(item.client_id, item);
+		}
+	}
+	if (!item.recording && !unsaved$1.has(item.client_id) && wasRecording(item.client_id)) forgetRecording(item.client_id);
+	events$1.dispatchEvent(new Event("change"));
+}
+var voiced = /* @__PURE__ */ new Set();
+function wasRecording(clientId) {
+	try {
+		return voiced.has(clientId) || localStorage.getItem("agent-swarm:recording:" + clientId) !== null;
+	} catch {
+		return voiced.has(clientId);
+	}
+}
+function forgetRecording(clientId) {
+	voiced.delete(clientId);
+	try {
+		localStorage.removeItem(RECORDING_PREFIX + clientId);
+	} catch {}
+	dropSound(clientId);
+}
+function drop(clientId) {
+	const spoken = !!find(clientId)?.recording || wasRecording(clientId);
+	unsaved$1.delete(clientId);
+	trimmed.delete(clientId);
+	if (listening?.id === clientId) listening.controller.abort();
+	if (spoken) forgetRecording(clientId);
+	try {
+		localStorage.removeItem(OUTBOX_PREFIX + clientId);
+	} catch {}
+	events$1.dispatchEvent(new Event("change"));
+}
+var find = (clientId) => read().find((i) => i.client_id === clientId);
+function patch(clientId, fields) {
+	const item = find(clientId);
+	if (!item) return false;
+	save({
+		...item,
+		...fields
+	});
+	return true;
+}
+var outboxError = () => unsaved$1.size ? "This device could not save the outbox. Keep this tab open until it empties." : unstored() ? "This device could not save a recording. Keep this tab open until it is sent or in the text." : "";
+var newOrder = (now) => now + seq++ % 1e3 / 1e3;
+function newItem(message) {
+	const now = Date.now();
+	return {
+		state: "queued",
+		error: "",
+		kind: null,
+		attempts: 0,
+		nextAt: 0,
+		messageIds: [],
+		ts: now / 1e3,
+		order: newOrder(now),
+		...message
+	};
+}
+function enqueue$2(message) {
+	const item = newItem(message);
+	save(item);
+	pump();
+	return item;
+}
+var requeue = (item) => patch(item.client_id, {
+	state: "queued",
+	kind: null,
+	wish: null,
+	error: "",
+	nextAt: 0,
+	attempts: Math.max(1, item.attempts || 0)
+});
+function retry(clientId) {
+	const item = find(clientId);
+	if (item?.recording) patch(clientId, {
+		state: "queued",
+		kind: null,
+		error: "",
+		nextAt: 0,
+		attempts: 0
+	});
+	else if (item) requeue(item);
+	pump();
+}
+var neverSent = (item) => !!item.recording || item.state === "queued" && !item.attempts;
+function withdrawal(httpStatus, body) {
+	const known = [
+		"cancelled",
+		"delivered",
+		"unknown",
+		"pending"
+	].includes(body?.status);
+	return httpStatus >= 200 && httpStatus < 300 && known ? body.status : null;
+}
+async function withdraw(item, { wish = "discard", take = () => true } = {}) {
+	const clientId = item.client_id;
+	const present = find(clientId);
+	if (present && neverSent(present)) {
+		if (!take(present)) return null;
+		drop(clientId);
+		if (present.recording && present.recipient) calledOff(present);
+		pump();
+		return "cancelled";
+	}
+	save({
+		...present || item,
+		state: "failed",
+		wish,
+		error: "",
+		nextAt: Date.now() + 2 * REQUEST_TIMEOUT_MS
+	});
+	const status = await withRecipient(item.recipient, async () => {
+		const now = find(clientId);
+		if (now?.wish !== wish) return null;
+		patch(clientId, {
+			error: "",
+			nextAt: Date.now() + REQUEST_TIMEOUT_MS
+		});
+		const res = await request("/owner/cancel", { client_id: clientId });
+		const answer = withdrawal(res.status, res.body);
+		if (!answer) {
+			const attempts = (now.attempts || 0) + 1;
+			patch(clientId, {
+				error: res.status ? res.error || `HTTP ${res.status}` : NO_ANSWER,
+				attempts,
+				nextAt: Date.now() + retryDelay(attempts)
+			});
+			return null;
+		}
+		await showHubCopy();
+		if (answer === "cancelled" && !take(now)) {
+			patch(clientId, { error: "it is cancelled, but the message box could not take it" });
+			return null;
+		}
+		drop(clientId);
+		if (answer !== "cancelled") events$1.dispatchEvent(new CustomEvent("kept", { detail: {
+			wish,
+			status: answer
+		} }));
+		return answer;
+	});
+	pump();
+	return status;
+}
+function hiddenIds(items) {
+	return new Set(items.flatMap((i) => i.messageIds || []));
+}
+function standsFor(items) {
+	const ids = hiddenIds(items);
+	const clientIds = new Set(items.map((i) => i.client_id));
+	return (m) => ids.has(m.id) || m.sender === "owner" && !!m.client_id && clientIds.has(m.client_id);
+}
+function recover() {
+	recoverRecordings();
+	for (const i of read()) if (!i.recording && retried(i)) patch(i.client_id, { nextAt: 0 });
+	pump();
+}
+function recoverRecordings() {
+	for (const i of read()) if (i.recording) {
+		if (["transient", "paused"].includes(i.kind)) patch(i.client_id, {
+			kind: "transient",
+			nextAt: 0,
+			attempts: i.kind === "paused" ? 0 : i.attempts
+		});
+	}
+}
+function observe(recipients) {
+	const byId = new Map((recipients || []).map((r) => [r.user_id, r]));
+	lastSigns = new Map([...byId].map(([id, r]) => [id, liveness(r)]));
+	let woke = false;
+	const items = read();
+	for (const head of heads(items).values()) {
+		if (head.state !== "failed" || head.kind !== "offline" || head.wish) continue;
+		const now = liveness(byId.get(head.recipient));
+		if (now.alive && now.sign !== head.offlineSign) {
+			woke = true;
+			requeue(head);
+		}
+	}
+	if (woke) pump();
+}
+async function request(url, json) {
+	const controller = new AbortController();
+	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+	try {
+		return await api(url, {
+			signal: controller.signal,
+			json
+		});
+	} finally {
+		clearTimeout(timeout);
+	}
+}
+async function showHubCopy() {
+	if (refresh) await Promise.race([refresh(), new Promise((resolve) => setTimeout(resolve, 5e3))]);
+}
+async function withRecipient(recipient, run) {
+	while (busy.has(recipient)) await new Promise((resolve) => setTimeout(resolve, 50));
+	busy.add(recipient);
+	try {
+		return navigator.locks?.request ? await navigator.locks.request(LOCK_PREFIX + recipient, run) : await run();
+	} finally {
+		busy.delete(recipient);
+	}
+}
+async function attempt(clientId, recipient) {
+	busy.add(recipient);
+	let ran = false;
+	try {
+		const run = async () => {
+			const head = heads(read()).get(recipient);
+			if (!head || head.client_id !== clientId || head.wish || !due([head], Date.now()).length) return;
+			ran = true;
+			patch(clientId, { state: "sending" });
+			const res = await request("/owner/send", {
+				recipient: head.recipient,
+				content: head.content,
+				attachments: head.attachments || [],
+				...head.context && { context: head.context },
+				reply_to: head.reply_to ?? null,
+				client_id: head.client_id
+			});
+			const result = classify(res.status, res.body);
+			const takenBack = () => {
+				const i = find(clientId);
+				return !i || !!i.wish;
+			};
+			if (takenBack()) return;
+			if (result.done) {
+				await showHubCopy();
+				if (takenBack()) return;
+				drop(clientId);
+				events$1.dispatchEvent(new CustomEvent("settled", { detail: {
+					clientId,
+					recipient,
+					ok: true,
+					status: result.status,
+					reason: result.reason,
+					messageId: result.messageId
+				} }));
+				return;
+			}
+			const ids = result.messageId ? [.../* @__PURE__ */ new Set([...head.messageIds || [], result.messageId])] : head.messageIds || [];
+			const attempts = (head.attempts || 0) + 1;
+			patch(clientId, {
+				state: "failed",
+				kind: result.kind,
+				error: result.reason,
+				attempts,
+				messageIds: ids,
+				nextAt: result.kind === "transient" ? Date.now() + retryDelay(attempts) : 0,
+				offlineSign: lastSigns.get(recipient)?.sign ?? null
+			});
+			events$1.dispatchEvent(new CustomEvent("settled", { detail: {
+				clientId,
+				recipient,
+				ok: false,
+				kind: result.kind,
+				reason: result.reason
+			} }));
+		};
+		if (navigator.locks?.request) await navigator.locks.request(LOCK_PREFIX + recipient, { ifAvailable: true }, (lock) => lock ? run() : null);
+		else await run();
+	} finally {
+		busy.delete(recipient);
+	}
+	if (ran) pump();
+}
+var live = /* @__PURE__ */ new Set();
+var receivers = /* @__PURE__ */ new Map();
+var listening = null;
+var TAB = newClientId();
+var TAB_LOCK = "agent-swarm-outbox:tab:";
+globalThis.navigator?.locks?.request(TAB_LOCK + TAB, {}, () => new Promise(() => {}));
+var gone = /* @__PURE__ */ new Set();
+function elsewhere(tab) {
+	if (!tab || tab === TAB || gone.has(tab) || !navigator.locks?.request) return false;
+	navigator.locks.request(TAB_LOCK + tab, { ifAvailable: true }, (lock) => !!lock).then((free) => {
+		if (free && !gone.has(tab)) {
+			gone.add(tab);
+			pump();
+		}
+	});
+	return true;
+}
+function record(message, sound) {
+	const item = newItem({
+		client_id: newClientId(),
+		recipient: "",
+		content: "",
+		text: "",
+		attachments: [],
+		...message,
+		tab: TAB,
+		recording: { ready: false }
+	});
+	live.add(item.client_id);
+	save(item);
+	settle(item.client_id, sound);
+	return item;
+}
+var savingRecording = () => live.size > 0;
+async function settle(id, sound) {
+	const { blob, error } = await sound;
+	const kept = blob && await keepSound(id, blob, read().reduce((sum, i) => sum + (i.recording?.size || 0), 0));
+	live.delete(id);
+	if (blob) {
+		if (!patch(id, { recording: {
+			ready: true,
+			ms: 0,
+			chunks: 0,
+			muted: 0,
+			...blob.recording,
+			size: blob.size,
+			...!kept && { heldBy: TAB }
+		} })) dropSound(id);
+	} else notTranscribed(id, "lost", error);
+	pump();
+}
+async function pickUp(id) {
+	const item = find(id);
+	if (!item || item.recording.ready || item.kind === "lost") return;
+	let sound;
+	try {
+		sound = await readSound(id);
+	} catch {
+		return;
+	}
+	if (sound) patch(id, { recording: {
+		ready: true,
+		ms: 0,
+		chunks: 0,
+		muted: 0,
+		...sound.made,
+		size: sound.data.byteLength
+	} });
+	else if (item.ts * 1e3 < Date.now() - LOST_MS) notTranscribed(id, "lost", "the page closed before the recording was saved");
+}
+function notTranscribed(id, kind, error) {
+	const item = find(id);
+	if (!item) return;
+	const attempts = (item.attempts || 0) + 1;
+	if (kind === "transient" && attempts >= TRANSCRIBE_TRIES) kind = "paused";
+	patch(id, {
+		state: "failed",
+		kind,
+		error,
+		attempts,
+		nextAt: kind === "transient" ? Date.now() + retryDelay(attempts) : 0
+	});
+	if (item.recipient) events$1.dispatchEvent(new CustomEvent("settled", { detail: {
+		clientId: id,
+		recipient: item.recipient,
+		ok: false,
+		kind,
+		reason: recordingNote({
+			kind,
+			error
+		}),
+		recording: true
+	} }));
+}
+function recordingNote({ kind, error }) {
+	if (kind === "silent") return "no speech heard";
+	if (kind === "lost") return error;
+	return `could not transcribe${kind === "refused" ? "" : " yet"}: ${error}`;
+}
+var underWay = (into) => read().findLast((i) => i.recording && i.into === into && !i.attempts && i.words === void 0 && i.state !== "failed");
+function sendRecording(id, message) {
+	const item = find(id);
+	if (!item?.recording || item.words !== void 0) return false;
+	save({
+		...item,
+		...message,
+		into: null
+	});
+	return true;
+}
+var calledOff = (item) => events$1.dispatchEvent(new CustomEvent("settled", { detail: {
+	clientId: item.client_id,
+	recipient: item.recipient,
+	ok: true,
+	status: "cancelled"
+} }));
+function recordingInto(id, into) {
+	const item = find(id);
+	if (!item) return;
+	patch(id, {
+		into,
+		tab: TAB,
+		recipient: "",
+		text: "",
+		at: null,
+		attachments: [],
+		reply: null,
+		reply_to: null,
+		reply_preview: null
+	});
+	calledOff(item);
+}
+function receive(into, receiver) {
+	receivers.set(into, receiver);
+	setTimeout(pump, 0);
+	return () => {
+		if (receivers.get(into) === receiver) receivers.delete(into);
+	};
+}
+async function place$1(id) {
+	const item = find(id);
+	if (item?.words === void 0 || elsewhere(item.tab)) return;
+	const receiver = receivers.get(item.into);
+	if (!receiver) {
+		if (item.tab) patch(id, { tab: null });
+		return;
+	}
+	receiver.take(item.words, id);
+	await new Promise((resolve) => setTimeout(resolve, 60));
+	if (receivers.get(item.into) === receiver || receiver.holds?.(item.words)) drop(id);
+}
+var working = /* @__PURE__ */ new Set();
+async function withRecording(id, run) {
+	if (working.has(id)) return false;
+	working.add(id);
+	try {
+		if (!navigator.locks?.request) {
+			await run();
+			return true;
+		}
+		return await navigator.locks.request("agent-swarm-outbox:recording:" + id, { ifAvailable: true }, async (lock) => {
+			if (lock) await run();
+			return !!lock;
+		});
+	} finally {
+		working.delete(id);
+	}
+}
+function dueRecording(items, now) {
+	const open = items.filter((i) => i.recording?.ready && i.words === void 0);
+	const fresh = open.find((i) => i.state !== "failed");
+	if (fresh) return (fresh.nextAt ?? 0) <= now ? fresh : null;
+	return open.find((i) => i.kind === "transient" && (i.nextAt ?? 0) <= now) ?? null;
+}
+async function listen(id) {
+	const controller = new AbortController();
+	listening = {
+		id,
+		controller
+	};
+	let ran = false;
+	try {
+		ran = await withRecording(id, () => transcribeOne(id, controller.signal));
+	} finally {
+		listening = null;
+	}
+	if (ran) pump();
+}
+async function transcribeOne(id, signal) {
+	const item = find(id);
+	if (!item || dueRecording([item], Date.now()) !== item) return;
+	patch(id, { state: "transcribing" });
+	let sound;
+	try {
+		sound = await readSound(id);
+	} catch {
+		return notTranscribed(id, "transient", "this device's storage did not answer");
+	}
+	if (!sound) return notTranscribed(id, "lost", "the recording is no longer on this device");
+	const result = sound.words === null ? await transcribe(sound, {
+		...item.recording,
+		tried: item.attempts || 0
+	}, signal) : { text: sound.words };
+	if (!find(id)) return;
+	if (result.kind === "busy") {
+		patch(id, {
+			state: "queued",
+			nextAt: Date.now() + HUB_BUSY_MS
+		});
+		return;
+	}
+	if (result.error) return notTranscribed(id, result.kind, result.error);
+	const words = result.text.trim();
+	if (!words) return notTranscribed(id, "silent", "");
+	try {
+		await keepWords(id, words);
+	} catch {}
+	const now = find(id);
+	if (!now) return;
+	if (now.into) {
+		patch(id, {
+			words,
+			state: "queued"
+		});
+		return place$1(id);
+	}
+	const text = insertWords(now.text || "", now.at ?? null, words).text;
+	const { recording, words: _, at, into, tab, ...message } = now;
+	voiced.add(id);
+	save({
+		...message,
+		text,
+		content: [now.reply?.quote && `> ${now.reply.quote}`, text.trim()].filter(Boolean).join("\n\n"),
+		state: "queued",
+		kind: null,
+		error: "",
+		attempts: 0,
+		nextAt: 0,
+		order: newOrder(Date.now())
+	});
+	events$1.dispatchEvent(new CustomEvent("words", { detail: {
+		clientId: id,
+		text: words
+	} }));
+}
+function giveUp(now) {
+	for (const i of read()) {
+		if (!i.recording || i.state === "transcribing") continue;
+		if (!i.recording.ready && !live.has(i.client_id) && i.kind !== "lost") {
+			if (!elsewhere(i.tab)) withRecording(i.client_id, () => pickUp(i.client_id));
+		} else if (i.kind !== "lost" && i.ts * 1e3 < now - 6048e5) if (i.into || !(i.text?.trim() || i.attachments?.length)) drop(i.client_id);
+		else {
+			notTranscribed(i.client_id, "lost", "the recording was deleted after 7 days");
+			dropSound(i.client_id);
+		}
+	}
+}
+function pump() {
+	for (const i of read()) if (i.wish === "edit" && !i.error && (i.nextAt ?? 0) <= Date.now()) patch(i.client_id, { error: NO_ANSWER });
+	giveUp(Date.now());
+	const recordings = read().filter((i) => i.recording);
+	for (const i of recordings) if (i.words !== void 0 && i.into && (receivers.has(i.into) || i.tab === TAB)) withRecording(i.client_id, () => place$1(i.client_id));
+	const next = listening ? null : dueRecording(recordings.filter((i) => !elsewhere(i.recording.heldBy)), Date.now());
+	if (next && !working.has(next.client_id)) listen(next.client_id);
+	for (const head of due(read(), Date.now(), busy)) if (head.wish) withdraw(head);
+	else attempt(head.client_id, head.recipient);
+}
+function startOutbox(refreshState) {
+	refresh = refreshState;
+	if (timer) return;
+	window.addEventListener("storage", (e) => {
+		if (e.key !== null && !isOurs(e.key)) return;
+		events$1.dispatchEvent(new Event("change"));
+		pump();
+	});
+	window.addEventListener("online", recover);
+	document.addEventListener("visibilitychange", () => {
+		if (!document.hidden) recover();
+	});
+	timer = setInterval(pump, TICK_MS);
+	sweep(new Set(read().map((i) => i.client_id)));
+	recoverRecordings();
+	pump();
+}
+function onSettled(listener) {
+	events$1.addEventListener("settled", listener);
+	return () => events$1.removeEventListener("settled", listener);
+}
+function onWords(listener) {
+	const heard = (e) => listener(e.detail);
+	events$1.addEventListener("words", heard);
+	return () => events$1.removeEventListener("words", heard);
+}
+function onKept(listener) {
+	const heard = (e) => listener(e.detail);
+	events$1.addEventListener("kept", heard);
+	return () => events$1.removeEventListener("kept", heard);
+}
+function useOutbox() {
+	const [items, setItems] = d(read);
+	h(() => {
+		const update = () => setItems(read());
+		events$1.addEventListener("change", update);
+		update();
+		return () => events$1.removeEventListener("change", update);
+	}, []);
+	return items;
+}
+var messagesIn = (items) => {
+	const messages = items.filter((i) => !i.into);
+	return [...messages.filter((i) => !i.recording), ...messages.filter((i) => i.recording)];
+};
+function outboxMessage(item, isHead) {
+	return {
+		id: `outbox-${item.client_id}`,
+		outbox: {
+			...item,
+			isHead
+		},
+		pending: true,
+		sender: "owner",
+		recipient: item.recipient,
+		content: item.recording ? item.text || "" : item.content,
+		context: item.context ?? null,
+		reply_to: item.reply_to ?? null,
+		reply_preview: item.reply_preview ?? null,
+		attachments: item.attachments || [],
+		ts: item.ts,
+		status: item.state === "failed" ? "failed" : "delivered",
+		delivery_error: item.error || null
+	};
+}
+var outboxEvents = events$1;
 //#endregion
 //#region web/src/dialogs.js
 var queue$1 = Promise.resolve();
@@ -10868,21 +11872,21 @@ function openDialog(message, { confirmLabel, cancelLabel }) {
 		ok.focus();
 	});
 }
-function enqueue$2(open) {
+function enqueue$1(open) {
 	const result = queue$1.then(open);
 	queue$1 = result.catch(() => {});
 	return result;
 }
 /** Ask a yes/no question in the page. Resolves true only when confirmed. */
 function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "cancel" } = {}) {
-	return enqueue$2(() => openDialog(message, {
+	return enqueue$1(() => openDialog(message, {
 		confirmLabel,
 		cancelLabel
 	}));
 }
 /** Show a message in the page. Resolves when it is dismissed. */
 function showNotice(message) {
-	return enqueue$2(() => openDialog(message, {
+	return enqueue$1(() => openDialog(message, {
 		confirmLabel: "OK",
 		cancelLabel: null
 	})).then(() => {});
@@ -10918,6 +11922,1349 @@ function Dialog({ dialogRef, className = "", label = null, labelledBy = null, on
 	} : void 0}>
     ${children}
   </dialog>`;
+}
+//#endregion
+//#region web/src/hub-clock.js
+var RECENT_MS = 600 * 1e3;
+var samples = [];
+function noteHubClock(hubNow, sentAtMs) {
+	if (typeof hubNow !== "number" || !Number.isFinite(hubNow)) return;
+	const now = Date.now();
+	samples = [...samples.filter((s) => now - s.at < RECENT_MS), {
+		at: now,
+		ahead: hubNow - sentAtMs / 1e3
+	}].slice(-30);
+}
+function hubAheadAtMost() {
+	if (!samples.length) return 0;
+	const now = Date.now();
+	const newest = samples[samples.length - 1];
+	const recent = samples.filter((s) => s === newest || now - s.at < RECENT_MS);
+	return Math.min(...recent.map((s) => s.ahead));
+}
+//#endregion
+//#region web/src/math-speech.js
+var MAX_WORDS = 12;
+var WORDS = {
+	times: "times",
+	cdot: "times",
+	approx: "is about",
+	sim: "is about",
+	equiv: "is equivalent to",
+	propto: "is proportional to",
+	le: "is at most",
+	leq: "is at most",
+	ge: "is at least",
+	geq: "is at least",
+	lt: "is less than",
+	gt: "is more than",
+	ll: "is much less than",
+	gg: "is much more than",
+	ne: "is not equal to",
+	neq: "is not equal to",
+	pm: "plus or minus",
+	mid: "given",
+	in: "in",
+	to: "to",
+	rightarrow: "to",
+	infty: "infinity",
+	partial: "partial",
+	nabla: "nabla",
+	sum: "the sum of",
+	prod: "the product of",
+	int: "the integral of",
+	ell: "l",
+	ldots: "and so on",
+	dots: "and so on",
+	log: "log",
+	ln: "log",
+	exp: "exp",
+	max: "max",
+	min: "min",
+	sin: "sine",
+	cos: "cosine",
+	tan: "tangent",
+	varepsilon: "epsilon",
+	varphi: "phi",
+	vartheta: "theta"
+};
+var GREEK = new Set("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega".split(" "));
+var SIGNS = {
+	"=": "equals",
+	"<": "is less than",
+	">": "is more than",
+	"+": "plus",
+	"-": "minus",
+	"−": "minus",
+	"*": "times"
+};
+var GROUP = "\\{([^{}]*)\\}";
+var FONT = new RegExp(`\\\\(?:math(?:rm|bf|it|sf|tt|bb|cal|frak|scr)|text(?:rm|bf|it)?|operatorname|boldsymbol|bm|boxed)\\s*${GROUP}`, "g");
+var FRAC = new RegExp(`\\\\[dt]?frac\\s*${GROUP}\\s*${GROUP}`, "g");
+var SQRT = new RegExp(`\\\\sqrt\\s*${GROUP}`, "g");
+var POWER = new RegExp(`\\^\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|[\\w*]))`, "g");
+var INDEX = new RegExp(`_\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|\\w))`, "g");
+var power = (all, group, one) => {
+	const p = (group ?? one).trim();
+	return p === "2" ? " squared " : p === "3" ? " cubed " : p === "*" ? " star " : ` to the ${p} `;
+};
+function speakMath(tex) {
+	if (tex.length > 300 || /\\begin\b|\\\\|\\\||&/.test(tex)) return null;
+	let text = tex.replace(/\\(?:left|right|displaystyle|limits|[bB]igg?[lr]?)(?![a-zA-Z])|\\[,;:! ]|\\q?quad\b|~/g, " ");
+	for (let before = ""; before !== text;) {
+		before = text;
+		text = text.replace(FONT, " $1 ").replace(FRAC, " $1 over $2 ").replace(SQRT, " the square root of $1 ").replace(POWER, power).replace(INDEX, (all, group, one) => ` ${group ?? one} `);
+	}
+	let known = true;
+	text = text.replace(/[{}]/g, " ").replace(/\\%/g, " percent ").replace(/\\([a-zA-Z]+)/g, (all, name) => {
+		const word = WORDS[name] ?? (GREEK.has(name.toLowerCase()) ? name.toLowerCase() : null);
+		if (!word) known = false;
+		return ` ${word} `;
+	}).replace(/[=<>+\-−*]/g, (sign) => ` ${SIGNS[sign]} `).replace(/\s+/g, " ").replace(/([(\[]) | (?=[)\],.])/g, "$1").trim();
+	if (!known || /[\\^_|]/.test(text) || !text || text.split(" ").length > MAX_WORDS) return null;
+	return text;
+}
+//#endregion
+//#region web/src/speech-text.js
+var URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
+var EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/gu;
+var BLOCK_ENDS = /* @__PURE__ */ new Set([
+	"paragraph_close",
+	"heading_close",
+	"list_item_close",
+	"blockquote_close"
+]);
+var NAMED_HASH_RE = /\b(commits?|head|sha|hash|revision|build|blob)(:?) +(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/gi;
+var BRACKET_HASH_RE = /\s*\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\)/g;
+var LEADING_HASH_RE = /\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}, */g;
+var HASH_RE = /(?<![\w./-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-]|\.\w)/g;
+var UUID_RE = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
+var LONG_ID_RE = /\b(ids?|messages?|requests?|sessions?|jobs?)(:?) +#?\d{9,}(?![\w-]|[.,]\d| ?(?:[a-z]+s|[kmgt]i?b|h|min|%)\b)/gi;
+var PATH_RE = /(?<![\w/:.~])(?:(?:~|\.{1,2})\/[^\s"'`,;:()[\]]+|\/[^\s"'`,;:()[\]/]+\/[^\s"'`,;:()[\]]*|[\w@.-]+(?:\/[\w@.-]+)*\/[\w@-][\w@.-]*\.[a-z]\w{0,4}\b)/g;
+var LINE_RE = /(\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|sh|md|org|json|toml|ya?ml|css|html|sql|el|clj)):(\d+)(?:-\d+)?\b/g;
+function pathName(path) {
+	const end = /[.!?]+$/.exec(path)?.[0] || "";
+	const name = (path.slice(0, path.length - end.length).split("/").filter((p) => p && !/^[~.]+$/.test(p)).at(-1) || "").replace(/^\./, "");
+	return (/[a-z]{2}/i.test(name) && name.length <= 40 ? name : "a file") + end;
+}
+var UNITS = [
+	[
+		"Mbit/s|Mbps",
+		"megabit per second",
+		"megabits per second"
+	],
+	[
+		"Gbit/s|Gbps",
+		"gigabit per second",
+		"gigabits per second"
+	],
+	[
+		"MB/s",
+		"megabyte per second",
+		"megabytes per second"
+	],
+	[
+		"GB/s",
+		"gigabyte per second",
+		"gigabytes per second"
+	],
+	[
+		"ms",
+		"millisecond",
+		"milliseconds"
+	],
+	[
+		"s",
+		"second",
+		"seconds"
+	],
+	[
+		"min",
+		"minute",
+		"minutes"
+	],
+	[
+		"h",
+		"hour",
+		"hours"
+	],
+	[
+		"[kK]i?B",
+		"kilobyte",
+		"kilobytes"
+	],
+	[
+		"Mi?B",
+		"megabyte",
+		"megabytes"
+	],
+	[
+		"Gi?B",
+		"gigabyte",
+		"gigabytes"
+	],
+	[
+		"Ti?B",
+		"terabyte",
+		"terabytes"
+	],
+	[
+		"°F",
+		"degree Fahrenheit",
+		"degrees Fahrenheit"
+	],
+	[
+		"°C",
+		"degree Celsius",
+		"degrees Celsius"
+	],
+	[
+		"%",
+		"percent",
+		"percent"
+	]
+].map(([form, one, many]) => [
+	new RegExp(`(?<![\\w.])(\\d[\\d,]*(?:\\.\\d+)?)([ -]?)(?:${form})(?![\\w/])`, "g"),
+	one,
+	many
+]);
+function speakUnits(text) {
+	for (const [re, one, many] of UNITS) text = text.replace(re, (all, n, gap, at) => one === "second" && !gap && (/^\d{4}$/.test(n) || /\b(?:the|early|late|mid|his|her|their|my|your)[ -]['\u2019]?$/i.test(text.slice(0, at))) ? all : gap === "-" ? `${n} ${one}` : `${n} ${n === "1" ? one : many}`);
+	return text;
+}
+function speakable(text) {
+	return speakUnits(text.replace(UUID_RE, "an ID").replace(NAMED_HASH_RE, "$1$2").replace(BRACKET_HASH_RE, "").replace(LEADING_HASH_RE, "(").replace(HASH_RE, "a commit").replace(LONG_ID_RE, "$1").replace(/\bID:? an ID\b/gi, "ID").replace(PATH_RE, pathName).replace(LINE_RE, "$1 line $2").replace(/~(?=\d)/g, "about "));
+}
+var speakRefs = (text) => text.replace(/\b(PRs?|pull requests?|issues?|tasks?|messages?|comments?)\s+#(\d+)\b/gi, "$1 $2").replace(/(?<![\w/&#])#(\d{2,})\b(?!-)/g, "task $1").replace(/(?<![\w/&#])#(\d)\b(?!-)/g, "number $1");
+function codeWords(code) {
+	if (/^#\d+$/.test(code)) return code;
+	return code.replace(/#/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+function inlineText(children) {
+	let out = "";
+	let link = null;
+	for (const t of children || []) if (t.type === "link_open") link = {
+		href: t.attrGet("href") || "",
+		text: ""
+	};
+	else if (t.type === "link_close") {
+		const label = link.text.trim();
+		out += !label || label === link.href || /^\w+:\/\//.test(label) ? " link " : label;
+		link = null;
+	} else if (t.type === "softbreak" || t.type === "hardbreak") if (link) link.text += " ";
+	else out += " ";
+	else if (t.type === "text" || t.type === "code_inline") {
+		const words = t.type === "text" ? t.content : codeWords(t.content);
+		if (link) link.text += words;
+		else out += words;
+	} else if (t.type === "math") {
+		const words = speakMath(t.content) ?? "a formula on screen";
+		if (link) link.text += words;
+		else out += words;
+	}
+	return out;
+}
+function closeSentence(parts) {
+	const last = parts.length ? parts[parts.length - 1].trimEnd() : "";
+	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
+}
+var SPEECH_LIMIT = 2e4;
+var LONG_TEXT = 1500;
+var OPENING = {
+	least: 400,
+	most: 600,
+	limit: 1200
+};
+function openingEnd(text) {
+	const ends = [...text.slice(0, OPENING.limit + 1).matchAll(/[.?!](?= )/g)].map((m) => m.index + 1).filter((at) => at >= OPENING.least);
+	return ends.filter((at) => at <= OPENING.most).at(-1) ?? ends[0] ?? Math.max(0, text.lastIndexOf(" ", OPENING.most));
+}
+function speechParts(text, size) {
+	const parts = [];
+	let rest = text.trim();
+	const opening = rest.length > LONG_TEXT ? openingEnd(rest) : 0;
+	if (opening && opening <= size) {
+		parts.push(rest.slice(0, opening));
+		rest = rest.slice(opening).trim();
+	}
+	while (rest.length > size) {
+		const cut = rest.slice(0, size + 1);
+		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;
+		let at = end > 0 ? end : cut.lastIndexOf(" ");
+		if (at <= 0) at = size > 1 && /[\uD800-\uDBFF]/.test(rest[size - 1]) ? size - 1 : size;
+		parts.push(rest.slice(0, at).trim());
+		rest = rest.slice(at).trim();
+	}
+	if (rest) parts.push(rest);
+	return parts;
+}
+function speechText(markdown, limit = SPEECH_LIMIT) {
+	const parts = [];
+	let rows = -1;
+	let codeBlocks = 0;
+	const nameCode = () => {
+		if (codeBlocks) parts.push(codeBlocks === 1 ? "There's a code block on screen." : `There are ${codeBlocks} code blocks on screen.`);
+		codeBlocks = 0;
+	};
+	for (const t of parseMarkdown(markdown)) {
+		if (t.type === "fence" || t.type === "code_block") {
+			codeBlocks++;
+			continue;
+		}
+		if (t.type === "math_block") {
+			nameCode();
+			parts.push(speakMath(t.content) ?? "There's a formula on screen");
+			closeSentence(parts);
+			continue;
+		}
+		if (t.type === "table_open") {
+			nameCode();
+			rows = 0;
+			continue;
+		}
+		if (t.type === "table_close") {
+			parts.push(`There's a table on screen with ${rows} ${rows === 1 ? "row" : "rows"}.`);
+			rows = -1;
+			continue;
+		}
+		if (rows >= 0) {
+			if (t.type === "tr_open") rows++;
+			else if (t.type === "thead_close") rows = 0;
+			continue;
+		}
+		if (t.type === "inline") {
+			nameCode();
+			parts.push(inlineText(t.children));
+		} else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
+	}
+	nameCode();
+	let text = speakable(speakRefs(parts.join(" ").replace(URL_RE, "link"))).replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
+	if (text.length > limit) {
+		const cut = text.slice(0, limit - 40);
+		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
+		text = `${end > limit / 2 ? cut.slice(0, end + 1) : cut} The rest is cut short.`;
+	}
+	return text;
+}
+//#endregion
+//#region web/src/voice.js
+var STATUS_TTL_MS = 6e4;
+var CACHE_LIMIT = 16;
+var STOP_MS = 3e4;
+var VOICE_KEY = "agent-swarm:voice";
+var autoReadKey = (recipient) => `agent-swarm:auto-read:${recipient}`;
+var statusPromise = null;
+var statusAt = 0;
+var lastStatus = null;
+function loadStatus() {
+	if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
+		statusAt = Date.now();
+		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null).then((s) => {
+			lastStatus = s;
+			return s;
+		});
+	}
+	return statusPromise;
+}
+function useVoiceStatus() {
+	const [status, setStatus] = d(lastStatus);
+	h(() => {
+		let live = true;
+		loadStatus().then((s) => {
+			if (live) setStatus(s);
+		});
+		return () => {
+			live = false;
+		};
+	}, []);
+	return status;
+}
+var browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
+var canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
+function chosenVoice(status) {
+	const saved = readStored(VOICE_KEY);
+	return status?.voices?.includes(saved) ? saved : status?.default_voice || "eve";
+}
+var audio = null;
+var player = () => audio ??= new Audio();
+var state = {
+	id: null,
+	phase: "idle",
+	error: "",
+	owner: null,
+	brief: false
+};
+var changes$1 = new EventTarget();
+var queue = [];
+var generation = 0;
+var inflight = null;
+var cache = /* @__PURE__ */ new Map();
+function setState(next) {
+	state = {
+		...state,
+		...next
+	};
+	changes$1.dispatchEvent(new Event("change"));
+}
+var speechState = () => state;
+function onSpeech(listener) {
+	changes$1.addEventListener("change", listener);
+	return () => changes$1.removeEventListener("change", listener);
+}
+function useSpeech() {
+	const [s, setS] = d(state);
+	h(() => {
+		const on = () => setS(state);
+		changes$1.addEventListener("change", on);
+		return () => changes$1.removeEventListener("change", on);
+	}, []);
+	return s;
+}
+function remember(key, url) {
+	const old = cache.get(key);
+	cache.delete(key);
+	if (old && old !== url) URL.revokeObjectURL(old);
+	cache.set(key, url);
+	while (cache.size > CACHE_LIMIT) {
+		const [oldest, oldUrl] = cache.entries().next().value;
+		cache.delete(oldest);
+		URL.revokeObjectURL(oldUrl);
+	}
+}
+var Superseded = class extends Error {};
+var SUMMARY_WAIT_MS = 4e3;
+async function summaryOf(content, signal) {
+	const controller = new AbortController();
+	const stop = () => controller.abort();
+	signal.addEventListener("abort", stop);
+	const timer = setTimeout(stop, SUMMARY_WAIT_MS);
+	try {
+		const response = await fetch("/voice/summary", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ text: content }),
+			signal: controller.signal
+		});
+		const body = response.ok ? await response.json() : null;
+		return typeof body?.summary === "string" ? body.summary.trim() : "";
+	} catch {
+		return "";
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", stop);
+	}
+}
+async function audioUrl(text, voice, signal, current) {
+	const key = `${voice}\n${text}`;
+	const hit = cache.get(key);
+	if (hit) {
+		cache.delete(key);
+		cache.set(key, hit);
+		return hit;
+	}
+	let response;
+	try {
+		response = await fetch("/voice/speak", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				text,
+				voice
+			}),
+			signal
+		});
+	} catch {
+		if (!current()) throw new Superseded();
+		throw new Error("the hub did not answer");
+	}
+	if (!current()) throw new Superseded();
+	if (!response.ok) {
+		const body = await response.json().catch(() => null);
+		throw new Error(errorText(body) || `HTTP ${response.status}`);
+	}
+	let blob;
+	try {
+		blob = await response.blob();
+	} catch {
+		blob = null;
+	}
+	if (!current()) throw new Superseded();
+	if (!blob) throw new Error("the audio did not arrive");
+	const already = cache.get(key);
+	if (already) return already;
+	const url = URL.createObjectURL(blob);
+	remember(key, url);
+	return url;
+}
+function halt() {
+	generation++;
+	inflight?.abort();
+	inflight = null;
+	detach();
+	audio?.pause();
+	if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+}
+function advance(mine) {
+	if (mine !== generation) return;
+	setState({
+		id: null,
+		phase: "idle",
+		owner: null
+	});
+	const next = queue.shift();
+	if (next) play(next);
+}
+function play(item) {
+	halt();
+	const mine = generation;
+	setState({
+		id: item.id,
+		phase: "loading",
+		owner: item.owner,
+		brief: false
+	});
+	run(item, mine);
+}
+async function run({ content, brief }, mine) {
+	const controller = new AbortController();
+	const current = () => mine === generation && !controller.signal.aborted;
+	inflight = controller;
+	const status = await loadStatus();
+	if (!current()) return;
+	const summary = brief ? await summaryOf(content, controller.signal) : "";
+	if (!current()) return;
+	if (summary) setState({ brief: true });
+	const parts = status?.tts || browserVoice() ? speechParts(speechText(summary || content), status?.max_text || 5e3) : [];
+	const voice = chosenVoice(status);
+	let at = 0;
+	const loads = [];
+	const load = (n) => {
+		if (n >= parts.length || loads[n]) return loads[n];
+		loads[n] = audioUrl(parts[n], voice, controller.signal, current);
+		loads[n].catch(() => {});
+		return loads[n];
+	};
+	try {
+		for (; at < parts.length; at++) {
+			if (!status?.tts) {
+				await sayPart(parts[at], current);
+				continue;
+			}
+			const url = await load(at);
+			if (!current()) return;
+			const following = at + 1;
+			await playPart(url, current, () => load(following), at === 0);
+			if (!current()) return;
+		}
+	} catch (error) {
+		if (!current()) return;
+		controller.abort();
+		setState({ error: at ? `Reading stopped early, after part ${at} of ${parts.length}: ${error.message}` : `Could not read it aloud: ${error.message}` });
+	}
+	if (mine !== generation) return;
+	inflight = null;
+	advance(mine);
+}
+var NEXT_PART_LEAD_S = 40;
+var startPart = null;
+function detach() {
+	startPart = null;
+	if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
+}
+function playPart(url, current, nearEnd, atOnce) {
+	return new Promise((resolve, reject) => {
+		detach();
+		const el = player();
+		const over = (settle) => () => {
+			if (current()) {
+				detach();
+				settle();
+			}
+		};
+		const fail = over(() => reject(/* @__PURE__ */ new Error("the audio did not play")));
+		el.onended = over(resolve);
+		el.onerror = fail;
+		el.src = url;
+		const start = () => el.play().then(() => {
+			if (startPart !== start) return;
+			setState({ phase: "playing" });
+			if (atOnce) nearEnd();
+			else el.ontimeupdate = () => {
+				if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd();
+			};
+		}, (error) => {
+			if (startPart !== start) return;
+			if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
+			else fail();
+		});
+		startPart = start;
+		start();
+	});
+}
+function sayPart(text, current) {
+	return new Promise((resolve, reject) => {
+		const utterance = new SpeechSynthesisUtterance(text);
+		utterance.onend = () => {
+			if (current()) resolve();
+		};
+		utterance.onerror = () => {
+			if (current()) reject(/* @__PURE__ */ new Error("the browser's voice stopped"));
+		};
+		speechSynthesis.speak(utterance);
+		setState({ phase: "playing" });
+	});
+}
+function stopSpeaking() {
+	queue = [];
+	halt();
+	setState({
+		id: null,
+		phase: "idle",
+		owner: null
+	});
+}
+function stopConversation(owner) {
+	queue = queue.filter((item) => item.owner !== owner);
+	if (state.owner === owner && state.phase !== "idle") {
+		halt();
+		setState({
+			id: null,
+			phase: "idle",
+			owner: null
+		});
+		const next = queue.shift();
+		if (next) play(next);
+	}
+}
+function resumeBlocked() {
+	if (state.phase === "blocked") startPart?.();
+}
+function speakNow(id, content, owner, brief = false) {
+	if (state.phase === "playing") queue = [];
+	else stopSpeaking();
+	unlockAudio();
+	setState({ error: "" });
+	play({
+		id,
+		content,
+		owner,
+		brief
+	});
+}
+function enqueue(id, content, owner, brief = false) {
+	if (state.phase === "idle" && !queue.length) play({
+		id,
+		content,
+		owner,
+		brief
+	});
+	else queue.push({
+		id,
+		content,
+		owner,
+		brief
+	});
+}
+function speakInFull(id, content, owner) {
+	setState({ error: "" });
+	play({
+		id,
+		content,
+		owner
+	});
+}
+var silence = null;
+function silentWav() {
+	if (silence) return silence;
+	const samples = 800;
+	const buffer = /* @__PURE__ */ new ArrayBuffer(844);
+	const view = new DataView(buffer);
+	const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+	ascii(0, "RIFF");
+	view.setUint32(4, 836, true);
+	ascii(8, "WAVE");
+	ascii(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, 8e3, true);
+	view.setUint32(28, 8e3, true);
+	view.setUint16(32, 1, true);
+	view.setUint16(34, 8, true);
+	ascii(36, "data");
+	view.setUint32(40, samples, true);
+	new Uint8Array(buffer, 44).fill(128);
+	silence = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
+	return silence;
+}
+function unlockAudio() {
+	if (state.phase !== "idle") return;
+	const el = player();
+	detach();
+	el.src = silentWav();
+	el.play().catch(() => {});
+	if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
+}
+function SpeakButton({ m, status, owner }) {
+	const speech = useSpeech();
+	if (!status || !m.content || !status.tts && !browserVoice()) return null;
+	const phase = speech.id === m.id ? speech.phase : "idle";
+	const label = {
+		idle: "listen",
+		loading: "loading…",
+		playing: "stop",
+		blocked: "tap to play"
+	}[phase];
+	const click = () => phase === "loading" || phase === "playing" ? stopSpeaking() : phase === "blocked" ? resumeBlocked() : speakNow(m.id, m.content, owner);
+	return m$1` <button type="button" class=${`msg-speak ${phase}`} aria-pressed=${phase === "playing"}
+    aria-label=${phase === "playing" ? `Stop reading message ${m.id}` : `Read message ${m.id} aloud`}
+    title=${phase === "playing" ? "Stop reading" : "Read aloud"} onClick=${click}>
+    <span aria-hidden="true">${phase === "playing" ? "■" : "🔊"}</span><span class="msg-speak-label"> ${label}</span></button>`;
+}
+function SpeechError() {
+	const speech = useSpeech();
+	return speech.error && m$1`<div class="speech-error" role="status">${speech.error}
+    <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
+}
+function useAutoRead(recipient, msgs, status, owner, suspended = false) {
+	const [on, setOn] = d(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
+	const seen = A(null);
+	h(() => {
+		setOn(!!recipient && readStored(autoReadKey(recipient)) === "1");
+		seen.current = null;
+	}, [recipient]);
+	const available = !!status && (status.tts || browserVoice());
+	const low = useLowBandwidth();
+	const active = on && !low && !suspended;
+	const resumedAt = A(null);
+	const wasLow = A(low);
+	h(() => {
+		if (low && !suspended) stopConversation(owner);
+		else if (wasLow.current) resumedAt.current = Date.now() / 1e3;
+		wasLow.current = low;
+	}, [low]);
+	h(() => {
+		const ids = msgs.filter((m) => typeof m.id === "number").map((m) => m.id);
+		const newest = ids.length ? Math.max(...ids) : 0;
+		if (!active || !available || seen.current === null) {
+			seen.current = Math.max(seen.current ?? 0, newest);
+			return;
+		}
+		const cutoff = resumedAt.current === null ? null : resumedAt.current + hubAheadAtMost();
+		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content && !(cutoff !== null && m.ts < cutoff));
+		seen.current = Math.max(seen.current, newest);
+		fresh.sort((x, y) => x.id - y.id).forEach((m) => enqueue(m.id, m.content, owner));
+	}, [
+		msgs,
+		active,
+		available
+	]);
+	h(() => () => stopConversation(owner), [owner]);
+	const toggle = () => {
+		const next = !on;
+		if (next) unlockAudio();
+		else stopConversation(owner);
+		writeStored(autoReadKey(recipient), next ? "1" : null);
+		setOn(next);
+	};
+	return {
+		on,
+		paused: on && low,
+		toggle,
+		available: available && !!recipient
+	};
+}
+function AutoReadToggle({ auto }) {
+	if (!auto.available) return null;
+	const title = auto.paused ? "Low-bandwidth mode pauses auto-read. Tap to turn auto-read off." : auto.on ? "Stop reading new messages aloud" : "Read new messages aloud";
+	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""} ${auto.paused ? "paused" : ""}`} aria-pressed=${auto.on}
+    aria-label="Read new messages aloud" title=${title}
+    onClick=${auto.toggle}><span aria-hidden="true">${auto.paused ? "⏸" : auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read${auto.paused ? " paused" : ""}</span></button>`;
+}
+function VoicePicker({ status }) {
+	const [, changed] = d(0);
+	if (!status?.tts || !status.voices?.length) return null;
+	return m$1`<label class="voice-pick">voice
+    <select value=${chosenVoice(status)} aria-label="Voice for reading messages aloud"
+      onChange=${(e) => {
+		writeStored(VOICE_KEY, e.target.value);
+		changed((n) => n + 1);
+	}}>
+      ${status.voices.map((v) => m$1`<option key=${v} value=${v}>${v}</option>`)}
+    </select></label>`;
+}
+function recordingStats(stream) {
+	const stats = {
+		began: 0,
+		ms: 0,
+		chunks: 0,
+		muted: 0
+	};
+	stream.getTracks().forEach((t) => t.addEventListener?.("mute", () => {
+		stats.muted++;
+	}));
+	return stats;
+}
+function labelled(blob, stats) {
+	blob.recording = {
+		ms: stats.ms,
+		chunks: stats.chunks,
+		muted: stats.muted
+	};
+	return blob;
+}
+function pickMime() {
+	for (const type of [
+		"audio/webm;codecs=opus",
+		"audio/mp4",
+		"audio/webm",
+		"audio/ogg;codecs=opus"
+	]) if (MediaRecorder.isTypeSupported?.(type)) return type;
+	return "";
+}
+var openMics = /* @__PURE__ */ new Set();
+function useWordsAtCursor(field, setText) {
+	const cursor = A(null);
+	const caret = A(null);
+	_(() => {
+		if (caret.current === null) return;
+		field.current?.setSelectionRange(caret.current, caret.current);
+		caret.current = null;
+	});
+	const insert = (words) => {
+		const focused = document.activeElement === field.current;
+		if (focused) cursor.current = field.current.selectionEnd;
+		setText((t) => {
+			const next = insertWords(t, cursor.current, words);
+			cursor.current = next.cursor;
+			if (focused) caret.current = next.cursor;
+			return next.text;
+		});
+	};
+	const at = () => document.activeElement === field.current ? field.current.selectionEnd : cursor.current;
+	return {
+		cursor,
+		insert,
+		at
+	};
+}
+var HOLD_MIN_MS = 300;
+function dropRepeats() {
+	const done = () => {
+		removeEventListener("keydown", down, true);
+		removeEventListener("keyup", up, true);
+	};
+	const down = (e) => {
+		if (e.code !== "KeyD") return;
+		if (e.repeat) e.preventDefault();
+		else done();
+	};
+	const up = (e) => {
+		if (e.code === "KeyD") done();
+	};
+	addEventListener("keydown", down, true);
+	addEventListener("keyup", up, true);
+}
+function useHoldToRecord(enabled, mic) {
+	_(() => {
+		if (!enabled) return;
+		let held = null;
+		const letGo = () => {
+			if (!held) return;
+			const { recording, at } = held;
+			held = null;
+			if (performance.now() - at < HOLD_MIN_MS) mic.current.cancel(recording);
+			else mic.current.stop(recording);
+		};
+		const down = (e) => {
+			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing || !mic.current.meant()) return;
+			e.preventDefault();
+			if (e.repeat || held || !mic.current.ready()) return;
+			dropRepeats();
+			held = {
+				at: performance.now(),
+				recording: mic.current.start()
+			};
+		};
+		const up = (e) => {
+			if (e.code === "KeyD" || [
+				"Shift",
+				"Meta",
+				"Control"
+			].includes(e.key)) letGo();
+		};
+		const hide = () => {
+			if (document.hidden) letGo();
+		};
+		addEventListener("keydown", down, true);
+		addEventListener("keyup", up, true);
+		addEventListener("blur", letGo);
+		document.addEventListener("visibilitychange", hide);
+		return () => {
+			removeEventListener("keydown", down, true);
+			removeEventListener("keyup", up, true);
+			removeEventListener("blur", letGo);
+			document.removeEventListener("visibilitychange", hide);
+		};
+	}, [enabled]);
+}
+function MicButton({ status, into, keep = false, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
+	const mine = A(null);
+	if (mine.current === null) mine.current = underWay(into)?.client_id ?? "";
+	const [phase, showPhase] = d(mine.current ? "transcribing" : "idle");
+	const now = A(phase);
+	const setPhase = (next) => {
+		now.current = next;
+		showPhase(next);
+	};
+	const [seconds, setSeconds] = d(0);
+	const rec = A(null);
+	const claim = A(null);
+	const attempt = A(0);
+	const mounted = A(true);
+	const sendAfter = A(false);
+	const button = A(null);
+	const holdMic = A(null);
+	const tell = A(onError);
+	tell.current = onError;
+	useHoldToRecord(hold && !!status, holdMic);
+	h(() => {
+		onPhase?.(phase);
+	}, [phase]);
+	const closeMic = (r) => {
+		clearInterval(r.timer);
+		r.stream.getTracks().forEach((t) => t.stop());
+		openMics.delete(r.claim);
+		if (rec.current === r) rec.current = null;
+	};
+	const end = (r, message = null) => {
+		r.ended = true;
+		r.stats.ms = Math.round(performance.now() - r.stats.began);
+		mine.current = record(message ?? { into }, new Promise((resolve) => {
+			r.resolve = resolve;
+		})).client_id;
+		if (message) mine.current = "";
+		let quick = false;
+		try {
+			if (r.recorder.state !== "inactive") r.recorder.stop();
+			else quick = true;
+		} catch {
+			quick = true;
+		}
+		setTimeout(() => deliver(r), quick ? 1e3 : STOP_MS);
+		closeMic(r);
+		if (mounted.current) setPhase(message ? "idle" : "transcribing");
+	};
+	const deliver = (r) => {
+		if (!r.resolve || r.delivered) return;
+		r.delivered = true;
+		const blob = labelled(new Blob(r.chunks, { type: (r.recorder.mimeType || r.type || "audio/webm").split(";")[0] }), r.stats);
+		r.resolve(blob.size ? { blob } : { error: "Nothing was recorded." });
+	};
+	const discard = () => {
+		attempt.current++;
+		openMics.delete(claim.current);
+		const r = rec.current;
+		if (!r) return;
+		r.cancelled = true;
+		try {
+			if (r.recorder.state !== "inactive") r.recorder.stop();
+		} catch {}
+		closeMic(r);
+	};
+	h(() => {
+		const watch = () => {
+			if (now.current !== "transcribing") return;
+			const item = find(mine.current);
+			if (item && item.into === into && item.words === void 0 && item.state !== "failed") return;
+			setPhase("idle");
+			if (item?.state !== "failed" || item.into !== into) return;
+			sendAfter.current = false;
+			const why = recordingNote(item);
+			if (item.kind === "lost") withdraw(item);
+			tell.current(`${why[0].toUpperCase()}${why.slice(1)}`, item.kind !== "lost");
+		};
+		outboxEvents.addEventListener("change", watch);
+		watch();
+		return () => outboxEvents.removeEventListener("change", watch);
+	}, [into]);
+	h(() => {
+		mounted.current = true;
+		return () => {
+			mounted.current = false;
+			onPhase?.("idle");
+			if (handle) handle.current = null;
+			if (keep && rec.current && now.current === "recording") end(rec.current);
+			discard();
+		};
+	}, []);
+	if (!status) return null;
+	const usable = status.stt && canRecord();
+	const why = !status.stt ? "Speech to text is not running on the hub" : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
+	const fail = (message) => {
+		sendAfter.current = false;
+		if (mounted.current) {
+			setPhase("idle");
+			onError(message);
+		}
+	};
+	const stop = () => {
+		if (rec.current && !rec.current.ended) end(rec.current);
+	};
+	const start = async () => {
+		if (openMics.size) {
+			onError("Another recording is running on this page. Stop it first.");
+			return;
+		}
+		const turn = ++attempt.current;
+		const held = claim.current = {};
+		openMics.add(held);
+		sendAfter.current = false;
+		setPhase("starting");
+		let stream;
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		} catch (error) {
+			openMics.delete(held);
+			if (turn === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+			return;
+		}
+		if (!mounted.current || turn !== attempt.current) {
+			stream.getTracks().forEach((t) => t.stop());
+			return;
+		}
+		const r = {
+			recorder: null,
+			stream,
+			claim: held,
+			timer: null,
+			cancelled: false,
+			ended: false,
+			chunks: [],
+			type: pickMime(),
+			stats: recordingStats(stream)
+		};
+		try {
+			r.recorder = new MediaRecorder(stream, r.type ? { mimeType: r.type } : void 0);
+			r.recorder.ondataavailable = (e) => {
+				if (e.data?.size) {
+					r.chunks.push(e.data);
+					r.stats.chunks++;
+				}
+			};
+			r.recorder.onerror = () => {
+				if (r.cancelled) return;
+				if (!r.ended) {
+					end(r);
+					tell.current("The recording stopped early. What was recorded is kept.");
+				}
+				setTimeout(() => deliver(r), 1e3);
+			};
+			r.recorder.onstop = () => {
+				if (r.cancelled) return;
+				if (!r.ended) end(r);
+				deliver(r);
+			};
+			rec.current = r;
+			r.recorder.start(1e3);
+			r.stats.began = performance.now();
+		} catch {
+			closeMic(r);
+			fail("Could not start recording.");
+			return;
+		}
+		const began = Date.now();
+		setSeconds(0);
+		setPhase("recording");
+		r.timer = setInterval(() => {
+			const s = Math.floor((Date.now() - began) / 1e3);
+			setSeconds(s);
+			if (s >= 120) stop();
+		}, 250);
+	};
+	if (handle) handle.current = {
+		send(message) {
+			if (now.current === "recording") {
+				end(rec.current, message);
+				return true;
+			}
+			return now.current === "transcribing" && sendRecording(mine.current, message);
+		},
+		finish() {
+			if (now.current !== "recording" && now.current !== "transcribing") return false;
+			sendAfter.current = true;
+			if (now.current === "recording") stop();
+			return true;
+		},
+		takeSend(id) {
+			const send = sendAfter.current && id === mine.current;
+			if (send) sendAfter.current = false;
+			return send;
+		},
+		phase: () => now.current
+	};
+	const holding = (recording) => recording === attempt.current && (now.current === "starting" || now.current === "recording");
+	const cancelHold = (recording) => {
+		if (holding(recording)) {
+			discard();
+			setPhase("idle");
+		}
+	};
+	holdMic.current = {
+		meant: () => typeof hold !== "function" || hold(),
+		ready() {
+			if (now.current !== "idle" || !button.current || button.current.disabled) return false;
+			const dialogs = [...document.querySelectorAll("dialog[open]")];
+			if (dialogs.length) return dialogs.every((d) => d.contains(button.current));
+			const focused = document.querySelector(".thread.focused");
+			return (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
+		},
+		start() {
+			start();
+			return attempt.current;
+		},
+		stop(recording) {
+			if (!holding(recording)) return;
+			if (now.current === "recording") {
+				stop();
+				return;
+			}
+			cancelHold(recording);
+			onError("The microphone was not open yet, so nothing was recorded.");
+		},
+		cancel: cancelHold
+	};
+	const click = () => now.current === "recording" ? stop() : now.current === "idle" ? start() : null;
+	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+	return m$1`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
+    aria-pressed=${phase === "recording"}
+    aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
+    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${shortcut("dictate")}` : ""})`)}
+    aria-keyshortcuts=${hold ? ariaKeys("dictate") : null} onClick=${click}>
+    ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
+}
+async function openRecording(onFail = () => {}, signal = null) {
+	const claim = {};
+	openMics.add(claim);
+	signal?.addEventListener("abort", () => {
+		if (!stream) openMics.delete(claim);
+	}, { once: true });
+	let stream;
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+	} catch (error) {
+		openMics.delete(claim);
+		throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
+	}
+	if (signal?.aborted) {
+		stream.getTracks().forEach((t) => t.stop());
+		throw new Error("The recording was called off.");
+	}
+	let released = false;
+	const release = () => {
+		if (!released) {
+			released = true;
+			openMics.delete(claim);
+			stream.getTracks().forEach((t) => t.stop());
+		}
+	};
+	const chunks = [];
+	const stats = recordingStats(stream);
+	let phase = "recording";
+	let settle = null;
+	let stopped = null;
+	const end = (blob) => {
+		phase = "done";
+		release();
+		settle?.(blob);
+	};
+	const type = pickMime();
+	const sound = () => labelled(new Blob(chunks, { type: (recorder?.mimeType || type || "audio/webm").split(";")[0] }), stats);
+	let broke = "";
+	const lost = () => {
+		if (phase === "done") return;
+		const blob = sound();
+		const asked = !!settle;
+		end(blob.size ? blob : null);
+		if (!asked) onFail(broke, blob.size ? blob : null);
+	};
+	const breakOff = (message) => {
+		if (broke || phase === "done") return;
+		broke = message;
+		if (phase === "recording") stats.ms = Math.round(performance.now() - stats.began);
+		release();
+		setTimeout(lost, 1e3);
+	};
+	let recorder;
+	try {
+		recorder = new MediaRecorder(stream, type ? { mimeType: type } : void 0);
+		recorder.ondataavailable = (e) => {
+			if (phase !== "done" && e.data?.size) {
+				chunks.push(e.data);
+				stats.chunks++;
+			}
+		};
+		recorder.onerror = () => {
+			breakOff("Recording failed. Nothing was sent.");
+		};
+		recorder.onstop = () => {
+			if (phase === "done") return;
+			if (phase === "recording") {
+				breakOff("Recording stopped unexpectedly. Nothing was sent.");
+				lost();
+				return;
+			}
+			const blob = sound();
+			end(blob.size ? blob : null);
+		};
+		recorder.start(1e3);
+		stats.began = performance.now();
+	} catch {
+		release();
+		throw new Error("Could not start recording.");
+	}
+	return {
+		stop() {
+			if (stopped) return stopped;
+			if (phase === "done") return stopped = Promise.resolve(null);
+			phase = "stopping";
+			stats.ms = Math.round(performance.now() - stats.began);
+			stopped = new Promise((resolve) => {
+				settle = resolve;
+			});
+			try {
+				if (recorder.state !== "inactive") recorder.stop();
+				else recorder.onstop();
+			} catch {
+				lost();
+			}
+			release();
+			setTimeout(lost, STOP_MS);
+			return stopped;
+		},
+		cancel() {
+			if (phase === "done") return;
+			chunks.length = 0;
+			end(null);
+			try {
+				if (recorder.state !== "inactive") recorder.stop();
+			} catch {}
+		}
+	};
+}
+//#endregion
+//#region web/src/recording-controls.js
+var recordingLength = ({ ms }) => {
+	const s = Math.max(1, Math.round((ms || 0) / 1e3));
+	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+function recordingLabel(item) {
+	if (!item.recording.ready && item.state !== "failed") return "saving the recording…";
+	if (item.state !== "failed") return item.into ? "transcribing…" : "transcribing, then sending…";
+	const note = `${recordingNote(item)}${item.into ? "" : item.kind === "transient" ? "" : ". Not sent"}`;
+	if (item.kind === "transient") return `${note} (retrying by itself)`;
+	if (item.kind === "lost") return note;
+	return `${note}. Kept on this device until ${new Date(item.ts * 1e3 + KEEP_RECORDING_MS).toLocaleDateString([], {
+		month: "short",
+		day: "numeric"
+	})}`;
+}
+function RecordingButtons({ item }) {
+	const audio = A(null);
+	const [playing, setPlaying] = d(false);
+	const [note, setNote] = d("");
+	const stop = () => {
+		const playedNow = audio.current;
+		audio.current = null;
+		if (playedNow) {
+			playedNow.pause();
+			URL.revokeObjectURL(playedNow.src);
+		}
+		setPlaying(false);
+	};
+	h(() => stop, []);
+	const play = async () => {
+		if (audio.current) return stop();
+		setNote("");
+		try {
+			const sound = await readSound(item.client_id);
+			if (!sound) throw new Error();
+			stopSpeaking();
+			const next = audio.current = new Audio();
+			next.src = URL.createObjectURL(new Blob([sound.data], { type: sound.type }));
+			next.onended = stop;
+			setPlaying(true);
+			await next.play();
+		} catch {
+			stop();
+			setNote("could not play it");
+		}
+	};
+	return m$1`${item.recording.ready && item.kind !== "lost" && m$1`<button type="button" class="mini" onClick=${play}>${playing ? "stop" : "play"}</button>`}
+    ${item.state === "failed" && item.kind !== "lost" && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>try again</button>`}
+    ${note && m$1`<span class="ctx" role="status">${note}</span>`}`;
+}
+function Recordings({ into }) {
+	const items = useOutbox().filter((i) => i.recording && into.includes(i.into) && i.words === void 0 && (i.state === "failed" || i.attempts));
+	const remove = async (item) => {
+		if (await confirmDialog("Delete this recording? Its words are not in the text.", { confirmLabel: "delete" }) && find(item.client_id)?.into) withdraw(item);
+	};
+	return items.map((item) => m$1`<div key=${item.client_id} class="kept-recording" role="status">
+    <span>🎤 ${recordingLength(item.recording)} · ${recordingLabel(item)}</span>
+    <span class="kept-recording-actions"><${RecordingButtons} item=${item} />
+      <button type="button" class="mini" onClick=${() => remove(item)}>delete</button></span>
+  </div>`);
+}
+//#endregion
+//#region web/src/chat-message.js
+function outboxLabel(item) {
+	if (item.recording) return recordingLabel(item);
+	if (item.wish === "discard") return item.error ? `not discarded yet: ${item.error} (asking again by itself)` : "discarding…";
+	if (item.wish === "edit") return item.error ? `not taken back yet: ${item.error}. It is not sent meanwhile` : "taking it back…";
+	if (item.state === "sending") return "sending…";
+	if (item.state === "queued") return item.isHead ? "queued" : "queued behind an earlier message";
+	const when = item.kind === "transient" ? " (retrying by itself)" : item.kind === "offline" ? " (retrying when the agent is back)" : "";
+	return `failed: ${item.error || "not delivered"}${when}`;
+}
+var isWaiting = (m) => !m.outbox && (m.status === "held" || m.status === "pending");
+function waitingLabel(m) {
+	if (m.cancel_wanted) return "cancelling: the hub is typing it now";
+	const reason = m.held_reason || m.delivery_error;
+	if (m.status === "pending" && (!reason || reason === FIRST_IN_QUEUE)) return "delivering…";
+	return reason || "held";
+}
+var FIRST_IN_QUEUE = "held: not typed yet";
+function ChatMessage({ m, now, messages, right, pinned, fresh, words = [], mentions, historyId, onContextMenu, children }) {
+	const markup = m.content && highlightSearch(renderMarkdown(shellNewlines(m.content)), words);
+	return m$1`<div data-message-id=${historyId} tabindex=${historyId === void 0 ? null : "-1"}
+      onAnimationEnd=${(e) => e.currentTarget.classList.remove("reply-highlight")}
+      onContextMenu=${onContextMenu} class=${[
+		"msg",
+		right ? "right" : "",
+		fresh ? "fresh" : "",
+		m.status === "failed" ? "failed" : m.status === "unknown" ? "unknown" : isWaiting(m) ? "held" : m.status === "cancelled" ? "cancelled" : "",
+		m.sender === "owner" ? "from-owner" : "",
+		m.pending ? "pending" : ""
+	].join(" ")}>
+    <div class="bubble">
+      <${ReplyPreview} message=${m} messages=${messages} />
+      ${m.outbox?.recording && m$1`<div class="voice-note">🎤 voice message${m.outbox.recording.ms ? ` · ${recordingLength(m.outbox.recording)}` : ""}</div>`}
+      ${m.content && m$1`<div class="md" dangerouslySetInnerHTML=${{ __html: highlightBoardMentions(markup, mentions) }} />`}
+      ${m.attachments?.length > 0 && m$1`<div class=${`msg-images ${m.content ? "" : "only"}`}>
+        ${m.attachments.map((name) => m$1`<${AttachmentLink} key=${name} name=${name} />`)}
+      </div>`}
+    </div>
+    <div class="tag">${pinned && m$1`<span class="pin-mark" role="img" aria-label="pinned" title="Pinned">📌</span> `}
+      ${!!m.notify && m$1`<span class="notification-mark" role="img" aria-label="notification" title="Agent notification">🔔</span> `}
+      ${disp(m.sender)}${m.context && m$1` · <span class="ctx">${contextLabel(m.context)}</span>`} · ${m.outbox ? m$1`<span class=${`outbox-state ${m.outbox.state}`} role="status">${outboxLabel(m.outbox)}</span>` : m.pending ? "sending…" : rel(m.ts, now)}
+      ${m.status === "failed" && !m.outbox && m$1` · <span class="ctx">undelivered${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
+      ${m.status === "unknown" && m$1` · <span class="ctx">outcome unknown${m.delivery_error ? `: ${m.delivery_error}` : ""}</span>`}
+      ${isWaiting(m) && m$1` · <span class="ctx" role="status">${waitingLabel(m)}</span>`}
+      ${!!m.cancel_wanted && ["delivered", "unknown"].includes(m.status) && m$1` · <span class="ctx">too late to cancel</span>`}
+      ${m.status === "cancelled" && m$1` · <span class="ctx">cancelled, not delivered</span>`}
+      ${children}
+    </div>
+  </div>`;
 }
 //#endregion
 //#region web/src/pins.js
@@ -11205,25 +13552,6 @@ function usePoll(tick, ms, deps = [], { visible = false } = {}) {
 	]);
 }
 //#endregion
-//#region web/src/hub-clock.js
-var RECENT_MS = 600 * 1e3;
-var samples = [];
-function noteHubClock(hubNow, sentAtMs) {
-	if (typeof hubNow !== "number" || !Number.isFinite(hubNow)) return;
-	const now = Date.now();
-	samples = [...samples.filter((s) => now - s.at < RECENT_MS), {
-		at: now,
-		ahead: hubNow - sentAtMs / 1e3
-	}].slice(-30);
-}
-function hubAheadAtMost() {
-	if (!samples.length) return 0;
-	const now = Date.now();
-	const newest = samples[samples.length - 1];
-	const recent = samples.filter((s) => s === newest || now - s.at < RECENT_MS);
-	return Math.min(...recent.map((s) => s.ahead));
-}
-//#endregion
 //#region web/src/theme.js
 var THEME_KEY = "agent-swarm:theme";
 var THEMES = [
@@ -11254,9 +13582,9 @@ var THEMES = [
 	}
 ];
 var themeFrom = (stored) => THEMES.find((t) => t.key === stored) || THEMES[0];
-var events$1 = new EventTarget();
-var unsaved$1 = null;
-var current = () => themeFrom(unsaved$1 ?? readStored("agent-swarm:theme"));
+var events = new EventTarget();
+var unsaved = null;
+var current = () => themeFrom(unsaved ?? readStored("agent-swarm:theme"));
 var COLORS = {};
 var CANVAS = {
 	accent: "accent",
@@ -11291,13 +13619,13 @@ function apply$1() {
 	const css = getComputedStyle(document.documentElement);
 	for (const [name, variable] of Object.entries(CANVAS)) COLORS[name] = css.getPropertyValue(`--${variable}`).trim();
 	tint = parseFloat(css.getPropertyValue("--tint")) / 100;
-	events$1.dispatchEvent(new Event("change"));
+	events.dispatchEvent(new Event("change"));
 }
 function startTheme() {
 	apply$1();
 	addEventListener("storage", (e) => {
 		if (e.key === "agent-swarm:theme" || e.key === null) {
-			unsaved$1 = null;
+			unsaved = null;
 			apply$1();
 		}
 	});
@@ -11305,15 +13633,15 @@ function startTheme() {
 function setTheme(key) {
 	try {
 		localStorage.setItem(THEME_KEY, key);
-		unsaved$1 = null;
+		unsaved = null;
 	} catch {
-		unsaved$1 = key;
+		unsaved = key;
 	}
 	apply$1();
 }
 function onTheme(listener) {
-	events$1.addEventListener("change", listener);
-	return () => events$1.removeEventListener("change", listener);
+	events.addEventListener("change", listener);
+	return () => events.removeEventListener("change", listener);
 }
 function useTheme() {
 	const [key, setKey] = d(() => current().key);
@@ -11633,1239 +13961,6 @@ function TaskTrash({ task, refresh, onDeleted }) {
     ${error && m$1`<span role="alert" class="tnote-err">${error}</span>`}</span>`;
 }
 //#endregion
-//#region web/src/math-speech.js
-var MAX_WORDS = 12;
-var WORDS = {
-	times: "times",
-	cdot: "times",
-	approx: "is about",
-	sim: "is about",
-	equiv: "is equivalent to",
-	propto: "is proportional to",
-	le: "is at most",
-	leq: "is at most",
-	ge: "is at least",
-	geq: "is at least",
-	lt: "is less than",
-	gt: "is more than",
-	ll: "is much less than",
-	gg: "is much more than",
-	ne: "is not equal to",
-	neq: "is not equal to",
-	pm: "plus or minus",
-	mid: "given",
-	in: "in",
-	to: "to",
-	rightarrow: "to",
-	infty: "infinity",
-	partial: "partial",
-	nabla: "nabla",
-	sum: "the sum of",
-	prod: "the product of",
-	int: "the integral of",
-	ell: "l",
-	ldots: "and so on",
-	dots: "and so on",
-	log: "log",
-	ln: "log",
-	exp: "exp",
-	max: "max",
-	min: "min",
-	sin: "sine",
-	cos: "cosine",
-	tan: "tangent",
-	varepsilon: "epsilon",
-	varphi: "phi",
-	vartheta: "theta"
-};
-var GREEK = new Set("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi pi rho sigma tau upsilon phi chi psi omega".split(" "));
-var SIGNS = {
-	"=": "equals",
-	"<": "is less than",
-	">": "is more than",
-	"+": "plus",
-	"-": "minus",
-	"−": "minus",
-	"*": "times"
-};
-var GROUP = "\\{([^{}]*)\\}";
-var FONT = new RegExp(`\\\\(?:math(?:rm|bf|it|sf|tt|bb|cal|frak|scr)|text(?:rm|bf|it)?|operatorname|boldsymbol|bm|boxed)\\s*${GROUP}`, "g");
-var FRAC = new RegExp(`\\\\[dt]?frac\\s*${GROUP}\\s*${GROUP}`, "g");
-var SQRT = new RegExp(`\\\\sqrt\\s*${GROUP}`, "g");
-var POWER = new RegExp(`\\^\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|[\\w*]))`, "g");
-var INDEX = new RegExp(`_\\s*(?:${GROUP}|(\\\\[a-zA-Z]+|\\w))`, "g");
-var power = (all, group, one) => {
-	const p = (group ?? one).trim();
-	return p === "2" ? " squared " : p === "3" ? " cubed " : p === "*" ? " star " : ` to the ${p} `;
-};
-function speakMath(tex) {
-	if (tex.length > 300 || /\\begin\b|\\\\|\\\||&/.test(tex)) return null;
-	let text = tex.replace(/\\(?:left|right|displaystyle|limits|[bB]igg?[lr]?)(?![a-zA-Z])|\\[,;:! ]|\\q?quad\b|~/g, " ");
-	for (let before = ""; before !== text;) {
-		before = text;
-		text = text.replace(FONT, " $1 ").replace(FRAC, " $1 over $2 ").replace(SQRT, " the square root of $1 ").replace(POWER, power).replace(INDEX, (all, group, one) => ` ${group ?? one} `);
-	}
-	let known = true;
-	text = text.replace(/[{}]/g, " ").replace(/\\%/g, " percent ").replace(/\\([a-zA-Z]+)/g, (all, name) => {
-		const word = WORDS[name] ?? (GREEK.has(name.toLowerCase()) ? name.toLowerCase() : null);
-		if (!word) known = false;
-		return ` ${word} `;
-	}).replace(/[=<>+\-−*]/g, (sign) => ` ${SIGNS[sign]} `).replace(/\s+/g, " ").replace(/([(\[]) | (?=[)\],.])/g, "$1").trim();
-	if (!known || /[\\^_|]/.test(text) || !text || text.split(" ").length > MAX_WORDS) return null;
-	return text;
-}
-//#endregion
-//#region web/src/speech-text.js
-var URL_RE = /\b(?:https?|ftp):\/\/\S*[^\s.,;:!?)\]'"]/gi;
-var EMOJI_RE = /\p{Extended_Pictographic}(?:️|‍\p{Extended_Pictographic})*/gu;
-var BLOCK_ENDS = /* @__PURE__ */ new Set([
-	"paragraph_close",
-	"heading_close",
-	"list_item_close",
-	"blockquote_close"
-]);
-var NAMED_HASH_RE = /\b(commits?|head|sha|hash|revision|build|blob)(:?) +(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\b/gi;
-var BRACKET_HASH_RE = /\s*\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}\)/g;
-var LEADING_HASH_RE = /\((?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}, */g;
-var HASH_RE = /(?<![\w./-])(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{7,40}(?![\w/-]|\.\w)/g;
-var UUID_RE = /\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi;
-var LONG_ID_RE = /\b(ids?|messages?|requests?|sessions?|jobs?)(:?) +#?\d{9,}(?![\w-]|[.,]\d| ?(?:[a-z]+s|[kmgt]i?b|h|min|%)\b)/gi;
-var PATH_RE = /(?<![\w/:.~])(?:(?:~|\.{1,2})\/[^\s"'`,;:()[\]]+|\/[^\s"'`,;:()[\]/]+\/[^\s"'`,;:()[\]]*|[\w@.-]+(?:\/[\w@.-]+)*\/[\w@-][\w@.-]*\.[a-z]\w{0,4}\b)/g;
-var LINE_RE = /(\.(?:py|js|ts|tsx|jsx|go|rs|c|h|cpp|sh|md|org|json|toml|ya?ml|css|html|sql|el|clj)):(\d+)(?:-\d+)?\b/g;
-function pathName(path) {
-	const end = /[.!?]+$/.exec(path)?.[0] || "";
-	const name = (path.slice(0, path.length - end.length).split("/").filter((p) => p && !/^[~.]+$/.test(p)).at(-1) || "").replace(/^\./, "");
-	return (/[a-z]{2}/i.test(name) && name.length <= 40 ? name : "a file") + end;
-}
-var UNITS = [
-	[
-		"Mbit/s|Mbps",
-		"megabit per second",
-		"megabits per second"
-	],
-	[
-		"Gbit/s|Gbps",
-		"gigabit per second",
-		"gigabits per second"
-	],
-	[
-		"MB/s",
-		"megabyte per second",
-		"megabytes per second"
-	],
-	[
-		"GB/s",
-		"gigabyte per second",
-		"gigabytes per second"
-	],
-	[
-		"ms",
-		"millisecond",
-		"milliseconds"
-	],
-	[
-		"s",
-		"second",
-		"seconds"
-	],
-	[
-		"min",
-		"minute",
-		"minutes"
-	],
-	[
-		"h",
-		"hour",
-		"hours"
-	],
-	[
-		"[kK]i?B",
-		"kilobyte",
-		"kilobytes"
-	],
-	[
-		"Mi?B",
-		"megabyte",
-		"megabytes"
-	],
-	[
-		"Gi?B",
-		"gigabyte",
-		"gigabytes"
-	],
-	[
-		"Ti?B",
-		"terabyte",
-		"terabytes"
-	],
-	[
-		"°F",
-		"degree Fahrenheit",
-		"degrees Fahrenheit"
-	],
-	[
-		"°C",
-		"degree Celsius",
-		"degrees Celsius"
-	],
-	[
-		"%",
-		"percent",
-		"percent"
-	]
-].map(([form, one, many]) => [
-	new RegExp(`(?<![\\w.])(\\d[\\d,]*(?:\\.\\d+)?)([ -]?)(?:${form})(?![\\w/])`, "g"),
-	one,
-	many
-]);
-function speakUnits(text) {
-	for (const [re, one, many] of UNITS) text = text.replace(re, (all, n, gap, at) => one === "second" && !gap && (/^\d{4}$/.test(n) || /\b(?:the|early|late|mid|his|her|their|my|your)[ -]['\u2019]?$/i.test(text.slice(0, at))) ? all : gap === "-" ? `${n} ${one}` : `${n} ${n === "1" ? one : many}`);
-	return text;
-}
-function speakable(text) {
-	return speakUnits(text.replace(UUID_RE, "an ID").replace(NAMED_HASH_RE, "$1$2").replace(BRACKET_HASH_RE, "").replace(LEADING_HASH_RE, "(").replace(HASH_RE, "a commit").replace(LONG_ID_RE, "$1").replace(/\bID:? an ID\b/gi, "ID").replace(PATH_RE, pathName).replace(LINE_RE, "$1 line $2").replace(/~(?=\d)/g, "about "));
-}
-var speakRefs = (text) => text.replace(/\b(PRs?|pull requests?|issues?|tasks?|messages?|comments?)\s+#(\d+)\b/gi, "$1 $2").replace(/(?<![\w/&#])#(\d{2,})\b(?!-)/g, "task $1").replace(/(?<![\w/&#])#(\d)\b(?!-)/g, "number $1");
-function codeWords(code) {
-	if (/^#\d+$/.test(code)) return code;
-	return code.replace(/#/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2");
-}
-function inlineText(children) {
-	let out = "";
-	let link = null;
-	for (const t of children || []) if (t.type === "link_open") link = {
-		href: t.attrGet("href") || "",
-		text: ""
-	};
-	else if (t.type === "link_close") {
-		const label = link.text.trim();
-		out += !label || label === link.href || /^\w+:\/\//.test(label) ? " link " : label;
-		link = null;
-	} else if (t.type === "softbreak" || t.type === "hardbreak") if (link) link.text += " ";
-	else out += " ";
-	else if (t.type === "text" || t.type === "code_inline") {
-		const words = t.type === "text" ? t.content : codeWords(t.content);
-		if (link) link.text += words;
-		else out += words;
-	} else if (t.type === "math") {
-		const words = speakMath(t.content) ?? "a formula on screen";
-		if (link) link.text += words;
-		else out += words;
-	}
-	return out;
-}
-function closeSentence(parts) {
-	const last = parts.length ? parts[parts.length - 1].trimEnd() : "";
-	if (last && !/[.!?:;]$/.test(last)) parts[parts.length - 1] = `${last}.`;
-}
-var SPEECH_LIMIT = 2e4;
-var LONG_TEXT = 1500;
-var OPENING = {
-	least: 400,
-	most: 600,
-	limit: 1200
-};
-function openingEnd(text) {
-	const ends = [...text.slice(0, OPENING.limit + 1).matchAll(/[.?!](?= )/g)].map((m) => m.index + 1).filter((at) => at >= OPENING.least);
-	return ends.filter((at) => at <= OPENING.most).at(-1) ?? ends[0] ?? Math.max(0, text.lastIndexOf(" ", OPENING.most));
-}
-function speechParts(text, size) {
-	const parts = [];
-	let rest = text.trim();
-	const opening = rest.length > LONG_TEXT ? openingEnd(rest) : 0;
-	if (opening && opening <= size) {
-		parts.push(rest.slice(0, opening));
-		rest = rest.slice(opening).trim();
-	}
-	while (rest.length > size) {
-		const cut = rest.slice(0, size + 1);
-		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! ")) + 1;
-		let at = end > 0 ? end : cut.lastIndexOf(" ");
-		if (at <= 0) at = size > 1 && /[\uD800-\uDBFF]/.test(rest[size - 1]) ? size - 1 : size;
-		parts.push(rest.slice(0, at).trim());
-		rest = rest.slice(at).trim();
-	}
-	if (rest) parts.push(rest);
-	return parts;
-}
-function speechText(markdown, limit = SPEECH_LIMIT) {
-	const parts = [];
-	let rows = -1;
-	let codeBlocks = 0;
-	const nameCode = () => {
-		if (codeBlocks) parts.push(codeBlocks === 1 ? "There's a code block on screen." : `There are ${codeBlocks} code blocks on screen.`);
-		codeBlocks = 0;
-	};
-	for (const t of parseMarkdown(markdown)) {
-		if (t.type === "fence" || t.type === "code_block") {
-			codeBlocks++;
-			continue;
-		}
-		if (t.type === "math_block") {
-			nameCode();
-			parts.push(speakMath(t.content) ?? "There's a formula on screen");
-			closeSentence(parts);
-			continue;
-		}
-		if (t.type === "table_open") {
-			nameCode();
-			rows = 0;
-			continue;
-		}
-		if (t.type === "table_close") {
-			parts.push(`There's a table on screen with ${rows} ${rows === 1 ? "row" : "rows"}.`);
-			rows = -1;
-			continue;
-		}
-		if (rows >= 0) {
-			if (t.type === "tr_open") rows++;
-			else if (t.type === "thead_close") rows = 0;
-			continue;
-		}
-		if (t.type === "inline") {
-			nameCode();
-			parts.push(inlineText(t.children));
-		} else if (BLOCK_ENDS.has(t.type)) closeSentence(parts);
-	}
-	nameCode();
-	let text = speakable(speakRefs(parts.join(" ").replace(URL_RE, "link"))).replace(EMOJI_RE, "").replace(/[*_~`#>|]+/g, " ").replace(/\s+([.,!?;:])/g, "$1").replace(/\.{2,}/g, ".").replace(/\s+/g, " ").trim();
-	if (text.length > limit) {
-		const cut = text.slice(0, limit - 40);
-		const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
-		text = `${end > limit / 2 ? cut.slice(0, end + 1) : cut} The rest is cut short.`;
-	}
-	return text;
-}
-//#endregion
-//#region web/src/voice.js
-var STATUS_TTL_MS = 6e4;
-var CACHE_LIMIT = 16;
-var VOICE_KEY = "agent-swarm:voice";
-var autoReadKey = (recipient) => `agent-swarm:auto-read:${recipient}`;
-var statusPromise = null;
-var statusAt = 0;
-var lastStatus = null;
-function loadStatus() {
-	if (!statusPromise || Date.now() - statusAt > STATUS_TTL_MS) {
-		statusAt = Date.now();
-		statusPromise = fetch("/voice").then((r) => r.ok ? r.json() : null).catch(() => null).then((s) => {
-			lastStatus = s;
-			return s;
-		});
-	}
-	return statusPromise;
-}
-function useVoiceStatus() {
-	const [status, setStatus] = d(lastStatus);
-	h(() => {
-		let live = true;
-		loadStatus().then((s) => {
-			if (live) setStatus(s);
-		});
-		return () => {
-			live = false;
-		};
-	}, []);
-	return status;
-}
-var browserVoice = () => typeof speechSynthesis !== "undefined" && typeof SpeechSynthesisUtterance !== "undefined";
-var canRecord = () => !!navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== "undefined";
-function chosenVoice(status) {
-	const saved = readStored(VOICE_KEY);
-	return status?.voices?.includes(saved) ? saved : status?.default_voice || "eve";
-}
-var audio = null;
-var player = () => audio ??= new Audio();
-var state = {
-	id: null,
-	phase: "idle",
-	error: "",
-	owner: null,
-	brief: false
-};
-var changes$1 = new EventTarget();
-var queue = [];
-var generation = 0;
-var inflight = null;
-var cache = /* @__PURE__ */ new Map();
-function setState(next) {
-	state = {
-		...state,
-		...next
-	};
-	changes$1.dispatchEvent(new Event("change"));
-}
-var speechState = () => state;
-function onSpeech(listener) {
-	changes$1.addEventListener("change", listener);
-	return () => changes$1.removeEventListener("change", listener);
-}
-function useSpeech() {
-	const [s, setS] = d(state);
-	h(() => {
-		const on = () => setS(state);
-		changes$1.addEventListener("change", on);
-		return () => changes$1.removeEventListener("change", on);
-	}, []);
-	return s;
-}
-function remember(key, url) {
-	const old = cache.get(key);
-	cache.delete(key);
-	if (old && old !== url) URL.revokeObjectURL(old);
-	cache.set(key, url);
-	while (cache.size > CACHE_LIMIT) {
-		const [oldest, oldUrl] = cache.entries().next().value;
-		cache.delete(oldest);
-		URL.revokeObjectURL(oldUrl);
-	}
-}
-var Superseded = class extends Error {};
-var SUMMARY_WAIT_MS = 4e3;
-async function summaryOf(content, signal) {
-	const controller = new AbortController();
-	const stop = () => controller.abort();
-	signal.addEventListener("abort", stop);
-	const timer = setTimeout(stop, SUMMARY_WAIT_MS);
-	try {
-		const response = await fetch("/voice/summary", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ text: content }),
-			signal: controller.signal
-		});
-		const body = response.ok ? await response.json() : null;
-		return typeof body?.summary === "string" ? body.summary.trim() : "";
-	} catch {
-		return "";
-	} finally {
-		clearTimeout(timer);
-		signal.removeEventListener("abort", stop);
-	}
-}
-async function audioUrl(text, voice, signal, current) {
-	const key = `${voice}\n${text}`;
-	const hit = cache.get(key);
-	if (hit) {
-		cache.delete(key);
-		cache.set(key, hit);
-		return hit;
-	}
-	let response;
-	try {
-		response = await fetch("/voice/speak", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				text,
-				voice
-			}),
-			signal
-		});
-	} catch {
-		if (!current()) throw new Superseded();
-		throw new Error("the hub did not answer");
-	}
-	if (!current()) throw new Superseded();
-	if (!response.ok) {
-		const body = await response.json().catch(() => null);
-		throw new Error(errorText(body) || `HTTP ${response.status}`);
-	}
-	let blob;
-	try {
-		blob = await response.blob();
-	} catch {
-		blob = null;
-	}
-	if (!current()) throw new Superseded();
-	if (!blob) throw new Error("the audio did not arrive");
-	const already = cache.get(key);
-	if (already) return already;
-	const url = URL.createObjectURL(blob);
-	remember(key, url);
-	return url;
-}
-function halt() {
-	generation++;
-	inflight?.abort();
-	inflight = null;
-	detach();
-	audio?.pause();
-	if (browserVoice() && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
-}
-function advance(mine) {
-	if (mine !== generation) return;
-	setState({
-		id: null,
-		phase: "idle",
-		owner: null
-	});
-	const next = queue.shift();
-	if (next) play(next);
-}
-function play(item) {
-	halt();
-	const mine = generation;
-	setState({
-		id: item.id,
-		phase: "loading",
-		owner: item.owner,
-		brief: false
-	});
-	run(item, mine);
-}
-async function run({ content, brief }, mine) {
-	const controller = new AbortController();
-	const current = () => mine === generation && !controller.signal.aborted;
-	inflight = controller;
-	const status = await loadStatus();
-	if (!current()) return;
-	const summary = brief ? await summaryOf(content, controller.signal) : "";
-	if (!current()) return;
-	if (summary) setState({ brief: true });
-	const parts = status?.tts || browserVoice() ? speechParts(speechText(summary || content), status?.max_text || 5e3) : [];
-	const voice = chosenVoice(status);
-	let at = 0;
-	const loads = [];
-	const load = (n) => {
-		if (n >= parts.length || loads[n]) return loads[n];
-		loads[n] = audioUrl(parts[n], voice, controller.signal, current);
-		loads[n].catch(() => {});
-		return loads[n];
-	};
-	try {
-		for (; at < parts.length; at++) {
-			if (!status?.tts) {
-				await sayPart(parts[at], current);
-				continue;
-			}
-			const url = await load(at);
-			if (!current()) return;
-			const following = at + 1;
-			await playPart(url, current, () => load(following), at === 0);
-			if (!current()) return;
-		}
-	} catch (error) {
-		if (!current()) return;
-		controller.abort();
-		setState({ error: at ? `Reading stopped early, after part ${at} of ${parts.length}: ${error.message}` : `Could not read it aloud: ${error.message}` });
-	}
-	if (mine !== generation) return;
-	inflight = null;
-	advance(mine);
-}
-var NEXT_PART_LEAD_S = 40;
-var startPart = null;
-function detach() {
-	startPart = null;
-	if (audio) audio.onended = audio.onerror = audio.ontimeupdate = null;
-}
-function playPart(url, current, nearEnd, atOnce) {
-	return new Promise((resolve, reject) => {
-		detach();
-		const el = player();
-		const over = (settle) => () => {
-			if (current()) {
-				detach();
-				settle();
-			}
-		};
-		const fail = over(() => reject(/* @__PURE__ */ new Error("the audio did not play")));
-		el.onended = over(resolve);
-		el.onerror = fail;
-		el.src = url;
-		const start = () => el.play().then(() => {
-			if (startPart !== start) return;
-			setState({ phase: "playing" });
-			if (atOnce) nearEnd();
-			else el.ontimeupdate = () => {
-				if (el.duration - el.currentTime < NEXT_PART_LEAD_S) nearEnd();
-			};
-		}, (error) => {
-			if (startPart !== start) return;
-			if (error?.name === "NotAllowedError") setState({ phase: "blocked" });
-			else fail();
-		});
-		startPart = start;
-		start();
-	});
-}
-function sayPart(text, current) {
-	return new Promise((resolve, reject) => {
-		const utterance = new SpeechSynthesisUtterance(text);
-		utterance.onend = () => {
-			if (current()) resolve();
-		};
-		utterance.onerror = () => {
-			if (current()) reject(/* @__PURE__ */ new Error("the browser's voice stopped"));
-		};
-		speechSynthesis.speak(utterance);
-		setState({ phase: "playing" });
-	});
-}
-function stopSpeaking() {
-	queue = [];
-	halt();
-	setState({
-		id: null,
-		phase: "idle",
-		owner: null
-	});
-}
-function stopConversation(owner) {
-	queue = queue.filter((item) => item.owner !== owner);
-	if (state.owner === owner && state.phase !== "idle") {
-		halt();
-		setState({
-			id: null,
-			phase: "idle",
-			owner: null
-		});
-		const next = queue.shift();
-		if (next) play(next);
-	}
-}
-function resumeBlocked() {
-	if (state.phase === "blocked") startPart?.();
-}
-function speakNow(id, content, owner, brief = false) {
-	if (state.phase === "playing") queue = [];
-	else stopSpeaking();
-	unlockAudio();
-	setState({ error: "" });
-	play({
-		id,
-		content,
-		owner,
-		brief
-	});
-}
-function enqueue$1(id, content, owner, brief = false) {
-	if (state.phase === "idle" && !queue.length) play({
-		id,
-		content,
-		owner,
-		brief
-	});
-	else queue.push({
-		id,
-		content,
-		owner,
-		brief
-	});
-}
-function speakInFull(id, content, owner) {
-	setState({ error: "" });
-	play({
-		id,
-		content,
-		owner
-	});
-}
-var silence = null;
-function silentWav() {
-	if (silence) return silence;
-	const samples = 800;
-	const buffer = /* @__PURE__ */ new ArrayBuffer(844);
-	const view = new DataView(buffer);
-	const ascii = (at, s) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
-	ascii(0, "RIFF");
-	view.setUint32(4, 836, true);
-	ascii(8, "WAVE");
-	ascii(12, "fmt ");
-	view.setUint32(16, 16, true);
-	view.setUint16(20, 1, true);
-	view.setUint16(22, 1, true);
-	view.setUint32(24, 8e3, true);
-	view.setUint32(28, 8e3, true);
-	view.setUint16(32, 1, true);
-	view.setUint16(34, 8, true);
-	ascii(36, "data");
-	view.setUint32(40, samples, true);
-	new Uint8Array(buffer, 44).fill(128);
-	silence = URL.createObjectURL(new Blob([buffer], { type: "audio/wav" }));
-	return silence;
-}
-function unlockAudio() {
-	if (state.phase !== "idle") return;
-	const el = player();
-	detach();
-	el.src = silentWav();
-	el.play().catch(() => {});
-	if (browserVoice()) speechSynthesis.speak(new SpeechSynthesisUtterance(""));
-}
-function SpeakButton({ m, status, owner }) {
-	const speech = useSpeech();
-	if (!status || !m.content || !status.tts && !browserVoice()) return null;
-	const phase = speech.id === m.id ? speech.phase : "idle";
-	const label = {
-		idle: "listen",
-		loading: "loading…",
-		playing: "stop",
-		blocked: "tap to play"
-	}[phase];
-	const click = () => phase === "loading" || phase === "playing" ? stopSpeaking() : phase === "blocked" ? resumeBlocked() : speakNow(m.id, m.content, owner);
-	return m$1` <button type="button" class=${`msg-speak ${phase}`} aria-pressed=${phase === "playing"}
-    aria-label=${phase === "playing" ? `Stop reading message ${m.id}` : `Read message ${m.id} aloud`}
-    title=${phase === "playing" ? "Stop reading" : "Read aloud"} onClick=${click}>
-    <span aria-hidden="true">${phase === "playing" ? "■" : "🔊"}</span><span class="msg-speak-label"> ${label}</span></button>`;
-}
-function SpeechError() {
-	const speech = useSpeech();
-	return speech.error && m$1`<div class="speech-error" role="status">${speech.error}
-    <button type="button" class="mini" onClick=${() => setState({ error: "" })}>dismiss</button></div>`;
-}
-function useAutoRead(recipient, msgs, status, owner, suspended = false) {
-	const [on, setOn] = d(() => !!recipient && readStored(autoReadKey(recipient)) === "1");
-	const seen = A(null);
-	h(() => {
-		setOn(!!recipient && readStored(autoReadKey(recipient)) === "1");
-		seen.current = null;
-	}, [recipient]);
-	const available = !!status && (status.tts || browserVoice());
-	const low = useLowBandwidth();
-	const active = on && !low && !suspended;
-	const resumedAt = A(null);
-	const wasLow = A(low);
-	h(() => {
-		if (low && !suspended) stopConversation(owner);
-		else if (wasLow.current) resumedAt.current = Date.now() / 1e3;
-		wasLow.current = low;
-	}, [low]);
-	h(() => {
-		const ids = msgs.filter((m) => typeof m.id === "number").map((m) => m.id);
-		const newest = ids.length ? Math.max(...ids) : 0;
-		if (!active || !available || seen.current === null) {
-			seen.current = Math.max(seen.current ?? 0, newest);
-			return;
-		}
-		const cutoff = resumedAt.current === null ? null : resumedAt.current + hubAheadAtMost();
-		const fresh = msgs.filter((m) => typeof m.id === "number" && m.id > seen.current && m.sender !== "owner" && m.content && !(cutoff !== null && m.ts < cutoff));
-		seen.current = Math.max(seen.current, newest);
-		fresh.sort((x, y) => x.id - y.id).forEach((m) => enqueue$1(m.id, m.content, owner));
-	}, [
-		msgs,
-		active,
-		available
-	]);
-	h(() => () => stopConversation(owner), [owner]);
-	const toggle = () => {
-		const next = !on;
-		if (next) unlockAudio();
-		else stopConversation(owner);
-		writeStored(autoReadKey(recipient), next ? "1" : null);
-		setOn(next);
-	};
-	return {
-		on,
-		paused: on && low,
-		toggle,
-		available: available && !!recipient
-	};
-}
-function AutoReadToggle({ auto }) {
-	if (!auto.available) return null;
-	const title = auto.paused ? "Low-bandwidth mode pauses auto-read. Tap to turn auto-read off." : auto.on ? "Stop reading new messages aloud" : "Read new messages aloud";
-	return m$1`<button type="button" class=${`thread-focus auto-read ${auto.on ? "on" : ""} ${auto.paused ? "paused" : ""}`} aria-pressed=${auto.on}
-    aria-label="Read new messages aloud" title=${title}
-    onClick=${auto.toggle}><span aria-hidden="true">${auto.paused ? "⏸" : auto.on ? "🔊" : "🔈"}</span><span class="focus-label"> auto-read${auto.paused ? " paused" : ""}</span></button>`;
-}
-function VoicePicker({ status }) {
-	const [, changed] = d(0);
-	if (!status?.tts || !status.voices?.length) return null;
-	return m$1`<label class="voice-pick">voice
-    <select value=${chosenVoice(status)} aria-label="Voice for reading messages aloud"
-      onChange=${(e) => {
-		writeStored(VOICE_KEY, e.target.value);
-		changed((n) => n + 1);
-	}}>
-      ${status.voices.map((v) => m$1`<option key=${v} value=${v}>${v}</option>`)}
-    </select></label>`;
-}
-function recordingStats(stream) {
-	const stats = {
-		began: 0,
-		ms: 0,
-		chunks: 0,
-		muted: 0
-	};
-	stream.getTracks().forEach((t) => t.addEventListener?.("mute", () => {
-		stats.muted++;
-	}));
-	return stats;
-}
-function recordingHeaders(blob) {
-	const r = blob.recording;
-	return r ? {
-		"x-recording-ms": String(r.ms),
-		"x-recording-chunks": String(r.chunks),
-		"x-recording-muted": String(r.muted)
-	} : {};
-}
-function labelled(blob, stats) {
-	blob.recording = {
-		ms: stats.ms,
-		chunks: stats.chunks,
-		muted: stats.muted
-	};
-	return blob;
-}
-function pickMime() {
-	for (const type of [
-		"audio/webm;codecs=opus",
-		"audio/mp4",
-		"audio/webm",
-		"audio/ogg;codecs=opus"
-	]) if (MediaRecorder.isTypeSupported?.(type)) return type;
-	return "";
-}
-var openMics = /* @__PURE__ */ new Set();
-function insertWords(text, cursor, words) {
-	const at = cursor !== null && cursor <= text.length ? cursor : text.length;
-	const before = text.slice(0, at), after = text.slice(at);
-	const joined = `${before}${before && !/\s$/.test(before) ? " " : ""}${words}`;
-	return {
-		text: `${joined}${after && !/^\s/.test(after) ? " " : ""}${after}`,
-		cursor: joined.length
-	};
-}
-function useWordsAtCursor(field, setText) {
-	const cursor = A(null);
-	const caret = A(null);
-	_(() => {
-		if (caret.current === null) return;
-		field.current?.setSelectionRange(caret.current, caret.current);
-		caret.current = null;
-	});
-	const insert = (words) => {
-		const focused = document.activeElement === field.current;
-		if (focused) cursor.current = field.current.selectionEnd;
-		setText((t) => {
-			const next = insertWords(t, cursor.current, words);
-			cursor.current = next.cursor;
-			if (focused) caret.current = next.cursor;
-			return next.text;
-		});
-	};
-	return {
-		cursor,
-		insert
-	};
-}
-var HOLD_MIN_MS = 300;
-function dropRepeats() {
-	const done = () => {
-		removeEventListener("keydown", down, true);
-		removeEventListener("keyup", up, true);
-	};
-	const down = (e) => {
-		if (e.code !== "KeyD") return;
-		if (e.repeat) e.preventDefault();
-		else done();
-	};
-	const up = (e) => {
-		if (e.code === "KeyD") done();
-	};
-	addEventListener("keydown", down, true);
-	addEventListener("keyup", up, true);
-}
-function useHoldToRecord(enabled, mic) {
-	_(() => {
-		if (!enabled) return;
-		let held = null;
-		const letGo = () => {
-			if (!held) return;
-			const { recording, at } = held;
-			held = null;
-			if (performance.now() - at < HOLD_MIN_MS) mic.current.cancel(recording);
-			else mic.current.stop(recording);
-		};
-		const down = (e) => {
-			if (e.code !== "KeyD" || !platformModifier(e) || !e.shiftKey || e.altKey || e.isComposing || !mic.current.meant()) return;
-			e.preventDefault();
-			if (e.repeat || held || !mic.current.ready()) return;
-			dropRepeats();
-			held = {
-				at: performance.now(),
-				recording: mic.current.start()
-			};
-		};
-		const up = (e) => {
-			if (e.code === "KeyD" || [
-				"Shift",
-				"Meta",
-				"Control"
-			].includes(e.key)) letGo();
-		};
-		const hide = () => {
-			if (document.hidden) letGo();
-		};
-		addEventListener("keydown", down, true);
-		addEventListener("keyup", up, true);
-		addEventListener("blur", letGo);
-		document.addEventListener("visibilitychange", hide);
-		return () => {
-			removeEventListener("keydown", down, true);
-			removeEventListener("keyup", up, true);
-			removeEventListener("blur", letGo);
-			document.removeEventListener("visibilitychange", hide);
-		};
-	}, [enabled]);
-}
-function MicButton({ status, onText, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
-	const [phase, showPhase] = d("idle");
-	const now = A("idle");
-	const setPhase = (next) => {
-		now.current = next;
-		showPhase(next);
-	};
-	const [seconds, setSeconds] = d(0);
-	const rec = A(null);
-	const claim = A(null);
-	const attempt = A(0);
-	const upload = A(null);
-	const mounted = A(true);
-	const sendAfter = A(false);
-	const button = A(null);
-	const holdMic = A(null);
-	useHoldToRecord(hold && !!status, holdMic);
-	h(() => {
-		onPhase?.(phase);
-	}, [phase]);
-	const closeMic = (r) => {
-		clearInterval(r.timer);
-		r.stream.getTracks().forEach((t) => t.stop());
-		openMics.delete(r.claim);
-	};
-	const release = (r) => {
-		if (!r) return;
-		closeMic(r);
-		if (rec.current === r) rec.current = null;
-	};
-	const discard = () => {
-		attempt.current++;
-		openMics.delete(claim.current);
-		const r = rec.current;
-		if (!r) return;
-		r.cancelled = true;
-		try {
-			if (r.recorder.state !== "inactive") r.recorder.stop();
-		} catch {}
-		release(r);
-	};
-	h(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-			onPhase?.("idle");
-			if (handle) handle.current = null;
-			upload.current?.abort();
-			discard();
-		};
-	}, []);
-	if (!status) return null;
-	const usable = status.stt && canRecord();
-	const why = !status.stt ? "Speech to text is not running on the hub" : !canRecord() ? "This browser cannot record here (it needs HTTPS)" : "";
-	const fail = (message) => {
-		sendAfter.current = false;
-		if (mounted.current) {
-			setPhase("idle");
-			onError(message);
-		}
-	};
-	const stop = () => {
-		const r = rec.current;
-		if (!r || r.stopping) return;
-		r.stopping = true;
-		r.stats.ms = Math.round(performance.now() - r.stats.began);
-		try {
-			if (r.recorder.state !== "inactive") {
-				setPhase("transcribing");
-				r.recorder.stop();
-				closeMic(r);
-			} else {
-				release(r);
-				fail("Recording stopped unexpectedly.");
-			}
-		} catch {
-			release(r);
-			fail("Recording stopped unexpectedly.");
-		}
-	};
-	const transcribe = async (blob, mine) => {
-		setPhase("transcribing");
-		const controller = new AbortController();
-		upload.current = controller;
-		let res = null, body = null;
-		try {
-			res = await fetch("/voice/transcribe", {
-				method: "POST",
-				headers: {
-					"content-type": blob.type || "audio/webm",
-					...recordingHeaders(blob)
-				},
-				body: blob,
-				signal: controller.signal
-			});
-			body = await res.json().catch(() => null);
-		} catch {}
-		if (upload.current === controller) upload.current = null;
-		if (!mounted.current || mine !== attempt.current) return;
-		setPhase("idle");
-		const send = sendAfter.current;
-		sendAfter.current = false;
-		const result = readTranscription(res, body);
-		if (result.error) onError(result.error);
-		else if (!result.text.trim()) if (send) onText("", true);
-		else onError("No speech heard.");
-		else onText(result.text, send);
-	};
-	const start = async () => {
-		if (openMics.size) {
-			onError("Another recording is running on this page. Stop it first.");
-			return;
-		}
-		const mine = ++attempt.current;
-		const held = claim.current = {};
-		openMics.add(held);
-		sendAfter.current = false;
-		setPhase("starting");
-		let stream;
-		try {
-			stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		} catch (error) {
-			openMics.delete(held);
-			if (mine === attempt.current) fail(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
-			return;
-		}
-		if (!mounted.current || mine !== attempt.current) {
-			stream.getTracks().forEach((t) => t.stop());
-			return;
-		}
-		const r = {
-			recorder: null,
-			stream,
-			claim: held,
-			timer: null,
-			cancelled: false,
-			stats: recordingStats(stream)
-		};
-		const chunks = [];
-		try {
-			const mimeType = pickMime();
-			r.recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
-			r.recorder.ondataavailable = (e) => {
-				if (e.data?.size) {
-					chunks.push(e.data);
-					r.stats.chunks++;
-				}
-			};
-			r.recorder.onerror = () => {
-				if (rec.current !== r) return;
-				r.cancelled = true;
-				release(r);
-				fail("Recording failed.");
-			};
-			r.recorder.onstop = () => {
-				release(r);
-				if (r.cancelled || !mounted.current || mine !== attempt.current) return;
-				const type = (r.recorder.mimeType || mimeType || "audio/webm").split(";")[0];
-				const blob = labelled(new Blob(chunks, { type }), r.stats);
-				if (!blob.size) {
-					fail("Nothing was recorded.");
-					return;
-				}
-				transcribe(blob, mine);
-			};
-			rec.current = r;
-			r.recorder.start(1e3);
-			r.stats.began = performance.now();
-		} catch {
-			release(r);
-			fail("Could not start recording.");
-			return;
-		}
-		const began = Date.now();
-		setSeconds(0);
-		setPhase("recording");
-		r.timer = setInterval(() => {
-			const s = Math.floor((Date.now() - began) / 1e3);
-			setSeconds(s);
-			if (s >= 120) stop();
-		}, 250);
-	};
-	if (handle) handle.current = {
-		finish() {
-			if (now.current !== "recording" && now.current !== "transcribing") return false;
-			sendAfter.current = true;
-			if (now.current === "recording") stop();
-			return true;
-		},
-		cancelSend() {
-			sendAfter.current = false;
-		},
-		phase: () => now.current
-	};
-	const holding = (recording) => recording === attempt.current && !rec.current?.stopping && (now.current === "starting" || now.current === "recording");
-	const cancelHold = (recording) => {
-		if (holding(recording)) {
-			discard();
-			setPhase("idle");
-		}
-	};
-	holdMic.current = {
-		meant: () => typeof hold !== "function" || hold(),
-		ready() {
-			if (now.current !== "idle" || !button.current || button.current.disabled) return false;
-			const dialogs = [...document.querySelectorAll("dialog[open]")];
-			if (dialogs.length) return dialogs.every((d) => d.contains(button.current));
-			const focused = document.querySelector(".thread.focused");
-			return (!focused || focused.contains(button.current)) && !document.documentElement.classList.contains("terminal-full");
-		},
-		start() {
-			start();
-			return attempt.current;
-		},
-		stop(recording) {
-			if (!holding(recording)) return;
-			if (now.current === "recording") {
-				stop();
-				return;
-			}
-			cancelHold(recording);
-			onError("The microphone was not open yet, so nothing was recorded.");
-		},
-		cancel: cancelHold
-	};
-	const click = () => now.current === "recording" ? stop() : now.current === "idle" ? start() : null;
-	const clock = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-	return m$1`<button ref=${button} type="button" class=${`mic ${phase}`} disabled=${disabled || !usable || phase === "starting" || phase === "transcribing"}
-    aria-pressed=${phase === "recording"}
-    aria-label=${phase === "recording" ? "Stop dictation" : `Dictate ${what}`}
-    title=${why || (phase === "recording" ? "Stop and transcribe" : `Dictate (tap again to stop${hold ? `, or hold ${shortcut("dictate")}` : ""})`)}
-    aria-keyshortcuts=${hold ? ariaKeys("dictate") : null} onClick=${click}>
-    ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
-}
-function readTranscription(res, body) {
-	if (!res) return { error: "Transcription not confirmed: the hub did not answer." };
-	if (!res.ok) return { error: `Could not transcribe: ${errorText(body) || `HTTP ${res.status}`}` };
-	if (typeof body?.text !== "string") return { error: "Could not transcribe: the hub's answer could not be read." };
-	return { text: body.text };
-}
-async function transcribeAudio(blob, signal) {
-	let res = null, body = null;
-	try {
-		res = await fetch("/voice/transcribe", {
-			method: "POST",
-			headers: {
-				"content-type": blob.type || "audio/webm",
-				...recordingHeaders(blob)
-			},
-			body: blob,
-			signal
-		});
-		body = await res.json().catch(() => null);
-	} catch {}
-	if (signal?.aborted) return { aborted: true };
-	return readTranscription(res, body);
-}
-async function openRecording(onFail = () => {}, signal = null) {
-	const claim = {};
-	openMics.add(claim);
-	signal?.addEventListener("abort", () => {
-		if (!stream) openMics.delete(claim);
-	}, { once: true });
-	let stream;
-	try {
-		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-	} catch (error) {
-		openMics.delete(claim);
-		throw new Error(error?.name === "NotAllowedError" ? "Microphone permission was denied." : "Could not open the microphone.");
-	}
-	if (signal?.aborted) {
-		stream.getTracks().forEach((t) => t.stop());
-		throw new Error("The recording was called off.");
-	}
-	let released = false;
-	const release = () => {
-		if (!released) {
-			released = true;
-			openMics.delete(claim);
-			stream.getTracks().forEach((t) => t.stop());
-		}
-	};
-	const chunks = [];
-	const stats = recordingStats(stream);
-	let phase = "recording";
-	let settle = null;
-	let stopped = null;
-	const end = (blob) => {
-		phase = "done";
-		release();
-		settle?.(blob);
-	};
-	const lost = (message) => {
-		const unasked = phase === "recording";
-		chunks.length = 0;
-		end(null);
-		if (unasked) onFail(message);
-	};
-	let recorder;
-	try {
-		const mimeType = pickMime();
-		recorder = new MediaRecorder(stream, mimeType ? { mimeType } : void 0);
-		recorder.ondataavailable = (e) => {
-			if (phase !== "done" && e.data?.size) {
-				chunks.push(e.data);
-				stats.chunks++;
-			}
-		};
-		recorder.onerror = () => {
-			if (phase !== "done") lost("Recording failed. Nothing was sent.");
-		};
-		recorder.onstop = () => {
-			if (phase === "done") return;
-			if (phase === "recording") {
-				lost("Recording stopped unexpectedly. Nothing was sent.");
-				return;
-			}
-			const blob = labelled(new Blob(chunks, { type: (recorder.mimeType || mimeType || "audio/webm").split(";")[0] }), stats);
-			end(blob.size ? blob : null);
-		};
-		recorder.start(1e3);
-		stats.began = performance.now();
-	} catch {
-		release();
-		throw new Error("Could not start recording.");
-	}
-	return {
-		stop() {
-			if (stopped) return stopped;
-			if (phase === "done") return stopped = Promise.resolve(null);
-			phase = "stopping";
-			stats.ms = Math.round(performance.now() - stats.began);
-			stopped = new Promise((resolve) => {
-				settle = resolve;
-			});
-			try {
-				if (recorder.state !== "inactive") recorder.stop();
-				else recorder.onstop();
-			} catch {
-				end(null);
-			}
-			return stopped;
-		},
-		cancel() {
-			if (phase === "done") return;
-			chunks.length = 0;
-			end(null);
-			try {
-				if (recorder.state !== "inactive") recorder.stop();
-			} catch {}
-		}
-	};
-}
-//#endregion
 //#region web/src/one-press.js
 var RETRY_AFTER_MS = 1e3;
 function useRetryPause() {
@@ -12927,6 +14022,8 @@ function useDictation(setText) {
 	};
 }
 /**
+* place: names this form, so a recording made here keeps its field and its words
+*   come to no other one, also after the form was closed or the page reloaded.
 * fields: [{ value, set, what, oneLine, optional }], always the same ones.
 *   `what` is what its mic dictates; the keys skip an `optional` field.
 * ready(i): whether the form can be submitted, with the words for field i still
@@ -12937,10 +14034,10 @@ function useDictation(setText) {
 * popup: the form is a dialog of its own. It has the keys wherever the focus is,
 *   and after a dictation they go on to the next empty field.
 *
-* Returns { props, field(i), mic(i), submit, canSubmit, active, busy, pending,
+* Returns { props, field(i), mic(i), recordings(), submit, canSubmit, active, busy, pending,
 * locked, note, edit(set) }. Spread `props` on the <form class="text-form …">.
 */
-function useTextForm({ fields, ready, submit: send, waiting, failed, popup = false }) {
+function useTextForm({ place, fields, ready, submit: send, waiting, failed, popup = false }) {
 	const formRef = A(null);
 	const voice = useVoiceStatus();
 	const mics = fields.map((f) => useDictation(f.set));
@@ -12990,23 +14087,26 @@ function useTextForm({ fields, ready, submit: send, waiting, failed, popup = fal
 		setPending(null);
 		run();
 	}, [pending]);
-	const micFailed = (m, message) => {
+	const micFailed = (m, message, listed = false) => {
 		if (!popup && !underway.current) m.refocus();
-		setNote(underway.current ? `${message.replace(/\.?$/, ".")} ${failed}` : message);
+		setNote(underway.current ? `${message.replace(/\.?$/, ".")} ${failed}` : listed ? "" : message);
 		underway.current = false;
 		pause.start();
 		setPending(null);
 	};
 	const dictated = (i, words, thenSend) => {
-		if (!words.trim()) {
-			micFailed(mics[i], "No speech heard.");
-			return;
-		}
 		if (!popup && !thenSend) mics[i].refocus();
 		mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
 		setNote("");
 		if (thenSend) setPending("send");
 	};
+	const into = (i) => `form:${place}:${i}`;
+	const latest = A(null);
+	latest.current = (i, words, id) => dictated(i, words, !!mics[i].mic.current?.takeSend(id));
+	h(() => {
+		const off = fields.map((_, i) => receive(into(i), { take: (words, id) => latest.current(i, words, id) }));
+		return () => off.forEach((end) => end());
+	}, [place]);
 	const holdMic = () => {
 		if (!popup && keysForm() !== formRef.current) return -1;
 		const focused = mics.findIndex((m) => m.field.current === document.activeElement);
@@ -13014,13 +14114,14 @@ function useTextForm({ fields, ready, submit: send, waiting, failed, popup = fal
 		const empty = mics.findIndex((m, i) => !fields[i].optional && !m.field.current?.value.trim());
 		return empty >= 0 ? empty : mics.length - 1;
 	};
-	const mic = (i) => voice?.stt && canRecord() && m$1`<${MicButton} status=${voice} what=${fields[i].what} hold=${() => holdMic() === i}
+	const mic = (i) => voice?.stt && canRecord() && m$1`<${MicButton} key=${into(i)} into=${into(i)} status=${voice} what=${fields[i].what} hold=${() => holdMic() === i}
     disabled=${locked || active >= 0 && active !== i} handle=${mics[i].mic}
     onPhase=${(phase) => {
 		mics[i].setPhase(phase);
 		if (phase === "starting") setNote("");
 	}}
-    onText=${(words, thenSend) => dictated(i, words, thenSend)} onError=${(message) => micFailed(mics[i], message)} />`;
+    onError=${(message, listed) => micFailed(mics[i], message, listed)} />`;
+	const recordings = () => m$1`<${Recordings} into=${fields.map((_, i) => into(i))} />`;
 	const field = (i) => ({
 		ref: mics[i].field,
 		value: fields[i].value,
@@ -13039,6 +14140,7 @@ function useTextForm({ fields, ready, submit: send, waiting, failed, popup = fal
 		},
 		field,
 		mic,
+		recordings,
 		submit,
 		canSubmit,
 		active,
@@ -13056,6 +14158,7 @@ function useTextForm({ fields, ready, submit: send, waiting, failed, popup = fal
 function VerificationForm({ taskId, complete, cancel }) {
 	const [note, setNote] = d("");
 	const text = useTextForm({
+		place: `verify:${taskId}`,
 		fields: [{
 			value: note,
 			set: setNote,
@@ -13073,6 +14176,7 @@ function VerificationForm({ taskId, complete, cancel }) {
         placeholder="How to use or verify the result, and where to look." ...${text.field(0)} />
       ${text.mic(0)}
     </div>
+    ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
       <button type="button" class="mini" disabled=${text.locked} onClick=${cancel}>cancel</button>
@@ -14859,6 +15963,7 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
 		}
 	};
 	const text = useTextForm({
+		place: `board:${teamId}:${replyTo ?? "new"}`,
 		fields: [{
 			value: subject,
 			set: setSubject,
@@ -14886,6 +15991,7 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
       <textarea aria-label=${name} rows="4" placeholder=${`Enter to ${replyTo === null ? "post" : "reply"} · ${ENTER_HINT}`} ...${text.field(1)} />
       ${text.mic(1)}
     </div>
+    ${text.recordings()}
     <div class="board-compose-actions">
       ${tooLong && m$1`<span role="alert">Post exceeds the 16 KB limit.</span>`}
       ${error && m$1`<span role="alert">${error}</span>`}
@@ -15352,6 +16458,7 @@ function TaskCommentForm({ task: t, thread, teamName }) {
 		await thread.load();
 	};
 	const text = useTextForm({
+		place: `comment:${t.id}`,
 		fields: [{
 			value: draft,
 			set: setDraft,
@@ -15369,6 +16476,7 @@ function TaskCommentForm({ task: t, thread, teamName }) {
         placeholder=${`Comment${who} · Enter to post`} ...${text.field(0)} />
       ${text.mic(0)}
     </div>
+    ${text.recordings()}
     <div class="task-thread-actions">
       <label class="comment-to">to <select aria-label="Who gets this comment" value=${to.kind} disabled=${text.locked}
         title=${to.names.join(", ")} onChange=${(e) => text.edit(setKind)(e.target.value)}>
@@ -15840,6 +16948,7 @@ function TaskEdit({ task, refresh, done }) {
 		await refresh();
 	};
 	const text = useTextForm({
+		place: `task-edit:${task.id}`,
 		fields: [{
 			value: title,
 			set: setTitle,
@@ -15864,6 +16973,7 @@ function TaskEdit({ task, refresh, done }) {
       <textarea aria-label="Description" rows="5" placeholder="Description (optional)" ...${text.field(1)} />
       ${text.mic(1)}
     </div>
+    ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
       <button type="button" class="mini" disabled=${text.locked} onClick=${done}>cancel</button>
@@ -16332,6 +17442,7 @@ function NoteForm({ agent, save, cancel }) {
 	const [clearing, setClearing] = d(false);
 	const tooLong = note.length > NOTE_LIMIT;
 	const text = useTextForm({
+		place: `note:${agent.user_id}`,
 		fields: [{
 			value: note,
 			set: setNote,
@@ -16350,6 +17461,7 @@ function NoteForm({ agent, save, cancel }) {
         placeholder=${`Enter to save · ${ENTER_HINT}`} ...${text.field(0)} />
       ${text.mic(0)}
     </div>
+    ${text.recordings()}
     <div class="owner-note-actions"><button class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save note"}</button>
       <button type="button" class="mini" disabled=${locked} onClick=${cancel}>cancel</button>
       ${agent.owner_note && m$1`<button type="button" class="mini" disabled=${locked}
@@ -17020,571 +18132,6 @@ function SwitchHarnessButton({ r, refresh, report }) {
   `;
 }
 //#endregion
-//#region web/src/outcome.js
-function structured(body) {
-	return body !== null && typeof body === "object" && !Array.isArray(body);
-}
-function deliveryOutcome(httpOk, body) {
-	if (!structured(body)) return {
-		status: "uncertain",
-		reason: "the server's answer could not be read"
-	};
-	const b = body;
-	if (b.status === "delivered") return {
-		status: "delivered",
-		reason: null
-	};
-	if (b.status === "unknown") return {
-		status: "unknown",
-		reason: b.delivery_error || "result lost"
-	};
-	if (b.status === "held" || b.status === "pending") return {
-		status: "held",
-		reason: b.delivery_error || "waiting for the agent"
-	};
-	if (b.status === "cancelled") return {
-		status: "cancelled",
-		reason: b.delivery_error || "cancelled"
-	};
-	if (b.status === "failed") return {
-		status: "failed",
-		reason: b.delivery_error || "delivery failed"
-	};
-	const detail = structured(b.detail) ? b.detail : {};
-	if (detail.status === "unknown") return {
-		status: "unknown",
-		reason: detail.error || detail.detail || "result lost"
-	};
-	if (!httpOk && (detail.error || b.error)) return {
-		status: "failed",
-		reason: detail.error || b.error
-	};
-	return {
-		status: "uncertain",
-		reason: "the server's answer was not recognised"
-	};
-}
-function unansweredOutcome(err) {
-	return {
-		status: "uncertain",
-		reason: err && err.message || "no answer from the server"
-	};
-}
-function spawnTarget(nodes, selected, harnesses) {
-	const all = Array.isArray(nodes) ? nodes : [];
-	const dirsOf = (n) => n && Array.isArray(n.spawn_dirs) ? n.spawn_dirs : [];
-	const here = {
-		ok: true,
-		remote: false,
-		node: null,
-		harnesses,
-		dirs: dirsOf(all.find((n) => n.local) || null),
-		reason: null
-	};
-	if (!selected) return here;
-	const n = all.find((x) => x.name === selected);
-	const blocked = (reason) => ({
-		ok: false,
-		remote: true,
-		node: selected,
-		harnesses: [],
-		dirs: [],
-		reason
-	});
-	if (!n) return blocked(`${selected} is no longer enrolled`);
-	if (n.local) return here;
-	if (!n.connected) return blocked(`${selected} is not connected`);
-	const offered = (harnesses || []).filter((h) => (n.harnesses || []).includes(h.flavor));
-	if (offered.length === 0) return blocked(`${selected} reports no spawnable harness`);
-	return {
-		ok: true,
-		remote: true,
-		node: selected,
-		harnesses: offered,
-		dirs: dirsOf(n),
-		reason: null
-	};
-}
-function spawnOutcome(httpOk, body) {
-	if (!structured(body)) return {
-		status: "uncertain",
-		reason: "the server's answer could not be read"
-	};
-	const b = body;
-	if (b.launch === "ok" && b.user_id) return {
-		status: "ok",
-		reason: null,
-		user: b.user_id
-	};
-	if (b.launch === "unknown") return {
-		status: "unknown",
-		reason: b.launch_error || "the launch command did not report back",
-		user: b.user_id
-	};
-	const detail = structured(b.detail) ? b.detail : {};
-	if (detail.status === "unknown") return {
-		status: "unknown",
-		reason: detail.detail || detail.error || "no report"
-	};
-	if (!httpOk && (detail.status === "failed" || detail.error || detail.detail || b.error)) return {
-		status: "failed",
-		reason: detail.detail || detail.error || b.error || "spawn failed"
-	};
-	return {
-		status: "uncertain",
-		reason: "the server's answer was not recognised"
-	};
-}
-//#endregion
-//#region web/src/outbox.js
-var OUTBOX_PREFIX = "agent-swarm:outbox:";
-var LOCK_PREFIX = "agent-swarm-outbox:";
-var RETRY_DELAYS_MS = [
-	2e3,
-	5e3,
-	15e3,
-	3e4,
-	6e4
-];
-var REQUEST_TIMEOUT_MS = 3e4;
-var TICK_MS = 1e3;
-function classify(httpStatus, body) {
-	const messageId = body?.message_id ?? body?.detail?.message_id ?? null;
-	if (httpStatus === 0) return {
-		done: false,
-		kind: "transient",
-		reason: NO_ANSWER,
-		messageId
-	};
-	const outcome = deliveryOutcome(httpStatus >= 200 && httpStatus < 300, body);
-	if ([
-		"delivered",
-		"unknown",
-		"held",
-		"cancelled"
-	].includes(outcome.status)) return {
-		done: true,
-		status: outcome.status,
-		reason: outcome.reason,
-		messageId
-	};
-	const why = outcome.status === "failed" ? outcome.reason : detailText(body) || `HTTP ${httpStatus}`;
-	if (httpStatus === 409) return {
-		done: false,
-		kind: "offline",
-		reason: why,
-		messageId
-	};
-	if (httpStatus >= 400 && httpStatus < 500 && ![
-		408,
-		425,
-		429
-	].includes(httpStatus)) return {
-		done: false,
-		kind: "refused",
-		reason: why,
-		messageId
-	};
-	return {
-		done: false,
-		kind: "transient",
-		reason: outcome.status === "uncertain" && httpStatus >= 500 ? `HTTP ${httpStatus}` : why,
-		messageId
-	};
-}
-function detailText(body) {
-	const d = body?.detail;
-	if (typeof d === "string") return d;
-	if (d && typeof d === "object" && !Array.isArray(d)) return d.error || d.detail || "";
-	if (Array.isArray(d)) return d.map((e) => e?.msg).filter(Boolean).join("; ");
-	return "";
-}
-var retryDelay = (attempts) => RETRY_DELAYS_MS[Math.min(Math.max(attempts, 1), RETRY_DELAYS_MS.length) - 1];
-function liveness(recipient) {
-	if (!recipient) return {
-		alive: false,
-		sign: "gone"
-	};
-	return {
-		alive: !!recipient.pane_alive,
-		sign: [
-			recipient.pane_alive,
-			recipient.registered_at,
-			recipient.tmux_pane,
-			recipient.node
-		].join("|")
-	};
-}
-function heads(items) {
-	const seen = /* @__PURE__ */ new Map();
-	for (const item of items) if (!seen.has(item.recipient)) seen.set(item.recipient, item);
-	return seen;
-}
-var NO_ANSWER = "no answer from the hub";
-var retried = (item) => item.state === "failed" && (item.wish ? item.wish === "discard" : item.kind === "transient");
-function due(items, now, busy = /* @__PURE__ */ new Set()) {
-	return [...heads(items).values()].filter((item) => {
-		if (busy.has(item.recipient)) return false;
-		if (item.state === "queued" || item.state === "sending") return true;
-		return retried(item) && (item.nextAt ?? 0) <= now;
-	});
-}
-function parseItems(raw) {
-	let list;
-	try {
-		list = JSON.parse(raw || "[]");
-	} catch {
-		return [];
-	}
-	if (!Array.isArray(list)) return [];
-	return list.filter((i) => i && typeof i === "object" && typeof i.client_id === "string" && typeof i.recipient === "string" && typeof i.content === "string").map((i) => ({
-		error: "",
-		kind: null,
-		attempts: 0,
-		nextAt: 0,
-		messageIds: [],
-		text: i.content,
-		...i
-	}));
-}
-var events = new EventTarget();
-var unsaved = /* @__PURE__ */ new Map();
-var trimmed = /* @__PURE__ */ new Map();
-var busy = /* @__PURE__ */ new Set();
-var refresh = null;
-var timer = null;
-var lastSigns = /* @__PURE__ */ new Map();
-var seq = 0;
-function stored() {
-	const items = [];
-	try {
-		for (let i = 0; i < localStorage.length; i++) {
-			const key = localStorage.key(i);
-			if (!key?.startsWith("agent-swarm:outbox:")) continue;
-			items.push(...parseItems(`[${localStorage.getItem(key)}]`));
-		}
-	} catch {}
-	return items;
-}
-function read() {
-	const byId = new Map(stored().map((i) => [i.client_id, i]));
-	for (const [id, item] of trimmed) {
-		const kept = byId.get(id);
-		if (kept && kept.state === item.state && (kept.wish ?? null) === (item.wish ?? null) && (item.wish || kept.kind === item.kind)) byId.set(id, item);
-		else trimmed.delete(id);
-	}
-	for (const [id, item] of unsaved) byId.set(id, item);
-	return [...byId.values()].sort((a, b) => (a.order ?? a.ts) - (b.order ?? b.ts) || (a.client_id < b.client_id ? -1 : 1));
-}
-function compact(item) {
-	const { error, nextAt, messageIds, offlineSign, reply_preview, text, attempts, ...kept } = item;
-	if (kept.wish) delete kept.kind;
-	else delete kept.wish;
-	const small = text === void 0 || text === item.content ? kept : {
-		...kept,
-		text
-	};
-	return item.state === "failed" || attempts === void 0 ? small : {
-		...small,
-		attempts
-	};
-}
-function save(item) {
-	const key = OUTBOX_PREFIX + item.client_id;
-	trimmed.delete(item.client_id);
-	try {
-		localStorage.setItem(key, JSON.stringify(item));
-		unsaved.delete(item.client_id);
-	} catch {
-		try {
-			localStorage.setItem(key, JSON.stringify(compact(item)));
-			unsaved.delete(item.client_id);
-			trimmed.set(item.client_id, item);
-		} catch {
-			unsaved.set(item.client_id, item);
-		}
-	}
-	events.dispatchEvent(new Event("change"));
-}
-function drop(clientId) {
-	unsaved.delete(clientId);
-	trimmed.delete(clientId);
-	try {
-		localStorage.removeItem(OUTBOX_PREFIX + clientId);
-	} catch {}
-	events.dispatchEvent(new Event("change"));
-}
-function patch(clientId, fields) {
-	const item = read().find((i) => i.client_id === clientId);
-	if (!item) return false;
-	save({
-		...item,
-		...fields
-	});
-	return true;
-}
-var outboxError = () => unsaved.size ? "This device could not save the outbox. Keep this tab open until it empties." : "";
-function enqueue(message) {
-	const now = Date.now();
-	const item = {
-		state: "queued",
-		error: "",
-		kind: null,
-		attempts: 0,
-		nextAt: 0,
-		messageIds: [],
-		ts: now / 1e3,
-		order: now + seq++ % 1e3 / 1e3,
-		...message
-	};
-	save(item);
-	pump();
-	return item;
-}
-var requeue = (item) => patch(item.client_id, {
-	state: "queued",
-	kind: null,
-	wish: null,
-	error: "",
-	nextAt: 0,
-	attempts: Math.max(1, item.attempts || 0)
-});
-function retry(clientId) {
-	const item = read().find((i) => i.client_id === clientId);
-	if (item) requeue(item);
-	pump();
-}
-var neverSent = (item) => item.state === "queued" && !item.attempts;
-function withdrawal(httpStatus, body) {
-	const known = [
-		"cancelled",
-		"delivered",
-		"unknown",
-		"pending"
-	].includes(body?.status);
-	return httpStatus >= 200 && httpStatus < 300 && known ? body.status : null;
-}
-async function withdraw(item, { wish = "discard", take = () => true } = {}) {
-	const clientId = item.client_id;
-	const find = () => read().find((i) => i.client_id === clientId);
-	const present = find();
-	if (present && neverSent(present)) {
-		if (!take(present)) return null;
-		drop(clientId);
-		pump();
-		return "cancelled";
-	}
-	save({
-		...present || item,
-		state: "failed",
-		wish,
-		error: "",
-		nextAt: Date.now() + 2 * REQUEST_TIMEOUT_MS
-	});
-	const status = await withRecipient(item.recipient, async () => {
-		const now = find();
-		if (now?.wish !== wish) return null;
-		patch(clientId, {
-			error: "",
-			nextAt: Date.now() + REQUEST_TIMEOUT_MS
-		});
-		const res = await request("/owner/cancel", { client_id: clientId });
-		const answer = withdrawal(res.status, res.body);
-		if (!answer) {
-			const attempts = (now.attempts || 0) + 1;
-			patch(clientId, {
-				error: res.status ? res.error || `HTTP ${res.status}` : NO_ANSWER,
-				attempts,
-				nextAt: Date.now() + retryDelay(attempts)
-			});
-			return null;
-		}
-		await showHubCopy();
-		if (answer === "cancelled" && !take(now)) {
-			patch(clientId, { error: "it is cancelled, but the message box could not take it" });
-			return null;
-		}
-		drop(clientId);
-		if (answer !== "cancelled") events.dispatchEvent(new CustomEvent("kept", { detail: {
-			wish,
-			status: answer
-		} }));
-		return answer;
-	});
-	pump();
-	return status;
-}
-function hiddenIds(items) {
-	return new Set(items.flatMap((i) => i.messageIds || []));
-}
-function standsFor(items) {
-	const ids = hiddenIds(items);
-	const clientIds = new Set(items.map((i) => i.client_id));
-	return (m) => ids.has(m.id) || m.sender === "owner" && !!m.client_id && clientIds.has(m.client_id);
-}
-function recover() {
-	for (const i of read()) if (retried(i)) patch(i.client_id, { nextAt: 0 });
-	pump();
-}
-function observe(recipients) {
-	const byId = new Map((recipients || []).map((r) => [r.user_id, r]));
-	lastSigns = new Map([...byId].map(([id, r]) => [id, liveness(r)]));
-	let woke = false;
-	const items = read();
-	for (const head of heads(items).values()) {
-		if (head.state !== "failed" || head.kind !== "offline" || head.wish) continue;
-		const now = liveness(byId.get(head.recipient));
-		if (now.alive && now.sign !== head.offlineSign) {
-			woke = true;
-			requeue(head);
-		}
-	}
-	if (woke) pump();
-}
-async function request(url, json) {
-	const controller = new AbortController();
-	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-	try {
-		return await api(url, {
-			signal: controller.signal,
-			json
-		});
-	} finally {
-		clearTimeout(timeout);
-	}
-}
-async function showHubCopy() {
-	if (refresh) await Promise.race([refresh(), new Promise((resolve) => setTimeout(resolve, 5e3))]);
-}
-async function withRecipient(recipient, run) {
-	while (busy.has(recipient)) await new Promise((resolve) => setTimeout(resolve, 50));
-	busy.add(recipient);
-	try {
-		return navigator.locks?.request ? await navigator.locks.request(LOCK_PREFIX + recipient, run) : await run();
-	} finally {
-		busy.delete(recipient);
-	}
-}
-async function attempt(clientId, recipient) {
-	busy.add(recipient);
-	let ran = false;
-	try {
-		const run = async () => {
-			const head = heads(read()).get(recipient);
-			if (!head || head.client_id !== clientId || head.wish || !due([head], Date.now()).length) return;
-			ran = true;
-			patch(clientId, { state: "sending" });
-			const res = await request("/owner/send", {
-				recipient: head.recipient,
-				content: head.content,
-				attachments: head.attachments || [],
-				...head.context && { context: head.context },
-				reply_to: head.reply_to ?? null,
-				client_id: head.client_id
-			});
-			const result = classify(res.status, res.body);
-			const takenBack = () => {
-				const i = read().find((i) => i.client_id === clientId);
-				return !i || !!i.wish;
-			};
-			if (takenBack()) return;
-			if (result.done) {
-				await showHubCopy();
-				if (takenBack()) return;
-				drop(clientId);
-				events.dispatchEvent(new CustomEvent("settled", { detail: {
-					clientId,
-					recipient,
-					ok: true,
-					status: result.status,
-					reason: result.reason,
-					messageId: result.messageId
-				} }));
-				return;
-			}
-			const ids = result.messageId ? [.../* @__PURE__ */ new Set([...head.messageIds || [], result.messageId])] : head.messageIds || [];
-			const attempts = (head.attempts || 0) + 1;
-			patch(clientId, {
-				state: "failed",
-				kind: result.kind,
-				error: result.reason,
-				attempts,
-				messageIds: ids,
-				nextAt: result.kind === "transient" ? Date.now() + retryDelay(attempts) : 0,
-				offlineSign: lastSigns.get(recipient)?.sign ?? null
-			});
-			events.dispatchEvent(new CustomEvent("settled", { detail: {
-				clientId,
-				recipient,
-				ok: false,
-				kind: result.kind,
-				reason: result.reason
-			} }));
-		};
-		if (navigator.locks?.request) await navigator.locks.request(LOCK_PREFIX + recipient, { ifAvailable: true }, (lock) => lock ? run() : null);
-		else await run();
-	} finally {
-		busy.delete(recipient);
-	}
-	if (ran) pump();
-}
-function pump() {
-	for (const i of read()) if (i.wish === "edit" && !i.error && (i.nextAt ?? 0) <= Date.now()) patch(i.client_id, { error: NO_ANSWER });
-	for (const head of due(read(), Date.now(), busy)) if (head.wish) withdraw(head);
-	else attempt(head.client_id, head.recipient);
-}
-function startOutbox(refreshState) {
-	refresh = refreshState;
-	if (timer) return;
-	window.addEventListener("storage", (e) => {
-		if (e.key !== null && !e.key.startsWith("agent-swarm:outbox:")) return;
-		events.dispatchEvent(new Event("change"));
-		pump();
-	});
-	window.addEventListener("online", recover);
-	timer = setInterval(pump, TICK_MS);
-	pump();
-}
-function onSettled(listener) {
-	events.addEventListener("settled", listener);
-	return () => events.removeEventListener("settled", listener);
-}
-function onKept(listener) {
-	const heard = (e) => listener(e.detail);
-	events.addEventListener("kept", heard);
-	return () => events.removeEventListener("kept", heard);
-}
-function useOutbox() {
-	const [items, setItems] = d(read);
-	h(() => {
-		const update = () => setItems(read());
-		events.addEventListener("change", update);
-		update();
-		return () => events.removeEventListener("change", update);
-	}, []);
-	return items;
-}
-function outboxMessage(item, isHead) {
-	return {
-		id: `outbox-${item.client_id}`,
-		outbox: {
-			...item,
-			isHead
-		},
-		pending: true,
-		sender: "owner",
-		recipient: item.recipient,
-		content: item.content,
-		context: item.context ?? null,
-		reply_to: item.reply_to ?? null,
-		reply_preview: item.reply_preview ?? null,
-		attachments: item.attachments || [],
-		ts: item.ts,
-		status: item.state === "failed" ? "failed" : "delivered",
-		delivery_error: item.error || null
-	};
-}
-//#endregion
 //#region web/src/page-update.js
 var PLACE_KEY = "agent-swarm:update-place";
 var RESTART_LATE_S = 120;
@@ -17629,13 +18176,9 @@ var NO_TEXT = [
 	"file",
 	"number"
 ].map((type) => `[type=${type}]`).join();
-var RECORDING = ["recording", "transcribing"].map((phase) => `.mic.${phase}`).concat([
-	"starting",
-	"listening",
-	"transcribing"
-].map((phase) => `.walkie-talk.${phase}`));
+var RECORDING = [".mic.recording"].concat(["starting", "listening"].map((phase) => `.walkie-talk.${phase}`));
 var UPLOADING = ".compose-images [role=status]";
-var loses = () => !!outboxError() || !!document.querySelector([...RECORDING, UPLOADING].join()) || [...document.querySelectorAll(`textarea, input:not(${NO_TEXT})`)].some((field) => field.value.trim() && !field.closest(KEPT));
+var loses = () => !!outboxError() || savingRecording() || !!document.querySelector([...RECORDING, UPLOADING].join()) || [...document.querySelectorAll(`textarea, input:not(${NO_TEXT})`)].some((field) => field.value.trim() && !field.closest(KEPT));
 async function reloadPage() {
 	if (loses() && !await confirmDialog("Something on this page is not saved or sent yet. Reload anyway?", { confirmLabel: "reload" })) return;
 	const now = {
@@ -18410,6 +18953,7 @@ function MarkSeen({ m, refresh }) {
 var draftEvents = new EventTarget();
 var mountedDrafts = /* @__PURE__ */ new Set();
 var joinText = (before, after) => {
+	if (!after) return before || "";
 	const head = (before || "").replace(/\s+$/, "");
 	return head ? `${head}\n\n${after}` : after;
 };
@@ -18432,11 +18976,17 @@ function intoDraft(item) {
 	} }));
 	return true;
 }
-var editIntoDraft = (item) => withdraw(item, {
-	wish: "edit",
-	take: intoDraft
-});
-var replyKey = (r) => r ? `${r.id}\u0000${r.quote || ""}` : "";
+var editIntoDraft = async (item) => {
+	const now = find(item.client_id);
+	if (!now?.recording) return withdraw(item, {
+		wish: "edit",
+		take: intoDraft
+	});
+	if (!intoDraft(now)) return null;
+	if (now.kind === "lost") withdraw(now);
+	else recordingInto(now.client_id, draftKeyFor(now.recipient));
+	return "cancelled";
+};
 function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {}, hidden = false }) {
 	const narrow = useMedia(COMPACT_LAYOUT);
 	const compact = focused && narrow;
@@ -18451,36 +19001,16 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setDraftReply(null);
 	};
 	const composerRef = A(null);
-	const { cursor, insert } = useWordsAtCursor(composerRef, setText);
+	const { cursor, insert, at } = useWordsAtCursor(composerRef, setText);
 	const voice = useVoiceStatus();
 	const mic = A(null);
 	const [micPhase, setMicPhase] = d("idle");
-	const [awaitingMic, setAwaitingMic] = d(false);
-	const [autoSend, setAutoSend] = d(false);
-	const sendIntent = A(false);
-	const sentReply = A("");
 	const pause = useRetryPause();
-	const dropIntent = () => {
-		sendIntent.current = false;
-		setAwaitingMic(false);
-		setAutoSend(false);
-	};
-	const cancelPending = () => {
-		mic.current?.cancelSend();
-		dropIntent();
-	};
-	const replyChanged = () => setStatus({
-		tone: "warning",
-		message: "The reply changed, so nothing was sent. The words stay in the draft."
-	});
 	const draftKey = draftKeyFor(recipient);
-	const attachments = useAttachments(images, pause.edit(setImages), (message) => {
-		if (sendIntent.current) cancelPending();
-		setStatus({
-			tone: "error",
-			message
-		});
-	}, draftKey);
+	const attachments = useAttachments(images, pause.edit(setImages), (message) => setStatus({
+		tone: "error",
+		message
+	}), draftKey);
 	const { uploading, dragging } = attachments;
 	const loadDraft = () => {
 		const draft = readJSON(draftKey);
@@ -18493,25 +19023,21 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setStatus(null);
 		cursor.current = null;
 		pause.clear();
-		dropIntent();
 		const reload = (e) => {
 			if (e.detail.key !== draftKey) return;
-			if (sendIntent.current) {
-				cancelPending();
-				setStatus({
-					tone: "warning",
-					message: "An edited message came back into the draft, so nothing was sent."
-				});
-			}
 			const { item } = e.detail;
-			pause.clear();
 			setText((t) => joinText(t, item.text ?? item.content));
 			setImages((i) => joinImages(i, item.attachments));
 			setDraftReply((r) => r || item.reply || null);
 		};
 		mountedDrafts.add(draftKey);
 		draftEvents.addEventListener("reload", reload);
+		const off = receive(draftKey, {
+			take: insert,
+			holds: (words) => !!readJSON(draftKey)?.text?.includes(words)
+		});
 		return () => {
+			off();
 			mountedDrafts.delete(draftKey);
 			draftEvents.removeEventListener("reload", reload);
 		};
@@ -18534,7 +19060,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		let timer;
 		const off = onSettled((e) => {
 			if (e.detail.recipient !== recipient) return;
-			const { ok, status: hub, kind, reason } = e.detail;
+			const { ok, status: hub, kind, reason, recording } = e.detail;
 			const next = ok ? hub === "delivered" ? {
 				tone: "sent",
 				message: "delivered"
@@ -18549,7 +19075,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 				message: `outcome unknown: ${reason}. The agent may have it; see the marked message.`
 			} : {
 				tone: kind === "transient" ? "warning" : "error",
-				message: `not sent: ${reason}. It waits in the outbox${kind === "transient" ? " and will be tried again" : ""}.${outboxError() ? ` ${outboxError()}` : ""}`
+				message: `not sent: ${reason.replace(/\.$/, "")}. ${kind === "transient" ? "It waits in the outbox and will be tried again." : !recording ? "It waits in the outbox." : kind === "lost" ? "The message is kept above." : "The recording is kept above."}${outboxError() ? ` ${outboxError()}` : ""}`
 			};
 			setStatus(next);
 			clearTimeout(timer);
@@ -18580,34 +19106,18 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 	const hasContent = !!text.trim() || images.length > 0;
 	const micBusy = micPhase === "recording" || micPhase === "transcribing";
 	const ready = uploading === 0;
-	const waiting = awaitingMic || autoSend;
-	const sendable = (phase) => ready && !waiting && phase !== "starting" && (hasContent || phase !== "idle");
+	const sendable = (phase) => ready && phase !== "starting" && (hasContent || phase !== "idle");
 	const canSend = sendable(micPhase);
-	const send = async (e, auto = false) => {
+	const sentText = A(null);
+	_(() => {
+		sentText.current = null;
+	}, [text, images]);
+	const send = (e) => {
 		e?.preventDefault();
-		if (!auto) {
-			const phase = mic.current?.phase() ?? "idle";
-			if (!sendable(phase) || sendIntent.current || pause.on()) return;
-			if (phase !== "idle") {
-				sendIntent.current = true;
-				sentReply.current = replyKey(reply);
-				setAwaitingMic(true);
-				setStatus({
-					tone: "pending",
-					message: "transcribing, then sending…",
-					mic: true
-				});
-				if (mic.current.finish()) return;
-				dropIntent();
-				setStatus(null);
-			}
-		}
-		if (!ready || !hasContent) return;
-		const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
-		enqueue({
-			client_id: newClientId(),
+		const phase = mic.current?.phase() ?? "idle";
+		if (!sendable(phase) || pause.on()) return;
+		const message = {
 			recipient,
-			content,
 			attachments: images,
 			text,
 			reply_to: reply?.id || null,
@@ -18621,7 +19131,21 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 				quote: reply.quote || "",
 				content: replySnippet(reply)
 			} : null
-		});
+		};
+		if (sentText.current === text && phase === "idle" && hasContent) return;
+		if (phase === "idle" || !mic.current.send({
+			...message,
+			at: at()
+		})) {
+			if (!hasContent) return;
+			const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
+			enqueue$2({
+				client_id: newClientId(),
+				content,
+				...message
+			});
+		}
+		sentText.current = text;
 		clearReply();
 		setDraftReply(null);
 		setOptionsOpen(false);
@@ -18639,66 +19163,38 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		setStatus(null);
 		composerRef.current?.focus();
 	};
-	h(() => {
-		if (!autoSend || !ready) return;
-		dropIntent();
-		if (replyKey(reply) !== sentReply.current) {
-			replyChanged();
-			return;
-		}
-		if (hasContent) send(null, true);
-		else {
-			pause.start();
-			setStatus({
-				tone: "error",
-				message: "No speech heard. Nothing sent."
-			});
-		}
-	}, [autoSend, ready]);
 	_(() => {
 		pause.clear();
-	}, [replyKey(reply)]);
+	}, [reply?.id, reply?.quote]);
 	const wasHidden = A(hidden);
 	h(() => {
-		if (hidden && !wasHidden.current && (micBusy || micPhase === "starting" || sendIntent.current)) {
-			dropIntent();
-			setStatus({
-				tone: "warning",
-				message: "Dictation stopped for walkie-talkie mode. Nothing was sent; the typed draft is kept.",
-				mic: true
-			});
-		}
+		if (hidden && !wasHidden.current && (micBusy || micPhase === "starting")) setStatus({
+			tone: "warning",
+			message: "Dictation stopped for walkie-talkie mode. Nothing was sent; its words come into the draft.",
+			mic: true
+		});
 		wasHidden.current = hidden;
 	}, [hidden]);
-	h(() => {
-		if (!sendIntent.current || replyKey(reply) === sentReply.current) return;
-		cancelPending();
-		replyChanged();
-	}, [replyKey(reply)]);
-	const dictated = (words, thenSend = false) => {
-		if (thenSend) setAutoSend(true);
-		if (!words) return;
-		insert(words);
-		setStatus((s) => s?.mic ? null : s);
-	};
-	const micButton = m$1`<${MicButton} key=${recipient} hold=${() => focused || !keysForm()} status=${voice} disabled=${waiting} onText=${dictated}
-    onPhase=${setMicPhase} handle=${mic}
-    onError=${(message) => {
+	const micButton = m$1`<${MicButton} key=${recipient} into=${draftKey} keep hold=${() => focused || !keysForm()} status=${voice}
+    onPhase=${(phase) => {
+		setMicPhase(phase);
+		if (phase === "recording") setStatus((s) => s?.mic ? null : s);
+	}} handle=${mic}
+    onError=${(message, listed) => {
 		pause.start();
-		dropIntent();
-		setStatus({
+		if (!listed) setStatus({
 			tone: "error",
 			message,
 			mic: true
 		});
 	}} />`;
 	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}
-    title=${micBusy && !waiting ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
-    ${waiting ? "transcribing…" : uploading ? "uploading…" : "send"}
+    title=${micPhase === "recording" ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
+    ${uploading ? "uploading…" : "send"}
   </button>`;
 	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
 	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter} ...${waiting ? {} : attachments.dropProps}>
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter} ...${attachments.dropProps}>
     ${reply && m$1`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
@@ -18707,12 +19203,12 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
       ${compact ? m$1`<button type="button" class="compose-options-toggle" aria-label="Message options"
         aria-expanded=${optionsOpen} aria-controls=${optionsId}
         onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
-      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2} readOnly=${waiting}
+      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
         onInput=${(e) => pause.edit(setText)(e.target.value)}
         onBlur=${(e) => {
 		cursor.current = e.target.selectionEnd;
 	}}
-        onPaste=${waiting ? void 0 : attachments.onPaste}
+        onPaste=${attachments.onPaste}
         onKeyDown=${(e) => {
 		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) if (e.repeat) e.preventDefault();
 		else send(e);
@@ -18725,14 +19221,15 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
       ${!hidden && micButton}
       ${compact && submit}
     </div>
-    <${AttachmentPicker} files=${images} controls=${attachments} disabled=${waiting} />
+    <${AttachmentPicker} files=${images} controls=${attachments} />
+    <${Recordings} into=${[draftKey]} />
     <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
       <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
       ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
       <${VoicePicker} status=${voice} />
       <div class="actions">
         ${!compact && feedback}
-        ${(text || images.length > 0) && m$1`<button type="button" class="mini" disabled=${waiting} onClick=${clearDraft}>clear</button>`}
+        ${(text || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
         ${!compact && submit}
       </div>
     </div>
@@ -18832,6 +19329,7 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 	const targetExists = !assignee || (assignee.startsWith("t:") ? teams.some((t) => `t:${t.id}` === assignee) : agents.some((r) => r.user_id === assignee));
 	const attachments = useAttachments(files, (next) => text.edit(setFiles)(next), setStatus, draftKey);
 	const text = useTextForm({
+		place: `${draftKey}`,
 		fields: [{
 			value: title,
 			set: setTitle,
@@ -18927,6 +19425,7 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
         ...${text.field(1)} onPaste=${locked ? void 0 : attachments.onPaste} />
       ${text.mic(1)}
     </div>
+    ${text.recordings()}
     <${AttachmentPicker} files=${files} controls=${attachments} disabled=${locked} />
     <div class="task-compose-actions"><label>Assign to <select aria-label="Task assignee" value=${assignee} disabled=${locked} onChange=${(e) => text.edit(setAssignee)(e.target.value)}>
       <option value="">Unassigned</option>
@@ -19722,8 +20221,6 @@ function createWalkie(deps) {
 	};
 	let opening = null;
 	let rec = null;
-	let stopping = null;
-	let upload = null;
 	let attempt = 0;
 	let pressedAt = 0;
 	let pending = null;
@@ -19809,49 +20306,13 @@ function createWalkie(deps) {
 			});
 		});
 	}
-	async function finish() {
+	function finish() {
 		const r = rec;
 		if (!r) return;
 		rec = null;
-		stopping = r;
-		const mine = attempt;
-		set({ phase: "transcribing" });
-		const blob = await r.stop();
-		if (stopping === r) stopping = null;
-		if (mine !== attempt) return;
-		if (!blob) {
-			set({
-				phase: rest(),
-				mode: null,
-				note: "Nothing was recorded."
-			});
-			return;
-		}
-		const controller = new AbortController();
-		upload = controller;
-		const result = await deps.transcribe(blob, controller.signal);
-		if (upload === controller) upload = null;
-		if (mine !== attempt || result.aborted) return;
-		if (result.error) {
-			set({
-				phase: rest(),
-				mode: null,
-				note: result.error
-			});
-			return;
-		}
-		const text = (result.text || "").trim();
-		if (!text) {
-			set({
-				phase: rest(),
-				mode: null,
-				note: "No speech heard. Nothing sent."
-			});
-			return;
-		}
 		const floor = Math.max(0, ...latest.filter((m) => typeof m.id === "number").map((m) => m.id));
 		pending = {
-			clientId: deps.send(text),
+			clientId: deps.send(r.stop()),
 			sent: false,
 			failed: false,
 			ownId: null,
@@ -19861,9 +20322,9 @@ function createWalkie(deps) {
 		heard = Math.max(heard, floor);
 		newest = null;
 		set({
-			phase: "sending",
+			phase: "transcribing",
 			mode: null,
-			transcript: text,
+			transcript: "",
 			note: "",
 			...shown()
 		});
@@ -19925,6 +20386,15 @@ function createWalkie(deps) {
 				note: "Recording discarded. Nothing sent."
 			});
 		},
+		words({ clientId, text }) {
+			if (off() || clientId !== pending?.clientId) return;
+			pending.failed = false;
+			set({
+				transcript: text,
+				note: "",
+				phase: ["transcribing", "idle"].includes(s.phase) ? "sending" : s.phase
+			});
+		},
 		settled({ clientId, ok, status, kind, reason, messageId }) {
 			if (off() || !pending || clientId !== pending.clientId) return;
 			if (ok && status === "cancelled") {
@@ -19942,12 +20412,15 @@ function createWalkie(deps) {
 					phase: s.phase === "sending" ? "waiting" : s.phase
 				});
 				api.messages(latest);
-			} else if (kind === "transient") set({ note: `Not sent yet: ${reason}. The outbox will try again.` });
+			} else if (kind === "transient") set({
+				note: `Not sent yet: ${reason}. The outbox will try again.`,
+				phase: s.phase === "transcribing" ? "idle" : s.phase
+			});
 			else {
 				pending.failed = true;
 				set({
 					note: `Not sent: ${reason}. It waits in the outbox.`,
-					phase: s.phase === "sending" ? "idle" : s.phase
+					phase: ["sending", "transcribing"].includes(s.phase) ? "idle" : s.phase
 				});
 			}
 		},
@@ -20027,10 +20500,6 @@ function createWalkie(deps) {
 			opening = null;
 			rec?.cancel();
 			rec = null;
-			stopping?.cancel();
-			stopping = null;
-			upload?.abort();
-			upload = null;
 			deps.stopOwn();
 			set({ phase: "off" });
 		}
@@ -20083,24 +20552,18 @@ function session(recipient) {
 	walkie = createWalkie({
 		agent: recipient,
 		owner,
-		open: openRecording,
-		transcribe: transcribeAudio,
-		send(text) {
-			const clientId = newClientId();
-			enqueue({
-				client_id: clientId,
-				recipient,
-				content: text,
-				context: VOICE_CONTEXT,
-				attachments: [],
-				text
-			});
-			return clientId;
-		},
+		open: (onFail, signal) => openRecording((message, blob) => {
+			if (blob) record({ into: draftKeyFor(recipient) }, Promise.resolve({ blob }));
+			onFail(blob ? `${message} What was recorded goes into the message box.` : message);
+		}, signal),
+		send: (blob) => record({
+			recipient,
+			context: VOICE_CONTEXT
+		}, blob.then((b) => b ? { blob: b } : { error: "Nothing was recorded." })).client_id,
 		speak(list) {
 			const now = speechState();
 			const busy = now.owner === owner && now.phase !== "idle";
-			list.forEach((m, i) => (i === 0 && !busy ? speakNow : enqueue$1)(m.id, m.content, owner, true));
+			list.forEach((m, i) => (i === 0 && !busy ? speakNow : enqueue)(m.id, m.content, owner, true));
 		},
 		readFull: (m) => speakInFull(m.id, m.content, owner),
 		resume: resumeBlocked,
@@ -20143,10 +20606,12 @@ function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
 		const offState = walkie.subscribe(setS);
 		setS(walkie.state());
 		const offSettled = onSettled((e) => walkie.settled(e.detail));
+		const offWords = onWords((e) => walkie.words(e));
 		const offSpeech = onSpeech(() => walkie.speech(speechState()));
 		return () => {
 			offState();
 			offSettled();
+			offWords();
 			offSpeech();
 			letGo(recipient);
 		};
@@ -20725,17 +21190,17 @@ function OutboxControls({ item }) {
 		setTimeout(() => setCopied(false), 1500);
 	};
 	const discard = async () => {
-		if (await confirmDialog("Discard this message? The agent will not get it.")) withdraw(item);
+		if (await (item.recording ? confirmDialog("Delete this recording and its message? The agent will not get it.", { confirmLabel: "delete" }) : confirmDialog("Discard this message? The agent will not get it."))) withdraw(item);
 	};
 	const edit = async () => {
 		setNote("");
 		if (await editIntoDraft(item) === null && neverSent(item)) setNote("could not move it to the message box; it stays here");
 	};
 	return m$1`<span class="outbox-actions">
-    ${item.state === "failed" && !takingBack && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>retry</button>`}
-    <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>
+    ${item.recording ? m$1`<${RecordingButtons} item=${item} />` : m$1`${item.state === "failed" && !takingBack && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>retry</button>`}
+        <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>`}
     <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${edit}>edit</button>
-    <button type="button" class="mini" disabled=${busy} onClick=${discard}>discard</button>
+    <button type="button" class="mini" disabled=${busy} onClick=${discard}>${item.recording ? "delete" : "discard"}</button>
     ${note && m$1`<span class="ctx" role="status">${note}</span>`}
   </span>`;
 }
@@ -21344,7 +21809,7 @@ function outboxView(state, items) {
 	return {
 		...state,
 		outboxHides: hidden,
-		messages: [...state.messages.filter((m) => !hidden(m)), ...items.map((i) => outboxMessage(i, first.get(i.recipient) === i))]
+		messages: [...state.messages.filter((m) => !hidden(m)), ...messagesIn(items).map((i) => outboxMessage(i, first.get(i.recipient) === i))]
 	};
 }
 function App() {

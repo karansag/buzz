@@ -243,7 +243,11 @@ test('a dictation, a walkie-talkie recording and an upload are asked about; a se
     const stop = page.getByRole('button', { name: 'Stop dictation' });
     await stop.waitFor();
     await asked(opened, 'dictation');
+    await page.evaluate(() => { window.__holdStop = true; });
     await stop.click();
+    await page.locator('.mic.transcribing').waitFor();
+    await asked(opened, 'recording that is not stored yet');
+    await page.evaluate(() => { window.__holdStop = false; window.__releaseStop(); });
     const box = page.getByRole('textbox', { name: 'Message stoat as owner' });
     for (let i = 0; !await box.inputValue(); i++) { assert.ok(i < 150, 'no words'); await page.waitForTimeout(20); }
     await page.locator('.composer input[type=file]').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('x') });

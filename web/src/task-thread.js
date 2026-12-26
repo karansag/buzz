@@ -233,7 +233,7 @@ export function TaskCommentForm({ task: t, thread, teamName }) {
     setStatus(deliveryText(res.body.deliveries));
     await thread.load();
   };
-  const text = useTextForm({
+  const text = useTextForm({ place: `comment:${t.id}`,
     fields: [{ value: draft, set: setDraft, what: "the comment" }],
     ready: live => !!draft.trim() || live === 0, submit: post,
     waiting: "Transcribing, then posting…", failed: "Not posted; draft kept.",
@@ -245,6 +245,7 @@ export function TaskCommentForm({ task: t, thread, teamName }) {
         placeholder=${`Comment${who} · Enter to post`} ...${text.field(0)} />
       ${text.mic(0)}
     </div>
+    ${text.recordings()}
     <div class="task-thread-actions">
       <label class="comment-to">to <select aria-label="Who gets this comment" value=${to.kind} disabled=${text.locked}
         title=${to.names.join(", ")} onChange=${e => text.edit(setKind)(e.target.value)}>

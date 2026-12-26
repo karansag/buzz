@@ -2,7 +2,7 @@
 // Window flags steer them: __holdMic delays the mic grant
 // until __releaseMic() or __denyMic(), __recThrow makes
 // the recorder fail ("ctor" or "start"), __stopThrow makes stop() throw, __playMs sets how long audio plays,
-// __audio is the player's element,
+// __sound is what a recording holds, __audio is the player's element,
 // __blockPlay refuses playback like an autoplay policy, __holdStop keeps the
 // recorder's stop event until __releaseStop(). __recorder is the latest
 // recorder. A track counts in __micStops once, like a real one; __track is
@@ -43,9 +43,9 @@ export function stubs() {
     stop() {
       if (window.__stopThrow) throw new DOMException("cannot stop", "InvalidStateError");
       this.state = "inactive";
-      const flush = () => { this.ondataavailable?.({ data: new Blob(["fake-m4a"], { type: "audio/mp4" }) }); this.onstop?.(); };
+      const flush = () => { this.ondataavailable?.({ data: new Blob([window.__sound || "fake-m4a"], { type: "audio/mp4" }) }); this.onstop?.(); };
       if (window.__holdStop) { window.__releaseStop = flush; return; }
-      this.ondataavailable?.({ data: new Blob(["fake-m4a"], { type: "audio/mp4" }) });
+      this.ondataavailable?.({ data: new Blob([window.__sound || "fake-m4a"], { type: "audio/mp4" }) });
       setTimeout(() => this.onstop?.(), 0);
     }
   };

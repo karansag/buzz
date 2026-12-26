@@ -16,6 +16,7 @@ import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { CancelHeld, MarkSeen, SendNow, Resend, MessageComposer, editIntoDraft } from "./composer.js";
 import { neverSent, retry as retryOutbox, withdraw } from "./outbox.js";
 import { confirmDialog, showNotice } from "./dialogs.js";
+import { RecordingButtons } from "./recording-controls.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
 import { WalkiePanel, WalkieToggle, setWalkieMode, useWalkieMode, walkieAvailable } from "./walkie.js";
 
@@ -542,7 +543,8 @@ function OutboxControls({ item }) {
     setTimeout(() => setCopied(false), 1500);
   };
   const discard = async () => {
-    if (await confirmDialog("Discard this message? The agent will not get it.")) withdraw(item);
+    if (await (item.recording ? confirmDialog("Delete this recording and its message? The agent will not get it.", { confirmLabel: "delete" })
+      : confirmDialog("Discard this message? The agent will not get it."))) withdraw(item);
   };
   const edit = async () => {
     setNote("");
@@ -550,10 +552,11 @@ function OutboxControls({ item }) {
     if (await editIntoDraft(item) === null && neverSent(item)) setNote("could not move it to the message box; it stays here");
   };
   return html`<span class="outbox-actions">
-    ${item.state === "failed" && !takingBack && html`<button type="button" class="mini" onClick=${() => retryOutbox(item.client_id)}>retry</button>`}
-    <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>
+    ${item.recording ? html`<${RecordingButtons} item=${item} />`
+      : html`${item.state === "failed" && !takingBack && html`<button type="button" class="mini" onClick=${() => retryOutbox(item.client_id)}>retry</button>`}
+        <button type="button" class="mini" onClick=${copy}>${copied ? "copied" : "copy"}</button>`}
     <button type="button" class="mini" disabled=${busy} title="Put it back in the message box" onClick=${edit}>edit</button>
-    <button type="button" class="mini" disabled=${busy} onClick=${discard}>discard</button>
+    <button type="button" class="mini" disabled=${busy} onClick=${discard}>${item.recording ? "delete" : "discard"}</button>
     ${note && html`<span class="ctx" role="status">${note}</span>`}
   </span>`;
 }

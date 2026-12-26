@@ -178,7 +178,7 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
       return false;
     }
   };
-  const text = useTextForm({
+  const text = useTextForm({ place: `board:${teamId}:${replyTo ?? "new"}`,
     fields: [{ value: subject, set: setSubject, what: "the subject", oneLine: true, optional: true },
       { value: body, set: setBody, what: replyTo === null ? "the post" : "the reply" }],
     ready: live => !tooLong && (!!body.trim() || live === 1), submit: post,
@@ -196,6 +196,7 @@ function BoardComposer({ teamId, replyTo, onPosted }) {
       <textarea aria-label=${name} rows="4" placeholder=${`Enter to ${replyTo === null ? "post" : "reply"} · ${ENTER_HINT}`} ...${text.field(1)} />
       ${text.mic(1)}
     </div>
+    ${text.recordings()}
     <div class="board-compose-actions">
       ${tooLong && html`<span role="alert">Post exceeds the 16 KB limit.</span>`}
       ${error && html`<span role="alert">${error}</span>`}

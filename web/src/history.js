@@ -158,7 +158,7 @@ function TaskEdit({ task, refresh, done }) {
     done();
     await refresh();
   };
-  const text = useTextForm({
+  const text = useTextForm({ place: `task-edit:${task.id}`,
     fields: [{ value: title, set: setTitle, what: "the title", oneLine: true },
       { value: description, set: setDescription, what: "the description" }],
     ready: live => !!title.trim() || live === 0, submit: save,
@@ -173,6 +173,7 @@ function TaskEdit({ task, refresh, done }) {
       <textarea aria-label="Description" rows="5" placeholder="Description (optional)" ...${text.field(1)} />
       ${text.mic(1)}
     </div>
+    ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
       <button type="button" class="mini" disabled=${text.locked} onClick=${done}>cancel</button>

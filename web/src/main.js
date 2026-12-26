@@ -32,7 +32,7 @@ import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
 import { showNotice } from "./dialogs.js";
-import { heads, observe, onKept, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
+import { heads, observe, messagesIn, onKept, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
 import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
 import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
 import { StuckAgents } from "./stuck.js";
@@ -110,7 +110,7 @@ function outboxView(state, items) {
   const first = heads(items);
   return { ...state, outboxHides: hidden,
     messages: [...state.messages.filter(m => !hidden(m)),
-      ...items.map(i => outboxMessage(i, first.get(i.recipient) === i))] };
+      ...messagesIn(items).map(i => outboxMessage(i, first.get(i.recipient) === i))] };
 }
 
 function App() {

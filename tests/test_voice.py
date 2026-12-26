@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import time
 import types
 
@@ -124,7 +125,7 @@ def test_transcribe_logs_the_recording_not_the_words(hub, upstream, caplog):
     assert r.status_code == 200
     lines = [rec.getMessage() for rec in caplog.records if rec.name == "uvicorn.error"]
     assert lines == ["transcribe: 25000 bytes audio/webm;codecs=opus, recorded 9840 ms in 10 chunks,"
-                     " mic muted 1x; 14 characters back"]
+                     " mic muted 1x, try ?; 14 characters back"]
     assert "Ship it" not in lines[0]
     # Missing or odd numbers show as "?"; the type is cut short and printable.
     caplog.clear()
@@ -132,7 +133,40 @@ def test_transcribe_logs_the_recording_not_the_words(hub, upstream, caplog):
         "content-type": "audio/webm\x07" + "y" * 100, "x-recording-ms": "-5",
         })
     line = [rec.getMessage() for rec in caplog.records if rec.name == "uvicorn.error"][0]
-    assert "recorded ? ms in ? chunks, mic muted ?x" in line and "\x07" not in line and "y" * 60 not in line
+    assert "recorded ? ms in ? chunks, mic muted ?x, try ?" in line and "\x07" not in line and "y" * 60 not in line
+
+
+def test_transcribe_logs_an_upload_that_is_refused_or_ends_early(hub, upstream, caplog, monkeypatch):
+    """The size so far and the time, never the content, so a lost recording can be explained."""
+    caplog.set_level(logging.INFO, logger="uvicorn.error")
+    monkeypatch.setattr(voice, "MAX_AUDIO_BYTES", 1000)
+
+    def chunks(*parts):  # no content-length
+        yield from parts
+
+    def send(content):
+        caplog.clear()
+        r = owner(hub).post("/voice/transcribe", content=content, headers={"content-type": "audio/webm", "x-recording-try": "2"})
+        (line,) = [rec.getMessage() for rec in caplog.records if rec.name == "uvicorn.error"]
+        assert line.startswith("transcribe: ") and ", try 2; " in line and "secret" not in line
+        return r.status_code, line
+
+    status, line = send(chunks(b"secret" * 100, b"secret" * 100))
+    assert status == 413 and "1200 bytes audio/webm" in line and re.search(r"upload ended early after \d+\.\d s \(HTTP 413\)", line)
+    status, line = send(b"secret" * 200)
+    assert status == 413 and line.endswith("not taken: too large (1200 bytes)")
+
+    # A connection that breaks off after 300 bytes.
+    real = voice._read_capped
+
+    async def cut_off(stream, *rest):
+        await real(stream, *rest)
+        raise voice.ClientDisconnect
+
+    monkeypatch.setattr(voice, "_read_capped", cut_off)
+    status, line = send(chunks(b"x" * 300))
+    assert status == 499 and "300 bytes" in line and "upload ended early" in line
+    assert upstream["calls"] == []
 
 
 @pytest.mark.parametrize("value, shown", [

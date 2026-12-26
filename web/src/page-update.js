@@ -6,7 +6,7 @@
 import { html } from "htm/preact";
 import { useEffect, useState } from "preact/hooks";
 import { confirmDialog } from "./dialogs.js";
-import { outboxError } from "./outbox.js";
+import { outboxError, savingRecording } from "./outbox.js";
 import { usePoll } from "./use-poll.js";
 
 const PLACE_KEY = "agent-swarm:update-place"; // sessionStorage: what the next page puts back
@@ -51,10 +51,9 @@ export function keepPlace(read) { place = read; }
 // is no loss; any other text is.
 const KEPT = ".composer, .task-composer, .h-search, [type=search]";
 const NO_TEXT = ["checkbox", "radio", "file", "number"].map(type => `[type=${type}]`).join();
-const RECORDING = ["recording", "transcribing"].map(phase => `.mic.${phase}`)
-  .concat(["starting", "listening", "transcribing"].map(phase => `.walkie-talk.${phase}`));
+const RECORDING = [".mic.recording"].concat(["starting", "listening"].map(phase => `.walkie-talk.${phase}`));
 const UPLOADING = ".compose-images [role=status]";
-const loses = () => !!outboxError() || !!document.querySelector([...RECORDING, UPLOADING].join())
+const loses = () => !!outboxError() || savingRecording() || !!document.querySelector([...RECORDING, UPLOADING].join())
   || [...document.querySelectorAll(`textarea, input:not(${NO_TEXT})`)].some(field => field.value.trim() && !field.closest(KEPT));
 
 export async function reloadPage() {
