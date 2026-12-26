@@ -335,6 +335,7 @@ def fast(monkeypatch):
     monkeypatch.setattr(ig, "TAKE_BACK_STEP", 0.02)
     monkeypatch.setattr(ig.time, "sleep", lambda s: None)
     monkeypatch.setattr(ig, "SUBMIT_VERIFY_DELAY", 0.0)
+    monkeypatch.setattr(ig, "_survey_kept", set())
 
 
 def submit(pane, text="hello", purpose="message", flavor="claude"):
@@ -952,6 +953,26 @@ def test_no_key_follows_when_the_question_does_not_make_way_for_the_message(monk
     assert pane.pressed == []
 
 
+def test_after_one_paste_that_did_not_close_the_question_the_rest_waits(monkeypatch):
+    monkeypatch.setattr(ig, "SURVEY_CLOSE", 0.0)
+    pane = FakePane([asking()])
+    with pytest.raises(ig.Uncertain):
+        submit(pane, "first", flavor="agy")
+    for purpose in ("message", "command"):
+        assert submit(pane, "/second", flavor="agy", purpose=purpose) == (False, ig.AGY_SURVEY)
+    assert pane.pasted == ["first"] and pane.pressed == []
+    # Once it is answered, or in another agy, messages go in again.
+    pane.screens = [agy_box(), agy_box("third"), agy_box()]
+    assert submit(pane, "third", flavor="agy") == (True, None)
+    new = asking()
+    new.job = "2"
+    boxes = [agy_box("fourth"), agy_box("fourth"), agy_box()]
+    for box in boxes:
+        box.job = "2"
+    pane.screens = [new, *boxes]
+    assert submit(pane, "fourth", flavor="agy") == (True, None)
+
+
 def test_a_command_is_pasted_over_the_question_too():
     pane = FakePane([asking(), agy_box("/compact")])
     pane.screens[1].cursor = (10, len(AGY_TALK) + 2)
@@ -985,6 +1006,10 @@ def test_only_the_question_in_the_place_of_the_box_is_agys_question():
     assert ig.refusal(agy_box(above=[*AGY_TALK, *AGY_QUESTION]), "agy", "command") is None
     screen = [*AGY_TALK, *AGY_QUESTION, *AGY_STATUS]
     assert "holds text" in ig.refusal(agy_box("draft", above=screen), "agy", "command")
+    # Also when the footer under the box is off the screen.
+    cut = agy_box("draft", above=screen)
+    cut.rows, cut.colored = cut.rows[:-2], cut.colored[:-2]
+    assert "holds text" in ig.refusal(cut, "agy", "command")
     # A prompt that the conversation quotes above the question is not open.
     assert ig.refusal(asking(*prompt, ""), "agy", "message") is None
 
@@ -996,6 +1021,20 @@ def test_a_small_pane_that_cuts_the_questions_title_waits_for_the_box_too(monkey
     with pytest.raises(ig.Uncertain, match="press 0"):
         submit(pane, "1", flavor="agy")
     assert pane.pasted == ["1"] and pane.pressed == []
+
+
+@pytest.mark.parametrize("question", [
+    [" How's the CLI experience so far?", " Help us improve:", " [1] Good  [2] Fine  [3] Bad", " [0] Skip"],
+    [" How's the CLI experience so far? Help ", "us improve:", " [1] Good  [2] Fine  [3] Bad  [0] Skip"],
+    [" How's the CLI experi", "ence so far? Help us ", "improve:", " [1] Good  [2] Fine  ", "[3] Bad  [0] Skip"],
+])
+def test_the_question_is_known_in_a_narrow_pane_that_wraps_it(question):
+    pane = FakePane([asking(question=question), agy_box("hello"), agy_box("hello"), agy_box()])
+    assert submit(pane, flavor="agy") == (True, None)
+    assert pane.pasted == ["hello"] and pane.pressed == ["C-m"]
+    # Other words in it, a part of it, or the indent of the conversation: not the question.
+    for other in ([*question[:-1], question[-1] + " it"], question[1:], [f" {question[0]}", *question[1:]]):
+        assert "no agy input box" in ig.refusal(asking(question=other, below=[*AGY_STATUS, *[""] * 4]), "agy", "message")
 
 
 def test_claudes_feedback_question_stands_above_its_box_and_holds_nothing():

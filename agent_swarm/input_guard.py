@@ -110,14 +110,17 @@ _CODEX_MENU_KEYS = re.compile(r"(?:· |\bor )esc (?:to )?(?:go )?(?:back|cancel|
 _AGY_PANEL = re.compile(r"^Keyboard: ")
 # agy's feedback question, which takes the place of its input box after some turns, and the footer under it. A pasted
 # text closes it without a rating and lands in the box (agy 1.5.32 and later); a typed digit is a rating.
-_AGY_SURVEY = (re.compile(r"^ How's the CLI experience so far\? Help us improve:\s*$"),
-               re.compile(r"^ \[1\] Good  \[2\] Fine  \[3\] Bad  \[0\] Skip\s*$"))
+# Written without spaces, because a narrow pane wraps both rows.
+_AGY_SURVEY = "How'stheCLIexperiencesofar?Helpusimprove:"
+_AGY_SURVEY_KEYS = "[1]Good[2]Fine[3]Bad[0]Skip"
 _AGY_FOOTER = re.compile(r"^\? for shortcuts\b")
 AGY_SURVEY = "agy asks for feedback; press 0 in its pane"
 # How agy's box shows a long paste.
 _AGY_PASTED = re.compile(r"\[Pasted text #\d+ ")
 # How long agy may take to close the question and show the pasted text.
 SURVEY_CLOSE = 3.0
+# Panes and programs in which a paste did not close the question: while it is open there, no further text is pasted.
+_survey_kept: set[tuple[str, str]] = set()
 
 
 # A turn in progress, on the row above the input box that shows its progress:
@@ -352,13 +355,22 @@ def _survey(flavor: str | None, view: View) -> int | None:
     words in the conversation have the box, or a prompt, under them."""
     if (flavor or "").lower() != "agy" or _message_box(flavor, view):
         return None
-    title, keys = _AGY_SURVEY
-    for y, row in enumerate(view.rows):
-        # A small pane can cut the title off.
-        if keys.match(row) and (title.match(view.rows[y - 1]) if y else len(view.rows) < SMALL_PANE_ROWS):
-            below = next((r for r in view.rows[y + 1:] if r.strip()), "")
-            if _AGY_FOOTER.match(below):
-                return y
+    rows = view.rows
+    footer = next((y for y in reversed(range(len(rows))) if _AGY_FOOTER.match(rows[y])), 0)
+    last = next((y for y in reversed(range(footer)) if rows[y].strip()), None)
+    if last is None:
+        return None
+    shown = ""
+    for y in range(last, -1, -1):
+        if not rows[y].strip():
+            break
+        shown = "".join(rows[y].split()) + shown
+        if shown == _AGY_SURVEY + _AGY_SURVEY_KEYS:
+            # The conversation is indented by two columns or none, the question by one.
+            return last if re.match(r" \S", rows[y]) else None
+        if y == 0 and len(rows) < SMALL_PANE_ROWS and shown.endswith(_AGY_SURVEY_KEYS):
+            # A small pane cuts the title off.
+            return last if (_AGY_SURVEY + _AGY_SURVEY_KEYS).endswith(shown) else None
     return None
 
 
@@ -662,6 +674,8 @@ def submit(backend: Backend, pane: str, text: str, *, flavor: str | None, purpos
     if view is None:
         return False, f"cannot read the pane: {err}"
     survey = _survey(flavor, view) is not None
+    if survey and (pane, view.job) in _survey_kept:
+        return False, AGY_SURVEY
     why = refusal(view, flavor, purpose, expect_argv=expect_argv)
     if why and not (why == AGY_SURVEY and purpose == "command"):  # a command is pasted too
         return False, why
@@ -728,7 +742,10 @@ def _survey_stays(backend: Backend, pane: str, job: str, flavor: str | None, tex
         if box is not None and _shows(box, text):
             return None
         if time.monotonic() >= deadline:
-            return AGY_SURVEY if _survey(flavor, view) is not None else "its input box does not show the text"
+            if _survey(flavor, view) is None:
+                return "its input box does not show the text"
+            _survey_kept.add((pane, job))
+            return AGY_SURVEY
         time.sleep(POLL)
 
 
