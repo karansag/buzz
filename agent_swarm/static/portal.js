@@ -10957,14 +10957,41 @@ async function keepSound(id, blob, used = 0) {
 		words: null
 	};
 	memory.set(id, sound);
+	whole.add(id);
 	if (used + blob.size > 104857600) return false;
 	try {
-		await transact("readwrite", (store) => store.put(sound));
+		await transact("readwrite", (store) => {
+			store.delete(pieces(id));
+			return store.put(sound);
+		});
 		memory.delete(id);
 		return true;
 	} catch {
 		return false;
 	}
+}
+var whole = /* @__PURE__ */ new Set();
+var pieces = (id) => IDBKeyRange.bound(`${id}/`, `${id}/\uffff`);
+async function keepPiece(id, number, blob) {
+	try {
+		const piece = {
+			id: `${id}/${String(number).padStart(6, "0")}`,
+			data: await blob.arrayBuffer(),
+			type: blob.type,
+			ts: Date.now()
+		};
+		if (!whole.has(id)) await transact("readwrite", (store) => store.put(piece));
+	} catch {}
+}
+async function joinPieces(id) {
+	const found = await transact("readonly", (store) => store.getAll(pieces(id)));
+	if (!found.length) return null;
+	const blob = new Blob(found.map((p) => p.data), { type: found[0].type.split(";")[0] });
+	return Object.assign(blob, { recording: {
+		ms: found.length * 1e3,
+		chunks: found.length,
+		muted: 0
+	} });
 }
 async function readSound(id) {
 	return memory.get(id) ?? await transact("readonly", (store) => store.get(id)) ?? null;
@@ -10976,9 +11003,13 @@ async function keepWords(id, words) {
 	if (!memory.has(id)) await transact("readwrite", (store) => store.put(sound));
 }
 async function dropSound(id) {
+	whole.add(id);
 	memory.delete(id);
 	try {
-		await transact("readwrite", (store) => store.delete(id));
+		await transact("readwrite", (store) => {
+			store.delete(pieces(id));
+			return store.delete(id);
+		});
 	} catch {}
 }
 async function sweep(named) {
@@ -10988,7 +11019,7 @@ async function sweep(named) {
 			request.onsuccess = () => {
 				const at = request.result;
 				if (!at) return;
-				if (!named.has(at.key) && at.value.ts < Date.now() - ORPHAN_MS) at.delete();
+				if (!named.has(at.key.split("/")[0]) && at.value.ts < Date.now() - ORPHAN_MS) at.delete();
 				at.continue();
 			};
 		});
@@ -11509,9 +11540,34 @@ function elsewhere(tab) {
 	});
 	return true;
 }
-function record(message, sound) {
+function startRecording(into) {
 	const item = newItem({
 		client_id: newClientId(),
+		recipient: "",
+		content: "",
+		text: "",
+		attachments: [],
+		into,
+		tab: TAB,
+		state: "recording",
+		recording: { ready: false }
+	});
+	const id = item.client_id;
+	let count = 0;
+	live.add(id);
+	save(item);
+	return {
+		id,
+		piece: (blob) => keepPiece(id, count++, blob),
+		drop: () => {
+			live.delete(id);
+			drop(id);
+		}
+	};
+}
+function record(message, sound, id = newClientId()) {
+	const item = newItem({
+		client_id: id,
 		recipient: "",
 		content: "",
 		text: "",
@@ -11546,20 +11602,31 @@ async function settle(id, sound) {
 async function pickUp(id) {
 	const item = find(id);
 	if (!item || item.recording.ready || item.kind === "lost") return;
-	let sound;
+	let sound, heldBy = null;
 	try {
 		sound = await readSound(id);
+		const pieces = !sound && await joinPieces(id);
+		if (pieces) {
+			if (!await keepSound(id, pieces)) heldBy = TAB;
+			sound = await readSound(id);
+		}
 	} catch {
 		return;
 	}
-	if (sound) patch(id, { recording: {
-		ready: true,
-		ms: 0,
-		chunks: 0,
-		muted: 0,
-		...sound.made,
-		size: sound.data.byteLength
-	} });
+	if (sound) patch(id, {
+		recording: {
+			ready: true,
+			ms: 0,
+			chunks: 0,
+			muted: 0,
+			...sound.made,
+			size: sound.data.byteLength,
+			...heldBy && { heldBy }
+		},
+		state: "queued",
+		...item.state === "recording" && { tab: null }
+	});
+	else if (item.state === "recording") drop(id);
 	else if (item.ts * 1e3 < Date.now() - LOST_MS) notTranscribed(id, "lost", "the page closed before the recording was saved");
 }
 function notTranscribed(id, kind, error) {
@@ -11591,7 +11658,7 @@ function recordingNote({ kind, error }) {
 	if (kind === "lost") return error;
 	return `could not transcribe${kind === "refused" ? "" : " yet"}: ${error}`;
 }
-var underWay = (into) => read().findLast((i) => i.recording && i.into === into && !i.attempts && i.words === void 0 && i.state !== "failed");
+var underWay = (into) => read().findLast((i) => i.recording && i.into === into && !i.attempts && i.words === void 0 && !["failed", "recording"].includes(i.state));
 function sendRecording(id, message) {
 	const item = find(id);
 	if (!item?.recording || item.words !== void 0) return false;
@@ -11639,6 +11706,11 @@ async function place$1(id) {
 		if (item.tab) patch(id, { tab: null });
 		return;
 	}
+	if (item.placed && receiver.has?.(item.words)) {
+		drop(id);
+		return;
+	}
+	patch(id, { placed: true });
 	receiver.take(item.words, id);
 	await new Promise((resolve) => setTimeout(resolve, 60));
 	if (receivers.get(item.into) === receiver || receiver.holds?.(item.words)) drop(id);
@@ -11666,6 +11738,8 @@ function dueRecording(items, now) {
 	if (fresh) return (fresh.nextAt ?? 0) <= now ? fresh : null;
 	return open.find((i) => i.kind === "transient" && (i.nextAt ?? 0) <= now) ?? null;
 }
+var TAKEN_MS = 2e3;
+var taken = /* @__PURE__ */ new Map();
 async function listen(id) {
 	const controller = new AbortController();
 	listening = {
@@ -11678,7 +11752,8 @@ async function listen(id) {
 	} finally {
 		listening = null;
 	}
-	if (ran) pump();
+	if (!ran) taken.set(id, Date.now() + TAKEN_MS);
+	pump();
 }
 async function transcribeOne(id, signal) {
 	const item = find(id);
@@ -11741,7 +11816,15 @@ function giveUp(now) {
 	for (const i of read()) {
 		if (!i.recording || i.state === "transcribing") continue;
 		if (!i.recording.ready && !live.has(i.client_id) && i.kind !== "lost") {
-			if (!elsewhere(i.tab)) withRecording(i.client_id, () => pickUp(i.client_id));
+			if (!elsewhere(i.tab) && (navigator.locks?.request || i.ts * 1e3 < now - 2 * LOST_MS)) withRecording(i.client_id, () => pickUp(i.client_id));
+		} else if (i.words !== void 0) {
+			if (i.recording.size && i.ts * 1e3 < now - 6048e5) {
+				patch(i.client_id, { recording: {
+					...i.recording,
+					size: 0
+				} });
+				dropSound(i.client_id);
+			}
 		} else if (i.kind !== "lost" && i.ts * 1e3 < now - 6048e5) if (i.into || !(i.text?.trim() || i.attachments?.length)) drop(i.client_id);
 		else {
 			notTranscribed(i.client_id, "lost", "the recording was deleted after 7 days");
@@ -11754,7 +11837,7 @@ function pump() {
 	giveUp(Date.now());
 	const recordings = read().filter((i) => i.recording);
 	for (const i of recordings) if (i.words !== void 0 && i.into && (receivers.has(i.into) || i.tab === TAB)) withRecording(i.client_id, () => place$1(i.client_id));
-	const next = listening ? null : dueRecording(recordings.filter((i) => !elsewhere(i.recording.heldBy)), Date.now());
+	const next = listening ? null : dueRecording(recordings.filter((i) => !elsewhere(i.recording.heldBy) && !(taken.get(i.client_id) > Date.now())), Date.now());
 	if (next && !working.has(next.client_id)) listen(next.client_id);
 	for (const head of due(read(), Date.now(), busy)) if (head.wish) withdraw(head);
 	else attempt(head.client_id, head.recipient);
@@ -12842,7 +12925,7 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
 		r.stats.ms = Math.round(performance.now() - r.stats.began);
 		mine.current = record(message ?? { into }, new Promise((resolve) => {
 			r.resolve = resolve;
-		})).client_id;
+		}), r.stored.id).client_id;
 		if (message) mine.current = "";
 		let quick = false;
 		try {
@@ -12867,6 +12950,7 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
 		const r = rec.current;
 		if (!r) return;
 		r.cancelled = true;
+		r.stored?.drop();
 		try {
 			if (r.recorder.state !== "inactive") r.recorder.stop();
 		} catch {}
@@ -12950,6 +13034,7 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
 				if (e.data?.size) {
 					r.chunks.push(e.data);
 					r.stats.chunks++;
+					if (!r.ended && !r.cancelled) r.stored?.piece(e.data);
 				}
 			};
 			r.recorder.onerror = () => {
@@ -12967,6 +13052,7 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
 			};
 			rec.current = r;
 			r.recorder.start(1e3);
+			r.stored = startRecording(into);
 			r.stats.began = performance.now();
 		} catch {
 			closeMic(r);
@@ -13043,7 +13129,7 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
     aria-keyshortcuts=${hold ? ariaKeys("dictate") : null} onClick=${click}>
     ${phase === "recording" ? m$1`<span class="rec-dot" aria-hidden="true"></span>${clock}` : phase === "transcribing" ? "…" : m$1`<span aria-hidden="true">🎤</span>`}</button>`;
 }
-async function openRecording(onFail = () => {}, signal = null) {
+async function openRecording(onFail = () => {}, signal = null, onPiece = () => {}) {
 	const claim = {};
 	openMics.add(claim);
 	signal?.addEventListener("abort", () => {
@@ -13102,6 +13188,7 @@ async function openRecording(onFail = () => {}, signal = null) {
 			if (phase !== "done" && e.data?.size) {
 				chunks.push(e.data);
 				stats.chunks++;
+				if (phase === "recording") onPiece(e.data);
 			}
 		};
 		recorder.onerror = () => {
@@ -14121,7 +14208,10 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 	const latest = A(null);
 	latest.current = (i, words, id) => dictated(i, words, !!mics[i].mic.current?.takeSend(id));
 	h(() => {
-		const off = fields.map((_, i) => receive(into(i), { take: (words, id) => latest.current(i, words, id) }));
+		const off = fields.map((_, i) => receive(into(i), {
+			take: (words, id) => latest.current(i, words, id),
+			has: (words) => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words)
+		}));
 		return () => off.forEach((end) => end());
 	}, [place]);
 	const holdMic = () => {
@@ -19049,9 +19139,11 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		};
 		mountedDrafts.add(draftKey);
 		draftEvents.addEventListener("reload", reload);
+		const holds = (words) => !!readJSON(draftKey)?.text?.includes(words);
 		const off = receive(draftKey, {
 			take: insert,
-			holds: (words) => !!readJSON(draftKey)?.text?.includes(words)
+			has: holds,
+			holds
 		});
 		return () => {
 			off();
@@ -20329,7 +20421,7 @@ function createWalkie(deps) {
 		rec = null;
 		const floor = Math.max(0, ...latest.filter((m) => typeof m.id === "number").map((m) => m.id));
 		pending = {
-			clientId: deps.send(r.stop()),
+			clientId: deps.send(r.stop(), r.id),
 			sent: false,
 			failed: false,
 			ownId: null,
@@ -20569,14 +20661,29 @@ function session(recipient) {
 	walkie = createWalkie({
 		agent: recipient,
 		owner,
-		open: (onFail, signal) => openRecording((message, blob) => {
-			if (blob) record({ into: draftKeyFor(recipient) }, Promise.resolve({ blob }));
-			onFail(blob ? `${message} What was recorded goes into the message box.` : message);
-		}, signal),
-		send: (blob) => record({
+		async open(onFail, signal) {
+			const into = draftKeyFor(recipient);
+			let stored = null, over = false;
+			const opened = await openRecording((message, blob) => {
+				over = true;
+				if (blob) record({ into }, Promise.resolve({ blob }), stored?.id);
+				else stored?.drop();
+				onFail(blob ? `${message} What was recorded goes into the message box.` : message);
+			}, signal, (piece) => stored?.piece(piece));
+			stored = startRecording(into);
+			return {
+				id: stored.id,
+				stop: opened.stop,
+				cancel: () => {
+					opened.cancel();
+					if (!over) stored.drop();
+				}
+			};
+		},
+		send: (blob, id) => record({
 			recipient,
 			context: VOICE_CONTEXT
-		}, blob.then((b) => b ? { blob: b } : { error: "Nothing was recorded." })).client_id,
+		}, blob.then((b) => b ? { blob: b } : { error: "Nothing was recorded." }), id).client_id,
 		speak(list) {
 			const now = speechState();
 			const busy = now.owner === owner && now.phase !== "idle";

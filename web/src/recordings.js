@@ -64,12 +64,33 @@ export const unstored = () => memory.size > 0;
 export async function keepSound(id, blob, used = 0) {
   const sound = { id, data: await blob.arrayBuffer(), type: blob.type || "audio/webm", made: blob.recording, ts: Date.now(), words: null };
   memory.set(id, sound);
+  whole.add(id);
   if (used + blob.size > MAX_STORED_BYTES) return false;
   try {
-    await transact("readwrite", store => store.put(sound));
+    await transact("readwrite", store => { store.delete(pieces(id)); return store.put(sound); });
     memory.delete(id);
     return true;
   } catch { return false; }
+}
+
+// While it records, each piece is stored as it comes, under the recording's id
+// and its number: a phone can end the page at any moment. keepSound and
+// dropSound delete the pieces.
+const whole = new Set(); // ids that take no more pieces
+const pieces = id => IDBKeyRange.bound(`${id}/`, `${id}/\uffff`);
+export async function keepPiece(id, number, blob) {
+  try {
+    const piece = { id: `${id}/${String(number).padStart(6, "0")}`, data: await blob.arrayBuffer(), type: blob.type, ts: Date.now() };
+    if (!whole.has(id)) await transact("readwrite", store => store.put(piece));
+  } catch { /* the page still has it */ }
+}
+
+// The pieces of a recording whose page ended, as one Blob, or null.
+export async function joinPieces(id) {
+  const found = await transact("readonly", store => store.getAll(pieces(id)));
+  if (!found.length) return null;
+  const blob = new Blob(found.map(p => p.data), { type: found[0].type.split(";")[0] });
+  return Object.assign(blob, { recording: { ms: found.length * 1000, chunks: found.length, muted: 0 } }); // a piece a second
 }
 
 // {data, type, words}, or null when it is not on this device. Throws when the
@@ -88,8 +109,9 @@ export async function keepWords(id, words) {
 }
 
 export async function dropSound(id) {
+  whole.add(id);
   memory.delete(id);
-  try { await transact("readwrite", store => store.delete(id)); } catch { /* sweep takes it later */ }
+  try { await transact("readwrite", store => { store.delete(pieces(id)); return store.delete(id); }); } catch { /* sweep takes it later */ }
 }
 
 // Delete what no item in the outbox names. Only old sound: another tab may be
@@ -101,7 +123,7 @@ export async function sweep(named) {
       request.onsuccess = () => {
         const at = request.result;
         if (!at) return;
-        if (!named.has(at.key) && at.value.ts < Date.now() - ORPHAN_MS) at.delete();
+        if (!named.has(at.key.split("/")[0]) && at.value.ts < Date.now() - ORPHAN_MS) at.delete();
         at.continue();
       };
     });

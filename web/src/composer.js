@@ -205,7 +205,8 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     };
     mountedDrafts.add(draftKey);
     draftEvents.addEventListener("reload", reload);
-    const off = receive(draftKey, { take: insert, holds: words => !!readJSON(draftKey)?.text?.includes(words) });
+    const holds = words => !!readJSON(draftKey)?.text?.includes(words);
+    const off = receive(draftKey, { take: insert, has: holds, holds });
     return () => { off(); mountedDrafts.delete(draftKey); draftEvents.removeEventListener("reload", reload); };
   }, [draftKey]);
   // On an agent's page the reply box takes focus, so typing starts the reply

@@ -22,7 +22,7 @@ export const HOLD_MS = 350;
 //   open(onFail, signal)  -> Promise<{stop() -> Promise<Blob|null>, cancel()}>;
 //                            onFail(message) when the recording ends unasked;
 //                            signal aborts when the press is called off first
-//   send(blob)            the recording, a Promise<Blob|null>, goes to the
+//   send(blob, id)        the recording, a Promise<Blob|null>, goes to the
 //                         outbox -> client id of its message
 //   speak(messages)       read these agent messages aloud, in order
 //   readFull(message)     read this message in full, in place of its summary
@@ -99,7 +99,7 @@ export function createWalkie(deps) {
     // Sent from here on: the outbox transcribes it and sends it, whatever
     // happens to this panel.
     const floor = Math.max(0, ...latest.filter(m => typeof m.id === "number").map(m => m.id));
-    pending = { clientId: deps.send(r.stop()), sent: false, failed: false, ownId: null, floor, answered: false };
+    pending = { clientId: deps.send(r.stop(), r.id), sent: false, failed: false, ownId: null, floor, answered: false };
     heard = Math.max(heard, floor);
     newest = null;
     set({ phase: "transcribing", mode: null, transcript: "", note: "", ...shown() });

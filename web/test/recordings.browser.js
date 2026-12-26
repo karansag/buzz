@@ -101,7 +101,9 @@ for (const [what, answers] of [
 ]) for (const when of ['while recording', 'while transcribing']) {
   test(`Send ${when}, and ${what}: it is sent by itself, once`, async t => {
     const hub = await profile(t);
-    hub.transcribe = async n => { await later(150); return answers[n - 1]; };
+    // The first answer comes after the press: before it, Send would be a new message.
+    let sent; const pressed = new Promise(resolve => { sent = resolve; });
+    hub.transcribe = async n => { await pressed; return answers[n - 1]; };
     const page = await hub.open();
     await talk(page, 'Typed first');
     if (when === 'while transcribing') { await stop(page); await page.locator('.mic.transcribing').waitFor(); }
@@ -109,6 +111,7 @@ for (const [what, answers] of [
     assert.equal(await box(page).inputValue(), '', 'the message box is free at once');
     await page.locator('.voice-note').waitFor();
     assert.deepEqual(hub.posts, []);
+    sent();
     await delivered(hub, page, 'stoat: Typed first please land it');
     assert.equal(hub.uploads.length, answers.length + 1);
     assert.equal(hub.posts.length, 1);
@@ -402,6 +405,104 @@ test('a recorder that breaks off keeps what was said', async t => {
   assert.deepEqual(hub.uploads, ['fake-m4a']);
 });
 
+// ---- The page ends while it records ----
+
+const piece = (page, text) => page.evaluate(t => window.__recorder.ondataavailable({ data: new Blob([t], { type: 'audio/mp4' }) }), text);
+const storedPieces = async (page, n) => until(async () => (await kept(page)).sounds === n, `${n} stored pieces`);
+
+for (const how of ['a reload', 'closing the page']) test(`${how} while recording: what was said until then comes into the draft`, async t => {
+  const hub = await profile(t);
+  hub.words = { 'one two ': 'said so far' };
+  let page = await hub.open();
+  await talk(page, 'Typed first');
+  await piece(page, 'one ');
+  await piece(page, 'two ');
+  await storedPieces(page, 2);
+  if (how === 'a reload') await page.reload(); else { await page.close(); page = await hub.open(); }
+  await inDraft(page, 'Typed first said so far');
+  await until(() => clean(page), 'an empty device');
+  await later(300);
+  assert.deepEqual(hub.uploads, ['one two ']);
+  assert.deepEqual(hub.posts, []);
+  assert.deepEqual(hub.errors, []);
+});
+
+test('the page ends after Send, before the recorder has stopped: the message goes with the sound that is stored', async t => {
+  const hub = await profile(t);
+  hub.words = { 'one ': 'said so far' };
+  const page = await hub.open();
+  await talk(page, 'Typed first');
+  await piece(page, 'one ');
+  await storedPieces(page, 1);
+  await page.evaluate(() => { window.__holdStop = true; });
+  await send(page);
+  await page.reload();
+  await delivered(hub, page, 'stoat: Typed first said so far');
+});
+
+test('a reload before the first second is recorded leaves nothing behind', async t => {
+  const hub = await profile(t);
+  const page = await hub.open();
+  await talk(page, 'Typed first');
+  await page.reload();
+  await until(() => clean(page), 'an empty device');
+  assert.equal(await row(page).count(), 0);
+  await inDraft(page, 'Typed first');
+});
+
+test('another tab leaves a recording alone while it runs, and takes it over when its page closes', async t => {
+  const hub = await profile(t);
+  hub.words = { 'one ': 'said so far' };
+  const one = await hub.open(), two = await hub.open();
+  await talk(one);
+  await piece(one, 'one ');
+  await storedPieces(one, 1);
+  await later(2500);
+  assert.deepEqual(hub.uploads, []);
+  await one.close();
+  await inDraft(two, 'said so far');
+});
+
+test('a normal recording keeps no pieces, and is uploaded whole', async t => {
+  const hub = await profile(t);
+  hub.words = { 'one fake-m4a': 'please land it' };
+  const page = await hub.open();
+  await talk(page);
+  await piece(page, 'one ');
+  await storedPieces(page, 1);
+  await send(page);
+  await delivered(hub, page, 'stoat: please land it');
+});
+
+test('leaving a form while it records drops the recording and its pieces', async t => {
+  const hub = await profile(t);
+  const page = await hub.open('#/');
+  const form = page.locator('.task-composer');
+  await form.getByRole('button', { name: 'Dictate the title' }).tap();
+  await form.getByRole('button', { name: 'Stop dictation' }).waitFor();
+  await piece(page, 'one ');
+  await storedPieces(page, 1);
+  await goTo(page, 'stoat');
+  await until(() => clean(page), 'an empty device');
+  await later(500);
+  assert.deepEqual(hub.uploads, []);
+});
+
+test('walkie: the page ends while it records: the words come into the message box, nothing is sent', async t => {
+  const hub = await profile(t);
+  hub.words = { 'one ': 'said so far' };
+  const page = await hub.open();
+  await page.getByRole('button', { name: 'Walkie-talkie mode' }).tap();
+  await page.locator('.walkie-talk').tap();
+  await page.locator('.walkie-talk.listening').waitFor();
+  await piece(page, 'one ');
+  await storedPieces(page, 1);
+  await page.reload();
+  await inDraft(page, 'said so far');
+  await until(() => clean(page), 'an empty device');
+  assert.deepEqual(hub.posts, []);
+});
+
 // ---- Two tabs ----
 
 test('two tabs: one upload, one message', async t => {
@@ -563,6 +664,61 @@ test('after 7 days the sound goes and the typed text stays', async t => {
   await until(async () => (await kept(page)).sounds === 0, 'the sound to go');
   assert.equal(await page.locator('.msg.pending .md').innerText(), 'Typed first');
   assert.deepEqual(hub.posts, []);
+});
+
+test('finished words wait for their agent longer than 7 days; only the sound goes', async t => {
+  const hub = await profile(t);
+  const page = await hub.open();
+  await talk(page, 'Typed first');
+  await goTo(page, 'ferret');
+  await until(async () => (await kept(page)).items.some(i => i.words), 'the words');
+  await page.evaluate(() => {
+    const key = Object.keys(localStorage).find(k => k.startsWith('agent-swarm:recording:'));
+    const item = JSON.parse(localStorage[key]);
+    localStorage[key] = JSON.stringify({ ...item, ts: item.ts - 30 * 86400 });
+  });
+  await until(async () => (await kept(page)).sounds === 0, 'the sound to go');
+  await later(1500);
+  await goTo(page, 'stoat');
+  await inDraft(page, 'Typed first please land it');
+  await until(() => clean(page), 'an empty device');
+});
+
+for (const where of ['a draft', 'a new task']) test(`a page that ends just after the words went into ${where} does not put them in twice`, async t => {
+  const hub = await profile(t);
+  const page = await hub.open(where === 'a draft' ? '#/agent/stoat' : '#/');
+  // The entry as it is in that moment: its words are placed, and it is not gone yet.
+  await page.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key) { if (!key.startsWith('agent-swarm:recording:')) remove.call(this, key); };
+  });
+  const form = where === 'a draft' ? composer(page) : page.locator('.task-composer');
+  const field = where === 'a draft' ? box(page) : form.getByRole('textbox', { name: 'Task title' });
+  await form.getByRole('button', { name: where === 'a draft' ? 'Dictate a message' : 'Dictate the title' }).tap();
+  await form.getByRole('button', { name: 'Stop dictation' }).tap();
+  await until(async () => (await field.inputValue()).startsWith('please land it') && (await kept(page)).items.some(i => i.placed), 'the words');
+  await page.reload();
+  await until(async () => (await kept(page)).items.length === 0, 'the entry to go');
+  await later(300);
+  assert.equal(await field.inputValue(), 'please land it');
+});
+
+test('two tabs: an upload that hangs in one does not hold back the other', async t => {
+  const hub = await profile(t);
+  hub.words = { one: 'first', two: 'second' };
+  hub.transcribe = (n, sound) => (sound === 'one' ? new Promise(() => {}) : undefined);
+  const one = await hub.open(), two = await hub.open();
+  await one.evaluate(() => { window.__sound = 'one'; });
+  await two.evaluate(() => { window.__sound = 'two'; });
+  await talk(one, 'A');
+  await send(one);
+  await until(() => hub.uploads.length === 1, 'the upload that hangs');
+  const [free] = hub.uploader === one ? [two] : [one];
+  await free.evaluate(() => { window.__sound = 'two'; });
+  await talk(free, 'B');
+  await send(free);
+  await until(() => hub.got.size === 1, 'the second message', 12000);
+  assert.deepEqual(hub.contents(), ['stoat: B second']);
 });
 
 // ---- Other text fields ----

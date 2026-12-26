@@ -19,7 +19,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { deliveryOutcome } from "./outcome.js";
-import { dropSound, insertWords, keepSound, keepWords, readSound, sweep, transcribe, unstored } from "./recordings.js";
+import { dropSound, insertWords, joinPieces, keepPiece, keepSound, keepWords, readSound, sweep, transcribe, unstored } from "./recordings.js";
 import { newClientId } from "./shared.js";
 
 export const OUTBOX_PREFIX = "agent-swarm:outbox:";
@@ -445,7 +445,7 @@ async function attempt(clientId, recipient) {
 // ---- Recordings ----
 
 const live = new Set();      // recordings this tab still gets the sound of
-const receivers = new Map(); // text field -> {take(words, id), holds?(words)}
+const receivers = new Map(); // text field -> {take(words, id), has?(words), holds?(words)}
 let listening = null;        // {id, controller}: the one this tab has transcribed now
 
 // This tab, for the others: it holds a lock with its name while it lives.
@@ -462,12 +462,24 @@ function elsewhere(tab) {
   return true;
 }
 
+// A recording starts, for the text field `into`. Its sound is stored piece by
+// piece, so that another page can finish it when this one ends (pickUp).
+// Returns {id, piece(blob), drop()}.
+export function startRecording(into) {
+  const item = newItem({ client_id: newClientId(), recipient: "", content: "", text: "", attachments: [], into, tab: TAB, state: "recording", recording: { ready: false } });
+  const id = item.client_id;
+  let count = 0;
+  live.add(id);
+  save(item);
+  return { id, piece: blob => keepPiece(id, count++, blob), drop: () => { live.delete(id); drop(id); } };
+}
+
 // Add a recording that has just ended. message: as for enqueue, its text
 // without the words and `at`, the place for them in it (null: the end), or
 // {into}: the text field they are for. sound: a promise of {blob}, or {error}
-// when there is none.
-export function record(message, sound) {
-  const item = newItem({ client_id: newClientId(), recipient: "", content: "", text: "", attachments: [], ...message, tab: TAB, recording: { ready: false } });
+// when there is none. id: as startRecording gave it.
+export function record(message, sound, id = newClientId()) {
+  const item = newItem({ client_id: id, recipient: "", content: "", text: "", attachments: [], ...message, tab: TAB, recording: { ready: false } });
   live.add(item.client_id);
   save(item);
   settle(item.client_id, sound);
@@ -488,13 +500,23 @@ async function settle(id, sound) {
   pump();
 }
 
-// A recording whose page ended before the outbox had its sound: it can be stored.
+// A recording whose page ended before the outbox had its sound: the storage can
+// have it, or the pieces of one that still ran.
 async function pickUp(id) {
   const item = find(id);
   if (!item || item.recording.ready || item.kind === "lost") return;
-  let sound;
-  try { sound = await readSound(id); } catch { return; } // no answer says nothing: later
-  if (sound) patch(id, { recording: { ready: true, ms: 0, chunks: 0, muted: 0, ...sound.made, size: sound.data.byteLength } });
+  let sound, heldBy = null;
+  try {
+    sound = await readSound(id);
+    const pieces = !sound && await joinPieces(id);
+    if (pieces) {
+      const kept = await keepSound(id, pieces);
+      if (!kept) heldBy = TAB;
+      sound = await readSound(id);
+    }
+  } catch { return; } // no answer says nothing: later
+  if (sound) patch(id, { recording: { ready: true, ms: 0, chunks: 0, muted: 0, ...sound.made, size: sound.data.byteLength, ...(heldBy && { heldBy }) }, state: "queued", ...(item.state === "recording" && { tab: null }) });
+  else if (item.state === "recording") drop(id); // it ended before there was any
   else if (item.ts * 1000 < Date.now() - LOST_MS) notTranscribed(id, "lost", "the page closed before the recording was saved");
 }
 
@@ -521,7 +543,7 @@ export function recordingNote({ kind, error }) {
 
 // The recording for a text field whose first transcription is still under
 // way: what a Send there means as well.
-export const underWay = into => read().findLast(i => i.recording && i.into === into && !i.attempts && i.words === undefined && i.state !== "failed");
+export const underWay = into => read().findLast(i => i.recording && i.into === into && !i.attempts && i.words === undefined && !["failed", "recording"].includes(i.state));
 
 // Send that recording as this message. False when its words are in, or it is gone.
 export function sendRecording(id, message) {
@@ -543,7 +565,8 @@ export function recordingInto(id, into) {
   calledOff(item);
 }
 
-// The words for a text field go to `receiver` while it is open. take(words,
+// The words for a text field go to `receiver` while it is open. has(words): the
+// field has them already. take(words,
 // id) puts them in; holds(words) says whether they are saved there. Returns
 // the function that ends it.
 export function receive(into, receiver) {
@@ -561,6 +584,9 @@ async function place(id) {
   if (item?.words === undefined || elsewhere(item.tab)) return;
   const receiver = receivers.get(item.into);
   if (!receiver) { if (item.tab) patch(id, { tab: null }); return; }
+  // A page that ended just after they went in: they are there already.
+  if (item.placed && receiver.has?.(item.words)) { drop(id); return; }
+  patch(id, { placed: true });
   receiver.take(item.words, id);
   await new Promise(resolve => setTimeout(resolve, 60)); // the field renders, and saves its draft
   if (receivers.get(item.into) === receiver || receiver.holds?.(item.words)) drop(id);
@@ -588,12 +614,18 @@ export function dueRecording(items, now) {
   return open.find(i => i.kind === "transient" && (i.nextAt ?? 0) <= now) ?? null;
 }
 
+// Recordings that another tab is working on: passed over for a while, so that
+// one that hangs there does not hold back the others.
+const TAKEN_MS = 2000;
+const taken = new Map(); // id -> until when
+
 async function listen(id) {
   const controller = new AbortController();
   listening = { id, controller };
   let ran = false;
   try { ran = await withRecording(id, () => transcribeOne(id, controller.signal)); } finally { listening = null; }
-  if (ran) pump(); // another tab that has it must not make this one spin
+  if (!ran) taken.set(id, Date.now() + TAKEN_MS);
+  pump();
 }
 
 async function transcribeOne(id, signal) {
@@ -627,7 +659,11 @@ function giveUp(now) {
   for (const i of read()) {
     if (!i.recording || i.state === "transcribing") continue;
     if (!i.recording.ready && !live.has(i.client_id) && i.kind !== "lost") {
-      if (!elsewhere(i.tab)) withRecording(i.client_id, () => pickUp(i.client_id));
+      // Without locks a page that still records looks like a closed one: wait longer than it can record.
+      if (!elsewhere(i.tab) && (navigator.locks?.request || i.ts * 1000 < now - 2 * LOST_MS)) withRecording(i.client_id, () => pickUp(i.client_id));
+    } else if (i.words !== undefined) {
+      // Its words wait for their field, however long: only the sound expires.
+      if (i.recording.size && i.ts * 1000 < now - KEEP_RECORDING_MS) { patch(i.client_id, { recording: { ...i.recording, size: 0 } }); dropSound(i.client_id); }
     } else if (i.kind !== "lost" && i.ts * 1000 < now - KEEP_RECORDING_MS) {
       if (i.into || !(i.text?.trim() || i.attachments?.length)) drop(i.client_id);
       else { notTranscribed(i.client_id, "lost", "the recording was deleted after 7 days"); dropSound(i.client_id); }
@@ -642,7 +678,7 @@ export function pump() {
   giveUp(Date.now());
   const recordings = read().filter(i => i.recording);
   for (const i of recordings) if (i.words !== undefined && i.into && (receivers.has(i.into) || i.tab === TAB)) withRecording(i.client_id, () => place(i.client_id));
-  const next = listening ? null : dueRecording(recordings.filter(i => !elsewhere(i.recording.heldBy)), Date.now());
+  const next = listening ? null : dueRecording(recordings.filter(i => !elsewhere(i.recording.heldBy) && !(taken.get(i.client_id) > Date.now())), Date.now());
   if (next && !working.has(next.client_id)) listen(next.client_id);
   for (const head of due(read(), Date.now(), busy)) {
     if (head.wish) withdraw(head);

@@ -135,7 +135,10 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
   const latest = useRef(null);
   latest.current = (i, words, id) => dictated(i, words, !!mics[i].mic.current?.takeSend(id));
   useEffect(() => {
-    const off = fields.map((_, i) => receive(into(i), { take: (words, id) => latest.current(i, words, id) }));
+    const off = fields.map((_, i) => receive(into(i), {
+      take: (words, id) => latest.current(i, words, id),
+      has: words => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words),
+    }));
     return () => off.forEach(end => end());
   }, [place]);
   // Which mic Cmd+Shift+D records with: the focused field's. With the focus on

@@ -10,7 +10,7 @@
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { VOICE_CONTEXT } from "./shared.js";
-import { onSettled, onWords, record } from "./outbox.js";
+import { onSettled, onWords, record, startRecording } from "./outbox.js";
 import { draftKeyFor } from "./composer.js";
 import { createWalkie } from "./walkie-machine.js";
 import {
@@ -69,13 +69,21 @@ function session(recipient) {
   const owner = speechKey(recipient);
   walkie = createWalkie({
     agent: recipient, owner,
-    // One that ended by itself is not sent: its words go into the message box.
-    open: (onFail, signal) => openRecording((message, blob) => {
-      if (blob) record({ into: draftKeyFor(recipient) }, Promise.resolve({ blob }));
-      onFail(blob ? `${message} What was recorded goes into the message box.` : message);
-    }, signal),
-    send: blob => record({ recipient, context: VOICE_CONTEXT },
-      blob.then(b => (b ? { blob: b } : { error: "Nothing was recorded." }))).client_id,
+    // Stored piece by piece for the message box: its words go there when the
+    // page ends while it records, or when it ends by itself.
+    async open(onFail, signal) {
+      const into = draftKeyFor(recipient);
+      let stored = null, over = false;
+      const opened = await openRecording((message, blob) => {
+        over = true;
+        if (blob) record({ into }, Promise.resolve({ blob }), stored?.id); else stored?.drop();
+        onFail(blob ? `${message} What was recorded goes into the message box.` : message);
+      }, signal, piece => stored?.piece(piece));
+      stored = startRecording(into);
+      return { id: stored.id, stop: opened.stop, cancel: () => { opened.cancel(); if (!over) stored.drop(); } };
+    },
+    send: (blob, id) => record({ recipient, context: VOICE_CONTEXT },
+      blob.then(b => (b ? { blob: b } : { error: "Nothing was recorded." })), id).client_id,
     // Start now, unless a walkie reply is still loading, playing or waiting
     // for a tap: then queue behind it, so a reply is never cut off by the next.
     speak(list) {

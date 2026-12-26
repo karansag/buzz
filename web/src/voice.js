@@ -7,7 +7,7 @@ import { ariaKeys, shortcut } from "./shortcuts.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { errorText } from "./api.js";
-import { find, outboxEvents, record, recordingNote, sendRecording, underWay, withdraw } from "./outbox.js";
+import { find, outboxEvents, record, recordingNote, sendRecording, startRecording, underWay, withdraw } from "./outbox.js";
 import { insertWords } from "./recordings.js";
 import { platformModifier } from "./shared.js";
 import { readStored, writeStored } from "./storage.js";
@@ -615,7 +615,7 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
   const end = (r, message = null) => {
     r.ended = true;
     r.stats.ms = Math.round(performance.now() - r.stats.began);
-    mine.current = record(message ?? { into }, new Promise(resolve => { r.resolve = resolve; })).client_id;
+    mine.current = record(message ?? { into }, new Promise(resolve => { r.resolve = resolve; }), r.stored.id).client_id;
     if (message) mine.current = "";
     let quick = false;
     try { if (r.recorder.state !== "inactive") r.recorder.stop(); else quick = true; } catch { quick = true; }
@@ -636,6 +636,7 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
     const r = rec.current;
     if (!r) return;
     r.cancelled = true;
+    r.stored?.drop();
     try { if (r.recorder.state !== "inactive") r.recorder.stop(); } catch { /* released below */ }
     closeMic(r);
   };
@@ -692,7 +693,7 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
     const r = { recorder: null, stream, claim: held, timer: null, cancelled: false, ended: false, chunks: [], type: pickMime(), stats: recordingStats(stream) };
     try {
       r.recorder = new MediaRecorder(stream, r.type ? { mimeType: r.type } : undefined);
-      r.recorder.ondataavailable = e => { if (e.data?.size) { r.chunks.push(e.data); r.stats.chunks++; } };
+      r.recorder.ondataavailable = e => { if (e.data?.size) { r.chunks.push(e.data); r.stats.chunks++; if (!r.ended && !r.cancelled) r.stored?.piece(e.data); } };
       // What was said until then is kept, also when the phone ends it.
       r.recorder.onerror = () => {
         if (r.cancelled) return;
@@ -706,6 +707,7 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
       };
       rec.current = r;
       r.recorder.start(1000);
+      r.stored = startRecording(into);
       r.stats.began = performance.now();
     } catch {
       closeMic(r);
@@ -784,7 +786,7 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
 // never waits on a stop event that is slow to come. Aborting `signal` gives
 // up while the browser still asks for the mic: another recording can start
 // at once, and a mic granted later is closed before anything records.
-export async function openRecording(onFail = () => {}, signal = null) {
+export async function openRecording(onFail = () => {}, signal = null, onPiece = () => {}) {
   const claim = {};
   openMics.add(claim);
   signal?.addEventListener("abort", () => { if (!stream) openMics.delete(claim); }, { once: true });
@@ -828,7 +830,7 @@ export async function openRecording(onFail = () => {}, signal = null) {
   let recorder;
   try {
     recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-    recorder.ondataavailable = e => { if (phase !== "done" && e.data?.size) { chunks.push(e.data); stats.chunks++; } };
+    recorder.ondataavailable = e => { if (phase !== "done" && e.data?.size) { chunks.push(e.data); stats.chunks++; if (phase === "recording") onPiece(e.data); } };
     recorder.onerror = () => { breakOff("Recording failed. Nothing was sent."); };
     recorder.onstop = () => {
       if (phase === "done") return;
