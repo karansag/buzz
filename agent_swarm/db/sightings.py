@@ -1,9 +1,10 @@
-"""Where each agent was last seen running, until the end of that pane is settled.
+"""Where each agent was last seen running, unless Buzz stopped it there.
 
-A row means: the monitor saw this agent alive in this pane, and nothing has
-accounted for the pane's end yet. A deliberate stop removes the row first, and
-reporting a death removes it too. So each death is reported once, and one that
-happens while the hub is down is still reported when the hub is back.
+A row means: the monitor saw this agent alive in this pane. A deliberate stop
+removes the row first, so an agent that has a row and does not run ended by
+itself. Reporting a death marks the row as settled: each death is reported
+once, and one that happens while the hub is down is still reported when the
+hub is back.
 """
 
 from __future__ import annotations
@@ -37,6 +38,12 @@ def record_sightings(conn: sqlite3.Connection, recipients: list[dict], now: floa
         )
 
 
+def ended_alone(conn: sqlite3.Connection, r: dict) -> bool:
+    """Whether this agent, which does not run now, ended without Buzz."""
+    return conn.execute(f"SELECT 1 FROM pane_sightings WHERE user_id=? AND {_SAME_PANE}",
+                        (r["user_id"], *_pane(r))).fetchone() is not None
+
+
 @_writes
 def forget_sighting(conn: sqlite3.Connection, user_id: str) -> None:
     conn.execute("DELETE FROM pane_sightings WHERE user_id=?", (user_id,))
@@ -57,7 +64,8 @@ def settle_deaths(conn: sqlite3.Connection, dead: list[dict],
         here = (r["user_id"], *_pane(r))
         if conn.execute(f"SELECT 1 FROM recipients WHERE user_id=? AND {_SAME_PANE}", here).fetchone() is None:
             continue
-        if conn.execute(f"DELETE FROM pane_sightings WHERE user_id=? AND {_SAME_PANE}", here).rowcount:
+        if conn.execute(f"UPDATE pane_sightings SET settled=1 WHERE settled=0 AND user_id=? AND {_SAME_PANE}",
+                        here).rowcount:
             settled.append(r)
     if settled and (message := owner_message(settled)) is not None:
         record_message(conn, **message)

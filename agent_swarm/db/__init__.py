@@ -147,6 +147,7 @@ from .blockages import (  # noqa: F401
     end_blockage,
     held_heads,
     note_blockage,
+    note_down,
     pause_blockage,
     report_blockages,
     screen_saved,
@@ -154,6 +155,7 @@ from .blockages import (  # noqa: F401
     went_in,
 )
 from .sightings import (  # noqa: F401
+    ended_alone,
     forget_sighting,
     list_sightings,
     record_sightings,

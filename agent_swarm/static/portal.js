@@ -21000,12 +21000,12 @@ function Line({ agent, here }) {
 	const user = agent.user_id;
 	return m$1`<li>
     <p><span role="status"><a href=${focusHash(user)}>${user}</a> has not taken messages for ${lasted(agent.minutes)}: ${agent.why}. <span class="stuck-count">${agent.waiting} waiting</span></span>
-      <span class="stuck-buttons"><button type="button" class="mini" aria-expanded=${open} aria-label=${`${open ? "Hide" : "Show"} ${user}'s screen`} onClick=${() => setOpen(!open)}>${open ? "hide screen" : "show screen"}</button>
+      ${agent.running && m$1`<span class="stuck-buttons"><button type="button" class="mini" aria-expanded=${open} aria-label=${`${open ? "Hide" : "Show"} ${user}'s screen`} onClick=${() => setOpen(!open)}>${open ? "hide screen" : "show screen"}</button>
       <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
 		location.hash = focusHash(user);
 		requestFullTerminal(user);
-	}}>terminal</button></span></p>
-    ${open && m$1`<${Screen} user=${user} />`}
+	}}>terminal</button></span>`}</p>
+    ${open && agent.running && m$1`<${Screen} user=${user} />`}
   </li>`;
 }
 function StuckAgents({ stuck, focusUser }) {

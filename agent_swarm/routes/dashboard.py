@@ -236,7 +236,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "task_counts": db.task_counts(hub.conn),
             "teams": teams,
             "supervisor": db.get_supervisor(hub.conn),
-            "stuck": db.stuck_agents(hub.conn, stuck.LINE_AFTER),
+            "stuck": db.stuck_agents(hub.conn, stuck.LINE_AFTER, stuck.NOT_RUNNING),
             "tabs": [t["name"] for t in extra_tabs()],
         }
         encoded = {key: json_bytes(value) for key, value in sections.items()}

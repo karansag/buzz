@@ -4,7 +4,7 @@ import { launch } from './fixtures/browser.js';
 import { openMocked } from './fixtures/page.js';
 let browser, base; launch(s => ({ browser, base } = s));
 
-const agent = (user_id, waiting = 1, minutes = 12) => ({ user_id, waiting, minutes, why: 'its screen shows something that Buzz does not know' });
+const agent = (user_id, waiting = 1, minutes = 12) => ({ user_id, waiting, minutes, why: 'its screen shows something that Buzz does not know', running: true });
 const screen = [...Array(40).keys()].map(i => `row ${i}`).join('\n') + '\n[1] Good [0] Skip <b>x</b>\n\n';
 
 async function open(stuck, at = '#/', width = 1300, touch = false) {
@@ -54,6 +54,16 @@ test("stuck agents: open on the agent's own page; the terminal button fills the 
   await page.getByRole('button', { name: "Open ferret's terminal" }).click();
   await page.locator('.scope.full').waitFor();
   assert.match(page.url(), /#\/agent\/ferret/);
+  await page.close();
+});
+
+test('stuck agents: one that is not running has no screen and no keys', async () => {
+  const { page } = await open([{ ...agent('tapir'), running: false, why: 'it is not running, and Buzz did not stop it' }], '#/agent/tapir');
+  const line = page.locator('.stuck li');
+  await line.waitFor();
+  assert.match(await line.textContent(), /tapir has not taken messages for 12 min: it is not running, and Buzz did not stop it\./);
+  assert.equal(await line.getByRole('button').count(), 0);
+  assert.equal(await page.locator('.stuck-screen').count(), 0);
   await page.close();
 });
 

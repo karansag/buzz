@@ -373,6 +373,7 @@ class Hub:
         self.attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
         self.screens_root = self.attachments_root.with_name("unknown-screens")
         self.held_seen_at: float | None = None  # watch_held's last look, monotonic
+        self.held_input: dict[str, float] = {}  # agent -> how long another input has had its pane
         self.drop_screens_at = 0.0
         self.fleet = nodes.NodeRegistry(nodes.LocalNode(tmux.local_node(), self.attachments_root))
         # Nothing is in flight at startup, so a pending message was dispatched
@@ -534,9 +535,9 @@ class Hub:
                 seen = sightings.get(user_id)
                 here = seen and all(seen[k] == r[k] for k in ("node", "tmux_pane", "tmux_server"))
                 if user_id in alive:
-                    if not here or now - seen["seen_at"] >= SIGHTING_INTERVAL:
+                    if not here or seen["settled"] or now - seen["seen_at"] >= SIGHTING_INTERVAL:
                         running.append(r)
-                elif here and snap.known(r["tmux_pane"]) and (
+                elif here and not seen["settled"] and snap.known(r["tmux_pane"]) and (
                         r["tmux_pane"] not in snap.existing or self.stale(r, snap.epoch(r["tmux_pane"]))):
                     gone.append({**r, "seen_at": seen["seen_at"]})
             if running:
@@ -588,15 +589,30 @@ class Hub:
         for user_id, row in db.blockages(self.conn).items():
             if user_id not in heads or user_id not in agents or db.went_in(self.conn, row["head"]):
                 db.end_blockage(self.conn, user_id)
+        self.held_input = {u: s for u, s in self.held_input.items() if u in heads}
         for user_id, head in heads.items():
-            if user_id not in agents or stuck.says_nothing(head["reason"]):
+            if user_id not in agents:
                 continue
-            if stuck.away(head["reason"]):
-                db.pause_blockage(self.conn, user_id)
+            seconds = step
+            if stuck.says_nothing(head["reason"]):
+                before = self.held_input.get(user_id, 0.0)
+                self.held_input[user_id] = lasted = before + step
+                if lasted < stuck.LONGEST_INPUT:
+                    continue
+                if before < stuck.LONGEST_INPUT:
+                    seconds = lasted
             else:
-                db.note_blockage(self.conn, user_id, head["head"], stuck.why(head["reason"]), step)
+                self.held_input.pop(user_id, None)
+            if stuck.away(head["reason"]):
+                if stuck.not_running(head["reason"]) and db.ended_alone(self.conn, agents[user_id]):
+                    db.note_down(self.conn, user_id, head["head"], stuck.NOT_RUNNING, step)
+                else:
+                    db.pause_blockage(self.conn, user_id)
+            else:
+                db.note_blockage(self.conn, user_id, head["head"], stuck.why(head["reason"]), seconds)
         now_stuck = {user_id: {**row, "waiting": heads[user_id]["waiting"]}
-                     for user_id, row in db.blockages(self.conn).items() if row["why"] and user_id in heads}
+                     for user_id, row in db.blockages(self.conn).items()
+                     if row["why"] not in (None, stuck.NOT_RUNNING) and user_id in heads}
         for user_id, row in now_stuck.items():
             if row["why"] == stuck.UNKNOWN_SCREEN and not row["screen_saved"] and row["blocked"] >= stuck.SAVE_AFTER:
                 self._save_screen(agents[user_id], now)

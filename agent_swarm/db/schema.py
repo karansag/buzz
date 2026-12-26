@@ -273,14 +273,15 @@ CREATE TABLE IF NOT EXISTS summaries (
 );
 CREATE INDEX IF NOT EXISTS idx_summaries_user_ts ON summaries(user_id, ts);
 
--- Where each agent was last seen running, until that pane's end is settled
+-- Where each agent was last seen running, unless Buzz stopped it there
 -- (see db/sightings.py).
 CREATE TABLE IF NOT EXISTS pane_sightings (
     user_id     TEXT PRIMARY KEY,
     node        TEXT,
     tmux_pane   TEXT NOT NULL,
     tmux_server TEXT,
-    seen_at     REAL NOT NULL
+    seen_at     REAL NOT NULL,
+    settled     INTEGER NOT NULL DEFAULT 0  -- the pane's end was settled (reported, if there was open work)
 );
 
 -- Agents that cannot take their held messages now (see db/blockages.py).
@@ -289,7 +290,8 @@ CREATE TABLE IF NOT EXISTS blockages (
     user_id      TEXT NOT NULL UNIQUE,
     blocked      REAL NOT NULL DEFAULT 0,     -- seconds it was seen blocked
     head         INTEGER NOT NULL,            -- the oldest message that waits
-    why          TEXT,                        -- NULL: its machine is away, or it does not run now
+    why          TEXT,                        -- NULL: its machine is away, or Buzz stopped it
+    down         REAL NOT NULL DEFAULT 0,     -- seconds it was seen not running, though Buzz did not stop it
     told_at      REAL,                        -- when the owner was told
     screen_saved INTEGER NOT NULL DEFAULT 0
 );
@@ -399,6 +401,7 @@ ADDED_COLUMNS = (
     ("task_comments", "readers", "TEXT"),
     ("task_comments", "client_id", "TEXT"),
     ("nodes", "code", "TEXT"),
+    ("pane_sightings", "settled", "INTEGER NOT NULL DEFAULT 0"),
 )
 
 

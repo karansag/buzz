@@ -31,7 +31,7 @@ class Crew(Swarm):
     def tick(self, n=1, seconds=5):
         for _ in range(n):
             for user_id in db.held.held_recipients(self.hub.conn):
-                self.hub.drain(user_id)
+                self.hub.drain(user_id, wait=0.01)
             super().tick(1, seconds)
 
     def minutes(self, n):
@@ -125,7 +125,7 @@ def test_time_away_does_not_count_and_does_not_reset(crew):
     crew.minutes(8)
     crew.panes["%2"] = "bash"
     crew.minutes(20)
-    assert crew.told("owner") == [] and crew.lines() == []
+    assert crew.told("owner") == [] and [line["running"] for line in crew.lines()] == [False]
     crew.panes["%2"] = "claude"
     crew.minutes(1)
     assert crew.told("owner") == []
@@ -146,6 +146,62 @@ def test_the_line_can_come_before_the_push(crew, monkeypatch):
     assert len(crew.lines()) == 1 and crew.told("owner") == crew.told("heron") == []
     crew.minutes(10)
     assert len(crew.lines()) == len(crew.told("owner")) == len(crew.told("heron")) == 1
+
+
+@pytest.mark.parametrize("pane_stays", [True, False])
+def test_an_agent_that_ended_alone_gets_a_line_and_no_message(crew, pane_stays):
+    if pane_stays:
+        crew.panes["%2"] = "bash"
+    else:
+        del crew.panes["%2"]
+    crew.tick(3)
+    assert crew.write("otter")["status"] == "held"
+    crew.minutes(9)
+    assert crew.lines() == []
+    crew.restart_hub()
+    crew.minutes(2)
+    [line] = crew.lines()
+    assert (line["why"], line["running"], line["waiting"]) == (stuck.NOT_RUNNING, False, 1)
+    crew.minutes(20)
+    assert crew.told("owner") == crew.told("heron") == []
+    crew.panes["%2"] = "claude"
+    crew.tick(2)
+    assert crew.lines() == []
+
+
+def test_an_agent_that_buzz_stopped_gets_no_line(crew):
+    crew.hub.expect_end("otter")
+    crew.panes["%2"] = "bash"
+    crew.hub.end_settled("otter")
+    crew.tick(2)
+    crew.write("otter")
+    crew.minutes(20)
+    assert crew.lines() == []
+
+
+def test_another_input_counts_only_when_it_does_not_end(crew):
+    lock = crew.hub.pane_lock("otter")
+    block(crew)
+    with lock:
+        crew.minutes(25)
+    crew.tick()
+    with lock:
+        crew.minutes(25)
+        assert crew.told("owner") == []
+        crew.minutes(6)
+    [report] = crew.told("owner")
+    assert report["content"] == "otter has not taken messages for 30 min: another input to its terminal does not end. 1 waiting."
+
+
+def test_a_stop_takes_the_line_away(crew):
+    crew.panes["%2"] = "bash"
+    crew.write("otter")
+    crew.minutes(11)
+    assert len(crew.lines()) == 1
+    with crew.hub.ending("otter"):
+        pass
+    crew.minutes(1)
+    assert crew.lines() == []
 
 
 def test_reasons_that_alternate_are_one_blockage(crew):
@@ -336,6 +392,7 @@ def test_saved_screens_are_small_and_few(tmp_path):
      "`buzz register` from inside it.", "it did not register after its switch"),
     ("held: vim is in front, not the agent's claude", "another program is in front in its terminal"),
     ("held: node pi runs an older Buzz that types without checking the screen first; update Buzz", "its machine runs an older Buzz"),
+    ("held: agy asks for feedback; press 0 in its pane", "a question on its screen waits for an answer"),
     ("held: something nobody has seen before", "Buzz cannot type into its terminal"),
 ])
 def test_each_reason_in_plain_words(reason, said):

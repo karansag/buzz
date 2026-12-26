@@ -29,7 +29,10 @@ FROM_HUB = 2
 
 # The machine is away, the agent is not running, or it is being started: that time does not count.
 _AWAY = re.compile(r"recipient offline: |\S+ is being started, replaced or stopped")
-# Not looked at yet, or something else has the pane for a moment: this says nothing.
+_NOT_RUNNING = re.compile(r"recipient offline: (?:pane \S+ (?:no longer exists|is a bare shell)|its pane is from an earlier)")
+NOT_RUNNING = "it is not running, and Buzz did not stop it"
+# Not looked at yet, or something else has the pane for a moment: this says nothing, unless it lasts.
+LONGEST_INPUT = 1800.0
 _NOTHING = re.compile(r"not typed yet|another input to its pane is still going on")
 
 UNKNOWN_SCREEN = "its screen shows something that Buzz does not know"
@@ -38,6 +41,8 @@ UNKNOWN_SCREEN = "its screen shows something that Buzz does not know"
 _WHY = [(re.compile(pattern), said) for pattern, said in (
     (r"waiting for \S+ to register after its (switch|restart|resume|restore)\b", "it did not register after its {}"),
     (r"conversation (?:is not|was) (?:handed over|typed)", "it did not get its conversation after its switch"),
+    (r"another input to its pane|not typed yet", "another input to its terminal does not end"),
+    (r"asks for feedback", "a question on its screen waits for an answer"),
     (r"older Buzz", "its machine runs an older Buzz"),
     (r"input box is under the cursor", UNKNOWN_SCREEN),
     (r"a menu is open", "a menu is open in its terminal"),
@@ -57,12 +62,16 @@ def away(reason: str | None) -> bool:
     return bool(_AWAY.match(_bare(reason)))
 
 
+def not_running(reason: str | None) -> bool:
+    return bool(_NOT_RUNNING.match(_bare(reason)))
+
+
 def says_nothing(reason: str | None) -> bool:
     return bool(_NOTHING.match(_bare(reason)))
 
 
 def why(reason: str) -> str:
-    """What is in the way, for a reason that is neither `away` nor `says_nothing`."""
+    """What is in the way, for a reason that is not `away`."""
     for pattern, said in _WHY:
         if found := pattern.search(_bare(reason)):
             return said.format(*found.groups())
