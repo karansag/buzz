@@ -144,6 +144,55 @@ for (const name of Object.keys(FORMS)) {
   });
 }
 
+// Away from the form and back to it, on a phone.
+const elsewhere = async page => {
+  await page.evaluate(() => document.querySelectorAll('dialog[open]').forEach(d => d.close()));
+  await page.evaluate(() => { location.hash = '#/chats'; });
+};
+const backTo = async (page, name) => {
+  await page.evaluate(hash => { location.hash = hash; }, FORMS[name].hash);
+  await FORMS[name].open?.(page);
+};
+const keptItems = page => page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('agent-swarm:recording:')).length);
+
+for (const name of Object.keys(FORMS)) test(`${name}: leaving while it records keeps the words for this form, and sends nothing`, async () => {
+  const { page, errors, sent, control, form, box, mic, stop, until } = await open(name, { width: 390 });
+  try {
+    await mic().click(); await stop().waitFor();
+    await elsewhere(page);
+    await form.waitFor({ state: 'detached' });
+    await until(() => control.spoken === 1, 'the upload');
+    await backTo(page, name);
+    await until(async () => (await box.inputValue()).includes(WORDS), 'the words in the form');
+    await until(async () => await keptItems(page) === 0, 'nothing left on the device');
+    assert.equal(await page.evaluate(() => window.__micStops), 1);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const name of ['verification note', 'your note', 'task edit']) for (const phase of ['recording', 'transcribing']) test(`${name}: Cancel while it is ${phase} drops the recording`, async () => {
+  const { page, errors, sent, control, form, box, mic, stop, until } = await open(name, { width: 390 });
+  let answer;
+  control.words = () => new Promise(resolve => { answer = () => resolve(WORDS); });
+  try {
+    await mic().click(); await stop().waitFor();
+    if (phase === 'transcribing') { await stop().click(); await until(() => answer, 'the upload'); }
+    await form.getByRole('button', { name: 'cancel' }).click();
+    await form.waitFor({ state: 'detached' });
+    await until(async () => await keptItems(page) === 0, 'nothing left on the device');
+    answer?.();
+    await later(300);
+    assert.equal(control.spoken, phase === 'transcribing' ? 1 : 0);
+    if (name === 'your note') await page.getByRole('button', { name: /owner note for stoat/ }).click(); else await FORMS[name].open(page);
+    await later(300);
+    assert.equal((await box.inputValue()).includes(WORDS), false);
+    assert.equal(await page.evaluate(() => window.__micStops), 1);
+    assert.deepEqual(sent, []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('a form on an agent page takes the keys from the chat while it has the focus', async () => {
   const { page, errors, control, box, stop, keys, until } = await open('your note');
   try {

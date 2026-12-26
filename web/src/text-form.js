@@ -155,6 +155,8 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     disabled=${locked || (active >= 0 && active !== i)} handle=${mics[i].mic}
     onPhase=${phase => { mics[i].setPhase(phase); if (phase === "starting") setNote(""); }}
     onError=${(message, listed) => micFailed(mics[i], message, listed)} />`;
+  // For Cancel: the owner does not want what is being said here.
+  const drop = () => mics.forEach(m => m.mic.current?.discard());
   // Recordings of this form that have no words yet.
   const recordings = () => html`<${Recordings} into=${fields.map((_, i) => into(i))} />`;
   // Read-only and not switched off while it is sent, so that it keeps the focus.
@@ -164,7 +166,7 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     // In a one-line field the browser submits by itself.
     ...(!fields[i].oneLine && { onKeyDown: e => { if (e.key === "Enter" && !e.repeat && !e.shiftKey && !e.isComposing) submit(e); } }),
   });
-  return { props: { ref: formRef, onSubmit: submit, onKeyDown: heldEnter }, field, mic, recordings, submit, canSubmit,
+  return { props: { ref: formRef, onSubmit: submit, onKeyDown: heldEnter }, field, mic, recordings, submit, canSubmit, drop,
     active, recording: ["recording", "transcribing"].includes(mics[active]?.phase), starting: mics[active]?.phase === "starting",
     busy, pending, locked, note, edit: pause.edit };
 }

@@ -12891,7 +12891,7 @@ function useHoldToRecord(enabled, mic) {
 		};
 	}, [enabled]);
 }
-function MicButton({ status, into, keep = false, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
+function MicButton({ status, into, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
 	const mine = A(null);
 	if (mine.current === null) mine.current = underWay(into)?.client_id ?? "";
 	const [phase, showPhase] = d(mine.current ? "transcribing" : "idle");
@@ -12978,7 +12978,7 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
 			mounted.current = false;
 			onPhase?.("idle");
 			if (handle) handle.current = null;
-			if (keep && rec.current && now.current === "recording") end(rec.current);
+			if (rec.current && now.current === "recording") end(rec.current);
 			discard();
 		};
 	}, []);
@@ -13086,6 +13086,15 @@ function MicButton({ status, into, keep = false, onError, disabled, onPhase, han
 			const send = sendAfter.current && id === mine.current;
 			if (send) sendAfter.current = false;
 			return send;
+		},
+		discard() {
+			if (now.current === "transcribing") {
+				const item = find(mine.current);
+				if (item) withdraw(item);
+				return;
+			}
+			discard();
+			setPhase("idle");
 		},
 		phase: () => now.current
 	};
@@ -14228,6 +14237,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		if (phase === "starting") setNote("");
 	}}
     onError=${(message, listed) => micFailed(mics[i], message, listed)} />`;
+	const drop = () => mics.forEach((m) => m.mic.current?.discard());
 	const recordings = () => m$1`<${Recordings} into=${fields.map((_, i) => into(i))} />`;
 	const field = (i) => ({
 		ref: mics[i].field,
@@ -14250,6 +14260,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		recordings,
 		submit,
 		canSubmit,
+		drop,
 		active,
 		recording: ["recording", "transcribing"].includes(mics[active]?.phase),
 		starting: mics[active]?.phase === "starting",
@@ -14286,7 +14297,10 @@ function VerificationForm({ taskId, complete, cancel }) {
     ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
-      <button type="button" class="mini" disabled=${text.locked} onClick=${cancel}>cancel</button>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${() => {
+		text.drop();
+		cancel();
+	}}>cancel</button>
       <button class="mini" disabled=${!text.canSubmit}>${text.busy ? "updating…" : text.pending ? "transcribing…" : "complete task"}</button>
     </div>
     ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
@@ -17083,7 +17097,10 @@ function TaskEdit({ task, refresh, done }) {
     ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
-      <button type="button" class="mini" disabled=${text.locked} onClick=${done}>cancel</button>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${() => {
+		text.drop();
+		done();
+	}}>cancel</button>
       <button type="submit" class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save"}</button>
     </div>
     ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
@@ -17570,9 +17587,13 @@ function NoteForm({ agent, save, cancel }) {
     </div>
     ${text.recordings()}
     <div class="owner-note-actions"><button class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save note"}</button>
-      <button type="button" class="mini" disabled=${locked} onClick=${cancel}>cancel</button>
+      <button type="button" class="mini" disabled=${locked} onClick=${() => {
+		text.drop();
+		cancel();
+	}}>cancel</button>
       ${agent.owner_note && m$1`<button type="button" class="mini" disabled=${locked}
         onClick=${async () => {
+		text.drop();
 		setClearing(true);
 		if (!await save("")) setClearing(false);
 	}}>clear note</button>`}</div>
@@ -19284,7 +19305,7 @@ function MessageComposer({ recipient, refresh, autoFocus = false, focused = fals
 		});
 		wasHidden.current = hidden;
 	}, [hidden]);
-	const micButton = m$1`<${MicButton} key=${recipient} into=${draftKey} keep hold=${() => focused || !keysForm()} status=${voice}
+	const micButton = m$1`<${MicButton} key=${recipient} into=${draftKey} hold=${() => focused || !keysForm()} status=${voice}
     onPhase=${(phase) => {
 		setMicPhase(phase);
 		if (phase === "recording") setStatus((s) => s?.mic ? null : s);
@@ -20607,7 +20628,8 @@ function createWalkie(deps) {
 			attempt++;
 			opening?.abort();
 			opening = null;
-			rec?.cancel();
+			if (rec && s.phase === "listening" && deps.now() - s.since > 1e3) rec.keep();
+			else rec?.cancel();
 			rec = null;
 			deps.stopOwn();
 			set({ phase: "off" });
@@ -20671,8 +20693,10 @@ function session(recipient) {
 				onFail(blob ? `${message} What was recorded goes into the message box.` : message);
 			}, signal, (piece) => stored?.piece(piece));
 			stored = startRecording(into);
+			const keep = () => record({ into }, opened.stop().then((blob) => blob ? { blob } : { error: "Nothing was recorded." }), stored.id);
 			return {
 				id: stored.id,
+				keep,
 				stop: opened.stop,
 				cancel: () => {
 					opened.cancel();
@@ -20785,7 +20809,7 @@ function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
     <div class="walkie-leave">
       <button type="button" class="mini walkie-exit" aria-describedby=${exitHintId}
         onClick=${() => setWalkieMode(recipient, false)}>✕ back to chat</button>
-      <span id=${exitHintId} class="walkie-exit-hint">Leaving drops only an unfinished recording. Messages already sent still go.</span>
+      <span id=${exitHintId} class="walkie-exit-hint">Leaving puts an unfinished recording into the message box as text, not sent. Messages already sent still go.</span>
     </div>
   </section>`;
 }

@@ -1034,7 +1034,7 @@ test("walkie: low-bandwidth mode still reads the reply aloud", async () => {
   } finally { await page.close(); }
 });
 
-test("walkie: leaving mid-recording sends nothing and frees the mic", async () => {
+test("walkie: leaving just after a press sends nothing, keeps nothing and frees the mic", async () => {
   const { page, errors, state, calls } = await setup(390);
   await walkieHub(page, state, calls);
   try {
@@ -1349,7 +1349,7 @@ for (const withError of [true, false]) test(`walkie: a recorder that ${withError
   } finally { await page.close(); }
 });
 
-test("walkie: leaving says what it drops, and a pending message stays pending", async () => {
+test("walkie: leaving says what happens to a recording, and a pending message stays pending", async () => {
   const { page, errors, calls } = await setup(390);
   // The hub does not answer yet: the message waits in the outbox.
   await page.route("**/owner/send", r => { calls.send.push(r.request().postDataJSON()); });
@@ -1357,7 +1357,7 @@ test("walkie: leaving says what it drops, and a pending message stays pending", 
     await openWalkie(page);
     const exit = page.getByRole("button", { name: "✕ back to chat" });
     const hint = await exit.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
-    assert.equal(hint, "Leaving drops only an unfinished recording. Messages already sent still go.");
+    assert.equal(hint, "Leaving puts an unfinished recording into the message box as text, not sent. Messages already sent still go.");
     await press(page); await later(450); await lift(page);
     await until(() => calls.send.length === 1);
     await exit.click();

@@ -320,7 +320,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   }, [hidden]);
   // Keyed by recipient: switching threads unmounts it, which ends a dictation;
   // its words wait for this agent's draft to open again.
-  const micButton = html`<${MicButton} key=${recipient} into=${draftKey} keep hold=${() => focused || !keysForm()} status=${voice}
+  const micButton = html`<${MicButton} key=${recipient} into=${draftKey} hold=${() => focused || !keysForm()} status=${voice}
     onPhase=${phase => { setMicPhase(phase); if (phase === "recording") setStatus(s => (s?.mic ? null : s)); }} handle=${mic}
     onError=${(message, listed) => { pause.start(); if (!listed) setStatus({ tone: "error", message, mic: true }); }} />`;
   const submit = html`<button class="act" type="submit" disabled=${!canSend}

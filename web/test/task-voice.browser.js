@@ -196,7 +196,7 @@ for (const [what, answer, message] of [
 }
 
 for (const phase of ["starting", "recording", "transcribing", "waiting to create"]) for (const how of ["Escape", "close"]) {
-  test(`${how} while ${phase} frees the mic, creates nothing and keeps the words of a recording that has ended`, async () => {
+  test(`${how} while ${phase} frees the mic, creates nothing and keeps the words`, async () => {
     const { page, errors, calls, control } = await setup();
     const held = holdTranscription(control);
     try {
@@ -215,7 +215,7 @@ for (const phase of ["starting", "recording", "transcribing", "waiting to create
       else await page.locator("dialog.task-dialog").getByRole("button", { name: "close" }).click();
       await closed(page);
       if (phase === "starting") await page.evaluate(() => { window.__holdMic = false; window.__releaseMic(); });
-      const spoken = /transcribing|waiting/.test(phase);
+      const spoken = phase !== "starting";
       held.answer?.({ json: { text: "too late" } });
       await later(300);
       assert.deepEqual(await mics(page), { opened: 1, closed: 1 });
@@ -247,7 +247,7 @@ test("a team's popup has the mics too, and Create while recording files on the t
   } finally { await page.close(); }
 });
 
-test("leaving the board while recording frees the mic", async () => {
+test("leaving the board while recording frees the mic and keeps the words for its form", async () => {
   const { page, errors, calls } = await setup();
   try {
     const { button } = await openForm(page, "board");
@@ -257,7 +257,10 @@ test("leaving the board while recording frees the mic", async () => {
     await page.locator(".task-composer").waitFor({ state: "detached" });
     await later(200);
     assert.deepEqual(await mics(page), { opened: 1, closed: 1 });
-    assert.equal(calls.transcribe, 0);
+    assert.equal(calls.transcribe, 1);
+    await page.evaluate(() => { location.hash = "#/"; });
+    await page.waitForFunction(() => document.querySelector(".task-composer .task-title")?.value === "fix the login page");
+    assert.deepEqual(calls.tasks, []);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -383,7 +386,7 @@ async function openThenBack(page) {
 }
 
 for (const phase of ["starting", "recording", "waiting to create", "only typed"]) {
-  test(`Back while ${phase} closes the popup, frees the mic and keeps the draft, and the words of a recording that has ended`, async () => {
+  test(`Back while ${phase} closes the popup, frees the mic and keeps the draft and the words`, async () => {
     const { page, errors, calls, control } = await setup(390);
     const held = holdTranscription(control);
     try {
@@ -403,7 +406,7 @@ for (const phase of ["starting", "recording", "waiting to create", "only typed"]
       assert.deepEqual(await mics(page), talked ? { opened: 1, closed: 1 } : { opened: 0, closed: 0 });
       assert.deepEqual(calls.tasks, []);
       const again = await openForm(page);
-      if (phase === "waiting to create") await page.waitForFunction(() => document.querySelector("dialog .task-title").value === "Typed first too late");
+      if (/recording|waiting/.test(phase)) await page.waitForFunction(() => document.querySelector("dialog .task-title").value === "Typed first too late");
       else assert.equal(await again.title.inputValue(), "Typed first");
       assert.deepEqual(errors, []);
     } finally { await page.close(); }

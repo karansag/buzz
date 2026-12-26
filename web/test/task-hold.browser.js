@@ -101,7 +101,7 @@ for (const where of ["popup", "board"]) for (const control of ["Task assignee", 
   });
 }
 
-test("closing the popup while holding frees the mic, and the chat does not take over", async () => {
+test("closing the popup while holding frees the mic, keeps the words for that form, and the chat does not take over", async () => {
   const { page, errors, calls, form, chat, press, release, recording, mics } = await setup();
   try {
     await press(); await recording(); await later(HELD_MS);
@@ -112,7 +112,7 @@ test("closing the popup while holding frees the mic, and the chat does not take 
     await release();
     await later(200);
     assert.deepEqual(await mics(), { started: 1, closed: 1 });
-    assert.equal(calls.transcribe, 0);
+    assert.equal(calls.transcribe, 1);
     assert.equal(await chat.inputValue(), "");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

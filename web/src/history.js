@@ -176,7 +176,7 @@ function TaskEdit({ task, refresh, done }) {
     ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
-      <button type="button" class="mini" disabled=${text.locked} onClick=${done}>cancel</button>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${() => { text.drop(); done(); }}>cancel</button>
       <button type="submit" class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save"}</button>
     </div>
     ${text.note && html`<p class="text-form-status" role="status">${text.note}</p>`}

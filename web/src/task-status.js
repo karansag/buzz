@@ -20,7 +20,7 @@ function VerificationForm({ taskId, complete, cancel }) {
     ${text.recordings()}
     <div class="text-form-actions">
       <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
-      <button type="button" class="mini" disabled=${text.locked} onClick=${cancel}>cancel</button>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${() => { text.drop(); cancel(); }}>cancel</button>
       <button class="mini" disabled=${!text.canSubmit}>${text.busy ? "updating…" : text.pending ? "transcribing…" : "complete task"}</button>
     </div>
     ${text.note && html`<p class="text-form-status" role="status">${text.note}</p>`}

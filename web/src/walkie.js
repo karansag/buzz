@@ -80,7 +80,8 @@ function session(recipient) {
         onFail(blob ? `${message} What was recorded goes into the message box.` : message);
       }, signal, piece => stored?.piece(piece));
       stored = startRecording(into);
-      return { id: stored.id, stop: opened.stop, cancel: () => { opened.cancel(); if (!over) stored.drop(); } };
+      const keep = () => record({ into }, opened.stop().then(blob => (blob ? { blob } : { error: "Nothing was recorded." })), stored.id);
+      return { id: stored.id, keep, stop: opened.stop, cancel: () => { opened.cancel(); if (!over) stored.drop(); } };
     },
     send: (blob, id) => record({ recipient, context: VOICE_CONTEXT },
       blob.then(b => (b ? { blob: b } : { error: "Nothing was recorded." })), id).client_id,
@@ -185,7 +186,7 @@ export function WalkiePanel({ recipient, msgs = NO_MESSAGES }) {
     <div class="walkie-leave">
       <button type="button" class="mini walkie-exit" aria-describedby=${exitHintId}
         onClick=${() => setWalkieMode(recipient, false)}>✕ back to chat</button>
-      <span id=${exitHintId} class="walkie-exit-hint">Leaving drops only an unfinished recording. Messages already sent still go.</span>
+      <span id=${exitHintId} class="walkie-exit-hint">Leaving puts an unfinished recording into the message box as text, not sent. Messages already sent still go.</span>
     </div>
   </section>`;
 }

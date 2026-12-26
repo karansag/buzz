@@ -13,13 +13,15 @@
 // is left. A press while a reply is playing stops it first (barge-in).
 
 export const HOLD_MS = 350;
+export const KEEP_MS = 1000;
 
 // Phases: idle | starting | listening | transcribing | sending | waiting |
 // speaking | blocked (the reply needs a tap to play) | off (mode left).
 //
 // deps:
 //   agent, owner          the agent's handle; the player's conversation key
-//   open(onFail, signal)  -> Promise<{stop() -> Promise<Blob|null>, cancel()}>;
+//   open(onFail, signal)  -> Promise<{stop() -> Promise<Blob|null>, cancel(), keep()}>;
+//                            keep() ends it for the message box, unsent;
 //                            onFail(message) when the recording ends unasked;
 //                            signal aborts when the press is called off first
 //   send(blob, id)        the recording, a Promise<Blob|null>, goes to the
@@ -260,14 +262,15 @@ export function createWalkie(deps) {
       else if (s.phase === "speaking" || s.phase === "blocked") set({ phase: rest() });
     },
 
-    // Leave the mode: drop a recording that still runs, stop the reply. One
-    // that has ended is in the outbox and still goes.
+    // Leave the mode and stop the reply. A recording that still runs is kept
+    // for the message box, unless it was hardly more than a tap. One that has
+    // ended is in the outbox and still goes.
     exit() {
       if (off()) return;
       attempt++;
       opening?.abort();
       opening = null;
-      rec?.cancel();
+      if (rec && s.phase === "listening" && deps.now() - s.since > KEEP_MS) rec.keep(); else rec?.cancel();
       rec = null;
       deps.stopOwn();
       set({ phase: "off" });

@@ -582,11 +582,12 @@ function useHoldToRecord(enabled, mic) {
 // one under way, as this outbox message; false when there is none. finish()
 // marks its words for sending instead (a form), and takeSend(id) says so once,
 // with the words.
-// keep: leaving the page while it records keeps what was said; else it is dropped.
+// discard() drops the recording that runs or has its first try. Leaving the page
+// while it records keeps what was said.
 // what: what the button dictates, for its accessible name.
 // hold: Cmd+Shift+D held down also records with this button. A function says at
 // each press whether the keys are for this button, where a form has two.
-export function MicButton({ status, into, keep = false, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
+export function MicButton({ status, into, onError, disabled, onPhase, handle, what = "a message", hold = false }) {
   const mine = useRef(null); // the recording this button waits for
   if (mine.current === null) mine.current = underWay(into)?.client_id ?? "";
   const [phase, showPhase] = useState(mine.current ? "transcribing" : "idle"); // idle | starting | recording | transcribing
@@ -663,7 +664,7 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
       mounted.current = false;
       onPhase?.("idle");
       if (handle) handle.current = null;
-      if (keep && rec.current && now.current === "recording") end(rec.current);
+      if (rec.current && now.current === "recording") end(rec.current);
       discard();
     };
   }, []);
@@ -739,6 +740,11 @@ export function MicButton({ status, into, keep = false, onError, disabled, onPha
         const send = sendAfter.current && id === mine.current;
         if (send) sendAfter.current = false;
         return send;
+      },
+      discard() {
+        if (now.current === "transcribing") { const item = find(mine.current); if (item) withdraw(item); return; }
+        discard();
+        setPhase("idle");
       },
       phase: () => now.current,
     };

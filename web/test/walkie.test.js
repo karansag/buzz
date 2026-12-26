@@ -10,7 +10,7 @@ const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 function rig() {
   const log = [];
   const r = { log, clock: 1000, mic: null, words: null, sent: [], spoken: [] };
-  r.recording = { stop: async () => { log.push("stop"); return new Blob(["x"]); }, cancel: () => log.push("cancel") };
+  r.recording = { stop: async () => { log.push("stop"); return new Blob(["x"]); }, cancel: () => log.push("cancel"), keep: () => log.push("keep") };
   r.walkie = createWalkie({
     agent: "stoat", owner: "owner|stoat",
     open: (onFail, signal) => { log.push("open"); r.fail = onFail; r.signal = signal; return new Promise((resolve, reject) => { r.mic = { resolve: () => resolve(r.recording), reject }; }); },
@@ -170,7 +170,7 @@ test("a reply already in the thread when the outbox reports is read", async () =
   assert.deepEqual(r.spoken, [8]);
 });
 
-test("exit drops the recording and the reply, but not a recording that was sent", async () => {
+test("exit keeps a recording of more than a second unsent, drops a shorter one and the reply", async () => {
   const listening = rig();
   listening.walkie.press(); listening.mic.resolve(); await tick();
   listening.walkie.exit();
@@ -179,6 +179,13 @@ test("exit drops the recording and the reply, but not a recording that was sent"
   assert.equal(listening.phase(), "off");
   listening.walkie.press();
   assert.equal(listening.phase(), "off");
+
+  const longer = rig();
+  longer.walkie.press(); longer.mic.resolve(); await tick();
+  longer.clock += 1500;
+  longer.walkie.exit();
+  assert.ok(longer.log.includes("keep") && !longer.log.includes("cancel"));
+  assert.deepEqual(longer.sent, []);
 
   const transcribing = rig();
   await transcribing.hold();

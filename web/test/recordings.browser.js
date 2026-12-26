@@ -474,18 +474,23 @@ test('a normal recording keeps no pieces, and is uploaded whole', async t => {
   await delivered(hub, page, 'stoat: please land it');
 });
 
-test('leaving a form while it records drops the recording and its pieces', async t => {
+for (const [ms, kept] of [[1300, true], [0, false]]) test(`walkie: leaving ${kept ? 'after more than' : 'within'} a second of recording ${kept ? 'puts the words into the message box, unsent' : 'drops it'}`, async t => {
   const hub = await profile(t);
-  const page = await hub.open('#/');
-  const form = page.locator('.task-composer');
-  await form.getByRole('button', { name: 'Dictate the title' }).tap();
-  await form.getByRole('button', { name: 'Stop dictation' }).waitFor();
-  await piece(page, 'one ');
-  await storedPieces(page, 1);
-  await goTo(page, 'stoat');
+  const page = await hub.open();
+  await box(page).fill('Typed first');
+  await page.getByRole('button', { name: 'Walkie-talkie mode' }).tap();
+  await page.locator('.walkie-talk').tap();
+  await page.locator('.walkie-talk.listening').waitFor();
+  await later(ms);
+  await page.getByRole('button', { name: '✕ back to chat' }).tap();
+  await page.locator('.walkie').waitFor({ state: 'detached' });
+  if (kept) await inDraft(page, 'Typed first please land it');
   await until(() => clean(page), 'an empty device');
-  await later(500);
-  assert.deepEqual(hub.uploads, []);
+  await later(400);
+  assert.equal(await box(page).inputValue(), kept ? 'Typed first please land it' : 'Typed first');
+  assert.equal(hub.uploads.length, kept ? 1 : 0);
+  assert.equal(await page.evaluate(() => window.__micStops), 1);
+  assert.deepEqual(hub.posts, []);
 });
 
 test('walkie: the page ends while it records: the words come into the message box, nothing is sent', async t => {
