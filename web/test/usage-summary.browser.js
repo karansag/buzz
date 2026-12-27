@@ -138,3 +138,31 @@ test("weekly usage refreshes about every two minutes or upon returning to the da
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+// The bars, the connection, the settings and the clock.
+for (const bars of [1, 3]) for (const sidebar of ["open", "closed"]) test(`${bars} usage bar${bars > 1 ? "s" : ""}, sidebar ${sidebar}: the header's status ends the first line, or is at the left of the next one`, async () => {
+  const { page, errors } = await setup(1400, { providers: providers.slice(0, bars) });
+  try {
+    await page.emulateMedia({ reducedMotion: "reduce" }); // the sidebar's width would still be changing
+    await page.goto(`${base}#/agent/stoat`);
+    await page.locator(".usage-provider").nth(bars - 1).waitFor();
+    if (sidebar === "closed") await page.locator(".roster-toggle").click();
+    const seen = new Set();
+    for (let width = 1010; width <= 2410; width += 25) {
+      await page.setViewportSize({ width, height: 844 });
+      const at = await page.evaluate(() => {
+        const header = document.querySelector("header.top"), status = header.querySelector(".right");
+        const box = el => el.getBoundingClientRect(), own = box(status), name = box(header.querySelector("h1")), before = box(status.previousElementSibling);
+        return { first: own.top < name.bottom, left: own.left - name.left, after: own.top < before.bottom ? own.left - before.right : null,
+          right: box(header).right - parseFloat(getComputedStyle(header).paddingRight) - own.right, page: document.documentElement.scrollWidth };
+      });
+      const right = at.first ? Math.abs(at.right) <= 1 : Math.abs(at.left) <= 1 || (at.after !== null && at.after <= 23);
+      assert.ok(right, `${width}px: ${JSON.stringify(at)}`);
+      assert.equal(at.page, width);
+      seen.add(at.first ? "first line" : at.after === null ? "its own line" : "behind the sidebar button");
+    }
+    assert.ok(seen.has("first line") && seen.has("its own line"), [...seen].join());
+    if (sidebar === "open") assert.ok(seen.has("behind the sidebar button"));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

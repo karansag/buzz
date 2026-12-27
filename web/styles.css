@@ -382,7 +382,12 @@
     font-family: var(--serif); font-style: italic; font-weight: 500;
     font-size: 22px; line-height: 1; letter-spacing: .5px; color: var(--text);
   }
-  header.top .right { margin-left: auto; display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--text-dim); }
+  /* The status is at the right end of the first line. When it does not fit there it starts at the left of the next one,
+     or follows what else moved there: no first line of these narrow pages has room for it. */
+  header.top > :has(+ .right) { margin-right: auto; }
+  @media (max-width: 1300px) { .roster-open header.top > :has(+ .right) { margin-right: 0; } }
+  @media (max-width: 1000px) { header.top > :has(+ .right) { margin-right: 0; } }
+  header.top .right { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--text-dim); }
   .beacon { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-working); box-shadow: 0 0 0 0 color-mix(in srgb, var(--dot-working) 60%, transparent); animation: beacon 2.4s infinite; vertical-align: 1px; margin-right: 6px; }
   header.top .reload {
     min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--accent-dim);
@@ -1514,7 +1519,7 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
 @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) {
   header.top { padding: 18px; gap: 10px 16px; }
 
-  header.top .right { flex-wrap: wrap; font-size: 11px; margin-left: 0; }
+  header.top .right { flex-wrap: wrap; font-size: 11px; }
   nav.views { gap: 0; margin-left: -10px; }
   nav.views a, .nav-more-button { display: inline-flex; align-items: center; min-height: 44px; padding: 3px 8px; }
   nav.views .agent-view-label { max-width: 8ch; }
