@@ -2059,6 +2059,23 @@ dialog.shortcuts h2::after { content: none; }
 .overview-top h2::after { content: none; }
 .overview-top b { color: var(--accent); font-weight: 500; }
 .overview .dim { color: var(--text-dim); font-size: 12px; }
+.to-cards { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline dotted var(--accent-dim) 1px; text-underline-offset: 5px; cursor: pointer; }
+#overview-agents:not(:empty) { margin-bottom: 22px; }
+#overview-agents .agents-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0; }
+#overview-agents .roster-heading { display: contents; }
+#overview-agents .roster-heading h2 { flex: 1; margin: 0; }
+#overview-agents .roster-heading button[aria-label="Hide agents"] { order: 2; }
+#overview-agents .agents-view-switch { order: 1; margin: 0; }
+#overview-agents .agents-view-switch > span { display: none; }
+#overview-agents .harness-filter { order: 3; width: 100%; margin: 0; }
+#overview-agents :is(.team-bees, .agent-tiles, .agent-tiles-empty) { order: 4; flex: 0 0 100%; min-width: 0; }
+/* One row for a team's name and its buttons. */
+#overview-agents .team-bees-group > summary { flex-wrap: nowrap; }
+#overview-agents :is(.team-bees-drag, .team-bees-queen) { display: none; }
+#overview-agents .team-bees-name { max-width: 100%; }
+#overview-agents .team-bees-actions { flex: none; padding: 0; }
+.team-bees-more > summary { color: var(--text-dim); font-size: 12px; line-height: 44px; cursor: pointer; }
+.needs { scroll-margin-top: 12px; outline: none; }
 .machine-lines { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; }
 .machine-lines li { padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); font-size: 12px; overflow-wrap: anywhere; }
 .machine-lines .away { color: var(--alert); }
@@ -2166,7 +2183,7 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .comb-key summary { cursor: pointer; line-height: 30px; }
 .comb-key p { margin: 4px 0; line-height: 1.7; }
 @media (pointer: coarse) {
-  .need-link, .need-rest > summary, .finished summary, .comb-key summary, .comb h3, .comb h3 a, .comb-tip a.act { min-height: 44px; }
+  .to-cards, .need-link, .need-rest > summary, .finished summary, .comb-key summary, .comb h3, .comb h3 a, .comb-tip a.act { min-height: 44px; }
   a.need-link, .need-task a, .comb h3 a { display: inline-flex; align-items: center; }
   .need-task a { min-height: 44px; }
   .need-rest > summary, .comb-key summary { box-sizing: border-box; padding-block: 12px; line-height: 20px; }

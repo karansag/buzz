@@ -70,6 +70,10 @@ test('turning the screen keeps the overview and the sidebar in order', async () 
       await page.setViewportSize({width,height});
       await page.locator('#agent-sidebar').waitFor({state:'hidden'});
       assert.equal(await page.locator('.roster-toggle').isVisible(),true);
+      // On the phone the overview has the sidebar's list in place of the hive.
+      await page.locator('#overview-agents').waitFor({state:width<1000?'visible':'detached'});
+      assert.equal(await page.locator('.comb').count()>0,width>1000);
+      if (width<1000) continue;
       // The cells follow the room there is.
       await page.waitForFunction(() => { const comb=document.querySelector('.comb-cells').getBoundingClientRect(); return [...document.querySelectorAll('.comb-cells')[0].children].every(c=>c.getBoundingClientRect().right<=comb.right+1); });
     }

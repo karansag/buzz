@@ -52,6 +52,7 @@ const CLOCK_REFRESH_MS = 30000;
 const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 
 const ROSTER_OPEN_KEY = "swarm-roster-open";
+const LIST_OPEN_KEY = "agent-swarm:overview-agents-open";
 const LAST_AGENT_KEY = "swarm-last-agent";
 
 // After the reload button: what the page before it showed.
@@ -117,19 +118,39 @@ function App() {
     return () => clearTimeout(timer);
   }, [taskNotice]);
   const [harness, setHarness] = useState(before?.harness ?? null);
+  const [route, setRoute] = useState(location.hash);
+  // #/agent/<handle>?m=<message id> opens the page at one message.
+  const agentRoute = parseAgentRoute(route);
+  const focusUser = agentRoute?.user ?? null;
+  const onHistory = route.startsWith(HISTORY_ROUTE);
+  const onChats = route.startsWith(CHATS_ROUTE);
+  const onTab = route.startsWith(TAB_ROUTE) ? decodeURIComponent(route.slice(TAB_ROUTE.length)) : null;
+  const boardRoute = parseBoardRoute(route);
+  const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute;
   // On a desktop the sidebar sits beside the page and its state is kept. On
-  // a phone it slides over the page, so it starts closed on every load.
+  // a phone it slides over the page, so it starts closed on every load; the
+  // overview there has the same list in the page, and that is what opens and
+  // closes, and is kept.
+  const listInPage = compact && onOverview;
+  const [listOpen, setListOpen] = useState(() => (readStored(LIST_OPEN_KEY) ?? "true") === "true");
   const [rosterPinned, setRosterPinned] = useState(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
   const [rosterOver, setRosterOver] = useState(false);
-  const rosterOpen = compact ? rosterOver : rosterPinned;
+  const rosterOpen = listInPage ? listOpen : compact ? rosterOver : rosterPinned;
+  const drawerOpen = rosterOpen && !listInPage;
   const rosterOpenRef = useRef(rosterOpen);
   rosterOpenRef.current = rosterOpen;
   const compactRef = useRef(compact);
   compactRef.current = compact;
+  const listInPageRef = useRef(listInPage);
+  listInPageRef.current = listInPage;
   const toggleRef = useRef(null);
   const drawerRef = useRef(null);
   const updateRoster = open => {
     rosterOpenRef.current = open;
+    if (listInPageRef.current) {
+      setListOpen(open);
+      return writeStored(LIST_OPEN_KEY, String(open));
+    }
     if (compactRef.current) return setRosterOver(open);
     setRosterPinned(open);
     writeStored(ROSTER_OPEN_KEY, String(open));
@@ -178,14 +199,13 @@ function App() {
       if (e.repeat) return;
       // Move focus out of a drawer that is about to become inert; otherwise
       // keep the cursor in the composer so a toggle does not interrupt typing.
-      if (rosterOpenRef.current && document.activeElement?.closest?.("#agent-sidebar")) closeRoster();
+      if (rosterOpenRef.current && document.activeElement?.closest?.("#agent-sidebar, #overview-agents")) closeRoster();
       else updateRoster(!rosterOpenRef.current);
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
   }, []);
   const [connected, setConnected] = useState(true);
-  const [route, setRoute] = useState(location.hash);
   // Alt+[ / Alt+] belong to the app, not to the agent page (see the hook).
   const routeUser = parseAgentRoute(route)?.user ?? null;
   const routeCrew = useMemo(
@@ -202,14 +222,6 @@ function App() {
   // in their threads in place of any failed attempt the hub recorded.
   const outbox = useOutbox();
 
-  // #/agent/<handle>?m=<message id> opens the page at one message.
-  const agentRoute = parseAgentRoute(route);
-  const focusUser = agentRoute?.user ?? null;
-  const onHistory = route.startsWith(HISTORY_ROUTE);
-  const onChats = route.startsWith(CHATS_ROUTE);
-  const onTab = route.startsWith(TAB_ROUTE) ? decodeURIComponent(route.slice(TAB_ROUTE.length)) : null;
-  const boardRoute = parseBoardRoute(route);
-  const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute;
   const [lastAgent, setLastAgent] = useState(() => readJSON(LAST_AGENT_KEY));
   // A reused handle is a different conversation. Include the most recent
   // retirement of that handle in the remembered address.
@@ -435,7 +447,7 @@ function App() {
       if (e.key === "Escape" && !e.defaultPrevented && !e.repeat
           && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)
           && !document.activeElement.isContentEditable && !document.querySelector("dialog[open]")) {
-        if (rosterOpenRef.current) closeRoster();
+        if (rosterOpenRef.current && !listInPageRef.current) closeRoster();
       }
       // Alt+H goes home to the overview from any page, even while typing:
       // drafts are saved as they are typed. Matched by physical key, since
@@ -534,7 +546,7 @@ function App() {
       location.hash = focusHash(user);
     }} />
     <button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
-      aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
+      aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls=${listInPage ? "overview-agents" : "agent-sidebar"} onClick=${toggleRoster}
       title=${`Toggle agent sidebar (${shortcut("sidebar")})`} aria-keyshortcuts=${ariaKeys("sidebar")}>
       sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0}
     </button>
@@ -552,14 +564,16 @@ function App() {
   ${!onOverview && html`<${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`}`;
 
   // The same columns while connecting, so the page does not slide into place.
-  const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
+  const layout = `dashboard-layout ${drawerOpen ? "roster-open" : ""}`;
   if (!state) return html`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
   const view = outboxView(state, outbox);
+  const agentsPanel = html`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+    focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} inPage=${listInPage} />`;
 
   // The header sits in the left column, so the roster can run
   // the full height of the window beside them.
   return html`<${PageState.Provider} value=${state}><main class=${layout}>
-    <div class="main-col" inert=${compact && rosterOpen}>
+    <div class="main-col" inert=${compact && drawerOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
     <div class="stage">
@@ -579,16 +593,16 @@ function App() {
                   onCreateTask=${openTask} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
-                : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask} />`}
+                : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask}
+                    listInPage=${listInPage} agentsPanel=${listInPage && listOpen && agentsPanel} />`}
     </div>
     </div>
-    ${compact && rosterOpen && html`<div class="roster-backdrop" onClick=${closeRoster}
+    ${compact && drawerOpen && html`<div class="roster-backdrop" onClick=${closeRoster}
       onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}></div>`}
-    <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
+    <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${drawerOpen ? "is-open" : ""}`} inert=${!drawerOpen} aria-hidden=${!drawerOpen}
       onClick=${drawerClick} onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}>
       <aside class="roster">
-        ${(!compact || rosterOpen || rosterLingers) && html`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
+        ${(!compact || drawerOpen || rosterLingers) && agentsPanel}
       </aside>
     </div>
     ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}

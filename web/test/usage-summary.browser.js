@@ -85,7 +85,7 @@ for (const [name, initial] of [
       const request = page.waitForRequest(r => r.url().endsWith("/api/usage-summary"));
       await page.goto(base + "#/");
       await (await request).response();
-      await page.waitForSelector(".combs");
+      await page.waitForSelector("#overview-agents .agents-panel");
       assert.equal(calls(), 1);
       assert.equal(await page.locator("header.top .usage-summary").count(), 0);
       assert.deepEqual(errors, []);

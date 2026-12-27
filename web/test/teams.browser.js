@@ -68,7 +68,7 @@ for (const width of [390, 1500]) {
       return route.fulfill({ json: { ok: true, teams: state.teams } });
     });
     try {
-      await page.goto(base + '#/');
+      await page.goto(base + '#/chats'); // the overview's list on a phone has no grips
       await sidebar(page);
       const scope = '#agent-sidebar';
       await page.waitForSelector(`${scope} .team-bees-group`);
@@ -160,7 +160,7 @@ test('desktop: long team and queen names stay within the title row above the con
 for (const width of [390, 1500]) {
   test(`a team queen wears a crown in every list and picker: ${width}`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
-    const roster = '#agent-sidebar';
+    const roster = width < 500 ? '#overview-agents' : '#agent-sidebar';
     const numbat = 'numbat-claude-opus-karansmbp';
     // A second team with no queen: the roster says so instead of staying silent.
     state.teams.push({ id: 2, name: 'leaderless', queen: null, members: ['jerboa'] });
@@ -269,7 +269,7 @@ for (const width of [390, 1500]) {
       // she moves to the offline line rather than losing the role.
       state.teams[0].queen = 'stoat';
       state.recipients.find(r => r.user_id === 'stoat').pane_alive = false;
-      await page.goto(base + '#/');
+      await page.goto(base + '#/chats');
       await sidebar(page);
       await page.getByRole('button', {name: 'Choose queen for agent-swarm, currently stoat'}).waitFor();
       assert.equal(await page.locator('.team-bees-offline', { hasText: 'stoat' }).count(), 1);
@@ -388,7 +388,7 @@ for (const width of [390, 1500]) {
       await team.getByRole('button', { name: 'Manage team renamed crew', exact: true }).waitFor();
       assert.deepEqual(patches, [{ name: 'renamed crew' }]);
       assert.equal(state.teams[0].queen, 'stoat');
-      await page.locator('.comb h3 a', { hasText: 'renamed crew' }).waitFor();
+      if (width > 500) await page.locator('.comb h3 a', { hasText: 'renamed crew' }).waitFor();
       if (width < 500) await page.getByRole('button', { name: 'Hide agents' }).click();
       await page.locator('.quick-switch-launchers').getByRole('button', { name: 'teams' }).click();
       const switcher = page.getByRole('dialog', { name: 'Switch team' });

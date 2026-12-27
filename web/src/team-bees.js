@@ -245,7 +245,7 @@ export function TeamMate({ r, team, unread, supervisor = false }) {
 // team, or onto the stop zone that shows during a drag. The header names the
 // team's queen, each team's edit button opens its settings. Offline agents can be retired.
 // New teams and spawning sit at the bottom.
-function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
+function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null, onCreateTask, onHold, inPage }) {
   const [dragging, setDragging] = useState(null);
   const [over, setOver] = useState(null);
   const [managing, setManaging] = useState(null);
@@ -351,6 +351,7 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
   const stopDrop = agentDropProps(
     on => setOver(cur => on ? "stop" : cur === "stop" ? null : cur),
     user => { setDragging(null); dropAgent(user, "stop"); });
+  const forms = html`<${NewTeam} refresh=${refresh} /><${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />`;
   return html`<div class="team-bees">
     ${!live.length && html`<p class="agent-tiles-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents.</p>`}
     ${orderedGroups.map(g => {
@@ -421,12 +422,13 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
     ${editingTeam && html`<${TeamManage} team=${editingTeam}
       focusQueen=${managing.focusQueen} members=${state.recipients.filter(r => r.team_id === editingTeam.id)} refresh=${refresh} onDone=${() => setManaging(null)} />`}
     ${dragging && html`<div class=${`team-bees-stop ${stopOver ? "over" : ""}`} ...${stopDrop}>drop here to stop ${dragging}</div>`}
-    <${NewTeam} refresh=${refresh} />
-    <${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />
+    ${inPage ? html`<details class="team-bees-more"><summary>new team, new agent</summary>${forms}</details>` : forms}
   </div>`;
 }
 
-export function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser = null, onClose, onCreateTask }) {
+/** `inPage`: on the overview of a small window, where it has to be short: the
+ * forms are folded, and styles.css leaves out what a team's edit button has too. */
+export function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser = null, onClose, onCreateTask, inPage = false }) {
   const [view, setView] = useState(() => (readStored(VIEW_KEY) === "tiles" ? "tiles" : "teams"));
   const pick = (v) => {
     setView(v);
@@ -437,7 +439,7 @@ export function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, fo
   return html`<div class="agents-panel">
     <div class="roster-heading"><h2>agents ${live > 0 && html`<span class="count">· ${live}</span>`}</h2>
       <${HarnessFilter} recipients=${state.recipients} harness=${harness} setHarness=${setHarness} />
-      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide →</button></div>
+      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide${inPage ? "" : " →"}</button></div>
     <div class="agents-view-switch" role="group" aria-label="Agents view">
       <span>view</span>
       ${AGENTS_VIEWS.map(([v, label]) => html`<button key=${v} type="button" aria-pressed=${view === v} onClick=${() => pick(v)}>${label}</button>`)}
@@ -445,7 +447,7 @@ export function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, fo
     ${view === "tiles"
       ? html`<${AgentTiles} state=${state} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />`
       : html`<${TeamBees} state=${state} refresh=${refresh} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
-          onCreateTask=${onCreateTask} onHold=${setMenuFor} />`}
+          onCreateTask=${onCreateTask} onHold=${setMenuFor} inPage=${inPage} />`}
     ${menuFor && state.recipients.some(r => r.user_id === menuFor) && html`<${AgentMenu} key=${menuFor} user=${menuFor} state=${state} refresh=${refresh}
       focusUser=${focusUser} onCreateTask=${onCreateTask} onDone=${() => setMenuFor(null)} />`}
   </div>`;

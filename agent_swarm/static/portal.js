@@ -17671,7 +17671,29 @@ function Machines({ state }) {
 	}] : []]);
 	return lines.length > 0 && m$1`<ul class="machine-lines" aria-label="Machines">${lines.map((l) => m$1`<li key=${l.key} class=${l.cls} title=${l.title}>${l.text}</li>`)}</ul>`;
 }
-function Overview({ state, refresh, outbox, harness, onCreateTask }) {
+function AgentList({ children }) {
+	const box = A(null);
+	_(() => {
+		if (CSS.supports("overflow-anchor", "auto")) return;
+		let height = box.current.offsetHeight;
+		const watch = new ResizeObserver(() => {
+			const before = height, top = box.current.getBoundingClientRect().top;
+			height = box.current.offsetHeight;
+			if (top + before <= 0) scrollBy(0, height - before);
+		});
+		watch.observe(box.current);
+		return () => watch.disconnect();
+	}, []);
+	return m$1`<section id="overview-agents" ref=${box} aria-label="Agents by team">${children}</section>`;
+}
+/** `listInPage`: a small window, with the sidebar's list (`agentsPanel`, or
+* nothing while it is closed) at the top in place of the hive. */
+function Overview({ state, refresh, outbox, harness, onCreateTask, listInPage = false, agentsPanel = null }) {
+	const needsList = A(null);
+	const toCards = () => {
+		needsList.current.scrollIntoView({ block: "start" });
+		needsList.current.focus({ preventScroll: true });
+	};
 	const { aside, put, back } = useAside();
 	const { held, busy, use } = useHeldCards(outbox);
 	const { cards: all, rest } = needs(state, aside, held);
@@ -17694,13 +17716,15 @@ function Overview({ state, refresh, outbox, harness, onCreateTask }) {
 		refresh();
 	};
 	const names = state.recipients.map((r) => r.user_id);
+	const count = m$1`<b>${cards.length}</b> ${cards.length === 1 ? "thing waits" : "things wait"} for you`;
 	return m$1`<div class="overview">
-    <div class="overview-top"><h2>${cards.length === 0 ? "Nothing waits for you" : m$1`<span><b>${cards.length}</b> ${cards.length === 1 ? "thing waits" : "things wait"} for you</span>`}</h2>
+    <div class="overview-top"><h2>${cards.length === 0 ? "Nothing waits for you" : agentsPanel ? m$1`<button type="button" class="to-cards" onClick=${toCards}>${count} <span aria-hidden="true">↓</span></button>` : m$1`<span>${count}</span>`}</h2>
       <button type="button" class="act" onClick=${() => onCreateTask({})}>+ task</button></div>
     <${Machines} state=${state} />
+    ${listInPage && m$1`<${AgentList}>${agentsPanel}</${AgentList}>`}
     <div class="overview-columns">
       <div>
-        <ul class="needs" aria-label="What waits for you">${shown.map((card) => m$1`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
+        <ul class="needs" ref=${needsList} tabindex="-1" aria-label="What waits for you">${shown.map((card) => m$1`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
           put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text} />`)}</ul>
         ${shown.length < cards.length && m$1`<button type="button" class="act need-all" onClick=${() => setShowAll(true)}>show all ${cards.length}</button>`}
         <${Resolved} rows=${rest.filter((c) => c.resolution)} now=${state.now} back=${move("reopen", back)} />
@@ -17708,7 +17732,7 @@ function Overview({ state, refresh, outbox, harness, onCreateTask }) {
         ${note && !cards.some((c) => c.key === note.key) && m$1`<p class="need-sent failed" role="alert">${note.text}</p>`}
         <${Finished} state=${state} names=${names} />
       </div>
-      <${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />
+      ${!listInPage && m$1`<${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />`}
     </div>
     <${IdleCompactPanel} />
     <${UnblockPanel} />
@@ -19481,7 +19505,7 @@ function TeamMate({ r, team, unread, supervisor = false }) {
     <span class=${`status ${st.cls}`}></span>
     ${unread && m$1`<span class="team-mate-unread" title="new reply">●</span>`}`;
 }
-function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
+function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null, onCreateTask, onHold, inPage }) {
 	const [dragging, setDragging] = d(null);
 	const [over, setOver] = d(null);
 	const [managing, setManaging] = d(null);
@@ -19601,6 +19625,7 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
 		setDragging(null);
 		dropAgent(user, "stop");
 	});
+	const forms = m$1`<${NewTeam} refresh=${refresh} /><${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />`;
 	return m$1`<div class="team-bees">
     ${!live.length && m$1`<p class="agent-tiles-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents.</p>`}
     ${orderedGroups.map((g) => {
@@ -19687,11 +19712,12 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
     ${editingTeam && m$1`<${TeamManage} team=${editingTeam}
       focusQueen=${managing.focusQueen} members=${state.recipients.filter((r) => r.team_id === editingTeam.id)} refresh=${refresh} onDone=${() => setManaging(null)} />`}
     ${dragging && m$1`<div class=${`team-bees-stop ${stopOver ? "over" : ""}`} ...${stopDrop}>drop here to stop ${dragging}</div>`}
-    <${NewTeam} refresh=${refresh} />
-    <${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />
+    ${inPage ? m$1`<details class="team-bees-more"><summary>new team, new agent</summary>${forms}</details>` : forms}
   </div>`;
 }
-function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser = null, onClose, onCreateTask }) {
+/** `inPage`: on the overview of a small window, where it has to be short: the
+* forms are folded, and styles.css leaves out what a team's edit button has too. */
+function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser = null, onClose, onCreateTask, inPage = false }) {
 	const [view, setView] = d(() => readStored(VIEW_KEY) === "tiles" ? "tiles" : "teams");
 	const pick = (v) => {
 		setView(v);
@@ -19702,13 +19728,13 @@ function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser
 	return m$1`<div class="agents-panel">
     <div class="roster-heading"><h2>agents ${live > 0 && m$1`<span class="count">· ${live}</span>`}</h2>
       <${HarnessFilter} recipients=${state.recipients} harness=${harness} setHarness=${setHarness} />
-      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide →</button></div>
+      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide${inPage ? "" : " →"}</button></div>
     <div class="agents-view-switch" role="group" aria-label="Agents view">
       <span>view</span>
       ${AGENTS_VIEWS.map(([v, label]) => m$1`<button key=${v} type="button" aria-pressed=${view === v} onClick=${() => pick(v)}>${label}</button>`)}
     </div>
     ${view === "tiles" ? m$1`<${AgentTiles} state=${state} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />` : m$1`<${TeamBees} state=${state} refresh=${refresh} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
-          onCreateTask=${onCreateTask} onHold=${setMenuFor} />`}
+          onCreateTask=${onCreateTask} onHold=${setMenuFor} inPage=${inPage} />`}
     ${menuFor && state.recipients.some((r) => r.user_id === menuFor) && m$1`<${AgentMenu} key=${menuFor} user=${menuFor} state=${state} refresh=${refresh}
       focusUser=${focusUser} onCreateTask=${onCreateTask} onDone=${() => setMenuFor(null)} />`}
   </div>`;
@@ -21220,6 +21246,7 @@ var HIDDEN_POLL_MS = 1e4;
 var CLOCK_REFRESH_MS = 3e4;
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 var ROSTER_OPEN_KEY = "swarm-roster-open";
+var LIST_OPEN_KEY = "agent-swarm:overview-agents-open";
 var LAST_AGENT_KEY = "swarm-last-agent";
 var before = takePlace();
 var reportNotifications = notificationReporter({ invoke: globalThis.__TAURI__?.core?.invoke });
@@ -21285,17 +21312,34 @@ function App() {
 		return () => clearTimeout(timer);
 	}, [taskNotice]);
 	const [harness, setHarness] = d(before?.harness ?? null);
+	const [route, setRoute] = d(location.hash);
+	const agentRoute = parseAgentRoute(route);
+	const focusUser = agentRoute?.user ?? null;
+	const onHistory = route.startsWith(HISTORY_ROUTE);
+	const onChats = route.startsWith(CHATS_ROUTE);
+	const onTab = route.startsWith("#/tab/") ? decodeURIComponent(route.slice(TAB_ROUTE.length)) : null;
+	const boardRoute = parseBoardRoute(route);
+	const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute;
+	const listInPage = compact && onOverview;
+	const [listOpen, setListOpen] = d(() => (readStored(LIST_OPEN_KEY) ?? "true") === "true");
 	const [rosterPinned, setRosterPinned] = d(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
 	const [rosterOver, setRosterOver] = d(false);
-	const rosterOpen = compact ? rosterOver : rosterPinned;
+	const rosterOpen = listInPage ? listOpen : compact ? rosterOver : rosterPinned;
+	const drawerOpen = rosterOpen && !listInPage;
 	const rosterOpenRef = A(rosterOpen);
 	rosterOpenRef.current = rosterOpen;
 	const compactRef = A(compact);
 	compactRef.current = compact;
+	const listInPageRef = A(listInPage);
+	listInPageRef.current = listInPage;
 	const toggleRef = A(null);
 	const drawerRef = A(null);
 	const updateRoster = (open) => {
 		rosterOpenRef.current = open;
+		if (listInPageRef.current) {
+			setListOpen(open);
+			return writeStored(LIST_OPEN_KEY, String(open));
+		}
 		if (compactRef.current) return setRosterOver(open);
 		setRosterPinned(open);
 		writeStored(ROSTER_OPEN_KEY, String(open));
@@ -21346,14 +21390,13 @@ function App() {
 			if (!platformModifier(e) || e.code !== "KeyB" || e.shiftKey || e.altKey || e.isComposing || e.defaultPrevented || document.activeElement?.isContentEditable || document.querySelector("dialog[open], .thread.focused")) return;
 			e.preventDefault();
 			if (e.repeat) return;
-			if (rosterOpenRef.current && document.activeElement?.closest?.("#agent-sidebar")) closeRoster();
+			if (rosterOpenRef.current && document.activeElement?.closest?.("#agent-sidebar, #overview-agents")) closeRoster();
 			else updateRoster(!rosterOpenRef.current);
 		};
 		addEventListener("keydown", onKey);
 		return () => removeEventListener("keydown", onKey);
 	}, []);
 	const [connected, setConnected] = d(true);
-	const [route, setRoute] = d(location.hash);
 	const routeUser = parseAgentRoute(route)?.user ?? null;
 	const routeCrew = T(() => teammates(state?.recipients || [], state?.teams || [], routeUser), [
 		state?.recipients,
@@ -21377,13 +21420,6 @@ function App() {
 		shown: null
 	});
 	const outbox = useOutbox();
-	const agentRoute = parseAgentRoute(route);
-	const focusUser = agentRoute?.user ?? null;
-	const onHistory = route.startsWith(HISTORY_ROUTE);
-	const onChats = route.startsWith(CHATS_ROUTE);
-	const onTab = route.startsWith("#/tab/") ? decodeURIComponent(route.slice(TAB_ROUTE.length)) : null;
-	const boardRoute = parseBoardRoute(route);
-	const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute;
 	const [lastAgent, setLastAgent] = d(() => readJSON(LAST_AGENT_KEY));
 	const retirement = (user) => (state?.retired_agents || []).filter((r) => r.original_id === user).map((r) => r.archive_id).sort().join(",");
 	const currentAgent = state?.recipients.find((r) => r.user_id === focusUser);
@@ -21632,7 +21668,7 @@ function App() {
 				"SELECT",
 				"TEXTAREA"
 			].includes(document.activeElement.tagName) && !document.activeElement.isContentEditable && !document.querySelector("dialog[open]")) {
-				if (rosterOpenRef.current) closeRoster();
+				if (rosterOpenRef.current && !listInPageRef.current) closeRoster();
 			}
 			if (e.code === "KeyH" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector("dialog[open]") && location.hash !== "#/" && location.hash !== "") {
 				e.preventDefault();
@@ -21710,7 +21746,7 @@ function App() {
 		location.hash = focusHash(user);
 	}} />
     <button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
-      aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
+      aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls=${listInPage ? "overview-agents" : "agent-sidebar"} onClick=${toggleRoster}
       title=${`Toggle agent sidebar (${shortcut("sidebar")})`} aria-keyshortcuts=${ariaKeys("sidebar")}>
       sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0}
     </button>
@@ -21726,11 +21762,13 @@ function App() {
   </header>
   <div class="update-bar"><${UpdateNote} /></div>
   ${!onOverview && m$1`<${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`}`;
-	const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
+	const layout = `dashboard-layout ${drawerOpen ? "roster-open" : ""}`;
 	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
 	const view = outboxView(state, outbox);
+	const agentsPanel = m$1`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+    focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} inPage=${listInPage} />`;
 	return m$1`<${PageState.Provider} value=${state}><main class=${layout}>
-    <div class="main-col" inert=${compact && rosterOpen}>
+    <div class="main-col" inert=${compact && drawerOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
     <div class="stage">
@@ -21740,16 +21778,16 @@ function App() {
             onCreateTask=${openTask} />` : onHistory ? m$1`<${HistoryView} state=${state} refresh=${poll} />` : onChats ? m$1`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />` : boardRoute ? m$1`<${BoardView} key=${boardRoute.team ?? "index"} teamId=${boardRoute.team} postId=${boardRoute.post}
                   view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
                   tasksView=${m$1`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
-                  onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask} />`}
+                  onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask}
+                    listInPage=${listInPage} agentsPanel=${listInPage && listOpen && agentsPanel} />`}
     </div>
     </div>
-    ${compact && rosterOpen && m$1`<div class="roster-backdrop" onClick=${closeRoster}
+    ${compact && drawerOpen && m$1`<div class="roster-backdrop" onClick=${closeRoster}
       onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}></div>`}
-    <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
+    <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${drawerOpen ? "is-open" : ""}`} inert=${!drawerOpen} aria-hidden=${!drawerOpen}
       onClick=${drawerClick} onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}>
       <aside class="roster">
-        ${(!compact || rosterOpen || rosterLingers) && m$1`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
+        ${(!compact || drawerOpen || rosterLingers) && agentsPanel}
       </aside>
     </div>
     ${taskTarget && m$1`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}

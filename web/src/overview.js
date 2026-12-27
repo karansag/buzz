@@ -182,7 +182,29 @@ function Machines({ state }) {
   return lines.length > 0 && html`<ul class="machine-lines" aria-label="Machines">${lines.map(l => html`<li key=${l.key} class=${l.cls} title=${l.title}>${l.text}</li>`)}</ul>`;
 }
 
-export function Overview({ state, refresh, outbox, harness, onCreateTask }) {
+// The sidebar's list, in the page on a phone. Its height can change while the
+// owner reads a card below it; Safari would move the card, so this scrolls along.
+function AgentList({ children }) {
+  const box = useRef(null);
+  useLayoutEffect(() => {
+    if (CSS.supports("overflow-anchor", "auto")) return;
+    let height = box.current.offsetHeight;
+    const watch = new ResizeObserver(() => {
+      const before = height, top = box.current.getBoundingClientRect().top;
+      height = box.current.offsetHeight;
+      if (top + before <= 0) scrollBy(0, height - before);
+    });
+    watch.observe(box.current);
+    return () => watch.disconnect();
+  }, []);
+  return html`<section id="overview-agents" ref=${box} aria-label="Agents by team">${children}</section>`;
+}
+
+/** `listInPage`: a small window, with the sidebar's list (`agentsPanel`, or
+ * nothing while it is closed) at the top in place of the hive. */
+export function Overview({ state, refresh, outbox, harness, onCreateTask, listInPage = false, agentsPanel = null }) {
+  const needsList = useRef(null);
+  const toCards = () => { needsList.current.scrollIntoView({ block: "start" }); needsList.current.focus({ preventScroll: true }); };
   const { aside, put, back } = useAside();
   const { held, busy, use } = useHeldCards(outbox);
   const { cards: all, rest } = needs(state, aside, held);
@@ -202,13 +224,16 @@ export function Overview({ state, refresh, outbox, harness, onCreateTask }) {
     refresh();
   };
   const names = state.recipients.map(r => r.user_id);
+  const count = html`<b>${cards.length}</b> ${cards.length === 1 ? "thing waits" : "things wait"} for you`;
   return html`<div class="overview">
-    <div class="overview-top"><h2>${cards.length === 0 ? "Nothing waits for you" : html`<span><b>${cards.length}</b> ${cards.length === 1 ? "thing waits" : "things wait"} for you</span>`}</h2>
+    <div class="overview-top"><h2>${cards.length === 0 ? "Nothing waits for you"
+      : agentsPanel ? html`<button type="button" class="to-cards" onClick=${toCards}>${count} <span aria-hidden="true">↓</span></button>` : html`<span>${count}</span>`}</h2>
       <button type="button" class="act" onClick=${() => onCreateTask({})}>+ task</button></div>
     <${Machines} state=${state} />
+    ${listInPage && html`<${AgentList}>${agentsPanel}</${AgentList}>`}
     <div class="overview-columns">
       <div>
-        <ul class="needs" aria-label="What waits for you">${shown.map(card => html`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
+        <ul class="needs" ref=${needsList} tabindex="-1" aria-label="What waits for you">${shown.map(card => html`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
           put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text} />`)}</ul>
         ${shown.length < cards.length && html`<button type="button" class="act need-all" onClick=${() => setShowAll(true)}>show all ${cards.length}</button>`}
         <${Resolved} rows=${rest.filter(c => c.resolution)} now=${state.now} back=${move("reopen", back)} />
@@ -216,7 +241,7 @@ export function Overview({ state, refresh, outbox, harness, onCreateTask }) {
         ${note && !cards.some(c => c.key === note.key) && html`<p class="need-sent failed" role="alert">${note.text}</p>`}
         <${Finished} state=${state} names=${names} />
       </div>
-      <${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />
+      ${!listInPage && html`<${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />`}
     </div>
     <${IdleCompactPanel} />
     <${UnblockPanel} />

@@ -36,7 +36,7 @@ async function open(width = 1440, { touch = width < 1000, change = () => {}, has
   await page.route('**/voice', r => r.fulfill({ json: { stt: true, tts: false, voices: ['eve'], default_voice: 'eve', max_text: 5000, max_audio_bytes: 1e7 } }));
   await page.route('**/voice/transcribe', r => r.fulfill({ json: { text: 'Yes, do it' } }));
   await page.goto(base + hash);
-  if (hash === '#/') await page.locator('.comb-cell').first().waitFor();
+  if (hash === '#/') await page.locator('.comb-cell, #overview-agents').first().waitFor();
   return { page, errors, state, sent, card: name => page.locator('.need', { has: page.locator('.need-name', { hasText: name }) }) };
 }
 
@@ -127,13 +127,12 @@ test('the hive: a comb per team, a mark for what waits; mouse and keyboard show 
   } finally { await page.close(); }
 });
 
-for (const width of [390, 1440]) test(`the queen of a team has a crown and stands first, ${width} px`, async () => {
+for (const width of [1010, 1440]) test(`the queen of a team has a crown and stands first, ${width} px`, async () => {
   const { page, errors } = await open(width, { change: state => { state.teams[0].queen = 'alpha-5'; } });
   try {
     const crowned = await page.locator('.comb').evaluateAll(all => all.map(c => [...c.querySelectorAll('.comb-cell')].map((a, i) => a.querySelector('.crown')?.checkVisibility() && `${i} ${a.getAttribute('aria-label').split(',').slice(0, 2).join(',')}`).filter(Boolean)));
     assert.deepEqual(crowned, [['0 alpha-5, queen'], ['0 bravo-1, queen'], ['0 charlie-1, queen'], ['0 delta-1, queen'], []]);
-    if (width > 1000) await page.locator('.comb-cell[aria-label^="alpha-5,"]').hover();
-    else await page.locator('.comb-cell[aria-label^="alpha-5,"]').tap();
+    await page.locator('.comb-cell[aria-label^="alpha-5,"]').hover();
     assert.equal(await page.locator('.comb-tip .crown-word').innerText(), 'QUEEN');
     await page.locator('.comb-key > summary').click();
     assert.match(await page.locator('.comb-key').innerText(), /♛ the queen of the team/);
@@ -152,27 +151,118 @@ test('a bee keeps its cell when it starts to work', async () => {
   } finally { await page.close(); }
 });
 
-for (const width of [320, 390]) test(`on a phone, ${width} px: it fits, a tap shows a bee, and every chat is two taps away`, async () => {
-  const { page, errors } = await open(width);
+test('a tablet with the hive: a tap shows a bee, and its chat is two taps away', async () => {
+  const { page, errors } = await open(1210, { touch: true });
   try {
-    await fit(page);
-    const cells = await page.locator('.comb-cell').evaluateAll(all => all.map(a => a.getBoundingClientRect()).filter(r => r.width < 44 || r.height < 44).length);
-    assert.equal(cells, 0);
-    // One: the bee. Two: its chat.
     await page.locator('.comb-cell[aria-label^="alpha-3,"]').tap();
     const tip = page.getByRole('group', { name: 'alpha-3' });
     await tip.getByText("Working on alpha-3's task").waitFor();
-    const box = await tip.boundingBox();
-    assert.ok(box.x >= 0 && box.x + box.width <= width);
     await tip.getByRole('link', { name: 'open chat' }).tap();
     await page.waitForURL(/#\/agent\/alpha-3$/);
-    // The other way, for any agent: the sidebar, and the agent in it.
-    await page.goto(base + '#/');
-    const button = page.locator('.roster-toggle');
-    assert.ok((await button.boundingBox()).y < 200);
-    await button.tap();
-    await page.locator('#agent-sidebar.is-open').getByText('fox', { exact: true }).tap();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const width of [320, 390]) test(`on a phone, ${width} px, the sidebar's list is at the top in place of the hive, and the count leads to the cards`, async () => {
+  const { page, errors } = await open(width);
+  try {
+    await fit(page);
+    const list = page.locator('#overview-agents');
+    assert.equal(await page.locator('.combs-box').count(), 0);
+    assert.equal(await page.locator('.agents-panel').count(), 1);
+    assert.deepEqual(await list.locator('.team-bees-group').first().locator('.team-mate-name').allTextContents(), Array.from({ length: 9 }, (_, i) => `alpha-${i + 1}`));
+    assert.equal(await list.locator('.team-mate', { hasText: 'alpha-1' }).first().locator('.crown').count(), 1);
+    assert.ok((await list.boundingBox()).y < (await page.locator('.needs').boundingBox()).y);
+    await page.getByRole('button', { name: '5 things wait for you' }).tap();
+    assert.ok(Math.abs((await page.locator('.needs').boundingBox()).y) < 40);
+    assert.equal(await page.evaluate(() => document.activeElement.className), 'needs');
+    await page.locator('#overview-agents .team-mate', { hasText: 'fox' }).tap();
     await page.waitForURL(/#\/agent\/fox$/);
+    // On the other pages the button opens the list over the page, as before.
+    await page.locator('#overview-agents').waitFor({ state: 'detached' });
+    await page.locator('.roster-toggle').tap();
+    await page.locator('#agent-sidebar.is-open').getByText('owl', { exact: true }).tap();
+    await page.waitForURL(/#\/agent\/owl$/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('on a phone the sidebar button closes the list in the page, and it stays closed; Escape does not close it', async () => {
+  const { page, errors } = await open(390);
+  try {
+    const toggle = page.locator('.roster-toggle'), list = page.locator('#overview-agents'), group = list.locator('.team-bees-group').first();
+    assert.deepEqual([await toggle.getAttribute('aria-controls'), await toggle.getAttribute('aria-expanded')], ['overview-agents', 'true']);
+    await page.keyboard.press('Escape');
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+    // A closed team is the same one in the sidebar.
+    await group.locator('.team-bees-name').tap();
+    await page.goto(base + '#/chats');
+    await toggle.tap();
+    assert.equal(await page.locator('#agent-sidebar .team-bees-group').first().evaluate(d => d.open), false);
+    await page.goto(base + '#/');
+    await list.waitFor();
+    await list.getByRole('button', { name: 'Hide agents' }).tap();
+    await page.locator('.agents-panel').waitFor({ state: 'detached' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await page.locator('.overview-top h2').getByText('5 things wait for you').waitFor();
+    assert.equal(await page.locator('.to-cards').count(), 0); // the cards are next
+    await page.reload();
+    await page.locator('.need').first().waitFor();
+    assert.equal(await page.locator('.agents-panel').count(), 0);
+    await toggle.tap();
+    await group.waitFor();
+    assert.equal(await page.locator('#agent-sidebar').isVisible(), false);
+    assert.equal(await page.locator('.main-col').evaluate(e => e.inert), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const [what, tall, wide] of [['phone', [390, 844], [844, 390]], ['large tablet, which has the hive sideways', [1024, 1366], [1366, 1024]]]) test(`turning a ${what}, and back, keeps the words, the open message and the closed team`, async () => {
+  const { page, errors } = await open(tall[0], { touch: true, change: state => { list(state); } });
+  try {
+    await page.setViewportSize({ width: tall[0], height: tall[1] });
+    const card = page.locator('.need', { has: page.locator('.need-asked', { hasText: 'run 5' }) }), group = page.locator('#overview-agents .team-bees-group').first();
+    await group.locator('.team-bees-name').tap();
+    await card.getByRole('button', { name: /^Show message/ }).tap();
+    await card.getByRole('textbox').fill('Half a');
+    for (const [width, height] of [wide, tall]) {
+      await page.setViewportSize({ width, height });
+      await page.locator(width > 1200 ? '.combs-box' : '#overview-agents .agents-panel').waitFor();
+      assert.deepEqual([await page.locator('.combs-box').count(), await page.locator('#overview-agents').count()], width > 1200 ? [1, 0] : [0, 1]);
+      assert.equal(await card.getByRole('textbox').inputValue(), 'Half a');
+      assert.ok(await card.getByText('Run 5 has no use now.').isVisible());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+    assert.equal(await group.evaluate(d => d.open), false);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const anchoring of [true, false]) test(`the card in hand keeps its place and its words when the list above it grows, ${anchoring ? 'with' : 'without'} the browser's help`, async () => {
+  const { page, errors, state } = await open(390);
+  try {
+    if (!anchoring) {
+      // As Safari, which does not keep the place itself.
+      await page.addInitScript(() => {
+        const supports = CSS.supports.bind(CSS);
+        CSS.supports = (...a) => a[0] !== 'overflow-anchor' && supports(...a);
+        document.addEventListener('DOMContentLoaded', () => { document.documentElement.style.overflowAnchor = 'none'; });
+      });
+      await page.reload();
+      await page.locator('.team-mate').first().waitFor();
+    }
+    const box = page.locator('.need', { has: page.locator('.need-name', { hasText: 'owl' }) }).getByRole('textbox');
+    await page.locator('.to-cards').tap();
+    await box.fill('Half a');
+    const before = (await box.boundingBox()).y, list = page.locator('#overview-agents'), height = (await list.boundingBox()).height;
+    assert.ok((await list.boundingBox()).y + height < 0);
+    const fox = state.recipients.find(r => r.user_id === 'fox');
+    for (let i = 1; i < 9; i++) state.recipients.push({ ...fox, user_id: `new-fox-${i}` });
+    await page.locator('.team-mate', { hasText: 'new-fox-8' }).waitFor({ state: 'attached' });
+    await page.waitForTimeout(100);
+    assert.ok((await list.boundingBox()).height > height + 80);
+    assert.ok(Math.abs((await box.boundingBox()).y - before) < 2);
+    assert.equal(await box.inputValue(), 'Half a');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -207,6 +297,7 @@ test('nothing waits: the page says so, and machines that are fine take no room',
   } });
   try {
     await page.getByRole('heading', { name: 'Nothing waits for you' }).waitFor();
+    assert.equal(await page.locator('.to-cards').count(), 0);
     assert.equal(await page.locator('.need, .machine-lines, .need-rest').count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }

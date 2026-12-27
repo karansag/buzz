@@ -19,12 +19,15 @@ export async function answer(page, button = 'OK') {
   await answered.waitForElementState('hidden');
   return message;
 }
-// The agents panel: open on a desktop, one tap away on a phone. It is
-// returned only when it has slid in. Just before the slide starts, a chip
+// The agents panel: open on a desktop, one tap away on a phone, in the page on
+// a phone's overview. It is returned only when it has slid in. Just before the slide starts, a chip
 // holds still outside the window, and Playwright takes it for settled.
 export async function sidebar(page) {
+  const toggle = page.locator('.roster-toggle');
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+  await page.locator('.agents-panel').waitFor();
+  if (await toggle.getAttribute('aria-controls') === 'overview-agents') return page.locator('#overview-agents');
   const panel = page.locator('#agent-sidebar');
-  if (await page.locator('.roster-toggle').getAttribute('aria-expanded') === 'false') await page.locator('.roster-toggle').click();
   await panel.and(page.locator('.is-open')).waitFor();
   await settled(panel);
   return panel;

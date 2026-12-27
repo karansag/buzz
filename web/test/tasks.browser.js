@@ -18,7 +18,7 @@ test('touch navigation, filtering and agent chips', async () => {
     await page.goto(base);
     await page.waitForSelector('.overview');
     assert.equal(await page.locator('#agent-sidebar').isVisible(), false);
-    await sidebar(page);
+    const panel = await sidebar(page);
     await page.waitForSelector('.bee-tile');
     assert.equal(await page.locator('.bee-tile').count(), 8);
     assert.equal(await page.locator('.bee-tile .bee-working-halo').count(), 2);
@@ -31,7 +31,7 @@ test('touch navigation, filtering and agent chips', async () => {
     assert.equal(identity.machine, identity.body);
     assert.equal(identity.harness, '#56b4e9');
     assert.equal(identity.halo, '#9be879');
-    await page.locator('#agent-sidebar .harness-filter button[aria-label*="Claude" i]').tap();
+    await panel.locator('.harness-filter button[aria-label*="Claude" i]').tap();
     assert.equal(await page.locator('.bee-tile').count(), 4);
     await page.locator('.bee-tile').first().tap();
     await page.waitForSelector('.focus-back');
