@@ -75,13 +75,14 @@ function OnItsWay({ item }) {
     : html`<p class="need-sent" role="status">Your message is on its way.</p>`;
 }
 
-// The question of the list, unless the message below says it in these words.
+// A question of the list stands alone: its message can be about other things,
+// and other questions can be from it. Does the message say more than it?
 const plain = text => text.replace(/[\s*_`~#>]+/g, "").toLowerCase();
-const asksItself = ({ question, message }) => !question || plain(message.content).includes(plain(question));
+const saysMore = ({ question, message }) => !!question && plain(message.content) !== plain(question);
 
 function Need({ card, state, refresh, names, outbox, put, use, note }) {
   const { agent: r, user, kind } = card;
-  const [screen, setScreen] = useState(false), [words, setWords] = useState(false);
+  const [screen, setScreen] = useState(false), [words, setWords] = useState(false), [message, setMessage] = useState(false);
   const task = kind === "question" ? null : (state.tasks || []).find(t => t.assignee === user && t.status === "picked_up");
   const team = (state.teams || []).find(t => t.id === r?.team_id);
   const runs = kind === "stuck" ? card.stuck.running : true;
@@ -92,21 +93,23 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
       <div><p><a class="need-name" href=${agentHash(user, card.message?.id)}>${user}</a> <span class="dim">${team?.name || "no team"}${r && !r.pane_alive ? " · stopped" : ""}${task ? ` · #${task.id} ${task.title}` : ""}</span></p>
         <p><span class="need-why">${why(card)}</span>${card.at ? html` <span class="dim">· ${kind === "stuck" ? lasted(card.stuck.minutes) : rel(card.at, state.now)}</span>` : ""}</p></div>
     </header>
-    ${kind === "question" && !asksItself(card) && html`<p class="need-text need-asked">${card.question}</p>`}
-    ${kind === "question" ? html`<${MessageText} text=${card.message.content} names=${names} />`
+    ${card.question ? html`<p class="need-text need-asked">${card.question}</p>` : kind === "question" ? html`<${MessageText} text=${card.message.content} names=${names} />`
       : html`<p class="need-text">${kind === "stuck" ? `${card.stuck.why[0].toUpperCase()}${card.stuck.why.slice(1)}.` : card.text}</p>`}
-    ${card.changed && !sent && html`<p class="need-changed" role="status">${card.changed === "newer" ? html`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the message above.`
+    ${card.changed && !sent && html`<p class="need-changed" role="status">${card.changed === "newer" ? html`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the ${card.question ? "question" : "message"} above.`
       : "This waits no longer: it has an answer, or was closed. This box still answers it."}</p>`}
     ${sent && html`<${OnItsWay} item=${sent} />`}
     ${kind === "question" && html`<${MessageComposer} recipient=${user} refresh=${refresh} answers=${{ ...card.message, sender: user, key: card.key, draftKey: answerDraftKey(card), onUse: how => { setWords(how.words); use(card, how); } }} />`}
     ${screen && runs && html`<${Screen} user=${user} />`}
     <p class="need-actions">
+      ${saysMore(card) && html`<button type="button" class="need-link" aria-expanded=${message} aria-label=${`${message ? "Hide" : "Show"} message from ${user}`}
+        onClick=${() => setMessage(!message)}>${message ? "hide message" : "show message"}</button>`}
       ${["stuck", "screen"].includes(kind) && runs && html`<button type="button" class="act" aria-expanded=${screen} aria-label=${`${screen ? "Hide" : "Show"} ${user}'s screen`}
           onClick=${() => setScreen(!screen)}>${screen ? "hide screen" : "show screen"}</button>
         <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => { location.hash = focusHash(user); requestFullTerminal(user); }}>terminal</button>`}
       <a class="need-link" href=${agentHash(user, card.message?.id)}>open chat</a>
       ${["question", "error"].includes(kind) && html`<button type="button" class="need-link" disabled=${words} title=${words ? "Send or clear your words first" : null} onClick=${() => { use(card, { here: false, words: false, done: true }); put(card); }}>${kind === "error" ? "I know" : "no answer needed"}</button>`}
     </p>
+    ${message && saysMore(card) && html`<${MessageText} text=${card.message.content} names=${names} />`}
     ${note && html`<p class="need-sent failed" role="alert">${note}</p>`}
   </li>`;
 }

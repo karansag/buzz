@@ -235,8 +235,8 @@ test('questions of the list: each has a card and a draft of its own, and each an
   const { page, errors, sent } = await open(1440, { change: list });
   try {
     const card = text => page.locator('.need', { hasText: text });
-    // Said once: apart only when the message does not say it.
-    assert.deepEqual(await page.locator('.need-asked').allTextContents(), ['Delete run 5?']);
+    assert.deepEqual(await page.locator('.need-asked').allTextContents(), ['May I start run 7?', 'Delete run 5?', 'Which name?']);
+    assert.equal(await page.locator('div.need-text').count(), 0);
     assert.match(await card('Which name?').innerText(), /maybe answered/);
     await card('run 7').getByRole('textbox').fill('Yes');
     assert.equal(await card('run 5').getByRole('textbox').inputValue(), '');
@@ -248,6 +248,33 @@ test('questions of the list: each has a card and a draft of its own, and each an
     while (sent.length < 2) await page.waitForTimeout(50);
     assert.deepEqual(sent.map(s => [s.content, s.reply_to, s.seen_message_id]), [['No', 802, 802], ['> Which name?\n\nBlue', null, undefined]]);
     assert.equal(await card('run 7').getByRole('textbox').inputValue(), 'Yes');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a question of the list has its message behind a link; an open one stays so through a refresh', async () => {
+  const { page, errors, state, sent } = await open(390, { change: list });
+  try {
+    const card = text => page.locator('.need', { has: page.locator('.need-asked', { hasText: text }) });
+    const links = await card('run 7').locator('.need-actions > *').evaluateAll(all => all.map(a => a.getBoundingClientRect().top));
+    assert.ok(links.length === 3 && Math.max(...links) - Math.min(...links) < 2, 'one row of links');
+    // This one is no more than its question.
+    assert.equal(await card('Which name?').getByRole('button', { name: /^(Show|Hide) message/ }).count(), 0);
+    const box = card('run 5').getByRole('textbox'), inCard = async () => (await box.boundingBox()).y - (await card('run 5').boundingBox()).y, before = await inCard();
+    await card('run 5').getByRole('button', { name: 'Show message from alpha-3' }).click();
+    await card('run 5').getByText('Run 5 has no use now.').waitFor();
+    assert.equal(await page.locator('div.need-text').count(), 1);
+    assert.ok(Math.abs(await inCard() - before) < 1); // the box does not move
+    await card('run 5').getByRole('textbox').fill('No');
+    state.waiting = [listed('alpha-1', 9, 'A new one?', 'Something else.'), ...state.waiting];
+    await card('A new one?').waitFor();
+    assert.ok(await card('run 5').getByText('Run 5 has no use now.').isVisible());
+    assert.equal(await card('run 5').getByRole('textbox').inputValue(), 'No');
+    await card('run 5').getByRole('button', { name: 'Hide message' }).click();
+    assert.equal(await page.locator('div.need-text').count(), 0);
+    await card('run 5').getByRole('textbox').press('Enter');
+    while (!sent.length) await page.waitForTimeout(50);
+    assert.deepEqual([sent[0].content, sent[0].reply_to], ['No', 802]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

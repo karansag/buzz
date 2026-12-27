@@ -17547,10 +17547,10 @@ function OnItsWay({ item }) {
 	return item.state === "failed" ? m$1`<p class="need-sent failed" role="status">Not sent yet: ${item.error || "no answer from the hub"}. <a href=${focusHash(item.recipient)}>open chat</a></p>` : m$1`<p class="need-sent" role="status">Your message is on its way.</p>`;
 }
 var plain = (text) => text.replace(/[\s*_`~#>]+/g, "").toLowerCase();
-var asksItself = ({ question, message }) => !question || plain(message.content).includes(plain(question));
+var saysMore = ({ question, message }) => !!question && plain(message.content) !== plain(question);
 function Need({ card, state, refresh, names, outbox, put, use, note }) {
 	const { agent: r, user, kind } = card;
-	const [screen, setScreen] = d(false), [words, setWords] = d(false);
+	const [screen, setScreen] = d(false), [words, setWords] = d(false), [message, setMessage] = d(false);
 	const task = kind === "question" ? null : (state.tasks || []).find((t) => t.assignee === user && t.status === "picked_up");
 	const team = (state.teams || []).find((t) => t.id === r?.team_id);
 	const runs = kind === "stuck" ? card.stuck.running : true;
@@ -17561,9 +17561,8 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
       <div><p><a class="need-name" href=${agentHash(user, card.message?.id)}>${user}</a> <span class="dim">${team?.name || "no team"}${r && !r.pane_alive ? " · stopped" : ""}${task ? ` · #${task.id} ${task.title}` : ""}</span></p>
         <p><span class="need-why">${why(card)}</span>${card.at ? m$1` <span class="dim">· ${kind === "stuck" ? lasted(card.stuck.minutes) : rel(card.at, state.now)}</span>` : ""}</p></div>
     </header>
-    ${kind === "question" && !asksItself(card) && m$1`<p class="need-text need-asked">${card.question}</p>`}
-    ${kind === "question" ? m$1`<${MessageText} text=${card.message.content} names=${names} />` : m$1`<p class="need-text">${kind === "stuck" ? `${card.stuck.why[0].toUpperCase()}${card.stuck.why.slice(1)}.` : card.text}</p>`}
-    ${card.changed && !sent && m$1`<p class="need-changed" role="status">${card.changed === "newer" ? m$1`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the message above.` : "This waits no longer: it has an answer, or was closed. This box still answers it."}</p>`}
+    ${card.question ? m$1`<p class="need-text need-asked">${card.question}</p>` : kind === "question" ? m$1`<${MessageText} text=${card.message.content} names=${names} />` : m$1`<p class="need-text">${kind === "stuck" ? `${card.stuck.why[0].toUpperCase()}${card.stuck.why.slice(1)}.` : card.text}</p>`}
+    ${card.changed && !sent && m$1`<p class="need-changed" role="status">${card.changed === "newer" ? m$1`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the ${card.question ? "question" : "message"} above.` : "This waits no longer: it has an answer, or was closed. This box still answers it."}</p>`}
     ${sent && m$1`<${OnItsWay} item=${sent} />`}
     ${kind === "question" && m$1`<${MessageComposer} recipient=${user} refresh=${refresh} answers=${{
 		...card.message,
@@ -17577,6 +17576,8 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
 	}} />`}
     ${screen && runs && m$1`<${Screen} user=${user} />`}
     <p class="need-actions">
+      ${saysMore(card) && m$1`<button type="button" class="need-link" aria-expanded=${message} aria-label=${`${message ? "Hide" : "Show"} message from ${user}`}
+        onClick=${() => setMessage(!message)}>${message ? "hide message" : "show message"}</button>`}
       ${["stuck", "screen"].includes(kind) && runs && m$1`<button type="button" class="act" aria-expanded=${screen} aria-label=${`${screen ? "Hide" : "Show"} ${user}'s screen`}
           onClick=${() => setScreen(!screen)}>${screen ? "hide screen" : "show screen"}</button>
         <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
@@ -17593,6 +17594,7 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
 		put(card);
 	}}>${kind === "error" ? "I know" : "no answer needed"}</button>`}
     </p>
+    ${message && saysMore(card) && m$1`<${MessageText} text=${card.message.content} names=${names} />`}
     ${note && m$1`<p class="need-sent failed" role="alert">${note}</p>`}
   </li>`;
 }

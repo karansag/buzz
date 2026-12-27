@@ -2083,7 +2083,7 @@ div.need-text.open { max-height: none; }
 div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .need-link { padding: 4px 0; border: 0; background: none; color: var(--text-dim); font: 12px var(--mono); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .need-link:hover { color: var(--text); }
-.need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .need-sent { margin: 0 0 8px; color: var(--ok); font-size: 12px; }
 .need-asked { font-weight: 700; }
 .need-changed { margin: 0 0 8px; color: var(--accent); font-size: 12px; }
