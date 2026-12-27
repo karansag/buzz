@@ -19,11 +19,14 @@ export async function answer(page, button = 'OK') {
   await answered.waitForElementState('hidden');
   return message;
 }
-// The agents panel: open on a desktop, one tap away on a phone.
+// The agents panel: open on a desktop, one tap away on a phone. It is
+// returned only when it has slid in. Just before the slide starts, a chip
+// holds still outside the window, and Playwright takes it for settled.
 export async function sidebar(page) {
   const panel = page.locator('#agent-sidebar');
   if (await page.locator('.roster-toggle').getAttribute('aria-expanded') === 'false') await page.locator('.roster-toggle').click();
   await panel.and(page.locator('.is-open')).waitFor();
+  await settled(panel);
   return panel;
 }
 // Team 1's board, with every task of the state on it.
