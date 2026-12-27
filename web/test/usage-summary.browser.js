@@ -140,15 +140,19 @@ test("weekly usage refreshes about every two minutes or upon returning to the da
 });
 
 // The bars, the connection, the settings and the clock.
-for (const bars of [1, 3]) for (const sidebar of ["open", "closed"]) test(`${bars} usage bar${bars > 1 ? "s" : ""}, sidebar ${sidebar}: the header's status ends the first line, or is at the left of the next one`, async () => {
+// An hour of two digits makes the clock, and with it the status, wider.
+for (const time of ["9:08:08 PM", "10:08:08 PM"]) for (const bars of [1, 3]) for (const sidebar of ["open", "closed"]) test(`${time}, ${bars} usage bar${bars > 1 ? "s" : ""}, sidebar ${sidebar}: the header's status ends the first line, or is at the left of the next one`, async () => {
   const { page, errors } = await setup(1400, { providers: providers.slice(0, bars) });
   try {
+    await page.addInitScript(time => { Date.prototype.toLocaleTimeString = () => time; }, time);
     await page.emulateMedia({ reducedMotion: "reduce" }); // the sidebar's width would still be changing
     await page.goto(`${base}#/agent/stoat`);
     await page.locator(".usage-provider").nth(bars - 1).waitFor();
     if (sidebar === "closed") await page.locator(".roster-toggle").click();
+    assert.equal(await page.locator("header.top .clock").textContent(), time);
     const seen = new Set();
-    for (let width = 1010; width <= 2410; width += 25) {
+    // Small steps where the sidebar button has room before the status: with 3 bars, 10 px of widths or less.
+    for (let width = 1010; width <= 2410; width += width < 1300 ? 5 : 25) {
       await page.setViewportSize({ width, height: 844 });
       const at = await page.evaluate(() => {
         const header = document.querySelector("header.top"), status = header.querySelector(".right");
