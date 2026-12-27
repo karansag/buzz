@@ -8,6 +8,7 @@ import sqlite3
 import time
 
 from .. import message_index, search_query, service_credentials
+from . import decisions
 from .connection import _writes
 
 
@@ -100,6 +101,8 @@ def record_message(
     sender_lineage: str | None = None,
     sender_session: str | None = None,
     notify: int = 0,
+    asks: str | None = None,
+    owner_seen: int | None = None,
 ) -> int:
     """Store a message. `status` is one of MESSAGE_STATUSES. `lineage` is
     the recipient's when a held message is sent (db.held); `sender_lineage`
@@ -117,6 +120,8 @@ def record_message(
     """
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"invalid message status: {status}")
+    if (asks or client_id) and not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     if client_id:
         row = conn.execute(
             "SELECT * FROM messages WHERE sender=? AND client_id=?", (sender, client_id)
@@ -129,8 +134,8 @@ def record_message(
     cur = conn.execute(
         "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
         "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage, "
-        "sender_lineage, sender_session, notify) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "sender_lineage, sender_session, notify, asks, owner_seen) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
             recipient,
@@ -149,10 +154,12 @@ def record_message(
             lineage,
             sender_lineage,
             sender_session,
-            notify,
+            notify, asks, owner_seen,
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)
+    if asks:
+        decisions.marked(conn, cur.lastrowid, sender, asks, now, notify=bool(notify))
     return int(cur.lastrowid)
 
 
@@ -172,11 +179,15 @@ def record_service_message(conn: sqlite3.Connection, sender: str, content: str, 
 
 @_writes
 def record_notification(conn: sqlite3.Connection, sender: str, content: str,
-                        context: str | None = None) -> int:
+                        context: str | None = None, *, asks=None, client_id=None) -> int:
     """Check limits and store together, including across hub connections."""
     now = time.time()
     day = now // 86400 * 86400
     conn.execute("BEGIN IMMEDIATE")
+    if client_id:
+        earlier = message_by_client_id(conn, sender, client_id)
+        if earlier:
+            raise DuplicateMessage(earlier)
     row = conn.execute(
         "SELECT MAX(ts) AS latest, COUNT(CASE WHEN ts >= ? THEN 1 END) AS today "
         "FROM messages WHERE sender=? AND recipient='owner' AND notify=1",
@@ -196,12 +207,9 @@ def record_notification(conn: sqlite3.Connection, sender: str, content: str,
         waits.append(day + 86400 - now)
     if waits:
         raise NotificationLimit(max(1, math.ceil(max(waits))))
-    cur = conn.execute(
-        "INSERT INTO messages(sender,recipient,context,content,ts,status,notify) "
-        "VALUES(?,'owner',?,?,?,'delivered',1)", (sender, context, content, now),
-    )
-    message_index.add(conn, cur.lastrowid, content, context)
-    return int(cur.lastrowid)
+    mid = record_message(conn, sender, "owner", context, content, "delivered", notify=1,
+                         client_id=client_id, asks=asks)
+    return mid
 
 
 def get_message(conn: sqlite3.Connection, message_id: int) -> dict | None:
@@ -283,6 +291,8 @@ def set_message_status(
         "UPDATE messages SET status=?, delivery_error=? WHERE id=?",
         (status, delivery_error, message_id),
     )
+    if status == "delivered":
+        decisions.delivered(conn, message_id)
 
 
 def fetch_messages(
@@ -541,6 +551,8 @@ def _messages(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
 
 def _message(row: sqlite3.Row) -> dict:
     msg = dict(row)
+    msg.pop("owner_seen", None)
+    msg.pop("asks", None)
     msg.pop("typed_text", None)  # the content again, as typed: only the history check reads it
     for key in ("sender_lineage", "sender_session"):  # only a failure notice reads them (db.held)
         msg.pop(key, None)

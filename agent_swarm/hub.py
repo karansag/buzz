@@ -306,6 +306,7 @@ def protocol_brief(
         "message to a file and send it with `--message \"$(cat file)\"` so pipes "
         "and quotes survive the shell. To show a picture, add `--attach PATH` "
         "(repeatable; hub machine only); Markdown images do not render.\n"
+        "For a decision you need, add --asks \"One question?\" to buzz send --to owner or buzz notify. Skip offers.\n"
         "Use `buzz notify \"text\"` (optional `--context`) only for something "
         "the owner is waiting on: a long job finished or failed, or a decision "
         "blocking you. Never use it for progress updates. Limit: one per five "
@@ -1065,18 +1066,22 @@ class Hub:
         actor = self.actor(request, req)
         if actor in (OWNER, target):
             return actor
-        row = db.get_recipient(self.conn, actor) or {}
-        node = self.claimed_node(request, req.node)
-        if req.pane_in_tree is True and req.tmux_pane:
-            pane, _, server = self.pane_ref(req.tmux_pane, node)
-            if (row.get("node"), row.get("tmux_pane"), row.get("tmux_server")) == (node.name, pane, server):
-                return actor
+        if self.in_registered_pane(request, req, actor):
+            return actor
         raise HTTPException(
             status_code=403,
             detail={"error": f"{actor} must run this from its own pane",
                     "detail": "an admin command on another agent is taken only from inside the "
                               "acting agent's registered pane, not a background host or --pane"},
         )
+
+    def in_registered_pane(self, request, req, actor):
+        if req.pane_in_tree is not True or not req.tmux_pane:
+            return False
+        row = db.get_recipient(self.conn, actor) or {}
+        node = self.claimed_node(request, req.node)
+        pane, _, server = self.pane_ref(req.tmux_pane, node)
+        return (row.get("node"), row.get("tmux_pane"), row.get("tmux_server")) == (node.name, pane, server)
 
     def may_manage(self, actor: str, target: dict) -> str | None:
         """Why `actor` may run an admin command on agent `target`, or None.
@@ -1315,6 +1320,7 @@ class Hub:
         client_id: str | None = None,
         reply_original: dict | None = None,
         owner_reply_reminder: bool = True,
+        owner_seen: int | None = None,
     ):
         """Deliver a message in `sender`'s name to an agent's pane.
 
@@ -1326,9 +1332,9 @@ class Hub:
         reply_to = reply_original["id"] if reply_original else None
         try:
             if recipient is None:
-                self.missing_recipient(sender, recipient_id, context, content, files, reply_to, client_id)
+                self.missing_recipient(sender, recipient_id, context, content, files, reply_to, client_id, owner_seen)
             mid, status, err = self.enqueue(sender, recipient, context, content, files, client_id, reply_original,
-                                            owner_reply_reminder=owner_reply_reminder)
+                                            owner_reply_reminder=owner_reply_reminder, owner_seen=owner_seen)
         except Replayed as earlier:
             mid, status, err = self.replayed(earlier.existing)
         except db.WithdrawnMessage:
@@ -1338,15 +1344,15 @@ class Hub:
             "message_id": mid, "delivery_error": err,
         }
 
-    def missing_recipient(self, sender, recipient, context, content, files=None, reply_to=None, client_id=None):
+    def missing_recipient(self, sender, recipient, context, content, files=None, reply_to=None, client_id=None, owner_seen=None):
         detail = {"error": "recipient not registered", "recipient": recipient}
         # A stale address must not create history on a name we just freed.
         if not db.was_retired(self.conn, recipient) and not db.is_retired(self.conn, archive_id=recipient):
             detail["message_id"] = self.record_refusal(sender, recipient, context, content, files, reply_to,
-                                                       client_id, detail["error"])
+                                                       client_id, detail["error"], owner_seen)
         raise HTTPException(status_code=404, detail=detail)
 
-    def record_refusal(self, sender, recipient, context, content, files, reply_to, client_id, reason) -> int:
+    def record_refusal(self, sender, recipient, context, content, files, reply_to, client_id, reason, owner_seen=None) -> int:
         """Record a message that could not be delivered, under its client id.
 
         A concurrent attempt may have recorded the same client id in the
@@ -1355,7 +1361,7 @@ class Hub:
         try:
             return db.record_message(
                 self.conn, sender, recipient, context, content, status="failed",
-                delivery_error=reason, attachments=files, reply_to=reply_to, client_id=client_id,
+                delivery_error=reason, attachments=files, reply_to=reply_to, client_id=client_id, owner_seen=owner_seen,
             )
         except db.DuplicateMessage as dup:
             self.require_same(dup.existing, recipient, content, context, files, reply_to)
@@ -1601,6 +1607,7 @@ class Hub:
         client_id: str | None = None,
         reply_original: dict | None = None,
         owner_reply_reminder: bool = True,
+        owner_seen: int | None = None,
     ) -> tuple[int, str, str | None]:
         """Store a message as held, then deliver the agent's queue up to it.
 
@@ -1618,7 +1625,7 @@ class Hub:
             mid = db.record_message(
                 self.conn, sender, recipient["user_id"], context, content, status="held",
                 delivery_error=HELD_QUEUED, attachments=files, client_id=client_id, reply_to=reply_to,
-                reminder=owner_reply_reminder,
+                reminder=owner_reply_reminder, owner_seen=owner_seen,
                 lineage=(db.get_recipient(self.conn, recipient["user_id"]) or recipient).get("lineage"),
                 sender_lineage=lineage, sender_session=session,
             )

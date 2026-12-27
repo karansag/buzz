@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db, service_credentials
-from ..db import messages as message_store, services
+from .waiting import Id, offer
+from ..db import decisions, messages as message_store, services
 from ..hub import ActorFields, Hub, OWNER, Replayed, read_json
 
 log = logging.getLogger(__name__)
@@ -31,6 +33,7 @@ ATTACHMENTS_FIELD = dict(
 
 
 class SendReq(ActorFields):
+    asks: str | None = None
     model_config = ConfigDict(extra="forbid")
 
     recipient: str = Field(min_length=1)
@@ -41,6 +44,7 @@ class SendReq(ActorFields):
 
 
 class OwnerSendReq(BaseModel):
+    seen_message_id: Id | None = None
     model_config = ConfigDict(extra="forbid")
 
     recipient: str = Field(min_length=1)
@@ -63,6 +67,7 @@ class OwnerCancelReq(BaseModel):
 
 
 class NotifyReq(ActorFields):
+    asks: str | None = None
     model_config = ConfigDict(extra="forbid")
 
     content: str = Field(min_length=1, max_length=db.MAX_TEXT_LENGTH)
@@ -83,6 +88,28 @@ class ServiceMessage(BaseModel):
     content: str = Field(min_length=1, max_length=64 * 1024)
     context: str | None = Field(default=None, max_length=db.MAX_TEXT_LENGTH)
     notify: bool = False
+
+
+def with_question(content: str, asks: str | None) -> str:
+    """The chat and notification must carry the question even when the list is full."""
+    if not asks or not asks.strip():
+        return content
+    question = asks.strip()
+    if not content.strip():
+        return question
+
+    def words(text):
+        return re.sub(r"[\s*`_~#>]+", "", text.casefold())
+
+    # Require a sentence boundary, so "Do not run?" cannot hide "Run?".
+    label = words(question)
+    if question in content and not label:
+        return content
+    if label and (any(words(line) == label for line in content.splitlines())
+                  or re.search(r"(?:^|[.!?:。！？])" + re.escape(label) + r"(?=$|[.!?。！？]|(?<=[.!?。！？]))",
+                               words(content))):
+        return content
+    return f"{content.rstrip()}\n\n**Question: {question}**"
 
 
 def register_routes(app: FastAPI, hub: Hub) -> None:
@@ -124,21 +151,51 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 "error": "team has no queen", "team": team["name"], "team_id": team["id"]})
         return team["queen"], {"id": team["id"], "name": team["name"]}
 
-    def _notify(sender: str, content: str, context: str | None):
+    def check_question(mid, asks, notify):
+        row = hub.conn.execute("SELECT asks,notify FROM messages WHERE id=?", (mid,)).fetchone()
+        if not row or tuple(row) != (asks, notify):
+            raise decisions.Conflict("client id already used with another question or send type")
+
+    def hints(sender, content, asks, mid):
+        lines = []
+        if asks is not None and not hub.conn.execute(
+                "SELECT 1 FROM waiting_entries WHERE message_id=? AND origin IN ('agent','notify')", (mid,)).fetchone():
+            try:
+                decisions.plain(asks)
+            except ValueError:
+                lines.append("Message delivered. Question not added: use one plain line of up to 320 characters.")
+            else:
+                lines.append(f"Message delivered. Question not added: limit {decisions.MAX_OPEN}. Close settled ones with buzz waiting.")
+        elif asks and offer(asks):
+            lines.append("Use --asks for a decision you need, not a courtesy offer.")
+        if not asks and content.rstrip().endswith("?"):
+            lines.append('For a decision, add --asks "One question?" to send or notify.')
+        if hint := decisions.hint(hub.conn, sender):
+            lines.append(hint)
+        return {"hint": " ".join(lines)} if lines else {}
+
+    def _notify(sender: str, content: str, context: str | None, asks=None, client_id=None):
         if not content.strip() or "\0" in content:
             raise HTTPException(status_code=422, detail="notification text must be nonempty and contain no NUL characters")
+        content = with_question(content, asks)
         try:
-            mid = db.record_notification(hub.conn, sender, content, context)
+            mid = db.record_notification(hub.conn, sender, content, context, asks=asks, client_id=client_id)
+        except db.DuplicateMessage as dup:
+            mid = dup.existing["id"]
+            check_question(mid, asks, True)
+            hub.require_same(dup.existing, OWNER, content, context, [], None)
         except db.NotificationLimit as exc:
             raise HTTPException(status_code=429, detail=str(exc),
                                 headers={"Retry-After": str(exc.retry_after)}) from exc
         return {"ok": True, "status": "delivered", "message_id": mid}
 
     @app.post("/notify")
-    def notify(req: NotifyReq, request: Request):
+    def notify(req: NotifyReq, request: Request,
+               client_id: str | None = Header(None, alias="X-Buzz-Client-Id", min_length=1, max_length=100)):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
-        return _notify(sender, req.content, req.context)
+        result = _notify(sender, req.content, req.context, req.asks, client_id)
+        return {**result, **hints(sender, req.content, req.asks, result["message_id"])}
 
     @app.post("/service-senders/{name}/token")
     def register_service(name: str, req: ServiceRegistration, request: Request):
@@ -188,7 +245,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
              client_id: str | None = Header(None, alias="X-Buzz-Client-Id", min_length=1, max_length=100)):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
-        content = _checked_content(req.content, req.attachments)
+        if req.asks and req.recipient != OWNER:
+            raise HTTPException(422, "--asks requires --to owner")
+        content = _checked_content(with_question(req.content, req.asks), req.attachments)
         files = req.attachments
         original = _reply_original(req.reply_to)
         target, via_team = _queen_target(req.recipient)
@@ -200,13 +259,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             try:
                 mid = db.record_message(
                     hub.conn, sender, OWNER, req.context, content, status="delivered",
-                    attachments=files, reply_to=req.reply_to, client_id=client_id,
+                    attachments=files, reply_to=req.reply_to, client_id=client_id, asks=req.asks,
                 )
             except db.DuplicateMessage as dup:
-                hub.require_same(dup.existing, OWNER, content, req.context, files, req.reply_to)
                 mid = dup.existing["id"]
+                check_question(mid, req.asks, False)
+                hub.require_same(dup.existing, OWNER, content, req.context, files, req.reply_to)
             return {"ok": True, "status": "delivered", "message_id": mid,
-                    "delivered_to_pane": None, "delivery_error": None}
+                    "delivered_to_pane": None, "delivery_error": None, **hints(sender, content, req.asks, mid)}
         recipient = db.get_recipient(hub.conn, target)
         try:
             if recipient is None:
@@ -324,7 +384,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             mid, status, err = hub.replayed(earlier)
             return {"ok": status == "delivered", "status": status,
                     "message_id": mid, "delivery_error": err}
-        return hub.deliver_as(OWNER, req.recipient, content, req.context, req.attachments, req.client_id, _reply_original(req.reply_to))
+        return hub.deliver_as(OWNER, req.recipient, content, req.context, req.attachments, req.client_id,
+                              _reply_original(req.reply_to), owner_seen=req.seen_message_id or 0)
 
     @app.post("/attachments")
     async def attachments_upload(request: Request, _: None = Depends(hub.require_owner)):

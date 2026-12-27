@@ -6,6 +6,7 @@ import json
 import sqlite3
 import time
 
+from . import decisions
 from .connection import _UNSET, _writes
 
 
@@ -50,6 +51,7 @@ def delete_task(conn: sqlite3.Connection, task_id: int) -> bool:
                          ", ".join(f"#{i}" for i in dependents) + " first")
     conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
     conn.execute("DELETE FROM task_comments WHERE task_id=?", (task_id,))
+    decisions.task_ended(conn, task_id)
     return conn.execute("DELETE FROM tasks WHERE id=?", (task_id,)).rowcount > 0
 
 
@@ -246,6 +248,8 @@ def update_task(
         conn.execute("DELETE FROM task_deps WHERE task_id=?", (task_id,))
         conn.executemany("INSERT INTO task_deps(task_id, depends_on) VALUES(?,?)",
                          [(task_id, dep) for dep in deps])
+    if status == "done":
+        decisions.task_ended(conn, task_id)
     return get_task(conn, task_id)
 
 
@@ -296,6 +300,8 @@ def add_task_comment(
     readers = comment_readers(conn, task_id)
     if readers is None:
         return None
+    if author == "owner" and kind == "comment":
+        decisions.task_comment(conn, task_id)
     return _insert_comment(conn, task_id, author, body, attachments, kind, readers[to], client_id)
 
 

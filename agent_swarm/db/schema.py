@@ -64,6 +64,9 @@ CREATE TABLE IF NOT EXISTS messages (
     ts          REAL NOT NULL,
     delivery_error TEXT,
     status      TEXT,
+    -- NULL for automation. Only a human chat send carries a seen id (0 if unknown).
+    owner_seen  INTEGER,
+    asks        TEXT,
     reply_to    INTEGER,
     notify      INTEGER NOT NULL DEFAULT 0,
     attachments TEXT,
@@ -373,6 +376,33 @@ CREATE TABLE IF NOT EXISTS launches (
     first       TEXT
 );
 
+-- Source ids survive message retention and task deletion. A closed key
+-- remains occupied so a later scan cannot bring back a dismissed item.
+CREATE TABLE IF NOT EXISTS waiting_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version INTEGER NOT NULL DEFAULT 1,
+    source_agent TEXT NOT NULL,
+    message_id INTEGER,
+    task_id INTEGER,
+    task_ids TEXT NOT NULL DEFAULT '[]',
+    key TEXT NOT NULL,
+    action_needed TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    origin TEXT NOT NULL,
+    added_by TEXT NOT NULL,
+    reason TEXT,
+    state TEXT NOT NULL DEFAULT 'open',
+    maybe_answered INTEGER NOT NULL DEFAULT 0,
+    reply_message_id INTEGER,
+    closed_at REAL,
+    closed_by TEXT,
+    close_reason TEXT,
+    UNIQUE(message_id, key)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS waiting_task ON waiting_entries(task_id) WHERE state='open';
+CREATE INDEX IF NOT EXISTS waiting_agent ON waiting_entries(source_agent, state);
+CREATE INDEX IF NOT EXISTS waiting_state ON waiting_entries(state, closed_at);
+
 -- Messages the owner pinned in the dashboard.
 CREATE TABLE IF NOT EXISTS pins (
     message_id  INTEGER PRIMARY KEY,
@@ -384,6 +414,8 @@ CREATE TABLE IF NOT EXISTS pins (
 # Columns added since the migrations up to f424a0b were removed: (table,
 # column, definition). connect() adds each one a database lacks.
 ADDED_COLUMNS = (
+    ("messages", "owner_seen", "INTEGER"),
+    ("messages", "asks", "TEXT"),
     ("recipients", "effort", "TEXT"),
     ("recipients", "effort_pinned", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "requested_recipient", "TEXT"),

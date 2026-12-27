@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 
 from .. import names
+from . import decisions
 from .connection import _writes
 from .supervisor import SUPERVISOR_KEY, _supervisor_row
 
@@ -202,6 +203,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     conn.execute(
         "UPDATE recipients SET user_id=? WHERE user_id=?", (new_id, old_id)
     )
+    decisions.renamed(conn, old_id, new_id)
     # The destination may have earlier history with the same sender-scoped
     # retry key. Keep both messages, as for board posts below.
     conn.execute(

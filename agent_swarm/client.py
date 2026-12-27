@@ -635,7 +635,10 @@ def upload_attachment(path: str) -> str:
 
 def cmd_send(args: argparse.Namespace) -> int:
     attach = getattr(args, "attach", None) or []
-    if args.message is None and not attach:
+    asks = getattr(args, "asks", None)
+    if asks is not None and (args.to != "owner" or getattr(args, "as_service", None)):
+        raise HubError("--asks requires an agent sending to the owner")
+    if args.message is None and not attach and not asks:
         raise HubError("give --message, --attach, or both")
     if name := getattr(args, "as_service", None):
         if args.to != "owner" or args.pane or args.reply_to is not None or attach:
@@ -646,6 +649,8 @@ def cmd_send(args: argparse.Namespace) -> int:
         return 2
     payload = {**_identity_payload(who), "recipient": args.to or f"queen:{args.to_queen}",
                "content": args.message or ""}
+    if asks is not None:
+        payload["asks"] = asks
     if attach:
         payload["attachments"] = [upload_attachment(path) for path in attach]
     if getattr(args, "reply_to", None) is not None:
@@ -656,6 +661,9 @@ def cmd_send(args: argparse.Namespace) -> int:
 
 
 def cmd_notify(args: argparse.Namespace) -> int:
+    asks = getattr(args, "asks", None)
+    if asks is not None and getattr(args, "as_service", None):
+        raise HubError("--asks requires an agent")
     if name := getattr(args, "as_service", None):
         if args.pane:
             raise HubError("service notifications do not accept --pane")
@@ -664,6 +672,8 @@ def cmd_notify(args: argparse.Namespace) -> int:
     if not _identify_or_explain(who):
         return 2
     payload = {**_identity_payload(who), "content": args.text, "context": args.context}
+    if asks is not None:
+        payload["asks"] = asks
     return _report(hub_request("POST", "/notify", json=payload, timeout=10))
 
 
@@ -996,6 +1006,24 @@ def _acting_fields() -> dict:
     if not who["pane"] and not who["agent_id"]:
         return {}
     return _identity_payload(who)
+
+
+def cmd_waiting(args):
+    fields = _acting_fields()
+    if not fields:
+        raise HubError("run buzz waiting from your registered pane")
+    path = "/waiting/" + args.action
+    if args.action == "list":
+        fields.update(state=args.state, offset=args.offset, limit=args.limit)
+    elif args.action == "add":
+        fields.update(message_id=args.message_id, task_id=args.task_id, entry_id=args.entry_id,
+                      question=args.question, reason=args.reason)
+    else:
+        if not args.id:
+            raise HubError("give the entry id to close")
+        path = f"/waiting/{args.id}/withdraw"
+        fields.update(reason=args.reason, version=args.version)
+    return _report(hub_request("POST", path, json=fields), pretty=True)
 
 
 def cmd_task_create(args: argparse.Namespace) -> int:
@@ -1802,6 +1830,21 @@ def main(argv: list[str] | None = None) -> int:
     ntf.add_argument("--pane")
     ntf.add_argument("--as-service", metavar="NAME", help="use a service credential")
     ntf.set_defaults(func=cmd_notify)
+    for command in (snd, ntf):
+        command.add_argument("--asks", help="one decision needed from the owner, not an offer")
+    wait = sub.add_parser("waiting", help="questions waiting on the owner")
+    wait.add_argument("action", nargs="?", default="list", choices=("list", "add", "close"))
+    wait.add_argument("id", nargs="?", type=int, help="entry to close")
+    wait.add_argument("--state", choices=("open", "closed"), default="open")
+    wait.add_argument("--limit", type=int, default=10)
+    wait.add_argument("--offset", type=int, default=0)
+    wait.add_argument("--message-id", type=int)
+    wait.add_argument("--task-id", type=int)
+    wait.add_argument("--entry-id", type=int, help="upgrade this finding")
+    wait.add_argument("--question")
+    wait.add_argument("--reason", help="required to add or close")
+    wait.add_argument("--version", type=int)
+    wait.set_defaults(func=cmd_waiting)
 
     svc = sub.add_parser("service-token", help="register a send-only service and write its private token file")
     svc.add_argument("name")
