@@ -2102,6 +2102,11 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .need-rest ul { margin: 0; padding: 0; list-style: none; }
 .need-rest li { display: flex; align-items: center; gap: 9px; min-height: 36px; border-bottom: 1px solid var(--line); }
 .need-rest li > .dim { flex: none; }
+.brief-closed li > div:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.brief-closed li > div:last-child { display: grid; justify-items: end; white-space: nowrap; }
+.brief-closed a { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.4em; min-height: 44px; font-size: 13px; }
+.brief-closed a:first-child { display: block; padding: 12px 0; box-sizing: border-box; color: var(--text); text-decoration: none; }
+.brief-closed a:hover { text-decoration: underline; }
 .need-rest li > a { flex: 1; min-width: 0; padding: 8px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 12px; text-decoration: none; }
 .need-rest li > a:hover { color: var(--accent); }
 .finished { margin-top: 26px; }

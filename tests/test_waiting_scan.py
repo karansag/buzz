@@ -241,3 +241,182 @@ def test_hub_speaking_as_owner_never_answers(c):
         == 409
     )
     assert items(c) == [agent]
+
+
+def finding(c):
+    mid = ask(c, None, content="May I remove the lock file?")
+    assert submit(c, found=[found(mid)]).is_success
+    return items(c)[0]
+
+
+def resolve(c, row, evidence, **kwargs):
+    data = dict(
+        run_id="resolve",
+        expected_cursor=read(c)["cursor"],
+        resolved=[ref(row, resolution_message_id=evidence)],
+    )
+    return submit(c, **{**data, **kwargs})
+
+
+@pytest.mark.parametrize("same_agent", [True, False])
+def test_agent_resolution_and_undo(c, same_agent):
+    # The 90541/90547 case: a different agent told the owner it was already gone.
+    conn = c.app.state.hub.conn
+    db.rename_recipient(conn, "vole", "gannet")
+    db.rename_recipient(conn, "heron", "armadillo")
+    conn.execute("UPDATE sqlite_sequence SET seq=90540 WHERE name='messages'")
+    if not conn.execute("SELECT 1 FROM sqlite_sequence WHERE name='messages'").fetchone():
+        conn.execute("INSERT INTO sqlite_sequence (name,seq) VALUES ('messages',90540)")
+    conn.commit()
+    row = finding(c)
+    assert row["message_id"] == 90541
+    conn.execute("UPDATE sqlite_sequence SET seq=90546 WHERE name='messages'")
+    conn.commit()
+    mid = ask(c, None, content="The lock file is gone.", **({} if same_agent else HERON))
+    assert mid == 90547
+    cursor = read(c)["cursor"]
+    result = resolve(c, row, mid)
+    assert result.is_success, result.text
+    assert resolve(c, row, mid, expected_cursor=cursor).json() == result.json()
+    assert not items(c)
+    (closed,) = items(c, "closed")
+    assert (closed["state"], closed["closed_by"], closed["reply_message_id"]) == (
+        "not_needed",
+        "@brief",
+        90547,
+    )
+    assert closed["close_reason"] and closed["version"] == row["version"] + 1
+
+    def resolutions():
+        return [w for w in c.get("/api/state").json()["waiting"] if w.get("resolution")]
+
+    (card,) = resolutions()
+    assert card["user_id"] == "gannet" and card["closed"] and card["message"]["id"] == 90541
+    assert card["resolution"]["id"] == 90547
+    assert card["resolution"]["sender"] == ("gannet" if same_agent else "armadillo")
+    db.rename_recipient(conn, "armadillo", "badger")
+    if not same_agent:
+        assert resolutions()[0]["resolution"]["sender"] == "badger"
+    assert submit(c, run_id="undo", expected_cursor=read(c)["cursor"], still_open=[ref(closed)]).is_success
+    (reopened,) = items(c)
+    assert not reopened["reply_message_id"] and not reopened["closed_by"] and not resolutions()
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "same",
+        "before",
+        "older_time",
+        "future",
+        "edited",
+        "missing",
+        "unregistered",
+        "owner",
+        "other_recipient",
+        "held",
+        "unknown",
+        "failed",
+        "hub",
+        "service",
+    ],
+)
+def test_bad_resolution_never_advances(c, kind):
+    conn = c.app.state.hub.conn
+    earlier = ask(c, None, content="Earlier.")
+    row = finding(c)
+    before = read(c)
+    through = high(c)
+    sender = {"owner": "owner", "hub": "hub", "service": "svc:test", "unregistered": "absent"}.get(
+        kind, "heron"
+    )
+    status = kind if kind in ("held", "failed", "unknown") else "delivered"
+    mid = db.record_message(
+        conn, sender, "vole" if kind == "other_recipient" else "owner", None, "settled", status
+    )
+    if kind == "older_time":
+        conn.execute("UPDATE messages SET ts=? WHERE id=?", (row["created_at"] - 10, mid))
+        conn.commit()
+    if kind != "future":
+        through = high(c)
+    if kind == "edited":
+        db.set_message_status(conn, mid, "delivered")
+    mid = {"same": row["message_id"], "before": earlier, "missing": 999999}.get(kind, mid)
+    r = resolve(c, row, mid, through=through)
+    assert r.status_code == 409 and r.json()["detail"][0]["group"] == "resolved"
+    assert read(c) == before
+
+
+@pytest.mark.parametrize("kind", ["explicit", "confirmed", "owner", "agent", "reopened", "closed", "stale"])
+def test_resolution_respects_dispositions(c, kind):
+    if kind == "explicit":
+        ask(c)
+    else:
+        row = finding(c)
+    mid = ask(c, None, content="File is gone.", **HERON)
+    if kind == "confirmed":
+        assert c.post(
+            "/waiting/add",
+            json={**GALAGO, "message_id": row["message_id"], "question": "Delete?", "reason": "blocked"},
+        ).is_success
+    elif kind == "agent":
+        assert c.post(f"/waiting/{row['id']}/withdraw", json={**GALAGO, "reason": "done"}).is_success
+    elif kind == "owner":
+        assert c.post(f"/waiting/{row['id']}/close", json={"version": row["version"]}).is_success
+    elif kind in ("closed", "reopened"):
+        assert resolve(c, row, mid).is_success
+        if kind == "reopened":
+            assert c.post(f"/waiting/{row['id']}/reopen", json={"version": row["version"] + 1}).is_success
+    before = read(c)
+    (current,) = before["items"]
+    target = {**current, "version": 99} if kind == "stale" else current
+    assert resolve(c, target, mid, run_id="again").status_code == 409
+    assert read(c) == before
+
+
+def test_ambiguous_batch_rolls_back(c):
+    row = finding(c)
+    extra = ask(c, None, content="Another decision")
+    mid = ask(c, None, content="Gone.")
+    before = read(c)
+    # Even a guessed next version cannot change an entry twice in one transaction.
+    r = resolve(c, {**row, "version": row["version"] + 1}, mid, found=[found(extra)], still_open=[ref(row)])
+    assert r.status_code == 409 and "repeated" in r.text
+    assert read(c) == before
+    assert resolve(c, row, mid, still_open=[ref(row)] * 100).status_code == 422
+    assert resolve(c, row, mid, resolved=[ref(row, resolution_message_id=True)]).status_code == 422
+    assert read(c) == before
+
+
+def test_pre_resolution_digest(c):
+    conn = c.app.state.hub.conn
+    # Exact pre-upgrade serialization, including the defaults on a finding.
+    old = b'{"run_id":"one","expected_cursor":0,"through":0,"found":[{"message_id":42,"key":"login","version":null,"action_needed":"Run again?","task_ids":[]}],"answered":[],"still_open":[]}'
+    conn.execute("INSERT INTO waiting_runs VALUES(?,?,?,?)", ("one", hashlib.sha256(old).hexdigest(), 0, 123))
+    conn.commit()
+    for fields in ({}, {"resolved": []}):
+        assert submit(c, through=0, found=[found(42)], **fields).json() == {"cursor": 0, "last_scan_at": 123}
+    assert (
+        submit(
+            c,
+            through=0,
+            found=[found(42)],
+            resolved=[{"entry_id": 1, "version": 1, "resolution_message_id": 43}],
+        ).status_code
+        == 409
+    )
+
+
+@pytest.mark.parametrize("context", ["attention", "pane lost", "cannot take messages", None])
+def test_agent_thread_is_not_proof_the_agent_wrote_it(c, context):
+    row = finding(c)
+    conn = c.app.state.hub.conn
+    mid = db.record_message(conn, "heron", "owner", context, "The lock file is gone.", "delivered")
+    before = read(c)
+    response = resolve(c, row, mid)
+    if context is None:
+        assert response.is_success
+        assert items(c, "closed")[0]["reply_message_id"] == mid
+    else:
+        assert response.status_code == 409
+        assert read(c) == before

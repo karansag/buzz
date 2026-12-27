@@ -419,3 +419,33 @@ test('after a hub restart the hive does not say that agents work, or that none d
     await count.filter({ hasText: '1 of 20 work, 3 not known yet' }).waitFor();
   } finally { await page.close(); }
 });
+
+for (const width of [390, 1440]) test(`the brief's closed list links to the evidence and can put the question back at ${width}px`, async () => {
+  const closed = { id: 41, version: 3, why: 'asked', user_id: 'owl', closed: true,
+    message: { id: 90541, ts: now - 800, content: 'May I remove the old lock file?' },
+    resolution: { sender: 'alpha-1', id: 90547, ts: now - 300 } };
+  const { page, errors, state } = await open(width, { change: s => { s.waiting = [closed]; } });
+  const calls = [];
+  await page.route('**/waiting/41/reopen', route => {
+    calls.push(route.request().postDataJSON());
+    state.waiting = [{ ...closed, version: 4, closed: false, resolution: undefined }];
+    return route.fulfill({ json: { ok: true } });
+  });
+  try {
+    const panel = page.locator('.brief-closed');
+    const question = page.locator('.need', { hasText: 'old lock file' });
+    assert.equal(await question.count(), 0);
+    await panel.getByText('Closed by the brief', { exact: false }).click();
+    const source = panel.getByRole('link', { name: /old lock file/ });
+    assert.equal(await source.getAttribute('href'), '#/agent/owl?m=90541');
+    const evidence = panel.getByRole('link', { name: /Settled by alpha-1/ });
+    assert.equal(await evidence.getAttribute('href'), '#/agent/alpha-1?m=90547');
+    if (width === 390) await fit(page);
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await panel.getByRole('button', { name: 'put back' }).click();
+    await question.waitFor();
+    assert.deepEqual(calls, [{ version: 3 }]);
+    assert.equal(await panel.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

@@ -12,7 +12,7 @@ import re
 import sqlite3
 import time
 
-from . import decisions
+from . import decisions, scan
 
 SNIPPET = 300
 _MARKED: dict[str, float] = {}  # by database file; it never changes
@@ -29,16 +29,25 @@ def asks(text: str) -> bool:
 def waiting(conn: sqlite3.Connection) -> list[dict]:
     """The open questions of the list, then `unanswered`, then the questions
     that may have an answer, then those the owner closed in the last day
-    (`closed`), to put back."""
+    (`closed`), and a week of agent resolutions the brief can undo."""
     listed = decisions.overview(conn, limit=-1)["items"]
     day = time.time() - 86400
-    closed = [
-        {"id": e["id"], "version": e["version"], "user_id": e["source_agent"], "why": "asked", "closed": True,
-         "maybe_answered": False,
-         "message": {"id": e["message_id"], "ts": e["created_at"], "content": e["action_needed"], "context": None}}
-        for e in decisions.page(conn, "closed", limit=100)["items"]
-        if e["state"] == "not_needed" and e["closed_by"] == "owner" and e["closed_at"] > day
-    ]
+    closed = []
+    for row in conn.execute(
+        "SELECT w.*, m.sender AS evidence_sender FROM waiting_entries w "
+        "LEFT JOIN messages m ON m.id=w.reply_message_id "
+        "WHERE w.state='not_needed' AND ((w.closed_by='owner' AND w.closed_at>?) "
+        "OR (w.closed_by=? AND w.origin='brief' AND w.closed_at>=?)) "
+        "ORDER BY w.closed_at DESC,w.id DESC", (day, scan.BRIEF, time.time() - decisions.HISTORY)
+    ):
+        entry = {"id": row["id"], "version": row["version"], "user_id": row["source_agent"],
+                 "why": "asked", "closed": True, "maybe_answered": False,
+                 "message": {"id": row["message_id"], "ts": row["created_at"],
+                             "content": row["action_needed"], "context": None}}
+        if row["closed_by"] == scan.BRIEF:
+            entry["resolution"] = {"sender": row["evidence_sender"], "id": row["reply_message_id"],
+                                   "ts": row["closed_at"]}
+        closed.append(entry)
     # The question alone says little: the card shows the message it is from.
     for entry in listed:
         entry["question"] = entry["message"]["content"]

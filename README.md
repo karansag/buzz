@@ -169,15 +169,18 @@ As the owner, run `buzz waiting-token` on the hub machine to install or rotate a
 
 - GET with this bearer returns `items` (all open and seven days of history), `cursor` and `last_scan_at`. Treat an unavailable list differently from an empty one.
 - For a local reader, take the new `through` from `counters.message_rev` and the changed rows from the same read-only snapshot. Read all ties in `cursor < rev <= through`. Revisions include edits to old messages. Use new or newly delivered owner traffic to decide whether a model call is useful. The caller owns scheduling, removing secrets and any model use.
-- POST a complete batch, including the three arrays even if empty. Up to 100 changes and 512 KiB. Use a new run id for each scan. Repeat the same payload to recover from a lost response. A refusal commits nothing. For item conflicts, `detail` includes the group and zero-based index. Re-read a stale item and its replies before resubmitting. Dropping it and advancing the cursor can lose a question.
+- POST a complete batch, including `found`, `answered` and `still_open` even if empty. Up to 100 changes and 512 KiB. Use a new run id for each scan. Repeat the same payload to recover from a lost response. A refusal commits nothing. For item conflicts, `detail` includes the group and zero-based index. Re-read a stale item and its replies before resubmitting. Dropping it and advancing the cursor can lose a question.
 - Prioritize up to five open findings per agent. When importing older history, filter out answered questions yourself. Only delivered owner chat messages recorded since this feature was installed can serve as answer evidence. Task comments can flag a possible answer, but only a person or agent can settle a question on that evidence alone.
 
 ```json
 {"run_id":"morning-07","expected_cursor":108,"through":121,
  "found":[{"message_id":42,"key":"backup","action_needed":"Start backup?","task_ids":[7]}],
  "answered":[{"entry_id":2,"version":3,"reply_message_id":46}],
- "still_open":[{"entry_id":3,"version":2}]}
+ "still_open":[{"entry_id":3,"version":2}],
+ "resolved":[{"entry_id":4,"version":1,"resolution_message_id":57}]}
 ```
+
+Optionally include `resolved` when the asker or another registered agent has since told the owner that the matter is settled. Cite a later delivered agent-to-owner message within the scan. Use each entry only once per batch. This closes only open findings from the brief, as `not_needed` by `@brief`, with the evidence id in `reply_message_id`. It never counts as an owner answer. For seven days, **Closed by the brief** on Overview links to both messages and offers **put back**. The next scan can also undo the closure with `still_open`. An owner reopen protects the item from further scan edits.
 
 Use stable short keys per message, independent of the wording. Run ids and keys use ASCII letters, digits, underscores and hyphens, start with a letter or digit and have at most 80 characters. For a rewording include the existing version. Omission leaves a decision unchanged. `still_open` clears an ambiguous reply or undoes a closure by the brief itself. The brief cannot override an owner's reopen, a human dismissal or a confirmed question. Task links on findings do not turn them into task decisions.
 

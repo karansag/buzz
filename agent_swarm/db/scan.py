@@ -6,6 +6,7 @@ import hashlib
 import json
 import time
 
+from .. import deaths, service_credentials, stuck
 from . import decisions as entries
 from .connection import _writes
 from .nodes import hash_token
@@ -116,11 +117,27 @@ def _found(conn, op, through):
     return ident
 
 
-def _settle(conn, op, through, answered):
+def _settle(conn, op, through, group):
     row = entries.get(conn, op.entry_id)
     _editable(row, op.version)
     msg, _ = _source(conn, row["message_id"], through)
-    if answered:
+    if group == "resolved":
+        # Monitor notices appear in the agent's own chat under its name.
+        # Treat these contexts as reserved, even if an agent chose one.
+        evidence = conn.execute(
+            "SELECT m.sender FROM messages m JOIN recipients r ON r.user_id=m.sender "
+            "WHERE m.id=? AND m.sender NOT IN ('owner','hub') AND m.recipient='owner' "
+            "AND (m.context IS NULL OR m.context NOT IN (?,?,?)) "
+            "AND m.status='delivered' AND m.id>? AND m.ts>? AND m.rev<=?",
+            (op.resolution_message_id, "attention", deaths.CONTEXT, stuck.CONTEXT, msg["id"], msg["ts"], through),
+        ).fetchone()
+        if not evidence or evidence["sender"].startswith(service_credentials.HANDLE_PREFIX):
+            raise entries.Conflict("need a later delivered agent message to the owner within this scan")
+        # Store the supporting message in the existing reply slot. Only
+        # state='answered' denotes an answer from the owner.
+        entries.change(conn, op.entry_id, op.version, "not_needed", BRIEF,
+                       reason="An agent reported this settled", reply=op.resolution_message_id)
+    elif group == "answered":
         valid = conn.execute(
             "SELECT 1 FROM messages WHERE id=? AND " + _RELEVANT,
             (op.reply_message_id, msg["sender"], msg["id"], msg["ts"], msg["id"]),
@@ -141,7 +158,9 @@ def _settle(conn, op, through, answered):
 
 @_writes
 def submit(conn, token, batch):
-    digest = hashlib.sha256(batch.model_dump_json().encode()).hexdigest()
+    # Keep the exact encoding of runs recorded before this optional field.
+    payload = batch.model_dump_json(exclude={"resolved"} if not batch.resolved else None)
+    digest = hashlib.sha256(payload.encode()).hexdigest()
     conn.execute("BEGIN IMMEDIATE")
     if not authorized(conn, token):
         raise Revoked
@@ -154,13 +173,13 @@ def submit(conn, token, batch):
     if not _progress(conn)["cursor"] == batch.expected_cursor <= batch.through <= high:
         raise entries.Conflict("stale or impossible scan cursor")
     errors, touched = [], set()
-    for group in ("found", "answered", "still_open"):
+    for group in ("found", "answered", "still_open", "resolved"):
         for index, op in enumerate(getattr(batch, group)):
             try:
                 if group == "found":
                     ident = _found(conn, op, batch.through)
                 else:
-                    ident = _settle(conn, op, batch.through, group == "answered")
+                    ident = _settle(conn, op, batch.through, group)
                 if ident in touched:
                     raise entries.Conflict("entry repeated in this batch")
                 touched.add(ident)

@@ -51,6 +51,10 @@ class Answer(Entry):
     reply_message_id: Id
 
 
+class Resolution(Entry):
+    resolution_message_id: Id
+
+
 class Batch(Strict):
     run_id: Key
     expected_cursor: Cursor
@@ -58,6 +62,7 @@ class Batch(Strict):
     found: list[Finding] = Field(max_length=MAX_BATCH)
     answered: list[Answer] = Field(max_length=MAX_BATCH)
     still_open: list[Entry] = Field(max_length=MAX_BATCH)
+    resolved: list[Resolution] = Field(default_factory=list, max_length=MAX_BATCH)
 
 
 def register_routes(app: FastAPI, hub: Hub):
@@ -94,6 +99,6 @@ def register_routes(app: FastAPI, hub: Hub):
             batch = Batch.model_validate_json(data)
         except ValidationError as exc:
             raise HTTPException(422, [{"loc": e["loc"], "type": e["type"]} for e in exc.errors()]) from None
-        if len(batch.found) + len(batch.answered) + len(batch.still_open) > MAX_BATCH:
+        if len(batch.found) + len(batch.answered) + len(batch.still_open) + len(batch.resolved) > MAX_BATCH:
             raise HTTPException(422, "at most 100 changes per batch")
         return await run_in_threadpool(scan.submit, hub.conn, request.state.scan_token, batch)

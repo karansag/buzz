@@ -46,7 +46,7 @@ export function needs(state, aside = [], held = []) {
     // The hub keeps what the owner closed of the list; this browser the others.
     const aside = w.id ? !!w.closed : off.has(card.key) && w.why !== "last";
     if (heldBy.has(card.key) && (w.why === "last" || aside)) continue;
-    if (w.why === "last" || aside) rest.push({ ...card, aside });
+    if (w.why === "last" || aside) rest.push({ ...card, aside, resolution: w.resolution });
     else { kinds.question.push(heldBy.has(card.key) ? { ...card, message: heldBy.get(card.key).message, question: heldBy.get(card.key).question, newest: heldBy.get(card.key).newest } : card); open.add(card.key); }
   }
   for (const h of kinds.question) if (heldBy.has(h.key)) h.changed = newer(h, waiting);

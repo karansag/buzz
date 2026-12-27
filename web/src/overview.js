@@ -111,6 +111,23 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
   </li>`;
 }
 
+function Resolved({ rows, now, back }) {
+  if (!rows.length) return null;
+  return html`<details class="need-rest brief-closed">
+    <summary>Closed by the brief · ${rows.length} in the last 7 days</summary>
+    <ul>${rows.map(c => html`<li key=${c.key}>
+      <div>
+        <a href=${agentHash(c.user, c.message.id)}><b>${c.user}</b> ${c.message.content}</a>
+        ${c.resolution.sender
+          ? html`<a class="need-link" href=${agentHash(c.resolution.sender, c.resolution.id)}>Settled by ${c.resolution.sender} · message #${c.resolution.id}</a>`
+          : html`<span class="dim">Evidence message #${c.resolution.id} unavailable</span>`}
+      </div>
+      <div><button type="button" class="need-link" onClick=${() => back(c)}>put back</button>
+        <span class="dim">${rel(c.resolution.ts, now)}</span></div>
+    </li>`)}</ul>
+  </details>`;
+}
+
 function Rest({ rest, now, back }) {
   const [all, setAll] = useState(false);
   if (!rest.length) return null;
@@ -180,7 +197,8 @@ export function Overview({ state, refresh, outbox, harness, onCreateTask }) {
         <ul class="needs" aria-label="What waits for you">${shown.map(card => html`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
           put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text} />`)}</ul>
         ${shown.length < cards.length && html`<button type="button" class="act need-all" onClick=${() => setShowAll(true)}>show all ${cards.length}</button>`}
-        <${Rest} rest=${rest} now=${state.now} back=${move("reopen", back)} />
+        <${Resolved} rows=${rest.filter(c => c.resolution)} now=${state.now} back=${move("reopen", back)} />
+        <${Rest} rest=${rest.filter(c => !c.resolution)} now=${state.now} back=${move("reopen", back)} />
         ${note && !cards.some(c => c.key === note.key) && html`<p class="need-sent failed" role="alert">${note.text}</p>`}
         <${Finished} state=${state} names=${names} />
       </div>
