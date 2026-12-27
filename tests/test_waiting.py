@@ -97,6 +97,24 @@ def test_a_question_of_the_list_is_shown_once_with_its_message(listed):
     assert entry["message"]["content"].startswith("Run 6 is done.")
 
 
+def test_an_entry_brings_what_is_behind_its_question(listed, chat, client, tmp_path):
+    from agent_swarm import db
+    picture = "a" * 64 + ".png"
+    listed("otter", "Six designs.\n\n**Question: Which one?**", "Which one?")
+    chat("vole", "owner", "Is this the right blue?")
+    task = client.post("/tasks", json={"title": "Choose a size"}).json()["task"]["id"]
+    with sqlite3.connect(tmp_path / "db.sqlite") as conn:
+        conn.execute("UPDATE messages SET attachments=?", (f'["{picture}"]',))
+        conn.row_factory = sqlite3.Row
+        db.decisions.insert(conn, agent="otter", question="Which size?", origin="queen", actor="vole",
+                            created=time.time(), task=task, reason="There are three.")
+    asked, by_task, found = sorted(listed.state(), key=lambda e: (e["user_id"], e["id"] if "id" in e else 0))
+    assert asked["message"]["attachments"] == found["message"]["attachments"] == [picture]
+    assert (asked["tasks"], asked["reason"]) == ([], None)
+    assert by_task["message"]["id"] is None
+    assert (by_task["tasks"], by_task["reason"]) == ([{"id": task, "title": "Choose a size"}], "There are three.")
+
+
 def test_what_the_owner_closed_waits_no_more_and_can_be_put_back(listed, client):
     listed("otter", "Run 7?", "Run 7?")
     [entry] = listed.state()

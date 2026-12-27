@@ -72,6 +72,12 @@ def overview(conn, limit=10):
             "added_by": e["added_by"],
             "origin": e["origin"],
             "task_ids": e["task_ids"],
+            "tasks": [
+                {"id": t, "title": row["title"]}
+                for t in e["task_ids"]
+                if (row := conn.execute("SELECT title FROM tasks WHERE id=?", (t,)).fetchone())
+            ],
+            "reason": e["reason"],
             "maybe_answered": e["maybe_answered"],
             "message": {
                 "id": e["message_id"],

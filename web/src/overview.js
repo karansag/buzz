@@ -4,6 +4,7 @@ import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { agentHash } from "./agent-route.js";
+import { AttachmentList, isImage } from "./attachments.js";
 import { Combs } from "./combs.js";
 import { MessageComposer } from "./composer.js";
 import { requestFullTerminal } from "./full-terminal.js";
@@ -11,6 +12,7 @@ import { answerDraftKey, inOldOrder, useHeldCards } from "./held-cards.js";
 import { historyHash } from "./history.js";
 import { IdleCompactPanel } from "./idle-compact.js";
 import { machineList, oldBuzz } from "./machines.js";
+import { taskHref } from "./markdown.js";
 import { Prose } from "./prose.js";
 import { Bee, focusHash, plural, rel } from "./shared.js";
 import { readJSON, writeJSON } from "./storage.js";
@@ -76,13 +78,19 @@ function OnItsWay({ item }) {
 }
 
 // A question of the list stands alone: its message can be about other things,
-// and other questions can be from it. Does the message say more than it?
+// and other questions can be from it. What does the message have besides it?
 const plain = text => text.replace(/[\s*_`~#>]+/g, "").toLowerCase();
-const saysMore = ({ question, message }) => !!question && plain(message.content) !== plain(question);
+const behind = ({ question, message }) => {
+  if (!question) return null;
+  const words = plain(message.content) !== plain(question), files = message.attachments || [];
+  const what = [words && "message", files.length > 0 && plural(files.length, files.every(isImage) ? "picture" : "file")].filter(Boolean).join(" and ");
+  return what && { what, words, files };
+};
 
 function Need({ card, state, refresh, names, outbox, put, use, note }) {
   const { agent: r, user, kind } = card;
   const [screen, setScreen] = useState(false), [words, setWords] = useState(false), [message, setMessage] = useState(false);
+  const more = behind(card);
   const task = kind === "question" ? null : (state.tasks || []).find(t => t.assignee === user && t.status === "picked_up");
   const team = (state.teams || []).find(t => t.id === r?.team_id);
   const runs = kind === "stuck" ? card.stuck.running : true;
@@ -95,21 +103,24 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
     </header>
     ${card.question ? html`<p class="need-text need-asked">${card.question}</p>` : kind === "question" ? html`<${MessageText} text=${card.message.content} names=${names} />`
       : html`<p class="need-text">${kind === "stuck" ? `${card.stuck.why[0].toUpperCase()}${card.stuck.why.slice(1)}.` : card.text}</p>`}
+    ${!card.question && kind === "question" && html`<${AttachmentList} files=${card.message.attachments} />`}
+    ${kind === "question" && !card.message.id && card.reason && html`<p class="need-text">${card.reason}</p>`}
+    ${card.tasks?.map(t => html`<p key=${t.id} class="need-task"><a class="task-ref" data-task-id=${t.id} href=${taskHref(t.id)}>#${t.id} ${t.title}</a></p>`)}
     ${card.changed && !sent && html`<p class="need-changed" role="status">${card.changed === "newer" ? html`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the ${card.question ? "question" : "message"} above.`
       : "This waits no longer: it has an answer, or was closed. This box still answers it."}</p>`}
     ${sent && html`<${OnItsWay} item=${sent} />`}
     ${kind === "question" && html`<${MessageComposer} recipient=${user} refresh=${refresh} answers=${{ ...card.message, sender: user, key: card.key, draftKey: answerDraftKey(card), onUse: how => { setWords(how.words); use(card, how); } }} />`}
     ${screen && runs && html`<${Screen} user=${user} />`}
     <p class="need-actions">
-      ${saysMore(card) && html`<button type="button" class="need-link" aria-expanded=${message} aria-label=${`${message ? "Hide" : "Show"} message from ${user}`}
-        onClick=${() => setMessage(!message)}>${message ? "hide message" : "show message"}</button>`}
+      ${more && html`<button type="button" class="need-link" aria-expanded=${message} aria-label=${`${message ? "Hide" : "Show"} ${more.what} from ${user}`}
+        onClick=${() => setMessage(!message)}>${message ? "hide" : "show"} ${more.what}</button>`}
       ${["stuck", "screen"].includes(kind) && runs && html`<button type="button" class="act" aria-expanded=${screen} aria-label=${`${screen ? "Hide" : "Show"} ${user}'s screen`}
           onClick=${() => setScreen(!screen)}>${screen ? "hide screen" : "show screen"}</button>
         <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => { location.hash = focusHash(user); requestFullTerminal(user); }}>terminal</button>`}
-      <a class="need-link" href=${agentHash(user, card.message?.id)}>open chat</a>
+      ${(kind !== "question" || card.message.id) && html`<a class="need-link" href=${agentHash(user, card.message?.id)}>open chat</a>`}
       ${["question", "error"].includes(kind) && html`<button type="button" class="need-link" disabled=${words} title=${words ? "Send or clear your words first" : null} onClick=${() => { use(card, { here: false, words: false, done: true }); put(card); }}>${kind === "error" ? "I know" : "no answer needed"}</button>`}
     </p>
-    ${message && saysMore(card) && html`<${MessageText} text=${card.message.content} names=${names} />`}
+    ${message && more && html`${more.words && html`<${MessageText} text=${card.message.content} names=${names} />`}<${AttachmentList} files=${more.files} />`}
     ${note && html`<p class="need-sent failed" role="alert">${note}</p>`}
   </li>`;
 }

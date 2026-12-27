@@ -166,7 +166,25 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     };
     holdUntil.current = performance.now() + FOCUS_HOLD_MS;
   };
-  const releaseScroll = () => { holdUntil.current = 0; };
+  // The message that a link opened stays in the middle while the pictures
+  // above it load, until the reader moves or follows the newest message.
+  const linked = useRef(null); // { id, top, height }: the place it was given
+  const showLinked = () => {
+    const el = boxRef.current;
+    if (follower.current.pinned()) linked.current = null;
+    const target = linked.current && el?.querySelector(`[data-message-id="${linked.current.id}"]`);
+    if (!target) return;
+    const at = target.getBoundingClientRect(), box = el.getBoundingClientRect();
+    el.scrollTop += at.top + at.height / 2 - box.top - box.height / 2;
+    Object.assign(linked.current, { top: el.scrollTop, height: el.scrollHeight });
+  };
+  // Not every reader's scroll has a wheel or a touch. One while nothing changed
+  // size is theirs; the browser's own, for a picture, comes with a new height.
+  const scrolledAway = el => {
+    const at = linked.current;
+    if (at && el.scrollHeight === at.height && Math.abs(el.scrollTop - at.top) > 1) linked.current = null;
+  };
+  const releaseScroll = () => { holdUntil.current = 0; linked.current = null; };
   const stepFont = (by) => {
     rememberScroll();
     setFocusFont(size => {
@@ -272,6 +290,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     }
     const stick = () => {
       if (performance.now() < holdUntil.current) applyAnchor();
+      showLinked();
       follower.current.follow(el);
       previousHistory.current = { first: msgs[0]?.id, height: el.scrollHeight, top: el.scrollTop };
       noteAway(el);
@@ -311,6 +330,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     void target.offsetWidth;
     target.classList.add("reply-highlight");
     jumpedTo.current = jumpTo;
+    linked.current = { id: jumpTo, top: el.scrollTop, height: el.scrollHeight };
   }, [jumpTo, expanded, msgs.length]);
   // Focus mode in or out, keeping the reader's place. Esc calls this too.
   const setFocus = (next) => {
@@ -412,6 +432,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     if (!expanded) return;
     wantOlder(e.currentTarget);
     noteAway(e.currentTarget);
+    scrolledAway(e.currentTarget);
     savedScroll.current = e.currentTarget.scrollTop;
     if (previousHistory.current) previousHistory.current.top = e.currentTarget.scrollTop;
     follower.current.onScroll(e.currentTarget);

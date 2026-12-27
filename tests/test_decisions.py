@@ -108,7 +108,7 @@ def test_scopes(swarm):
     for actor in ({}, MOLE, VOLE, {"agent_id": "sess-heron"}):
         assert swarm.post("/waiting/add", json={**body, **actor}).status_code == 403
     row = swarm.post("/waiting/add", json={**body, **GALAGO}).json()
-    assert row["origin"] == "queen"
+    assert row["origin"] == "queen" and "hint" not in row
     for actor in (VOLE, GALAGO, HERON, MOLE):
         reply = swarm.post("/waiting/list", json=actor)
         assert reply.json()["total"] == int(actor != MOLE)
@@ -144,6 +144,7 @@ def test_task_source(swarm):
         "/waiting/add", json={**HERON, "task_id": task, "question": "Ship?", "reason": "blocked"}
     )
     assert added.json()["origin"] == "supervisor"
+    assert "--message-id" in added.json()["hint"]
     db.add_task_comment(conn, task, "owner", "hello")
     assert items(swarm)[0]["maybe_answered"]
     db.update_task(conn, task, status="done", note="settled")

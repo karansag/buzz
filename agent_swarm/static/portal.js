@@ -17423,6 +17423,8 @@ function needs(state, aside = [], held = []) {
 			version: w.version,
 			question: w.question,
 			maybeAnswered: !!w.maybe_answered,
+			tasks: w.tasks,
+			reason: w.reason,
 			user: w.user_id,
 			agent: agents.get(w.user_id),
 			at: w.message.ts,
@@ -17549,10 +17551,20 @@ function OnItsWay({ item }) {
 	return item.state === "failed" ? m$1`<p class="need-sent failed" role="status">Not sent yet: ${item.error || "no answer from the hub"}. <a href=${focusHash(item.recipient)}>open chat</a></p>` : m$1`<p class="need-sent" role="status">Your message is on its way.</p>`;
 }
 var plain = (text) => text.replace(/[\s*_`~#>]+/g, "").toLowerCase();
-var saysMore = ({ question, message }) => !!question && plain(message.content) !== plain(question);
+var behind = ({ question, message }) => {
+	if (!question) return null;
+	const words = plain(message.content) !== plain(question), files = message.attachments || [];
+	const what = [words && "message", files.length > 0 && plural(files.length, files.every(isImage) ? "picture" : "file")].filter(Boolean).join(" and ");
+	return what && {
+		what,
+		words,
+		files
+	};
+};
 function Need({ card, state, refresh, names, outbox, put, use, note }) {
 	const { agent: r, user, kind } = card;
 	const [screen, setScreen] = d(false), [words, setWords] = d(false), [message, setMessage] = d(false);
+	const more = behind(card);
 	const task = kind === "question" ? null : (state.tasks || []).find((t) => t.assignee === user && t.status === "picked_up");
 	const team = (state.teams || []).find((t) => t.id === r?.team_id);
 	const runs = kind === "stuck" ? card.stuck.running : true;
@@ -17564,6 +17576,9 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
         <p><span class="need-why">${why(card)}</span>${card.at ? m$1` <span class="dim">· ${kind === "stuck" ? lasted(card.stuck.minutes) : rel(card.at, state.now)}</span>` : ""}</p></div>
     </header>
     ${card.question ? m$1`<p class="need-text need-asked">${card.question}</p>` : kind === "question" ? m$1`<${MessageText} text=${card.message.content} names=${names} />` : m$1`<p class="need-text">${kind === "stuck" ? `${card.stuck.why[0].toUpperCase()}${card.stuck.why.slice(1)}.` : card.text}</p>`}
+    ${!card.question && kind === "question" && m$1`<${AttachmentList} files=${card.message.attachments} />`}
+    ${kind === "question" && !card.message.id && card.reason && m$1`<p class="need-text">${card.reason}</p>`}
+    ${card.tasks?.map((t) => m$1`<p key=${t.id} class="need-task"><a class="task-ref" data-task-id=${t.id} href=${taskHref(t.id)}>#${t.id} ${t.title}</a></p>`)}
     ${card.changed && !sent && m$1`<p class="need-changed" role="status">${card.changed === "newer" ? m$1`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the ${card.question ? "question" : "message"} above.` : "This waits no longer: it has an answer, or was closed. This box still answers it."}</p>`}
     ${sent && m$1`<${OnItsWay} item=${sent} />`}
     ${kind === "question" && m$1`<${MessageComposer} recipient=${user} refresh=${refresh} answers=${{
@@ -17578,15 +17593,15 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
 	}} />`}
     ${screen && runs && m$1`<${Screen} user=${user} />`}
     <p class="need-actions">
-      ${saysMore(card) && m$1`<button type="button" class="need-link" aria-expanded=${message} aria-label=${`${message ? "Hide" : "Show"} message from ${user}`}
-        onClick=${() => setMessage(!message)}>${message ? "hide message" : "show message"}</button>`}
+      ${more && m$1`<button type="button" class="need-link" aria-expanded=${message} aria-label=${`${message ? "Hide" : "Show"} ${more.what} from ${user}`}
+        onClick=${() => setMessage(!message)}>${message ? "hide" : "show"} ${more.what}</button>`}
       ${["stuck", "screen"].includes(kind) && runs && m$1`<button type="button" class="act" aria-expanded=${screen} aria-label=${`${screen ? "Hide" : "Show"} ${user}'s screen`}
           onClick=${() => setScreen(!screen)}>${screen ? "hide screen" : "show screen"}</button>
         <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
 		location.hash = focusHash(user);
 		requestFullTerminal(user);
 	}}>terminal</button>`}
-      <a class="need-link" href=${agentHash(user, card.message?.id)}>open chat</a>
+      ${(kind !== "question" || card.message.id) && m$1`<a class="need-link" href=${agentHash(user, card.message?.id)}>open chat</a>`}
       ${["question", "error"].includes(kind) && m$1`<button type="button" class="need-link" disabled=${words} title=${words ? "Send or clear your words first" : null} onClick=${() => {
 		use(card, {
 			here: false,
@@ -17596,7 +17611,7 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
 		put(card);
 	}}>${kind === "error" ? "I know" : "no answer needed"}</button>`}
     </p>
-    ${message && saysMore(card) && m$1`<${MessageText} text=${card.message.content} names=${names} />`}
+    ${message && more && m$1`${more.words && m$1`<${MessageText} text=${card.message.content} names=${names} />`}<${AttachmentList} files=${more.files} />`}
     ${note && m$1`<p class="need-sent failed" role="alert">${note}</p>`}
   </li>`;
 }
@@ -20359,8 +20374,26 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		};
 		holdUntil.current = performance.now() + FOCUS_HOLD_MS;
 	};
+	const linked = A(null);
+	const showLinked = () => {
+		const el = boxRef.current;
+		if (follower.current.pinned()) linked.current = null;
+		const target = linked.current && el?.querySelector(`[data-message-id="${linked.current.id}"]`);
+		if (!target) return;
+		const at = target.getBoundingClientRect(), box = el.getBoundingClientRect();
+		el.scrollTop += at.top + at.height / 2 - box.top - box.height / 2;
+		Object.assign(linked.current, {
+			top: el.scrollTop,
+			height: el.scrollHeight
+		});
+	};
+	const scrolledAway = (el) => {
+		const at = linked.current;
+		if (at && el.scrollHeight === at.height && Math.abs(el.scrollTop - at.top) > 1) linked.current = null;
+	};
 	const releaseScroll = () => {
 		holdUntil.current = 0;
+		linked.current = null;
 	};
 	const stepFont = (by) => {
 		rememberScroll();
@@ -20456,6 +20489,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		if (previous && previous.first !== msgs[0]?.id && msgs.some((m) => m.id === previous.first)) el.scrollTop = previous.top + el.scrollHeight - previous.height;
 		const stick = () => {
 			if (performance.now() < holdUntil.current) applyAnchor();
+			showLinked();
 			follower.current.follow(el);
 			previousHistory.current = {
 				first: msgs[0]?.id,
@@ -20499,7 +20533,8 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 			setExpanded(true);
 			return;
 		}
-		const target = boxRef.current?.querySelector(`[data-message-id="${jumpTo}"]`);
+		const el = boxRef.current;
+		const target = el?.querySelector(`[data-message-id="${jumpTo}"]`);
 		if (!target) return;
 		const typing = document.activeElement?.isContentEditable || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
 		follower.current.unpin();
@@ -20513,6 +20548,11 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		target.offsetWidth;
 		target.classList.add("reply-highlight");
 		jumpedTo.current = jumpTo;
+		linked.current = {
+			id: jumpTo,
+			top: el.scrollTop,
+			height: el.scrollHeight
+		};
 	}, [
 		jumpTo,
 		expanded,
@@ -20614,6 +20654,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		if (!expanded) return;
 		wantOlder(e.currentTarget);
 		noteAway(e.currentTarget);
+		scrolledAway(e.currentTarget);
 		savedScroll.current = e.currentTarget.scrollTop;
 		if (previousHistory.current) previousHistory.current.top = e.currentTarget.scrollTop;
 		follower.current.onScroll(e.currentTarget);

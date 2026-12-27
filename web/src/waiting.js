@@ -41,7 +41,7 @@ export function needs(state, aside = [], held = []) {
   const keyOf = w => (held.find(h => !h.id && h.message.id && h.message.id === w.message.id) || { key: waitingKey(w) }).key;
   const open = new Set();
   for (const w of waiting) {
-    const card = { key: keyOf(w), kind: "question", why: w.why, id: w.id, version: w.version, question: w.question, maybeAnswered: !!w.maybe_answered,
+    const card = { key: keyOf(w), kind: "question", why: w.why, id: w.id, version: w.version, question: w.question, maybeAnswered: !!w.maybe_answered, tasks: w.tasks, reason: w.reason,
       user: w.user_id, agent: agents.get(w.user_id), at: w.message.ts, message: w.message, newest: newestOf(w.user_id, waiting) };
     // The hub keeps what the owner closed of the list; this browser the others.
     const aside = w.id ? !!w.closed : off.has(card.key) && w.why !== "last";

@@ -2086,6 +2086,7 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .need-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .need-sent { margin: 0 0 8px; color: var(--ok); font-size: 12px; }
 .need-asked { font-weight: 700; }
+.need .need-task { margin: 8px 0; }
 .need-changed { margin: 0 0 8px; color: var(--accent); font-size: 12px; }
 .need-all { margin-top: 10px; }
 .need-link:disabled { opacity: .5; cursor: default; }
@@ -2166,7 +2167,8 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .comb-key p { margin: 4px 0; line-height: 1.7; }
 @media (pointer: coarse) {
   .need-link, .need-rest > summary, .finished summary, .comb-key summary, .comb h3, .comb h3 a, .comb-tip a.act { min-height: 44px; }
-  a.need-link, .comb h3 a { display: inline-flex; align-items: center; }
+  a.need-link, .need-task a, .comb h3 a { display: inline-flex; align-items: center; }
+  .need-task a { min-height: 44px; }
   .need-rest > summary, .comb-key summary { box-sizing: border-box; padding-block: 12px; line-height: 20px; }
   .need-rest li > a { line-height: 28px; }
 }

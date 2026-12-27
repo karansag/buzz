@@ -10,11 +10,19 @@ import { stubs } from './fixtures/voice-stubs.js';
 let browser, base;
 launch(started => ({ browser, base } = started));
 
+// Pictures of a known size, so that a late one moves what is under it.
+const picture = c => `${c.repeat(64)}.png`;
+const pictures = page => page.route('**/attachments/**', async route => {
+  await new Promise(done => setTimeout(done, 300));
+  await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="170"><rect width="300" height="170" fill="#7a9"/></svg>' });
+});
+
 async function open(width = 1440, { touch = width < 1000, change = () => {}, hash = '#/' } = {}) {
   const { page, errors } = await openPage(browser, { viewport: { width, height: 844 }, hasTouch: touch, isMobile: touch });
   const state = overview();
   change(state);
   await mock(page, state);
+  await pictures(page);
   const sent = [];
   await page.route('**/owner/send', route => {
     const body = route.request().postDataJSON();
@@ -294,6 +302,80 @@ test('a question of the list has its message behind a link; an open one stays so
 });
 
 const ask = (user_id, id, content, why = 'question') => ({ user_id, why, message: { id, ts: now, content, context: null, notify: false } });
+
+const background = state => {
+  const shown = listed('alpha-3', 1, 'Which bee do you want?', 'Six bees, drawn at their real size.\n\n**Question: Which bee do you want?**');
+  shown.message.attachments = [picture('a'), picture('b')];
+  const only = listed('fox', 2, 'Is this the right blue?', 'Is this the right blue?');
+  only.message.attachments = [picture('c')];
+  const found = ask('owl', 903, 'Shall I send it to the reviewer now?');
+  found.message.attachments = [picture('d')];
+  const task = listed('charlie-1', 3, 'Which size?', null, { reason: 'The task has three sizes; the work stops until you choose.', tasks: [{ id: 63, title: 'Tidy the store' }] });
+  state.waiting = [shown, only, task, found];
+};
+
+for (const width of [390, 1440]) test(`a question card leads to its background at ${width}px: the pictures of its message, its task, its reason`, async () => {
+  const { page, errors } = await open(width, { change: background });
+  try {
+    const card = text => page.locator('.need', { hasText: text });
+    const loaded = (at, n) => page.waitForFunction(([el, n]) => { const all = [...el.querySelectorAll('.attachment-list img')]; return all.length === n && all.every(i => i.complete && i.naturalWidth); }, [at, n]);
+    const bee = card('Which bee');
+    assert.equal(await bee.locator('img').count(), 0);
+    await bee.getByRole('button', { name: 'Show message and 2 pictures from alpha-3' }).click();
+    await loaded(await bee.elementHandle(), 2);
+    assert.ok(await bee.getByText('Six bees, drawn').isVisible());
+    assert.equal(await bee.locator('.image-link').first().getAttribute('href'), `/attachments/${picture('a')}`);
+    assert.match(await bee.getByRole('link', { name: 'open chat' }).getAttribute('href'), /alpha-3\?m=801$/);
+    // Its words say no more than the question.
+    await card('right blue').getByRole('button', { name: 'Show 1 picture from fox' }).click();
+    await loaded(await card('right blue').elementHandle(), 1);
+    assert.equal(await card('right blue').locator('div.need-text').count(), 0);
+    // A message that is on the card has its pictures there too.
+    assert.equal(await card('to the reviewer').locator('.attachment-list img').count(), 1);
+    // No message: the reason and the task, and no chat that holds nothing about it.
+    const size = card('Which size');
+    assert.ok(await size.getByText('The task has three sizes').isVisible());
+    assert.equal(await size.getByRole('link', { name: 'open chat' }).count(), 0);
+    assert.equal(await size.getByRole('button', { name: /^Show/ }).count(), 0);
+    await size.getByRole('textbox').fill('Small');
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/cards-${width}.png`, fullPage: true });
+    await size.getByRole('link', { name: '#63 Tidy the store' }).click();
+    await page.locator('dialog.task-details[open]').getByRole('heading', { name: 'Tidy the store' }).waitFor();
+    await page.locator('dialog.task-details').getByRole('button', { name: 'close', exact: true }).click();
+    assert.equal(await page.evaluate(() => location.hash), '#/');
+    assert.equal(await size.getByRole('textbox').inputValue(), 'Small');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// `anchors` off: Safari, which the owner's Mac app and phone use, does not
+// keep the place when a picture above it loads.
+for (const anchors of [true, false]) test(`"open chat" goes to a message that is days old${anchors ? '' : ', without scroll anchoring'}`, async () => {
+  const { page, errors } = await open(390, { change: state => {
+    background(state);
+    state.history = Array.from({ length: 700 }, (_, i) => ({ id: 700 + i, sender: i % 2 ? 'alpha-3' : 'owner', recipient: i % 2 ? 'owner' : 'alpha-3', content: `message ${700 + i}`,
+      ts: now - 4 * 86400 + i * 60, status: 'delivered', attachments: i > 80 && i < 101 ? [picture('e')] : [] }));
+  } });
+  if (!anchors) await page.addStyleTag({ content: '* { overflow-anchor: none !important; }' });
+  try {
+    await page.locator('.need', { hasText: 'Which bee' }).getByRole('link', { name: 'open chat' }).click();
+    const target = page.locator('[data-message-id="801"]');
+    await target.and(page.locator('.reply-highlight')).waitFor();
+    await page.waitForTimeout(1500); // the pictures above it load
+    const box = await target.boundingBox(), view = await page.locator('.msgs').first().boundingBox();
+    assert.ok(box.y >= view.y && box.y + box.height <= view.y + view.height, JSON.stringify({ box, view }));
+    // The reader moves on, and a picture that loads later does not pull them back.
+    await page.locator('.msgs').first().evaluate((el, wheel) => { if (wheel) el.dispatchEvent(new WheelEvent('wheel')); el.scrollTop += 900; }, anchors);
+    await page.waitForTimeout(100);
+    const place = () => page.locator('.msgs').first().evaluate(el => el.scrollTop), left = await place();
+    await page.locator('[data-message-id="830"]').evaluate(el => { el.style.minHeight = '200px'; });
+    await page.waitForTimeout(200);
+    assert.ok(Math.abs(await place() - left) < 210);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 for (const [what, next] of [['asks something else', ask('owl', 950, 'Shall I delete the old backup too?')], ['writes something else', ask('owl', 950, 'I go on with the tests.', 'last')], ['has its answer', null]]) {
   test(`a card in use stays when its agent ${what}: the words answer what the owner read, also after a reload`, async () => {
     const { page, errors, state, sent } = await open(390);

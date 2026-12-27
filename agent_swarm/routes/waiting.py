@@ -112,9 +112,13 @@ def _command(conn, hub, identity, req, ident=None):
     role = hub.may_manage(actor, target) if target else None
     if not role:
         raise HTTPException(403, "only the agent's queen or the supervisor may add this")
-    return store.add(
+    entry = store.add(
         conn, agent, role, actor, req.question, req.reason, created, req.message_id, req.task_id, req.entry_id
     )
+    if req.task_id:
+        entry["hint"] = ("The card shows your reason and a link to the task. If a message has already shown the "
+                         "owner the background, close this one and add it with --message-id instead.")
+    return entry
 
 
 def register_routes(app: FastAPI, hub: Hub):

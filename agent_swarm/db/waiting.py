@@ -8,6 +8,7 @@ page calls it that.
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 import time
@@ -48,12 +49,12 @@ def waiting(conn: sqlite3.Connection) -> list[dict]:
             entry["resolution"] = {"sender": row["evidence_sender"], "id": row["reply_message_id"],
                                    "ts": row["closed_at"]}
         closed.append(entry)
-    # The question alone says little: the card shows the message it is from.
+    # The question alone says little: the card has the message it is from.
     for entry in listed:
         entry["question"] = entry["message"]["content"]
-        row = conn.execute("SELECT content FROM messages WHERE id=?", (entry["message"]["id"],)).fetchone()
+        row = conn.execute("SELECT content, attachments FROM messages WHERE id=?", (entry["message"]["id"],)).fetchone()
         if row:
-            entry["message"]["content"] = row["content"]
+            entry["message"].update(content=row["content"], attachments=json.loads(row["attachments"] or "[]"))
     return ([e for e in listed if not e["maybe_answered"]] + unanswered(conn)
             + [e for e in listed if e["maybe_answered"]] + closed)
 
@@ -101,13 +102,14 @@ def unanswered(conn: sqlite3.Connection) -> list[dict]:
             if not row:
                 break
         rows = conn.execute(
-            "SELECT id, ts, content, context, notify FROM messages INDEXED BY idx_messages_recipient_sender_ts "
+            "SELECT id, ts, content, context, notify, attachments FROM messages INDEXED BY idx_messages_recipient_sender_ts "
             "WHERE recipient='owner' AND sender=? AND ts>=? AND (ts, id)>(?, ?) ORDER BY ts DESC, id DESC LIMIT 50",
             (user, since[0], *since)).fetchall()
         if not rows or listed(rows[0]["id"]):
             continue
         asked = next((r for i, r in enumerate(rows) if (i == 0 or r["notify"]) and asks(r["content"]) and not listed(r["id"])), None)
         message = dict(asked or rows[0])
+        message["attachments"] = json.loads(message["attachments"] or "[]")
         if not asked:
             message["content"] = message["content"][:SNIPPET]
         found.append({"user_id": user, "why": "question" if asked else "last", "message": message})
