@@ -17802,12 +17802,17 @@ var resetFormat = new Intl.DateTimeFormat(void 0, {
 	minute: "2-digit",
 	hourCycle: "h23"
 });
-function ProviderUsage({ provider }) {
+function ProviderUsage({ provider, now, fallback }) {
 	const { label, percent, resets_at, severity, error } = provider;
-	const measured = Number.isInteger(percent) && percent >= 0 && percent <= 100;
+	const read = Date.parse(provider.fetched_at === void 0 ? fallback : provider.fetched_at);
+	const minutes = Math.floor((now - read) / 6e4);
+	const age = minutes >= 1440 ? `${Math.floor(minutes / 1440)}d` : minutes >= 60 ? `${Math.floor(minutes / 60)}h` : `${minutes}m`;
+	const updated = Number.isFinite(read) ? ` · last update ${resetFormat.format(read)}` : "";
+	const expired = Date.parse(resets_at) <= now;
+	const measured = !expired && Number.isInteger(percent) && percent >= 0 && percent <= 100;
 	const reset = resets_at ? new Date(resets_at) : null;
 	const resets = reset && Number.isFinite(reset.getTime()) ? ` · resets ${resetFormat.format(reset)}` : "";
-	const detail = measured ? `${label} ${percent}% used${resets}` : `${label}: unavailable${error ? ` · ${error}` : ""}`;
+	const detail = measured ? `${label} ${percent}% used${resets}${updated}` : expired ? `${label}: reset since last update${updated}` : `${label}: unavailable${error ? ` · ${error}` : ""}`;
 	return m$1`<span class=${`usage-provider ${measured ? severity === "critical" || severity === "warning" ? severity : "normal" : "unavailable"}`}
     role="img" aria-label=${detail} title=${detail}>
     <span class="usage-provider-label">${label}</span>
@@ -17815,10 +17820,13 @@ function ProviderUsage({ provider }) {
     <span class="usage-track" aria-hidden="true">
       ${measured && m$1`<span class="usage-fill" style=${{ width: `${percent}%` }}></span>`}
     </span>
+    ${measured && minutes >= 15 && m$1`<span class="usage-age">${age} ago</span>`}
   </span>`;
 }
 function UsageSummary({ tabs }) {
 	const [summary, setSummary] = d(null);
+	const [now, setNow] = d(Date.now);
+	usePoll(() => setNow(Date.now()), summary ? 15e3 : null, [], { visible: true });
 	const loading = A(false);
 	usePoll(async (signal) => {
 		if (loading.current) return;
@@ -17829,6 +17837,7 @@ function UsageSummary({ tabs }) {
 		});
 		loading.current = false;
 		if (signal.aborted) return;
+		setNow(Date.now());
 		if (ok && Array.isArray(next?.providers)) setSummary(next);
 		else setSummary((current) => current && {
 			...current,
@@ -17841,7 +17850,7 @@ function UsageSummary({ tabs }) {
 	const content = m$1`
     <span class="usage-summary-caption">weekly${summary.stale && m$1`<span class="usage-stale">stale</span>`}</span>
     <span class="usage-providers">
-      ${providers.map((p, i) => m$1`<${ProviderUsage} key=${p.id ?? i} provider=${p} />`)}
+      ${providers.map((p, i) => m$1`<${ProviderUsage} key=${p.id ?? i} provider=${p} now=${now} fallback=${summary.fetched_at} />`)}
     </span>`;
 	return detailsTab ? m$1`<a class="usage-summary" href=${tabHash("usage")} title="Open the usage tab">${content}</a>` : m$1`<div class="usage-summary" role="group" aria-label="Weekly usage">${content}</div>`;
 }

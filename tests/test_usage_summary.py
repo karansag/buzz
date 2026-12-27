@@ -7,7 +7,8 @@ from agent_swarm.server import create_app
 SOURCE = "http://usage.test/api/summary"
 SUMMARY = {
     "providers": [
-        {"id": "openai", "label": "OpenAI", "percent": 22, "resets_at": None, "severity": "normal"},
+        {"id": "openai", "label": "OpenAI", "percent": 22, "resets_at": None, "severity": "normal",
+         "fetched_at": "2026-11-30T14:05:00Z"},
         {"id": "google", "label": "Google", "percent": None, "resets_at": None,
          "severity": "normal", "error": "Weekly usage unavailable"},
     ],

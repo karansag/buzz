@@ -17,7 +17,7 @@ after(async () => {
 });
 
 const providers = [
-  { id: "anthropic", label: "Anthropic", percent: 6, resets_at: "2026-12-03T10:00:00Z", severity: "normal" },
+  { id: "anthropic", label: "Anthropic", percent: 6, resets_at: "2099-12-03T10:00:00Z", severity: "normal" },
   { id: "openai", label: "OpenAI", percent: 82, resets_at: null, severity: "warning" },
   { id: "google", label: "Google", percent: 99, resets_at: null, severity: "critical" },
 ];
@@ -170,3 +170,31 @@ for (const time of ["9:08:08 PM", "10:08:08 PM"]) for (const bars of [1, 3]) for
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+for (const width of [320, 390, 1280]) {
+  test(`the last Anthropic reading ages independently and disappears at reset at ${width}px`, async () => {
+    const now = Date.parse("2026-12-02T17:00:00Z");
+    const iso = minutes => new Date(now + minutes * 60000).toISOString();
+    const { page, errors } = await setup(width, {
+      providers: [{ ...providers[0], fetched_at: iso(-36), resets_at: iso(1) },
+        { ...providers[1], fetched_at: iso(-14) }, providers[2]],
+    });
+    try {
+      await page.clock.install({ time: new Date(now) });
+      await page.goto(base + "#/");
+      const strip = page.locator(".usage-summary");
+      const first = strip.locator(".usage-provider").first();
+      await first.getByText("36m ago").waitFor();
+      assert.match(await first.getAttribute("title"), /6% used.*last update Wed,? 11:24/);
+      assert.equal(await strip.locator(".usage-age").count(), 1);
+      const box = await first.locator(".usage-age").boundingBox();
+      assert.ok(box.x >= 0 && box.width > 0 && box.x + box.width <= width);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.clock.fastForward(61000);
+      await first.getByText("—").waitFor();
+      assert.equal(await first.locator(".usage-fill").count(), 0);
+      await strip.getByText("15m ago").waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}

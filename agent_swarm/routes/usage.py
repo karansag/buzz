@@ -25,6 +25,7 @@ class Provider(BaseModel):
     resets_at: str | None
     severity: Literal["normal", "warning", "critical"]
     error: str | None = None
+    fetched_at: str | None = None
 
 
 class Summary(BaseModel):

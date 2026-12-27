@@ -1844,12 +1844,13 @@ dialog.page-dialog.restart-dialog { width: min(700px, calc(100vw - 24px)); }
 a.usage-summary:hover, a.usage-summary:focus-visible { border-color: var(--accent-dim); background: var(--bg-2); }
 .usage-summary-caption { white-space: nowrap; }
 .usage-stale { display: block; color: var(--accent); font-size: 9px; }
-.usage-providers { display: flex; flex-wrap: wrap; gap: 5px 16px; max-width: 100%; }
+.usage-providers { display: flex; align-items: start; flex-wrap: wrap; gap: 5px 16px; max-width: 100%; }
 .usage-provider {
   --usage-fill: var(--ok);
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
   gap: 2px 6px; width: 84px; font-variant-numeric: tabular-nums;
 }
+.usage-age { grid-column: 1 / -1; }
 .usage-provider.warning { --usage-fill: var(--state-attention); }
 .usage-provider.critical { --usage-fill: var(--alert); }
 .usage-provider-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
