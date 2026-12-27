@@ -1,6 +1,7 @@
 import { html } from "htm/preact";
 import { useRef, useState } from "preact/hooks";
 
+import { BeeSettings } from "./bees.js";
 import { Dialog } from "./dialogs.js";
 import { LowBandwidthToggle, useLowBandwidth } from "./low-bandwidth.js";
 import { THEMES, setTheme, useTheme } from "./theme.js";
@@ -36,6 +37,7 @@ function SettingsDialog({ onClose }) {
         <span class="settings-sample" data-theme=${t.key} aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <span>${t.label}</span></label>`)}
     </fieldset>
+    <${BeeSettings} />
     <div class="settings-row"><h3>Low data</h3><${LowBandwidthToggle} />
       <p>Checks for news every 10 s, loads images and the terminal when you tap them, and does not read aloud by itself.</p></div>
     <div class="settings-row"><h3>Notifications</h3><${Notifications} /></div>
@@ -50,6 +52,6 @@ export function Settings() {
   const [open, setOpen] = useState(false);
   const low = useLowBandwidth();
   return html`<button type="button" class=${`settings-button ${low ? "on" : ""}`} aria-haspopup="dialog"
-      title="Theme, low data, notifications" onClick=${() => setOpen(true)}>settings${low && html`<span> · low data</span>`}</button>
+      title="Theme, bees, low data, notifications" onClick=${() => setOpen(true)}>settings${low && html`<span> · low data</span>`}</button>
     ${open && html`<${SettingsDialog} onClose=${() => setOpen(false)} />`}`;
 }

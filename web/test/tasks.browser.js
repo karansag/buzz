@@ -24,11 +24,11 @@ test('touch navigation, filtering and agent chips', async () => {
     assert.equal(await page.locator('.bee-tile .bee-working-halo').count(), 2);
     const identity = await page.locator('.bee-tile').first().evaluate(tile => ({
       machine: tile.style.getPropertyValue('--machine'),
-      body: tile.querySelector('ellipse[cx="26"]').getAttribute('fill'),
-      harness: tile.querySelectorAll('path')[1].getAttribute('stroke'),
+      wing: tile.querySelector('ellipse[transform]').getAttribute('fill'),
+      harness: tile.querySelector('ellipse[cx="25"]').getAttribute('fill'),
       halo: tile.querySelector('.bee-working-halo circle').getAttribute('stroke'),
     }));
-    assert.equal(identity.machine, identity.body);
+    assert.equal(identity.machine, identity.wing);
     assert.equal(identity.harness, '#56b4e9');
     assert.equal(identity.halo, '#9be879');
     await panel.locator('.harness-filter button[aria-label*="Claude" i]').tap();
@@ -41,7 +41,9 @@ test('touch navigation, filtering and agent chips', async () => {
     await page.locator('.status-history summary').tap();
     assert.notEqual(await page.locator('.status-history').getAttribute('open'), null);
     await page.locator('.focus-back').tap();
-    await sidebar(page);
+    // Wait for the inline list. During hashchange the toggle still describes
+    // the closed drawer and a click can hide the newly mounted list.
+    await page.locator("#overview-agents").waitFor();
     assert.deepEqual(await page.locator('.agents-view-switch > button').allTextContents(), ['teams', 'tiles']);
     await page.locator('.agents-view-switch button', { hasText: 'teams' }).tap();
     await page.locator('.agents-panel .team-mate', { hasText: names[1] }).first().tap();

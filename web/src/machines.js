@@ -2,10 +2,15 @@
 // name keeps the color stable across polling, reconnects and roster changes.
 const COLORS = ["#80bfff", "#c4a0f5", "#91a4ee", "#ed9bc4", "#adc87f", "#edba83", "#65d5c0", "#d2bd79"];
 export const machineName = name => name || "Unknown machine";
-export function machineColor(name) {
+function machineIndex(name) {
   let hash = 2166136261;
   for (const c of machineName(name)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
-  return COLORS[(hash >>> 0) % COLORS.length];
+  return (hash >>> 0) % COLORS.length;
+}
+export const machineColor = name => COLORS[machineIndex(name)];
+// Two shapes for remote machines in the designs that use a tag.
+export function machineVariant(name) {
+  return machineIndex(name) % 2 ? 1 : 2;
 }
 // A machine whose node runs other Buzz code than the hub: what to say, or null.
 // Disconnected, it is what the node ran when it was last here.

@@ -733,7 +733,7 @@ test('sidebar chip and tile tooltips prefer owner note and fall back to current 
     await chip.waitFor();
     await chip.hover();
     const title=await chip.getAttribute('title');
-    assert.match(title,/stoat · karans-linux · working/);
+    assert.match(title,/stoat · karans-linux · Codex · working/);
     assert.match(title,/📌 note: Pinned integration plan/);
     assert.doesNotMatch(title,/Current runtime fallback|old owner history/);
     const other=sidebar.locator(`.team-mate[href="#/agent/${names[1]}"]`);

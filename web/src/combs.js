@@ -8,7 +8,8 @@ import { agentPreview } from "./agent-preview.js";
 import { boardHash } from "./board.js";
 import { machineName } from "./machines.js";
 import { Crown, isQueen } from "./queen.js";
-import { Bee, STATE, agentShown, agentStatus, harnessChoices, harnessStyle, hue, rel } from "./shared.js";
+import { BeeKey, useBees } from "./bees.js";
+import { Bee, STATE, agentShown, agentStatus, harnessStyle, hue, rel } from "./shared.js";
 
 const CELL = 44, LARGE_CELL = 60; // px: the least and the most of one cell's width
 
@@ -66,6 +67,7 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
     document.addEventListener("keydown", key);
     return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", key); };
   }, [tip?.pinned]);
+  const { design } = useBees();
   const marks = new Map();
   for (const card of [...cards].reverse()) marks.set(card.user, MARKS[card.kind]); // the most urgent one stays
   const live = state.recipients.filter(r => r.pane_alive), teams = state.teams || [];
@@ -88,12 +90,14 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
           <div class="comb-cells" style=${`height:${height}px`}>${members.map((r, i) => {
             const mark = marks.get(r.user_id), on = works(r), place = places[i];
             const st = STATE[agentStatus(r)] || STATE.unknown;
-            // A short name fits in the cell.
-            const named = (on || mark) && r.user_id.length * 6 <= place.width * .8;
+            const queen = isQueen(team, r.user_id);
+            // Keep the larger drawing where a full name never fit.
+            const large = r.user_id.length * 6 > place.width * .8;
+            const named = on || mark;
             return html`<a key=${r.user_id} href=${agentHash(r.user_id)}
-              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
+              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${large ? "large" : ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
               style=${`left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`}
-              aria-label=${[r.user_id, isQueen(team, r.user_id) && "queen", mark?.word, st.word, machineName(r.node), harnessStyle(r.flavor).label].filter(Boolean).join(", ")}
+              aria-label=${[r.user_id, queen && "queen", mark?.word, st.word, machineName(r.node), harnessStyle(r.flavor).label].filter(Boolean).join(", ")}
               aria-describedby=${tip?.user === r.user_id ? "comb-tip" : null}
               onPointerDown=${e => { touch.current = e.pointerType === "touch"; }}
               onPointerEnter=${e => { const at = e.currentTarget; if (e.pointerType === "mouse") setTip(t => (t?.pinned ? t : { user: r.user_id, at })); }}
@@ -109,10 +113,10 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
                 setTip(t => (t?.pinned && t.user === r.user_id ? null : { user: r.user_id, at, pinned: true }));
               }}>
               <svg class="comb-wax" viewBox="0 0 50 58" aria-hidden="true"><path d="M25 2 48 15.5V42.5L25 56 2 42.5V15.5Z" /></svg>
-              <${Bee} node=${r.node} flavor=${r.flavor} working=${on} error=${r.activity?.error} />
-              ${isQueen(team, r.user_id) && html`<span class="crown comb-queen" aria-hidden="true">♛</span>`}
-              ${mark && !r.activity?.error && html`<span class="comb-mark" aria-hidden="true">${mark.sign}</span>`}
-              ${named && html`<span class="comb-name" aria-hidden="true">${r.user_id}</span>`}
+              <${Bee} node=${r.node} flavor=${r.flavor} working=${on} error=${!mark && r.activity?.error} />
+              ${queen && html`<span class="crown comb-queen" aria-hidden="true">♛</span>`}
+              ${mark && html`<span class="comb-mark" aria-hidden="true">${mark.sign}</span>`}
+              ${named && html`<span class="comb-name" aria-hidden="true"><span>${r.user_id.slice(0, -2)}</span>${r.user_id.slice(-2)}</span>`}
             </a>`;
           })}</div>
         </section>`;
@@ -121,9 +125,8 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
     ${!live.length && html`<p class="empty">No agent runs now.</p>`}
     ${shown && html`<${Tip} key=${shown.user_id} r=${shown} state=${state} mark=${marks.get(shown.user_id)} at=${tip.at} pinned=${tip.pinned} onCreateTask=${onCreateTask} />`}
     <details class="comb-key"><summary>what the bees show</summary>
-      <p>Large, with a green ring: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks. <span class="crown" aria-hidden="true">♛</span> the queen of the team, always first.</p>
-      <p>The body's colour is the machine, the stripes are the harness:
-        ${harnessChoices(state.recipients).map(h => html` <span class="harness-key" key=${h.key}><span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span> ${h.label}</span>`)}</p>
+      <p>Large, with ${design === 8 ? "open green wings" : "a green ring"}: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks. <span class="crown" aria-hidden="true">♛</span> the queen of the team, always first.</p>
+      <${BeeKey} recipients=${state.recipients} />
     </details>
   </section>`;
 }

@@ -404,7 +404,7 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
         const st = STATE[agentStatus(r)] || STATE.unknown;
         return html`<a key=${r.user_id} class=${`team-mate ${focusUser === r.user_id ? "here" : ""}`}
           aria-current=${focusUser === r.user_id ? "page" : null} href=${agentHash(r.user_id)}
-          style=${`--machine:${machineColor(r.node)}`} title=${[r.user_id, machineName(r.node), st.word, agentPreview(r)].filter(Boolean).join(" · ")}
+          style=${`--machine:${machineColor(r.node)}`} title=${[r.user_id, machineName(r.node), harnessStyle(r.flavor).label, st.word, agentPreview(r)].filter(Boolean).join(" · ")}
           ...${longPressProps(() => onHold(r.user_id))}
           draggable="true" onDragStart=${e => {
             e.dataTransfer.effectAllowed = "move";

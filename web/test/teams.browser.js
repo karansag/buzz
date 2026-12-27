@@ -507,7 +507,7 @@ test('harness filter: icons in the sidebar filter it and dim the other bees in t
     assert.deepEqual(await shown(), live('claude'));
     assert.equal(await page.locator('#agent-sidebar .roster-heading .harness-filter button[aria-pressed=true]').getAttribute('aria-label'), 'Only Claude agents');
     // Sidebar icons switch the filter; the active one clears it.
-    const codex = page.locator('#agent-sidebar .roster-heading .harness-filter button', { hasText: '◇' });
+    const codex = page.locator('#agent-sidebar .roster-heading .harness-filter button[aria-label="Only Codex agents"]');
     await codex.click();
     assert.deepEqual(await shown(), live('codex'));
     assert.equal(await dimmed(), live('claude').length);

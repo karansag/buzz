@@ -598,7 +598,13 @@
   h2 .h2-link:hover { color: var(--accent); }
   .colempty { color: var(--text-dim); font-size: 11px; text-align: center; padding: 14px 0; }
 
-  .harness-key { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+  .bee-key { color:var(--text-dim); font-size:12px; }
+  .bee-key > div { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:8px; }
+  .bee-key span { display:inline-flex; align-items:center; gap:4px; max-width:100%; overflow-wrap:anywhere; }
+  .bee-key .agent-bee, .bee-sample .agent-bee { width:30px; height:26px; }
+  .bee-sample { display:inline-flex; gap:3px; }
+  .settings-bees { margin-top:16px; }
+  .settings-bees .bee-key { margin-bottom:6px; }
   .harness-swatch {
     display: inline-flex; align-items: center; justify-content: center;
     width: 12px; height: 12px; border: 1px solid var(--harness); border-radius: 3px;
@@ -1225,7 +1231,7 @@ button:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
 @media (prefers-reduced-motion:reduce) { .tcard { animation:none; } }
 
 .agent-bee { width:64px; height:48px; flex:none; overflow:visible; }
-.agent-bee.small { width:42px; height:34px; }
+.agent-bee.small { width:46px; height:38px; }
 
 .attachment-tools { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:10px 0; }
 .attachment-tools > span { color:var(--text-dim); font-size:10px; }
@@ -1267,8 +1273,6 @@ button:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
   background:var(--panel); color:var(--text); box-shadow:0 4px 18px color-mix(in srgb, var(--shadow) 40%, transparent);
 }
 
-/* The machine outline stays visible around the harness-striped sidebar bee. */
-.agent-bee.small { width:46px; height:38px; padding:3px; border:1px solid var(--machine); border-radius:8px; background:color-mix(in srgb,var(--machine) 8%,var(--bg)); }
 
 .thread-toggle { width:100%; border:0; text-align:left; color:var(--text); cursor:pointer; }
 .thread-toggle:hover { color:var(--accent); }
@@ -1289,8 +1293,8 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
 /* Opening shows it at once: a hidden drawer cannot take the focus. */
 .roster-drawer.is-open { transform: translateX(0); visibility: visible; transition: transform .22s ease; }
 .roster-drawer aside.roster { position: static; max-height: 100dvh; overflow-y: auto; border-left: 1px solid var(--line); border-top: 0; }
-.roster-heading { display: flex; align-items: baseline; gap: 12px; }
-.roster-heading h2 { flex: 1; }
+.roster-heading { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.roster-heading h2 { flex: 1; white-space: nowrap; }
 /* The collapsed roster is a normal header chip, matching teams and agents. */
 .roster-toggle { flex: none; text-transform: none; letter-spacing: 0; }
 @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) { button.roster-toggle { border-color: var(--accent-dim); color: var(--accent); } }
@@ -1317,7 +1321,7 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
 }
 
 /* One persistent, bright activity halo on every bee. */
-.bee-working-halo { filter: drop-shadow(0 0 5px var(--working)); }
+.bee-working-halo { filter: drop-shadow(0 0 3px #9be879); }
 
 .agent-tiles { padding: 14px; }
 .agent-tiles-heading { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; color: var(--text-dim); font-size: 12px; margin-bottom: 12px; }
@@ -1336,9 +1340,10 @@ main.dashboard-layout.roster-open { grid-template-columns: minmax(0,1fr) var(--r
 .agents-view-switch button[aria-pressed=true] { color: var(--accent); border-color: var(--accent-dim); background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .agents-view-switch { flex-wrap: wrap; }
 /* Harness filter: icon-only, so it shares the view row instead of adding one. */
-.harness-filter { display: inline-flex; gap: 3px; margin-left: auto; }
-.roster-heading .harness-filter { margin: 0 8px 0 auto; }
-.harness-filter button.harness-swatch { width: 20px; height: 20px; min-height: 0; padding: 0; border: 1px solid var(--harness); border-radius: 4px; background: color-mix(in srgb, var(--harness) 22%, var(--bg)); color: var(--text); font-size: 11px; opacity: max(.55, var(--faintest)); }
+.harness-filter { display: inline-flex; flex-wrap: wrap; gap: 3px; margin-left: auto; }
+.roster-heading .harness-filter { margin: 0 0 0 auto; }
+.harness-filter button.harness-swatch { width: 26px; height: 26px; min-height: 0; padding: 0; border: 1px solid var(--harness); border-radius: 4px; background: color-mix(in srgb, var(--harness) 22%, var(--bg)); color: var(--text); font-size: 11px; opacity: max(.82, var(--faintest)); }
+.harness-swatch .agent-bee { width: 94%; height: 94%; pointer-events: none; }
 .harness-filter button.harness-swatch:hover { opacity: .85; }
 .harness-filter button.harness-swatch[aria-pressed=true] { opacity: 1; background: color-mix(in srgb, var(--harness) 45%, var(--bg)); box-shadow: 0 0 0 1px var(--harness); }
 .agents-panel .agent-tiles { padding: 0; }
@@ -2163,11 +2168,17 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .comb-cell:is(:hover, :focus-visible, [aria-describedby]) .comb-wax path { stroke: var(--text); stroke-width: 4; }
 .comb-cell .agent-bee { position: relative; width: 51%; height: auto; opacity: .75; }
 .comb-cell:is(.works, .asks, .trouble) .agent-bee { width: 76%; opacity: 1; }
-.comb-cell.named .agent-bee { width: 58%; top: -9%; }
+/* Marks sit along the sloping sides. Keep the bee the same size with
+   and without a mark, and the name below the body. */
+.comb-cell.named .agent-bee { width: 64%; top: -7%; }
+.comb-cell.named.large .agent-bee { width: 76%; top: -9%; }
+.comb-cell.named .bee-working-halo { transform-box: fill-box; transform-origin: center; transform: scaleY(.75); }
 .comb-cell.faded { opacity: .25; }
-.comb-name { position: absolute; bottom: 17%; color: var(--text); font: 10px/1 var(--mono); }
-.comb-mark { position: absolute; top: 11%; right: 17%; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); color: var(--bg); font: 700 11px/1 var(--mono); }
-.comb-queen { position: absolute; top: 11%; left: 16%; display: grid; place-items: center; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--bg); font-size: 13px; line-height: 1; }
+.comb-name { position: absolute; bottom: 16%; display: flex; max-width: 92%; transform: scaleX(.8); white-space: nowrap; color: var(--text); font: 9.5px/1 var(--mono); }
+/* Only shorten the prefix, keeping e.g. -1 and -2 distinct. */
+.comb-name > span { overflow: hidden; text-overflow: ellipsis; }
+.comb-mark { position: absolute; top: 10%; right: 22%; display: grid; place-items: center; width: auto; height: 20%; aspect-ratio: 1; border-radius: 50%; background: var(--accent); color: var(--bg); font: 700 11px/1 var(--mono); }
+.comb-queen { position: absolute; top: 10%; left: 22%; display: grid; place-items: center; width: auto; height: 20%; aspect-ratio: 1; margin: 0; border-radius: 50%; background: var(--bg); font-size: 13px; line-height: 1; }
 .comb-cell.trouble .comb-mark { background: var(--alert); }
 .combs-box b.asks { color: var(--accent); }
 .combs-box b.trouble { color: var(--alert); }

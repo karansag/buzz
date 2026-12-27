@@ -40,6 +40,7 @@ import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
 import { UpdateNote, keepPlace, noteUpdate, reloadPage, returnTo, scrolled, takePlace } from "./page-update.js";
+import { BeeProvider } from "./bees.js";
 import { PageState, TaskRefDialog } from "./task-details.js";
 
 // How often a hidden tab that can notify still polls.
@@ -565,14 +566,14 @@ function App() {
 
   // The same columns while connecting, so the page does not slide into place.
   const layout = `dashboard-layout ${drawerOpen ? "roster-open" : ""}`;
-  if (!state) return html`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
+  if (!state) return html`<${BeeProvider}>${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main></${BeeProvider}>`;
   const view = outboxView(state, outbox);
   const agentsPanel = html`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
     focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} inPage=${listInPage} />`;
 
   // The header sits in the left column, so the roster can run
   // the full height of the window beside them.
-  return html`<${PageState.Provider} value=${state}><main class=${layout}>
+  return html`<${BeeProvider} nodes=${state.nodes}><${PageState.Provider} value=${state}><main class=${layout}>
     <div class="main-col" inert=${compact && drawerOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
@@ -610,7 +611,7 @@ function App() {
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
     ${refTask !== null && html`<${TaskRefDialog} key=${`${refTask.id} ${refTask.comment}`} id=${refTask.id} comment=${refTask.comment} state=${state} close=${closeRefTask} />`}
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
-  </main></${PageState.Provider}>`;
+  </main></${PageState.Provider}></${BeeProvider}>`;
 }
 
 startTheme();

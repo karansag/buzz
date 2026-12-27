@@ -17,7 +17,7 @@ export function AgentTiles({ state, harness = null, onCreateTask }) {
       const harness = harnessStyle(r.flavor);
       return html`<a key=${r.user_id} class="bee-tile" href=${focusHash(r.user_id)}
         ...${longPressProps(() => onCreateTask({ user: r.user_id }))}
-        title=${[r.user_id, machineName(r.node), st.word, agentPreview(r)].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
+        title=${[r.user_id, machineName(r.node), harness.label, st.word, agentPreview(r)].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
         <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
         <span class="bee-name">${r.user_id}<${Crown} teams=${state.teams} user=${r.user_id} /></span>
         <span class="bee-machine">${machineName(r.node)}</span>

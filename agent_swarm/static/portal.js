@@ -547,6 +547,277 @@ function D(n, t) {
 	return "function" == typeof t ? t(n) : t;
 }
 //#endregion
+//#region web/src/bee-classic.js
+var DARK = "#16120c";
+var WING$1 = "var(--bee-wing)";
+var mix = (a, b, p) => "#" + [
+	1,
+	3,
+	5
+].map((i) => Math.round(parseInt(a.slice(i, i + 2), 16) * p + parseInt(b.slice(i, i + 2), 16) * (1 - p)).toString(16).padStart(2, "0")).join("");
+var dark = (c) => mix(c, DARK, .5);
+var wing = (x, y, rx, ry, turn, fill, more = "opacity=\".75\"") => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${turn} ${x} ${y})" fill="${fill}" ${more}/>`;
+var eye = (x, y, r = 2) => `<circle cx="${x}" cy="${y}" r="${r}" fill="#fff"/><circle cx="${x + r * .3}" cy="${y}" r="${r * .5}" fill="${DARK}"/>`;
+var PATTERN = {
+	generic: `<rect x="17" y="17" width="12" height="12" fill="${DARK}"/>`,
+	claude: `<path d="M15 9v28M24 9v28M33 9v28" stroke="${DARK}" stroke-width="4"/>`,
+	codex: `<path d="M23 11l12 12-12 12-12-12z" fill="${DARK}"/>`,
+	pi: `<path d="M9 17.5h29M18 17v22M29 17v22" stroke="${DARK}" stroke-width="4.6"/>`,
+	agy: `<path d="M11 9l9 14-9 14M21 9l9 14-9 14" stroke="${DARK}" stroke-width="4.6" fill="none"/>`,
+	hermes: `<g fill="${DARK}"><circle cx="14" cy="23" r="4.4"/><circle cx="25" cy="17" r="4"/><circle cx="25" cy="29" r="4"/><circle cx="34" cy="23" r="3"/></g>`
+};
+var nextClip = 0;
+function patterned(h, rx = 20, ry = 12.5) {
+	const id = `bee-body-${++nextClip}`;
+	const body = `cx="25" cy="23" rx="${rx}" ry="${ry}"`;
+	return `<ellipse ${body} fill="${h.color}"/>
+    <clipPath id="${id}"><ellipse ${body}/></clipPath>
+    <g clip-path="url(#${id})">${PATTERN[h.key]}</g>`;
+}
+var head = (h, x = 46) => `<circle cx="${x}" cy="23" r="6.5" fill="${dark(h.color)}"/>${eye(x + 2, 20.5)}`;
+var SIGN = {
+	generic: (c) => `<rect x="-7" y="-7" width="14" height="14" fill="${c}"/>`,
+	claude: (c, w) => `<path d="M0-10V10M-8.7-5L8.7 5M-8.7 5L8.7-5" stroke="${c}" stroke-width="${w}" stroke-linecap="round"/>`,
+	codex: (c, w) => `<path d="M0-9.5L9.5 0 0 9.5-9.5 0z" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" fill="none"/>`,
+	pi: (c, w) => `<path d="M-9.5-6.5H9.5M-4.5-6V8.5M4.5-6V8.5" stroke="${c}" stroke-width="${w}" stroke-linecap="round"/>`,
+	agy: (c, w) => `<path d="M0-8.5L9.5 7.5H-9.5z" fill="${c}" stroke="${c}" stroke-width="${w * .5}" stroke-linejoin="round"/>`,
+	hermes: (c, w) => `<circle cy="-2.6" r="5" stroke="${c}" stroke-width="${w * .85}" fill="none"/><path d="M0 2.5V11M-5 7.2H5M-6-11.5Q0-5.5 6-11.5" stroke="${c}" stroke-width="${w * .85}" stroke-linecap="round" fill="none"/>`
+};
+var sign = (h, x, y, k, c, w = 4.6) => `<g transform="translate(${x} ${y}) scale(${k})">${SIGN[h.key](c, w)}</g>`;
+var LOUD = {
+	claude: "#ff7a2f",
+	codex: "#f4f4f0",
+	pi: "#2fbf4a",
+	agy: "#a05cff",
+	hermes: "#ffd92e"
+};
+function classic(n, h, color, main, working) {
+	if (n === 2) {
+		const fill = main ? WING$1 : color;
+		const edge = main ? "opacity=\".4\"" : `stroke="${color}" stroke-width="2"`;
+		return wing(20, 7, 11, 6, 22, fill, edge) + wing(20, 39, 11, 6, -22, fill, edge) + `<ellipse cx="24" cy="23" rx="20" ry="14.5" fill="${h.color}"/>` + sign(h, 23, 23, .98, DARK) + head(h);
+	}
+	if (n === 4) {
+		const fill = working ? "#c9f5b5" : WING$1;
+		return wing(15, 9, 11, 6, 32, fill, "opacity=\".7\"") + wing(41, 9, 11, 6, -32, fill, "opacity=\".7\"") + sign(h, 28, 26, 1.42, h.color, 5) + (main ? "" : `<circle cx="47" cy="38" r="6" fill="${color}" stroke="${DARK}" stroke-width="1.5"/>`);
+	}
+	if (n === 8) return (working ? [6, 40].map((y) => wing(23, y, 14, 8, y === 6 ? 14 : -14, "#9be879", "stroke=\"#d9ffc8\" stroke-width=\"1.5\"")).join("") : wing(12, 11.5, 13, 5, 24, WING$1, "opacity=\".7\"") + wing(12, 34.5, 13, 5, -24, WING$1, "opacity=\".7\"")) + `<ellipse cx="25" cy="23" rx="21" ry="13.5" fill="none" stroke="${DARK}" stroke-width="2"/>` + patterned(h, 20.5, 13) + `<circle cx="46" cy="23" r="7.5" fill="${main ? "#4a4238" : color}" stroke="${DARK}" stroke-width="1.5"/>${eye(48, 20.5)}`;
+	return wing(21, 7.5, 12, 6.5, 22, color, "opacity=\".95\"") + wing(21, 38.5, 12, 6.5, -22, color, "opacity=\".95\"") + patterned(h) + head(h);
+}
+//#endregion
+//#region web/src/bee-pins.js
+var ink$1 = "#181621";
+var rim = "#918796";
+var pearl = "#fff8df";
+var ice = "#c5eef4";
+var path = (d, fill = ink$1, stroke = "none", w = 0) => `<path d="${d}" fill="${fill}" stroke="${stroke}" stroke-width="${w}"/>`;
+var line$1 = (d, w = 2.6, c = ink$1) => path(d, "none", c, w);
+var oval$1 = (x, y, a, b, c, s = "none", w = 0) => `<ellipse cx="${x}" cy="${y}" rx="${a}" ry="${b}" fill="${c}" stroke="${s}" stroke-width="${w}"/>`;
+var dot$1 = (x, y, r, c = ink$1, s = "none", w = 0) => oval$1(x, y, r, r, c, s, w);
+var pair = (a) => a + "<g transform=\"translate(64 0) scale(-1 1)\">" + a + "</g>";
+function textile(i, c, m) {
+	const pattern = [
+		path("M16 15L21 15L16 40L11 37ZM29 14L35 15L30 41L24 41Z"),
+		path("M7 26H42V32H7Z"),
+		dot$1(16, 23, 4.3) + dot$1(28, 33, 4.3) + dot$1(32, 21, 3.6) + dot$1(14, 35, 3),
+		line$1("M8 32L16 22L24 34L32 22L40 32", 5.6),
+		path("M10 27L24 15L38 27L24 40Z") + dot$1(24, 27, 4, c)
+	][i];
+	return line$1("M49 21Q51 11 59 12M48 23Q44 10 51 6", 2.4, rim) + path([
+		"M39 16Q18 -8 16 7Q15 16 29 20Z",
+		"M40 18Q30 -5 25 4Q22 8 26 13Q6 0 9 11Q10 19 40 21Z",
+		"M40 18L30 2L6 3L18 17Z"
+	][m], [
+		pearl,
+		ice,
+		"#ff8cab"
+	][m], ink$1, 2.4) + path("M1 28L11 21V35Z") + oval$1(26, 28, 22, 15, c, ink$1, 3) + pattern + oval$1(48, 27, 11.5, 12, ink$1, rim, 1.8) + dot$1(52, 24, 3, pearl) + line$1("M53 32l-4 1", 1.8, pearl);
+}
+function badge(i, c, m) {
+	const base = [
+		oval$1(32, 24, 22, 22, c, ink$1, 2.8),
+		path("M32 1L62 24L32 47L2 24Z", c, ink$1, 2.8),
+		path("M3 4H61V30Q60 40 32 47Q4 40 3 30Z", c, ink$1, 2.8),
+		path("M32 1L63 44H1Z", c, ink$1, 2.8),
+		path("M18 2H46L61 24L46 46H18L3 24Z", c, ink$1, 2.8)
+	][i];
+	const flight = [
+		pearl,
+		"#79e3ff",
+		"#ff90be"
+	][m];
+	const icon = pair(line$1("M31 19L27 14", 2.2) + path([
+		"M31 26Q19 8 16 23Q15 32 31 26Z",
+		"M31 26L16 15V28Z",
+		"M31 26L21 13L15 22L21 29Z"
+	][m], flight, ink$1, 2)) + dot$1(32, 22, 5.6) + path("M25 25Q24 33 32 39Q40 33 39 25Z") + line$1("M28 30H36", 2.8, c);
+	return base + "<g transform=\"translate(0 " + (i === 3 ? 6 : -1) + ")\">" + icon + "</g>";
+}
+//#endregion
+//#region web/src/bee-figures.js
+var SOFT = "#7d6849";
+var INK = "#16120c";
+var CREAM = "#f0e6d2";
+var WING = "var(--bee-wing, #f0e6d2)";
+var RED = "#e5484d";
+var line = (d, w = 2, c = INK) => `<path d="${d}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+var fill = (d, c, w = 2) => `<path d="${d}" fill="${c}" stroke="${INK}" stroke-width="${w}" stroke-linejoin="round"/>`;
+var oval = (x, y, rx, ry, c, turn = 0, w = 2) => `<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" fill="${c}" stroke="${INK}" stroke-width="${w}"${turn ? ` transform="rotate(${turn} ${x} ${y})"` : ""}/>`;
+var dot = (x, y, r, c = INK) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}"/>`;
+var box = (x, y, w, h, c, r = 0, s = 2) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${r}" fill="${c}"${s ? ` stroke="${INK}" stroke-width="${s}"` : ""}/>`;
+var tag = (m) => m === 1 ? box(2, 30, 11, 9, "var(--machine)", 1) : m === 2 ? `<circle cx="7.5" cy="34" r="5.5" fill="var(--machine)" stroke="${INK}" stroke-width="2"/>` : "";
+var INSECT = {
+	claude: (c) => oval(20, 9, 7, 10, WING, -28) + oval(31, 8, 6, 9, WING, 12) + oval(25, 24, 19, 13, c) + line("M18 13v22M29 12v24", 5) + oval(45, 23, 7, 7, SOFT) + dot(47, 21, 2.2, CREAM),
+	codex: (c) => [
+		[
+			-14,
+			26,
+			9
+		],
+		[
+			14,
+			26,
+			33
+		],
+		[
+			-14,
+			37,
+			9
+		],
+		[
+			14,
+			37,
+			33
+		]
+	].map(([t, x, y]) => oval(x, y, 4.5, 12, WING, t)).join("") + box(1, 18, 42, 6, c, 3) + line("M10 18v6M18 18v6", 2.5) + `<circle cx="46" cy="21" r="6.5" fill="${c}" stroke="${INK}" stroke-width="2"/>` + dot(48, 17.5, 2.6) + dot(48, 24.5, 2.6),
+	pi: (c) => line("M14 32v6M24 32v6M34 32v6", 3.4, SOFT) + line("M46 19l4-6", 2.6, SOFT) + oval(43, 26, 7.5, 7.5, SOFT) + fill("M5 33a19 23 0 0 1 38 0z", c) + dot(15, 25, 3.6) + dot(26, 18, 3.6) + dot(33, 27, 3.6) + dot(46, 24, 1.8, CREAM),
+	agy: (c) => fill("M28 20C24 4 8-2 6 6c-1 6 6 13 22 14z", c) + fill("M28 22C24 38 8 44 6 36c-1-6 6-13 22-14z", c) + fill("M30 20C32 6 46-1 49 6c2 6-6 13-19 14z", c) + fill("M30 22C32 36 46 43 49 36c2-6-6-13-19-14z", c) + dot(14, 9, 2.8, CREAM) + dot(14, 33, 2.8, CREAM) + line("M43 20l7-5M43 22l7 5", 2.2, SOFT) + box(13, 17.5, 31, 7, SOFT, 3.5),
+	hermes: (c) => oval(29, 9, 5, 12, WING, -50) + line("M24 23h10", 4, SOFT) + line("M35 27l-3 9M41 27l2 9", 2.6, SOFT) + fill("M0 27C8 12 20 12 27 22 22 34 10 34 0 27z", c) + line("M11 18v13M19 16v15", 4) + oval(38, 21, 7, 7, c) + oval(49, 21, 5.5, 5.5, SOFT) + dot(50.5, 19.5, 1.8, CREAM)
+};
+var insects = (o) => INSECT[o.harness](o.color) + tag(o.machine);
+var SPRITE = {
+	claude: [
+		"....ww.ww.....",
+		"...www.www....",
+		"...www.www....",
+		".cckkcckkccc..",
+		"ccckkcckkccekc",
+		"ccckkcckkccccc",
+		".cckkcckkccc..",
+		"...k..k..k...."
+	],
+	codex: [
+		"..www...www...",
+		"...www.www....",
+		"....wwwww.....",
+		"cckcckcckccc..",
+		"cckcckcckccekk",
+		"....wwwww.....",
+		"...www.www....",
+		"..www...www..."
+	],
+	pi: [
+		"..........k.k.",
+		"....cccc...k..",
+		"..cckccccc.k..",
+		".ccccccckcckkk",
+		".ckcccccccckek",
+		".cccckccckckkk",
+		"..k..k..k..k..",
+		"..k..k..k....."
+	],
+	agy: [
+		".ccc....ccc...",
+		"cwwcc..ccwwc..",
+		".cwwcc.cwwcc..",
+		"..cccckccc....",
+		"kkkkkkkkkkkek.",
+		"..cccckccc....",
+		".cwwcc.cwwcc..",
+		"cwwcc..ccwwc..",
+		".ccc....ccc..."
+	],
+	hermes: [
+		".....www......",
+		"....wwww......",
+		"..kcckww......",
+		".ckcckc..cc...",
+		"cckcckckkccekk",
+		".ckcckc..cck..",
+		"..kcck...k.k..",
+		"........k..k.."
+	]
+};
+var ground = (m) => m === 1 ? `<path d="M8 37h40v5H8z" fill="var(--machine)"/>` : m === 2 ? `<path d="M8 37h8v5H8zM24 37h8v5h-8zM40 37h8v5h-8z" fill="var(--machine)"/>` : "";
+var pixels = (o) => {
+	const paint = {
+		c: o.color,
+		k: SOFT,
+		w: WING,
+		e: CREAM
+	}, path = {};
+	SPRITE[o.harness].forEach((row, y) => [...row].forEach((cell, x) => {
+		if (cell !== ".") path[cell] = (path[cell] || "") + `M${x * 4} ${y * 4}h4v4h-4z`;
+	}));
+	return `<g shape-rendering="crispEdges">${Object.entries(path).map(([k, d]) => `<path d="${d}" fill="${paint[k]}"/>`).join("")}${ground(o.machine)}</g>`;
+};
+var HAT = {
+	claude: () => fill("M27 17v-6c-7 1-8-9-1-9 1-5 9-5 11-1 6-3 11 3 8 7-1 2-3 3-5 3v6z", "#fff7e8"),
+	codex: () => box(27, -3, 16, 17, "#7284a6", 1) + box(28, 7, 14, 4, CREAM, 0, 0) + box(21, 12.5, 28, 5.5, "#7284a6", 2),
+	pi: () => fill("M28 11v7h14v-7z", "#5f78a8") + fill("M17 8l18-9 18 9-18 7z", "#5f78a8") + line("M50 9v9", 3, "#e5c14f"),
+	agy: () => `<circle cx="38" cy="20" r="14" fill="rgba(210,235,255,.38)" stroke="${INK}" stroke-width="5.5"/><circle cx="38" cy="20" r="14" fill="none" stroke="#dcecff" stroke-width="3"/>` + line("M38 6v-5", 2.5, "#dcecff") + dot(38, 0, 3, RED),
+	hermes: () => fill("M26 17a10 10 0 0 1 20 0z", "#c9963a") + fill("M28 14C20 14 14 8 14 1c6 0 14 4 16 9z", "#fff7e8") + fill("M44 14c6 0 11-5 11-12-5 0-11 4-12 9z", "#fff7e8")
+};
+var belly = (m) => m === 1 ? "<path d=\"M14 20v19h9v-19z\" fill=\"#16120c\"/>" : m === 2 ? dot(10, 30, 3) + dot(18, 25, 3) + dot(19, 34, 3) : "";
+var hats = (o) => oval(15, 14, 5.5, 10, WING, -35) + oval(19, 29.5, 17, 11, o.color) + belly(o.machine) + `<circle cx="37" cy="23" r="10" fill="${o.color}" stroke="${INK}" stroke-width="2"/>` + dot(36, 24, 2.2) + dot(43, 24, 2.2) + line("M37 29q3 2 5 0", 1.8) + HAT[o.harness]();
+var ring = (n, r, cx = 27, cy = 24) => "M" + Array.from({ length: n }, (_, i) => {
+	const a = i / n * 2 * Math.PI - Math.PI / 2, d = r(i, a);
+	return `${(cx + d * 1.12 * Math.cos(a)).toFixed(1)} ${(cy + d * Math.sin(a)).toFixed(1)}`;
+}).join("L") + "z";
+var FUR = {
+	claude: (c) => fill(ring(30, (i, a) => Math.sin(a) > .35 ? 15.5 : i % 2 ? 14 : 21), c),
+	codex: (c) => [
+		0,
+		1,
+		2,
+		3,
+		4,
+		5,
+		6
+	].map((i) => {
+		const a = i / 7 * 2 * Math.PI;
+		return `<circle cx="${(27 + 12 * Math.cos(a)).toFixed(1)}" cy="${(23 + 10 * Math.sin(a)).toFixed(1)}" r="7.5" fill="${c}" stroke="${INK}" stroke-width="2"/>`;
+	}).join("") + `<ellipse cx="27" cy="23" rx="14" ry="12" fill="${c}"/>`,
+	pi: (c) => fill("M27 7C19 1 12 7 10 16 8 25 5 31 0 36l9-1-3 6 11-3 10 4 10-4 11 3-3-6 9 1c-5-5-8-11-10-20C42 7 35 1 27 7z", c) + line("M27 8v7M15 12c-1 5-2 8-4 12M39 12c1 5 2 8 4 12", 2) + oval(27, 30, 3.6, 2.6, SOFT, 0, 1.2),
+	agy: (c) => fill("M27 40C14 40 8 33 9 25c1-9 9-12 12-17 2-4 6-8 13-9-3 5-1 8 3 12 5 4 8 8 8 14 0 8-6 15-18 15z", c),
+	hermes: (c) => `<circle cx="13" cy="10" r="8" fill="${c}" stroke="${INK}" stroke-width="2"/><circle cx="41" cy="10" r="8" fill="${c}" stroke="${INK}" stroke-width="2"/>` + oval(27, 24, 17, 15, c)
+};
+var eyes = (o) => {
+	const open = o.working || o.error;
+	const eye = (x) => open ? `<circle cx="${x}" cy="23" r="4.6" fill="#fff" stroke="${INK}" stroke-width="1.5"/>` + dot(x + 1, 23, 2.4) : line(`M${x - 4} 23q4 4 8 0`, 2.6);
+	const both = eye(20) + eye(34);
+	if (o.machine === 1) return box(12.5, 17, 13, 12, "rgba(255,255,255,.75)", 2, 3) + box(28.5, 17, 13, 12, "rgba(255,255,255,.75)", 2, 3) + both;
+	if (o.machine === 2) return eye(34) + line("M9 13l36 9", 2.5) + `<ellipse cx="20" cy="23" rx="7" ry="6.5" fill="${INK}"/>`;
+	return both;
+};
+var fluffy = (o) => oval(5, 18, 5, 9, WING, -30) + oval(49, 18, 5, 9, WING, 30) + FUR[o.harness](o.color) + eyes(o);
+var CRAFT = {
+	claude: (c) => fill("M17 24C4 14 12-3 28-3s24 17 11 27l-6 5H23z", c) + line("M21 1c-5 8-3 18 2 26M35 1c5 8 3 18-2 26", 4) + line("M23 29l1 4M33 29l-1 4", 2, "#a89878") + box(21, 32, 14, 9, "#8a5a34", 2),
+	codex: (c) => line("M12 4h38", 4, "var(--bee-wing, #f0e6d2)") + line("M31 4v7", 3, "#8fa3ba") + fill("M2 14h5l3 6h12c1-6 6-9 13-9 9 0 15 6 15 13 0 5-4 8-10 8H28c-5 0-8-3-9-7L6 23z", c) + fill("M37 15c6 0 9 4 9 8h-9z", "#eaf6ff", 1.5) + line("M27 13v18", 4) + line("M22 38h24M29 33v5M39 33v5", 2.6, "#8fa3ba"),
+	pi: (c) => line("M22 10v20M36 10v20", 2.4, "#8fa3ba") + fill("M1 11h7l4 7h28c6 0 8 2 8 5s-3 6-9 6H16C8 28 4 24 1 11z", c) + box(15, 5, 28, 6, c, 3) + box(15, 31, 28, 6, c, 3) + line("M20 19v9", 4) + line("M52 12v22", 3.6, "var(--bee-wing, #f0e6d2)") + dot(51, 23, 3),
+	agy: (c) => "<path d=\"M20 26L11 42h34L36 26z\" fill=\"#fff3a8\" opacity=\".6\"/>" + fill("M17 17a11 13 0 0 1 22 0z", "#dcecff") + oval(28, 21, 25, 8, c) + dot(13, 21, 2.6) + dot(23, 23, 2.6) + dot(33, 23, 2.6) + dot(43, 21, 2.6),
+	hermes: (c) => fill("M12 21L1 13v16z", "#f2703d") + fill("M12 14L6 3h11l9 9zM12 28L6 39h11l9-9z", "#b5543a") + fill("M10 12h22c10 0 18 4 23 9-5 5-13 9-23 9H10z", c) + line("M18 13v16", 4) + `<circle cx="34" cy="21" r="5" fill="#eaf6ff" stroke="${INK}" stroke-width="2"/>`
+};
+var flag = (m) => m === 1 ? line("M4 24v17", 2, "#8fa3ba") + box(4, 24, 13, 9, "var(--machine)", 0, 1.8) : m === 2 ? line("M4 24v17", 2, "#8fa3ba") + fill("M4 24l14 5.500-14 5.500z", "var(--machine)", 1.8) : "";
+var machines = (o) => CRAFT[o.harness](o.color) + flag(o.machine);
+var figures = {
+	15: insects,
+	16: pixels,
+	17: hats,
+	18: fluffy,
+	20: machines
+};
+//#endregion
 //#region web/src/machines.js
 var COLORS = [
 	"#80bfff",
@@ -559,10 +830,14 @@ var COLORS = [
 	"#d2bd79"
 ];
 var machineName = (name) => name || "Unknown machine";
-function machineColor(name) {
+function machineIndex(name) {
 	let hash = 2166136261;
 	for (const c of machineName(name)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
-	return COLORS[(hash >>> 0) % COLORS.length];
+	return (hash >>> 0) % COLORS.length;
+}
+var machineColor = (name) => COLORS[machineIndex(name)];
+function machineVariant(name) {
+	return machineIndex(name) % 2 ? 1 : 2;
 }
 function oldBuzz(node) {
 	if (!node?.outdated) return null;
@@ -592,6 +867,266 @@ function machineList(nodes = [], recipients = []) {
 			live: agents.filter((r) => r.pane_alive).length
 		};
 	}).sort((a, b) => Number(!!b.local) - Number(!!a.local) || a.name.localeCompare(b.name));
+}
+//#endregion
+//#region web/src/storage.js
+function readStored(key) {
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+function writeStored(key, value) {
+	try {
+		if (value === null) localStorage.removeItem(key);
+		else localStorage.setItem(key, value);
+	} catch {}
+}
+function readJSON(key, fallback = null) {
+	try {
+		return JSON.parse(localStorage.getItem(key) || "null") ?? fallback;
+	} catch {
+		return fallback;
+	}
+}
+function writeJSON(key, value) {
+	writeStored(key, value === null ? null : JSON.stringify(value));
+}
+//#endregion
+//#region web/src/bees.js
+var BEES = [
+	[
+		1,
+		"Wings show the machine",
+		"Body colour and pattern show the harness. Wing colour shows the machine."
+	],
+	[
+		2,
+		"Only the odd one out",
+		"The sign shows the harness. Only remote bees have coloured wings."
+	],
+	[
+		4,
+		"The sign can fly",
+		"The sign shows the harness. A coloured dot marks a remote machine."
+	],
+	[
+		8,
+		"New colours, open wings",
+		"Brighter colours and patterns show the harness. Remote bees have coloured heads."
+	],
+	[
+		11,
+		"Jerseys",
+		"The jersey shows the harness. The wing shape shows the machine."
+	],
+	[
+		12,
+		"Enamel pins",
+		"The pin shows the harness. The wings show the machine."
+	],
+	[
+		15,
+		"Five insects",
+		"Each harness has its own insect. A tail tag marks a remote machine."
+	],
+	[
+		16,
+		"Pixel bees",
+		"Each harness has its own sprite. Remote bees have a bar or blocks below."
+	],
+	[
+		17,
+		"Hats",
+		"The hat shows the harness. Remote bees have a stripe or spots."
+	],
+	[
+		18,
+		"Fluffy",
+		"The fur shows the harness. Remote bees wear glasses or a patch."
+	],
+	[
+		20,
+		"Flying machines",
+		"Each harness has its own aircraft. A flag marks a remote machine."
+	]
+];
+var KEY$1 = "agent-swarm:bee";
+function saved() {
+	const value = readStored(KEY$1);
+	return BEES.find(([n]) => String(n) === value)?.[0] ?? 1;
+}
+var Choice = X({
+	design: 1,
+	machines: []
+});
+var useBees = () => x(Choice);
+function BeeProvider({ nodes, children }) {
+	const [design, select] = d(saved);
+	h(() => {
+		const sync = (e) => {
+			if (e.key === KEY$1 || e.key === null) select(saved());
+		};
+		addEventListener("storage", sync);
+		return () => removeEventListener("storage", sync);
+	}, []);
+	const local = nodes?.find((n) => n.local)?.name;
+	const machines = (nodes || []).map((n) => n.name).filter(Boolean).sort();
+	const value = T(() => ({
+		design,
+		local,
+		machines,
+		choose(n) {
+			writeStored(KEY$1, String(n));
+			select(n);
+		}
+	}), [
+		design,
+		local,
+		JSON.stringify(machines)
+	]);
+	return m$1`<${Choice.Provider} value=${value}>${children}</${Choice.Provider}>`;
+}
+var HARNESSES = Object.freeze({
+	claude: {
+		key: "claude",
+		label: "Claude",
+		color: "#d8905f",
+		mark: "✳"
+	},
+	codex: {
+		key: "codex",
+		label: "Codex",
+		color: "#56b4e9",
+		mark: "◇"
+	},
+	pi: {
+		key: "pi",
+		label: "Pi",
+		color: "#3cb44b",
+		mark: "π"
+	},
+	agy: {
+		key: "agy",
+		label: "Antigravity",
+		color: "#a78bfa",
+		mark: "▲"
+	},
+	hermes: {
+		key: "hermes",
+		label: "Hermes",
+		color: "#e5c14f",
+		mark: "☿"
+	},
+	generic: {
+		key: "generic",
+		label: "Generic",
+		color: "#9aa1a8",
+		mark: "▪"
+	}
+});
+function harnessStyle(flavor) {
+	const key = String(flavor || "generic").toLowerCase();
+	return Object.hasOwn(HARNESSES, key) ? HARNESSES[key] : HARNESSES.generic;
+}
+function harnessChoices(recipients = []) {
+	const generic = recipients.some((r) => r.pane_alive && harnessStyle(r.flavor).key === "generic");
+	return Object.values(HARNESSES).filter((h) => h.key !== "generic" || generic);
+}
+var keys = Object.keys(HARNESSES);
+var ink = (h, design) => design === 8 && LOUD[h.key] || h.color;
+function drawing(design, flavor, node, local, working, error) {
+	const h = harnessStyle(flavor);
+	const main = node === local;
+	const machine = main ? 0 : machineVariant(node);
+	const color = ink(h, design);
+	if (design <= 8 || h.key === "generic") return classic(design, {
+		...h,
+		color
+	}, machineColor(node), main, working);
+	if (design === 11 || design === 12) return (design === 11 ? textile : badge)(keys.indexOf(h.key), color, machine);
+	return figures[design]({
+		harness: h.key,
+		color,
+		machine,
+		working,
+		error: !!error
+	});
+}
+function Bee({ node, flavor, size = "", working = false, error = null, sample }) {
+	const { design, local } = useBees();
+	const n = sample ?? design;
+	return T(() => beeIcon(n, node, local, flavor, working, error, size), [
+		n,
+		node,
+		local,
+		flavor,
+		working,
+		error,
+		size
+	]);
+}
+function beeIcon(n, node, local, flavor, working, error, size) {
+	const h = harnessStyle(flavor);
+	const large = (n === 11 || n === 12) && h.key !== "generic";
+	const cy = large ? 24 : n <= 8 || h.key === "generic" ? 23 : 21;
+	const cx = large ? 32 : 28;
+	const name = h.key === "generic" && flavor ? flavor : h.label;
+	const label = `${machineName(node)} machine, ${name} harness${working ? ", working" : ""}${error ? `, error: ${error}` : ""}`;
+	const art = { __html: drawing(n, flavor, node, local, working, error) };
+	return m$1`<svg class=${`agent-bee ${size}`} data-bee=${n} style=${`--machine:${machineColor(node)}`}
+    viewBox=${`0 ${cy - 24} ${cx * 2} 48`} role="img" aria-label=${label}>
+    <title>${label}</title>
+    ${working && n !== 8 && m$1`<g class="bee-working-halo">
+      <circle cx=${cx} cy=${cy} r=${cx - 2} fill="rgba(155,232,121,.14)" stroke="#9be879" stroke-width=${large ? 4 : 2.5} />
+    </g>`}
+    <g stroke-linejoin="round" stroke-linecap="round" dangerouslySetInnerHTML=${art} />
+    ${error && m$1`<g class="bee-error" transform=${`translate(${cx * 2 - 9} ${cy - 13})`}>
+      <title>${error}</title>
+      <circle r="9" fill="#e5484d" stroke="#16120c" stroke-width="2" />
+      <path d="M0 -5v6M0 5v.01" stroke="white" stroke-width="3.2" stroke-linecap="round"/>
+    </g>`}
+  </svg>`;
+}
+function HarnessFilter({ recipients, harness, setHarness }) {
+	const { design, local } = useBees();
+	return m$1`<span class="harness-filter" role="group" aria-label="Filter agents by harness">
+    ${harnessChoices(recipients).map((h) => m$1`<button key=${h.key} type="button" class="harness-swatch"
+      style=${`--harness:${ink(h, design)}`} aria-pressed=${harness === h.key} aria-label=${`Only ${h.label} agents`}
+      title=${harness === h.key ? `Showing only ${h.label} agents. Click to show all.` : `Show only ${h.label} agents`}
+      onClick=${() => setHarness(harness === h.key ? null : h.key)}>
+      <${Bee} node=${local} flavor=${h.key} />
+    </button>`)}
+  </span>`;
+}
+function BeeKey({ recipients }) {
+	const { design, machines, local } = useBees();
+	return m$1`<div class="bee-key">
+    <p>${BEES.find(([n]) => n === design)[2]}</p>
+    <div>${harnessChoices(recipients).map((h) => m$1`<span key=${h.key}>
+      <${Bee} node=${local} flavor=${h.key} /> ${h.label}</span>`)}</div>
+    <div>${machines.map((name) => m$1`<span key=${name}>
+      <${Bee} node=${name} flavor="claude" /> ${name}</span>`)}</div>
+  </div>`;
+}
+function BeeSettings() {
+	const { design, local, machines, choose } = useBees();
+	const remote = machines.find((name) => name !== local);
+	const home = local ?? machines[0];
+	return m$1`<fieldset class="settings-themes settings-bees">
+    <legend>Bees</legend>
+    ${BEES.map(([n, name]) => m$1`<label key=${n} class=${design === n ? "on" : ""}>
+      <input type="radio" name="bee" value=${n} checked=${design === n} onChange=${() => choose(n)} />
+      <span class="bee-sample" aria-hidden="true">
+        <${Bee} sample=${n} node=${home} flavor="claude" />
+        <${Bee} sample=${n} node=${home} flavor="codex" working />
+        <${Bee} sample=${n} node=${remote ?? home} flavor="agy" />
+      </span>
+      <span>${n} · ${name}</span>
+    </label>`)}
+    <${BeeKey} />
+  </fieldset>`;
 }
 //#endregion
 //#region web/src/agent-route.js
@@ -637,64 +1172,7 @@ function stopAgentPrompt(agent) {
 function goBackPrompt({ user_id, flavor, switched_from, since_switch: count }) {
 	return `Go back to ${switched_from} for ${user_id}? Its session from before the switch does not have what ${flavor} received and did since: ${count} message${count === 1 ? "" : "s"}. They stay in the history here.`;
 }
-var HARNESSES = Object.freeze({
-	claude: {
-		key: "claude",
-		label: "Claude",
-		color: "#d8905f",
-		mark: "✳"
-	},
-	codex: {
-		key: "codex",
-		label: "Codex",
-		color: "#56b4e9",
-		mark: "◇"
-	},
-	pi: {
-		key: "pi",
-		label: "Pi",
-		color: "#3cb44b",
-		mark: "π"
-	},
-	agy: {
-		key: "agy",
-		label: "Antigravity",
-		color: "#a78bfa",
-		mark: "▲"
-	},
-	hermes: {
-		key: "hermes",
-		label: "Hermes",
-		color: "#e5c14f",
-		mark: "☿"
-	},
-	generic: {
-		key: "generic",
-		label: "Generic",
-		color: "#9aa1a8",
-		mark: "▪"
-	}
-});
-function harnessStyle(flavor) {
-	return HARNESSES[String(flavor || "generic").toLowerCase()] || HARNESSES.generic;
-}
-function harnessChoices(recipients = []) {
-	const generic = recipients.some((r) => r.pane_alive && harnessStyle(r.flavor).key === "generic");
-	return Object.values(HARNESSES).filter((h) => h.key !== "generic" || generic);
-}
 var agentShown = (r, harness) => harness === null || harnessStyle(r.flavor).key === harness;
-function HarnessFilter({ recipients, harness, setHarness }) {
-	return m$1`<span class="harness-filter" role="group" aria-label="Filter agents by harness">
-    ${harnessChoices(recipients).map((h) => m$1`<button key=${h.key} type="button" class="harness-swatch"
-      style=${`--harness:${h.color}`} aria-pressed=${harness === h.key} aria-label=${`Only ${h.label} agents`}
-      title=${harness === h.key ? `Showing only ${h.label} agents. Click to show all.` : `Show only ${h.label} agents`}
-      onClick=${() => setHarness(harness === h.key ? null : h.key)}>${h.mark}</button>`)}
-  </span>`;
-}
-var WORKING_HALO = {
-	color: "#9be879",
-	fill: "rgba(155,232,121,.14)"
-};
 var STATE = {
 	working: {
 		cls: "working",
@@ -835,28 +1313,8 @@ function Avatar({ name, size }) {
 function MachineBadge({ node }) {
 	return m$1`<span class="machine-badge" style=${`--machine:${machineColor(node)}`} title=${`Machine: ${machineName(node)}`}><span class="machine-mark" aria-hidden="true"></span>${machineName(node)}</span>`;
 }
-var BEE_DARK = "#16120c";
 function ErrorMark({ error }) {
 	return error ? m$1`<span class="agent-error-mark" title=${error} aria-label=${`error: ${error}`}>!</span>` : null;
-}
-function Bee({ node, flavor, size = "", working = false, error = null }) {
-	const harness = harnessStyle(flavor);
-	return m$1`<svg class=${`agent-bee ${size}`} style=${`--machine:${machineColor(node)}`} viewBox="0 0 56 42" role="img" aria-label=${`${machineName(node)} machine, ${harness.label} harness${working ? ", working" : ""}${error ? `, error: ${error}` : ""}`}>
-    <title>${harness.label} harness: ${harness.mark} and stripes · ${machineName(node)}: body and border</title>
-    ${working && m$1`<g class="bee-working-halo" style=${`--working:${WORKING_HALO.color}`}>
-      <circle cx="27" cy="21" r="28" fill=${WORKING_HALO.fill} stroke=${WORKING_HALO.color} stroke-width="2.5" />
-    </g>`}
-    <ellipse cx="23" cy="10" rx="11" ry="6" fill="var(--bee-wing)" opacity=".65" transform="rotate(25 23 10)" />
-    <ellipse cx="23" cy="32" rx="11" ry="6" fill="var(--bee-wing)" opacity=".65" transform="rotate(-25 23 32)" />
-    <ellipse cx="26" cy="21" rx="19" ry="10" fill=${machineColor(node)} />
-    <path d="M19 12v18M29 11v20" stroke=${BEE_DARK} stroke-width="7" />
-    <path d="M19 12v18M29 11v20" stroke=${harness.color} stroke-width="4" />
-    <circle cx="44" cy="21" r="6" fill=${BEE_DARK} /><circle cx="46" cy="19" r="1.3" fill="#f0e6d2" />
-    ${error && m$1`<g class="bee-error"><title>${error}</title>
-      <circle cx="46" cy="9" r="10" fill=${"#e5484d"} stroke=${BEE_DARK} stroke-width="2" />
-      <text x="46" y="14.5" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">!</text>
-    </g>`}
-  </svg>`;
 }
 function retiredLabel(agent) {
 	const date = (/* @__PURE__ */ new Date(agent.retired_at * 1e3)).toLocaleDateString("en-US", {
@@ -1051,31 +1509,6 @@ function Crown({ teams, user, word = false, teamName = false }) {
 	const said = `queen of ${team.name}`;
 	const shown = teamName ? said : word ? "queen" : null;
 	return m$1`<span class="crown" title=${said}><span aria-hidden="true">♛</span>${shown && m$1`<span class="crown-word" aria-hidden="true">${shown}</span>`}<span class="sr-only">${said}</span></span>`;
-}
-//#endregion
-//#region web/src/storage.js
-function readStored(key) {
-	try {
-		return localStorage.getItem(key);
-	} catch {
-		return null;
-	}
-}
-function writeStored(key, value) {
-	try {
-		if (value === null) localStorage.removeItem(key);
-		else localStorage.setItem(key, value);
-	} catch {}
-}
-function readJSON(key, fallback = null) {
-	try {
-		return JSON.parse(localStorage.getItem(key) || "null") ?? fallback;
-	} catch {
-		return fallback;
-	}
-}
-function writeJSON(key, value) {
-	writeStored(key, value === null ? null : JSON.stringify(value));
 }
 //#endregion
 //#region web/src/highlight.js
@@ -13777,6 +14210,7 @@ function SettingsDialog({ onClose }) {
         <span class="settings-sample" data-theme=${t.key} aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <span>${t.label}</span></label>`)}
     </fieldset>
+    <${BeeSettings} />
     <div class="settings-row"><h3>Low data</h3><${LowBandwidthToggle} />
       <p>Checks for news every 10 s, loads images and the terminal when you tap them, and does not read aloud by itself.</p></div>
     <div class="settings-row"><h3>Notifications</h3><${Notifications} /></div>
@@ -13788,7 +14222,7 @@ function Settings() {
 	const [open, setOpen] = d(false);
 	const low = useLowBandwidth();
 	return m$1`<button type="button" class=${`settings-button ${low ? "on" : ""}`} aria-haspopup="dialog"
-      title="Theme, low data, notifications" onClick=${() => setOpen(true)}>settings${low && m$1`<span> · low data</span>`}</button>
+      title="Theme, bees, low data, notifications" onClick=${() => setOpen(true)}>settings${low && m$1`<span> · low data</span>`}</button>
     ${open && m$1`<${SettingsDialog} onClose=${() => setOpen(false)} />`}`;
 }
 //#endregion
@@ -14595,6 +15029,7 @@ function Combs({ state, cards, harness = null, onCreateTask }) {
 			document.removeEventListener("keydown", key);
 		};
 	}, [tip?.pinned]);
+	const { design } = useBees();
 	const marks = /* @__PURE__ */ new Map();
 	for (const card of [...cards].reverse()) marks.set(card.user, MARKS[card.kind]);
 	const live = state.recipients.filter((r) => r.pane_alive), teams = state.teams || [];
@@ -14616,13 +15051,15 @@ function Combs({ state, cards, harness = null, onCreateTask }) {
           <div class="comb-cells" style=${`height:${height}px`}>${members.map((r, i) => {
 			const mark = marks.get(r.user_id), on = works(r), place = places[i];
 			const st = STATE[agentStatus(r)] || STATE.unknown;
-			const named = (on || mark) && r.user_id.length * 6 <= place.width * .8;
+			const queen = isQueen(team, r.user_id);
+			const large = r.user_id.length * 6 > place.width * .8;
+			const named = on || mark;
 			return m$1`<a key=${r.user_id} href=${agentHash(r.user_id)}
-              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
+              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${large ? "large" : ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
               style=${`left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`}
               aria-label=${[
 				r.user_id,
-				isQueen(team, r.user_id) && "queen",
+				queen && "queen",
 				mark?.word,
 				st.word,
 				machineName(r.node),
@@ -14662,10 +15099,10 @@ function Combs({ state, cards, harness = null, onCreateTask }) {
 				});
 			}}>
               <svg class="comb-wax" viewBox="0 0 50 58" aria-hidden="true"><path d="M25 2 48 15.5V42.5L25 56 2 42.5V15.5Z" /></svg>
-              <${Bee} node=${r.node} flavor=${r.flavor} working=${on} error=${r.activity?.error} />
-              ${isQueen(team, r.user_id) && m$1`<span class="crown comb-queen" aria-hidden="true">♛</span>`}
-              ${mark && !r.activity?.error && m$1`<span class="comb-mark" aria-hidden="true">${mark.sign}</span>`}
-              ${named && m$1`<span class="comb-name" aria-hidden="true">${r.user_id}</span>`}
+              <${Bee} node=${r.node} flavor=${r.flavor} working=${on} error=${!mark && r.activity?.error} />
+              ${queen && m$1`<span class="crown comb-queen" aria-hidden="true">♛</span>`}
+              ${mark && m$1`<span class="comb-mark" aria-hidden="true">${mark.sign}</span>`}
+              ${named && m$1`<span class="comb-name" aria-hidden="true"><span>${r.user_id.slice(0, -2)}</span>${r.user_id.slice(-2)}</span>`}
             </a>`;
 		})}</div>
         </section>`;
@@ -14674,9 +15111,8 @@ function Combs({ state, cards, harness = null, onCreateTask }) {
     ${!live.length && m$1`<p class="empty">No agent runs now.</p>`}
     ${shown && m$1`<${Tip} key=${shown.user_id} r=${shown} state=${state} mark=${marks.get(shown.user_id)} at=${tip.at} pinned=${tip.pinned} onCreateTask=${onCreateTask} />`}
     <details class="comb-key"><summary>what the bees show</summary>
-      <p>Large, with a green ring: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks. <span class="crown" aria-hidden="true">♛</span> the queen of the team, always first.</p>
-      <p>The body's colour is the machine, the stripes are the harness:
-        ${harnessChoices(state.recipients).map((h) => m$1` <span class="harness-key" key=${h.key}><span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span> ${h.label}</span>`)}</p>
+      <p>Large, with ${design === 8 ? "open green wings" : "a green ring"}: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks. <span class="crown" aria-hidden="true">♛</span> the queen of the team, always first.</p>
+      <${BeeKey} recipients=${state.recipients} />
     </details>
   </section>`;
 }
@@ -19268,6 +19704,7 @@ function AgentTiles({ state, harness = null, onCreateTask }) {
         title=${[
 			r.user_id,
 			machineName(r.node),
+			harness.label,
 			st.word,
 			agentPreview(r)
 		].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
@@ -19689,6 +20126,7 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
           style=${`--machine:${machineColor(r.node)}`} title=${[
 				r.user_id,
 				machineName(r.node),
+				harnessStyle(r.flavor).label,
 				st.word,
 				agentPreview(r)
 			].filter(Boolean).join(" · ")}
@@ -21763,11 +22201,11 @@ function App() {
   <div class="update-bar"><${UpdateNote} /></div>
   ${!onOverview && m$1`<${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`}`;
 	const layout = `dashboard-layout ${drawerOpen ? "roster-open" : ""}`;
-	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
+	if (!state) return m$1`<${BeeProvider}>${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main></${BeeProvider}>`;
 	const view = outboxView(state, outbox);
 	const agentsPanel = m$1`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
     focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} inPage=${listInPage} />`;
-	return m$1`<${PageState.Provider} value=${state}><main class=${layout}>
+	return m$1`<${BeeProvider} nodes=${state.nodes}><${PageState.Provider} value=${state}><main class=${layout}>
     <div class="main-col" inert=${compact && drawerOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
@@ -21795,7 +22233,7 @@ function App() {
       onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
     ${refTask !== null && m$1`<${TaskRefDialog} key=${`${refTask.id} ${refTask.comment}`} id=${refTask.id} comment=${refTask.comment} state=${state} close=${closeRefTask} />`}
     <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
-  </main></${PageState.Provider}>`;
+  </main></${PageState.Provider}></${BeeProvider}>`;
 }
 startTheme();
 openLinksInSafari();
