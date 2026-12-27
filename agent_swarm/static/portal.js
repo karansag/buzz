@@ -13684,6 +13684,16 @@ var THEMES = [
 		bar: "#141415"
 	},
 	{
+		key: "green",
+		label: "Green",
+		bar: "#0e1711"
+	},
+	{
+		key: "red",
+		label: "Red",
+		bar: "#1a0f10"
+	},
+	{
 		key: "solarized-dark",
 		label: "Solarized dark",
 		bar: "#002b36"

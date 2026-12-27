@@ -187,7 +187,7 @@ test('the text colours of the hive are readable in every theme', async () => {
   } finally { await page.close(); }
 });
 
-test('the state dots stand out, and apart from each other, also for red-green colour blindness', async () => {
+test('the state dots, and ok and errors in Green and Red, stand out, also for red-green colour blindness', async () => {
   const { page } = await open('honey');
   try {
     const bad = await page.evaluate(themes => {
@@ -203,15 +203,21 @@ test('the state dots stand out, and apart from each other, also for red-green co
         const lms = [[.4122214708, .5363325363, .0514459929], [.2119034982, .6806995451, .1073969566], [.0883024619, .2817188376, .6299787005]].map(row => Math.cbrt(dot(row, rgb)));
         return [[.2104542553, .793617785, -.0040720468], [1.9779984951, -2.428592205, .4505937099], [.0259040371, .7827717662, -.808675766]].map(row => dot(row, lms));
       };
+      const near = (a, b, mix) => { const [x, y] = [oklab(a, mix), oklab(b, mix)]; return 100 * Math.hypot(...x.map((v, i) => v - y[i])); };
       const out = [], names = ['working', 'attention', 'idle', 'stopped'];
       for (const theme of themes) {
         document.documentElement.dataset.theme = theme;
         const css = getComputedStyle(document.documentElement), color = name => css.getPropertyValue(`--${name}`).trim();
+        // In Green, "ok" is not the green of the buttons; in Red, an error is not their red.
+        const own = { green: ['ok', 'state-attention'], red: ['alert', 'error', 'ok', 'state-attention'] }[theme] || [];
+        for (const name of own) for (const [eyes, mix] of Object.entries(MIX)) {
+          const apart = near(color('accent'), color(name), mix);
+          if (apart < 10) out.push(`${theme}, ${eyes}: the accent and ${name} ${apart.toFixed(1)}`);
+        }
         for (const a of names) {
           for (const under of ['bg', 'bg-2', 'panel']) if (contrast(color(`dot-${a}`), color(under)) < 3) out.push(`${theme}: ${a} on ${under}`);
           for (const b of names.slice(names.indexOf(a) + 1)) for (const [eyes, mix] of Object.entries(MIX)) {
-            const [x, y] = [oklab(color(`dot-${a}`), mix), oklab(color(`dot-${b}`), mix)];
-            const apart = 100 * Math.hypot(...x.map((v, i) => v - y[i]));
+            const apart = near(color(`dot-${a}`), color(`dot-${b}`), mix);
             // Honey is kept as it always was: 12 for all eyes, less for red-green blindness.
             if (apart < 10 && !(theme === 'honey' && eyes !== 'all')) out.push(`${theme}, ${eyes}: ${a} and ${b} ${apart.toFixed(1)}`);
           }

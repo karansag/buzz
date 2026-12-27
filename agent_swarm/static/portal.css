@@ -163,6 +163,84 @@
     --comb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='97' viewBox='0 0 56 97'%3E%3Cg fill='none' stroke='%23c9ccd3' stroke-opacity='0.045'%3E%3Cpath d='M28 0 56 16v32L28 64 0 48V16z'/%3E%3Cpath d='M28 64 56 80v32L28 128 0 112V80z'/%3E%3C/g%3E%3C/svg%3E");
     color-scheme: dark;
 }
+/* "ok" is mint and errors are rose, to stay apart from the moss of the buttons. */
+[data-theme="green"] {
+    --team-light: 70%;
+    --ok-dim: #3f8072;
+    --faintest: .72;
+    --bg: #0e1711;
+    --bg-2: #131e16;
+    --panel: #18261c;
+    --panel-2: #1f3024;
+    --line: #304836;
+    --text: #e6eede;
+    --text-dim: #9bae98;
+    --accent: #86b86a;
+    --accent-dim: #7ba662;
+    --ok: #7be6d0;
+    --alert: #ff8798;
+    --error: #ff8798;
+    --danger: #ffaab4;
+    --state-attention: #ffcd62;
+    --dot-working: #94f0ba;
+    --dot-attention: #e0a800;
+    --dot-idle: #98a7ae;
+    --dot-stopped: #e72323;
+    --typed: #d3e6c0;
+    --md-code: #a9d4ee;
+    --md-strong: #d7b4f5;
+    --code-keyword: #e8967a;
+    --code-number: #f2c14e;
+    --code-attr: #9cc8f0;
+    --code-meta: #8ab4e8;
+    --md-th: #f5fbee;
+    --term-fg: #d9e3d2;
+    --term-bg: #09100b;
+    --well: #09100b;
+    --on-accent: #0e1711;
+    --on-error: #0e1711;
+    --comb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='97' viewBox='0 0 56 97'%3E%3Cg fill='none' stroke='%2386b86a' stroke-opacity='0.05'%3E%3Cpath d='M28 0 56 16v32L28 64 0 48V16z'/%3E%3Cpath d='M28 64 56 80v32L28 128 0 112V80z'/%3E%3C/g%3E%3C/svg%3E");
+    color-scheme: dark;
+}
+/* Errors are pink, and nothing else is: red is the colour of the buttons here. */
+[data-theme="red"] {
+    --team-light: 70%;
+    --ok-dim: #5c8558;
+    --faintest: .72;
+    --bg: #1a0f10;
+    --bg-2: #221416;
+    --panel: #2b191b;
+    --panel-2: #362022;
+    --line: #4e2e30;
+    --text: #f3e4e0;
+    --text-dim: #b59a96;
+    --accent: #e97263;
+    --accent-dim: #cf7568;
+    --ok: #9ee29a;
+    --alert: #ff86c4;
+    --error: #ff86c4;
+    --danger: #ffa8d5;
+    --state-attention: #f5c451;
+    --dot-working: #94f0ba;
+    --dot-attention: #e0a800;
+    --dot-idle: #98a7ae;
+    --dot-stopped: #d9268f;
+    --typed: #f0d3c4;
+    --md-code: #a6e3a1;
+    --md-strong: #cdb9fa;
+    --code-keyword: #f0a07c;
+    --code-number: #f2c14e;
+    --code-attr: #9cc8f0;
+    --code-meta: #8ab4e8;
+    --md-th: #fff4f1;
+    --term-fg: #ead9d5;
+    --term-bg: #120a0b;
+    --well: #120a0b;
+    --on-accent: #1a0f10;
+    --on-error: #1a0f10;
+    --comb: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='97' viewBox='0 0 56 97'%3E%3Cg fill='none' stroke='%23e97263' stroke-opacity='0.05'%3E%3Cpath d='M28 0 56 16v32L28 64 0 48V16z'/%3E%3Cpath d='M28 64 56 80v32L28 128 0 112V80z'/%3E%3C/g%3E%3C/svg%3E");
+    color-scheme: dark;
+}
 [data-theme="solarized-dark"],
 [data-theme="solarized-light"] .scope {
     --team-light: 78%;
@@ -1821,6 +1899,8 @@ a.task-comment-author:hover { text-decoration: underline; }
   border-radius: 4px; padding: 0 2px; background: color-mix(in srgb, var(--accent) 22%, transparent);
   color: color-mix(in srgb, var(--text) var(--tint), var(--accent));
 }
+/* These two are too dark for text on a full tint of themselves. */
+:is([data-theme="green"], [data-theme="red"]) .board-mention { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .board-composer .board-compose-actions { justify-content: flex-end; }
 .board-composer { padding: 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); }
 .board-compose-actions, .board-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -9,7 +9,7 @@
   <script>
     // Before the first paint, so that no other colour shows. The same list is in theme.js.
     try {
-      const bars = { blue: "#0d1520", graphite: "#141415", "solarized-dark": "#002b36", "solarized-light": "#fdf6e3" };
+      const bars = { blue: "#0d1520", graphite: "#141415", green: "#0e1711", red: "#1a0f10", "solarized-dark": "#002b36", "solarized-light": "#fdf6e3" };
       const theme = localStorage.getItem("agent-swarm:theme");
       if (Object.hasOwn(bars, theme)) {
         document.documentElement.dataset.theme = theme;
