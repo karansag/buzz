@@ -7,7 +7,7 @@ import { agentHash } from "./agent-route.js";
 import { agentPreview } from "./agent-preview.js";
 import { boardHash } from "./board.js";
 import { machineName } from "./machines.js";
-import { Crown } from "./queen.js";
+import { Crown, isQueen } from "./queen.js";
 import { Bee, STATE, agentShown, agentStatus, harnessChoices, harnessStyle, hue, rel } from "./shared.js";
 
 const CELL = 44, LARGE_CELL = 60; // px: the least and the most of one cell's width
@@ -34,7 +34,7 @@ function Tip({ r, state, mark, at, pinned, onCreateTask }) {
   });
   const does = r.activity?.error || (st.cls === "attention" && r.activity?.detail) || agentPreview(r);
   return html`<div ref=${box} class=${`comb-tip ${pinned ? "pinned" : ""}`} role=${pinned ? "group" : "tooltip"} id="comb-tip" aria-label=${pinned ? r.user_id : null}>
-    <p><b>${r.user_id}</b><${Crown} teams=${state.teams} user=${r.user_id} /> <span class="dim">${team?.name || "no team"} · ${harnessStyle(r.flavor).label} · ${machineName(r.node)}</span></p>
+    <p><b>${r.user_id}</b><${Crown} teams=${state.teams} user=${r.user_id} word /> <span class="dim">${team?.name || "no team"} · ${harnessStyle(r.flavor).label} · ${machineName(r.node)}</span></p>
     <p><span class=${`status ${st.cls}`}></span> ${mark ? html`<b class=${mark.cls}>${mark.word}</b> · ` : ""}${st.word}${r.activity?.since ? html` <span class="dim">· since ${rel(r.activity.since, state.now)}</span>` : ""}</p>
     ${does && html`<p class="comb-does">${does}</p>`}
     ${pinned && html`<p class="comb-actions"><a class="act" href=${agentHash(r.user_id)}>open chat</a>
@@ -93,7 +93,7 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
             return html`<a key=${r.user_id} href=${agentHash(r.user_id)}
               class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
               style=${`left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`}
-              aria-label=${[r.user_id, mark?.word, st.word, machineName(r.node), harnessStyle(r.flavor).label].filter(Boolean).join(", ")}
+              aria-label=${[r.user_id, isQueen(team, r.user_id) && "queen", mark?.word, st.word, machineName(r.node), harnessStyle(r.flavor).label].filter(Boolean).join(", ")}
               aria-describedby=${tip?.user === r.user_id ? "comb-tip" : null}
               onPointerDown=${e => { touch.current = e.pointerType === "touch"; }}
               onPointerEnter=${e => { const at = e.currentTarget; if (e.pointerType === "mouse") setTip(t => (t?.pinned ? t : { user: r.user_id, at })); }}
@@ -110,6 +110,7 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
               }}>
               <svg class="comb-wax" viewBox="0 0 50 58" aria-hidden="true"><path d="M25 2 48 15.5V42.5L25 56 2 42.5V15.5Z" /></svg>
               <${Bee} node=${r.node} flavor=${r.flavor} working=${on} error=${r.activity?.error} />
+              ${isQueen(team, r.user_id) && html`<span class="crown comb-queen" aria-hidden="true">♛</span>`}
               ${mark && !r.activity?.error && html`<span class="comb-mark" aria-hidden="true">${mark.sign}</span>`}
               ${named && html`<span class="comb-name" aria-hidden="true">${r.user_id}</span>`}
             </a>`;
@@ -120,7 +121,7 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
     ${!live.length && html`<p class="empty">No agent runs now.</p>`}
     ${shown && html`<${Tip} key=${shown.user_id} r=${shown} state=${state} mark=${marks.get(shown.user_id)} at=${tip.at} pinned=${tip.pinned} onCreateTask=${onCreateTask} />`}
     <details class="comb-key"><summary>what the bees show</summary>
-      <p>Large, with a green ring: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks.</p>
+      <p>Large, with a green ring: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks. <span class="crown" aria-hidden="true">♛</span> the queen of the team, always first.</p>
       <p>The body's colour is the machine, the stripes are the harness:
         ${harnessChoices(state.recipients).map(h => html` <span class="harness-key" key=${h.key}><span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span> ${h.label}</span>`)}</p>
     </details>

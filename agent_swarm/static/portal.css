@@ -2149,6 +2149,7 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .comb-cell.faded { opacity: .25; }
 .comb-name { position: absolute; bottom: 17%; color: var(--text); font: 10px/1 var(--mono); }
 .comb-mark { position: absolute; top: 11%; right: 17%; display: grid; place-items: center; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); color: var(--bg); font: 700 11px/1 var(--mono); }
+.comb-queen { position: absolute; top: 11%; left: 16%; display: grid; place-items: center; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--bg); font-size: 13px; line-height: 1; }
 .comb-cell.trouble .comb-mark { background: var(--alert); }
 .combs-box b.asks { color: var(--accent); }
 .combs-box b.trouble { color: var(--alert); }

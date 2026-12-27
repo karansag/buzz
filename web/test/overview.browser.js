@@ -119,6 +119,20 @@ test('the hive: a comb per team, a mark for what waits; mouse and keyboard show 
   } finally { await page.close(); }
 });
 
+for (const width of [390, 1440]) test(`the queen of a team has a crown and stands first, ${width} px`, async () => {
+  const { page, errors } = await open(width, { change: state => { state.teams[0].queen = 'alpha-5'; } });
+  try {
+    const crowned = await page.locator('.comb').evaluateAll(all => all.map(c => [...c.querySelectorAll('.comb-cell')].map((a, i) => a.querySelector('.crown')?.checkVisibility() && `${i} ${a.getAttribute('aria-label').split(',').slice(0, 2).join(',')}`).filter(Boolean)));
+    assert.deepEqual(crowned, [['0 alpha-5, queen'], ['0 bravo-1, queen'], ['0 charlie-1, queen'], ['0 delta-1, queen'], []]);
+    if (width > 1000) await page.locator('.comb-cell[aria-label^="alpha-5,"]').hover();
+    else await page.locator('.comb-cell[aria-label^="alpha-5,"]').tap();
+    assert.equal(await page.locator('.comb-tip .crown-word').innerText(), 'QUEEN');
+    await page.locator('.comb-key > summary').click();
+    assert.match(await page.locator('.comb-key').innerText(), /♛ the queen of the team/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('a bee keeps its cell when it starts to work', async () => {
   const { page, state } = await open();
   try {
