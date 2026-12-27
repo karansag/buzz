@@ -73,7 +73,7 @@ export function awaitingReply(msgs, agent) {
   return !msgs.slice(i + 1).some(x => x.sender === agent && (since == null || typeof x.ts !== "number" || x.ts >= since));
 }
 
-export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false, sendNow = false }) {
+export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false, queued = false }) {
   useLayoutEffect(() => { if (search?.open) setExpanded(true); }, [search?.open]);
   const boxRef = useRef(null);
   const follower = useRef(null);
@@ -91,7 +91,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const [replyTo, setReplyTo] = useState(null);
   const [menu, setMenu] = useState(null);
   const [openPin, setOpenPin] = useState(null);
-  const [sendNote, setSendNote] = useState(null); // {id, text}: why "send now" pressed nothing
+  const [sendNote, setSendNote] = useState(null); // {id, text, until}: why "send now" pressed nothing
   const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
   const voice = useVoiceStatus();
   const voiceOwner = `${a}|${b}`;
@@ -104,7 +104,9 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   // working signal as the green status. Walkie mode shows its own waiting.
   const awaited = !!recipient && working && awaitingReply(msgs, recipient);
   const typing = awaited && !walkieOn;
-  const queuedId = awaited && sendNow ? msgs.findLast(m => m.sender === "owner" && m.recipient === recipient).id : null;
+  const awaitedId = awaited ? msgs.findLast(m => m.sender === "owner" && m.recipient === recipient).id : null;
+  const canSend = queued && awaited;
+  useEffect(() => setSendNote(note => note?.until === (canSend ? "back" : "gone") ? null : note), [canSend]);
   const openMenu = (e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
@@ -492,13 +494,13 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
           ${isWaiting(m) && typeof m.id === "number" && html` <${CancelHeld} m=${m} refresh=${refresh} />`}
           ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
             && html` <${MarkSeen} m=${m} refresh=${refresh} />`}
-          ${m.id === queuedId && html` <${SendNow} m=${m} say=${text => setSendNote({ id: m.id, text })} />`}
+          ${canSend && m.id === awaitedId && html` <${SendNow} m=${m} say=${(text, until) => setSendNote({ id: m.id, text, until })} />`}
           ${canReply(m) && html` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
             <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
               aria-label=${`More for message ${m.id}`} onClick=${e => openMenu(e, m)}>⋯</button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
-          ${m.id === queuedId && sendNote?.id === m.id && sendNote.text && html`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
+          ${m.id === awaitedId && sendNote?.id === m.id && sendNote.text && (canSend || sendNote.until !== "gone") && html`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
         </${ChatMessage}>`)}
       ${typing && html`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
         <div class="bubble"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>

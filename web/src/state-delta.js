@@ -6,7 +6,7 @@
 // full state back together. When it cannot (a section it lacks, a message
 // row it never saw), it answers null and the page asks for everything.
 
-export const UNKNOWN_ACTIVITY = Object.freeze({ status: "unknown", detail: null, error: null, since: null, context: null });
+export const UNKNOWN_ACTIVITY = Object.freeze({ status: "unknown", detail: null, error: null, since: null, context: null, queued: false });
 
 // What to send as X-State-Have for the state this page shows, or null when
 // it holds no hub snapshot yet.

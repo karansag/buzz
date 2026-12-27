@@ -120,6 +120,27 @@
   ]
  },
  {
+  "case": "agy-long",
+  "flavor": "agy",
+  "cursor": [
+   2,
+   7
+  ],
+  "rows": [
+   "\u001b[90m────────────────────────────────────────────────────────────\u001b[39m",
+   "\u001b[1m\u001b[34m> [agent-msg from otter · task #1239] Please run sleep 60 in the shell, then answer: done.\u001b[0m",
+   "",
+   "\u001b[33m○\u001b[39m \u001b[1m\u001b[33mRunning\u001b[0m \u001b[37m(sleep 60)\u001b[39m \u001b[37m(ctrl+o to expand)\u001b[39m",
+   "⣷ Running command... 5s",
+   "\u001b[90m▸ [agent-msg from otter · task #1239] Test of a long queued message, no answer needed.... (alt+m to send immediately)\u001b[39m",
+   "\u001b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "\u001b[94m>\u001b[39m",
+   "\u001b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────",
+   "  Press up to edit queued messages\u001b[39m                                                                              \u001b[2mGemini Neon · medium",
+   "  footer"
+  ]
+ },
+ {
   "case": "agy-draft",
   "flavor": "agy",
   "cursor": [

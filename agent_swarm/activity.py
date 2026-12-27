@@ -22,7 +22,7 @@ class Observation(NamedTuple):
     pane_alive: bool
     capture: str | None  # None means the capture failed this tick
     # The same screen with its SGR color codes, when the node sent them.
-    # Only the error check reads it; everything else reads `capture`.
+    # The checks for an error and for a queued message read it; the rest reads `capture`.
     colored: str | None = None
     fallback_context: dict | None = None
 
@@ -376,6 +376,7 @@ def step(
     """
     notifications: list[Notification] = []
     seen: set[str] = set()
+    from . import input_guard  # it imports this module
 
     for obs in observations:
         seen.add(obs.user_id)
@@ -413,8 +414,6 @@ def step(
                 status = prev_status
                 detail = prev_detail if status == "needs_attention" else None
             else:
-                from . import input_guard  # it imports this module
-
                 # What stands above the input box is conversation, which can quote a prompt.
                 matched = _attention_detail(obs.flavor, input_guard.below_box(obs.flavor, obs.capture))
                 if matched is not None:
@@ -447,6 +446,9 @@ def step(
             "status": status,
             "detail": detail,
             "error": error,
+            # Whether the screen shows a message the harness has not read yet
+            # and has a key to send now.
+            "queued": bool(obs.pane_alive and obs.colored and input_guard.queued(obs.flavor, obs.colored)),
             "since": since,
             "notified": notified,
         }

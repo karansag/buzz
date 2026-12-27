@@ -70,31 +70,40 @@ export function CancelHeld({ m, refresh }) {
 }
 
 // Make a busy agent take its queued messages at once, with its harness's own
-// key. The agent's machine presses it only while the screen shows a queued
-// message; if it did not, say(why).
+// key. Shown while the hub's last look at its screen has a queued message. The
+// agent's machine looks again before it presses; if it did not press, say(why, until):
+// the line goes when the button is "gone" or "back".
 // Ids of messages pressed for. Not in the button: that can go away and come
 // back with the agent's status, also before the press is answered.
 const sentNow = new Set();
 export function SendNow({ m, say }) {
-  const [state, setState] = useState(""); // "", "busy", "sent"
+  const [state, setState] = useState(""); // "", "busy", "sent", "none"
   const press = async () => {
     if (sentNow.has(m.id)) return;
     sentNow.add(m.id);
     setState("busy");
     say("");
     const result = await controlRequest(`/agents/${encodeURIComponent(m.recipient)}/terminal`, { json: { send_queued: true } });
+    if (result.ok && result.body.queued === false) {
+      // Read, or taken back into the input box. The next look tells whether it is queued again.
+      sentNow.delete(m.id);
+      say("nothing is queued any more", "back");
+      setState("none");
+      return;
+    }
     if (result.ok) { setState("sent"); return; }
     sentNow.delete(m.id);
-    say(result.error ? `not pressed: ${result.error}` : "not confirmed: check the terminal before you try again");
+    if (result.error) say(`not pressed: ${result.error}`, "gone");
+    else say("not confirmed: check the terminal before you try again");
     setState("");
   };
   useEffect(() => {
-    if (state !== "sent") return;
+    if (state !== "sent" && state !== "none") return;
     const timer = setTimeout(() => setState(""), 3000);
     return () => clearTimeout(timer);
   }, [state]);
   if (state === "sent") return html`<span class="ctx" role="status">sent</span>`;
-  if (state === "" && sentNow.has(m.id)) return null;
+  if (state === "none" || (state === "" && sentNow.has(m.id))) return null;
   return html`<button type="button" class="resend send-now" disabled=${state === "busy"} onClick=${press}
     aria-label=${`Send message ${m.id} now`}
     title="Do not wait for the end of the turn: the agent takes all its queued messages now">${state === "busy" ? "sending…" : "send now"}</button>`;

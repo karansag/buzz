@@ -7,6 +7,7 @@ Codex, agy, Pi and hermes, each at rest, with a draft, busy and in a menu.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -890,6 +891,21 @@ def test_send_now_needs_the_queue_row_itself_above_the_box(case, mark):
     # The same row higher up, with an answer under it, is the conversation.
     look.rows[0], look.rows[y] = row, "● Done."
     assert ig.refusal(look, flavor, "send_now") == ig.NOTHING_QUEUED
+
+
+@pytest.mark.parametrize("case", SEND_NOW)
+def test_a_queued_message_is_seen_without_the_cursor(case):
+    rows, flavor = SEND_NOW[case]["rows"], SEND_NOW[case]["flavor"]
+    mark = re.compile(r"ctrl\+x ctrl\+s|alt\+m")
+    y = next(i for i, row in enumerate(rows) if mark.search(row))
+    assert ig.queued(flavor, "\n".join(rows))  # also over a draft: the refusal then says what to do
+    read = [*rows[:y], "", *rows[y + 1:]]
+    assert not ig.queued(flavor, "\n".join(read))
+    # The same row in the conversation, with an answer under it.
+    assert not ig.queued(flavor, "\n".join([rows[y], "● Done.", *read]))
+    # A prompt in the place of the box, and a harness without such a key.
+    assert not ig.queued(flavor, "\n".join(rows[:y + 1]))
+    assert not ig.queued("codex", "\n".join(rows))
 
 
 @pytest.mark.parametrize("change, why", [({"foreground": "vim"}, "vim is in front"), ({"in_mode": True}, "copy mode")])

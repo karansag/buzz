@@ -1,5 +1,6 @@
 """Pure step() tests with fabricated observations; no loop, no tmux."""
 
+import json
 from pathlib import Path
 
 from agent_swarm import activity
@@ -301,6 +302,17 @@ CODEX_LUNA_RESERVE = (
     "› 1. Continue with Luna Reserve\n"
     "  2. Switch to API key\n"
 )
+
+
+def test_the_registry_tells_whether_a_message_is_queued_on_the_screen():
+    screens = json.loads((Path(__file__).parent / "fixtures" / "screens" / "send-now.json").read_text(encoding="utf-8"))
+    colored = "\n".join(next(s for s in screens if s["case"] == "claude-tool")["rows"])
+    seen = obs(capture=activity.strip_colors(colored))._replace(colored=colored)
+    reg = {}
+    for look, queued in ((seen, True), (seen._replace(capture=None, colored=None), False), (seen, True),
+                         (obs(), False), (seen._replace(pane_alive=False), False), (seen._replace(flavor="pi"), False)):
+        run(reg, [look], now=0)
+        assert reg["otter"]["queued"] is queued
 
 
 def test_downgrade_prompts_are_recognized_and_prose_is_ignored():

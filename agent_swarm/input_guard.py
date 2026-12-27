@@ -588,6 +588,23 @@ def _queued(flavor: str | None, view: View, box: Composer) -> bool:
     return False
 
 
+def queued(flavor: str | None, colored: str) -> bool:
+    """The same for a whole colored screen, without its cursor: under the
+    queued message is the lowest input box."""
+    send = harnesses.send_now_for_flavor(flavor)
+    if send is None:
+        return False
+    colors = colored.split("\n")
+    rows = [activity.strip_colors(row) for row in colors]
+    if not any(send.queued.search(row.rstrip()) for row in rows):
+        return False  # nearly every screen
+    for y in reversed(range(len(rows))):
+        view = View("", "", [], rows, colors, (0, y))
+        if box := composer(flavor, view):
+            return _queued(flavor, view, box)
+    return False
+
+
 def argv_of(pid: int | str) -> tuple[list[str], bool]:
     """A process's command line and whether its argument boundaries are exact.
 

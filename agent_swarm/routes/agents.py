@@ -12,7 +12,7 @@ import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .. import agy_session, db, handoff, harnesses, model_switch, names, nodes, occupant, restart, restore, rex, transitions, tmux
+from .. import agy_session, db, handoff, harnesses, input_guard, model_switch, names, nodes, occupant, restart, restore, rex, transitions, tmux
 from ..hub import TRANSITION, ActorFields, Busy, Hub, Looks, log, protocol_brief
 
 RESTART_WAIT = 30.0
@@ -1460,7 +1460,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         (`/fast`, `/model sonnet`). `key` presses one key, for menu navigation,
         or one of the harness's control keys (harnesses.ControlKey). Neither is a message: no prefix, no envelope,
         no message row. `send_queued` presses the key that makes this harness
-        take its queued messages at once, only while its screen shows one.
+        take its queued messages at once, only while its screen shows one; the
+        answer has `queued: false` when it shows none, and nothing was pressed.
         """
         if [req.text is not None, req.key is not None, req.send_queued].count(True) != 1:
             raise HTTPException(status_code=422, detail={"error": "send exactly one of text, key or send_queued"})
@@ -1489,6 +1490,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if req.send_queued:
             sent = hub.type_into(recipient, node, lambda: node.send_key(
                 nodes.new_op_id(), pane, server, send_now.key, purpose="send_now", flavor=flavor), by_owner=True)
+            if sent.status == "failed" and sent.error == input_guard.NOTHING_QUEUED:
+                if row := hub.registry.get(user_id):
+                    row["queued"] = False  # newer than the monitor's look
+                return {"ok": True, "user_id": user_id, "queued": False}
             if sent.status == "failed":
                 raise HTTPException(status_code=409, detail={"error": sent.error})
         elif req.key is not None:

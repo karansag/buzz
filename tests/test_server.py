@@ -15,7 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from agent_swarm import activity, db, handoff, hub, nodes, server, tmux
+from agent_swarm import activity, db, handoff, hub, input_guard, nodes, server, tmux
 from agent_swarm.routes import agents as agents_routes
 from tests.helpers import in_front, register, switch
 
@@ -461,7 +461,7 @@ def test_state_defaults_activity_to_unknown_without_monitor_data(client):
     user = register(client, "0:0.0")
     state = client.get("/api/state").json()
     act = state["activity"][user]
-    assert act == {"status": "unknown", "detail": None, "error": None, "since": None, "context": None}
+    assert act == {"status": "unknown", "detail": None, "error": None, "since": None, "context": None, "queued": False}
 
 
 def test_state_carries_seeded_activity(client):
@@ -469,7 +469,7 @@ def test_state_carries_seeded_activity(client):
     client.app.state.hub.registry[user] = {
         "hash": "abc", "changed_at": 1.0, "status": "needs_attention",
         "detail": "Do you want to proceed?", "error": "API Error: 402", "since": 2.0,
-        "notified": True, "context": {"percent": 55.0, "window": None},
+        "notified": True, "context": {"percent": 55.0, "window": None}, "queued": True,
     }
     state = client.get("/api/state").json()
     act = state["activity"][user]
@@ -479,6 +479,7 @@ def test_state_carries_seeded_activity(client):
         "error": "API Error: 402",
         "since": 2.0,
         "context": {"percent": 55.0, "window": None},
+        "queued": True,
     }
 
 
@@ -1659,6 +1660,11 @@ def test_send_queued_presses_the_harness_key_with_the_screen_check(client, monke
     answer = nodes.Result("failed", "nothing is queued on its screen")
     r = client.post(url, json={"send_queued": True})
     assert r.status_code == 409 and r.json()["detail"] == {"error": answer.error}
+    client.app.state.hub.registry[user] = {"status": "working", "detail": None, "since": 1.0, "queued": True}
+    answer = nodes.Result("failed", input_guard.NOTHING_QUEUED)
+    r = client.post(url, json={"send_queued": True})
+    assert r.status_code == 200 and r.json() == {"ok": True, "user_id": user, "queued": False}
+    assert client.get("/api/state").json()["activity"][user]["queued"] is False
     answer = nodes.Result("unknown", "the node did not answer")
     r = client.post(url, json={"send_queued": True})
     assert r.status_code == 502 and r.json()["detail"]["status"] == "unknown"
@@ -1667,8 +1673,6 @@ def test_send_queued_presses_the_harness_key_with_the_screen_check(client, monke
 def test_send_queued_is_only_for_a_harness_with_such_a_key(client):
     for pane, flavor, has in (("0:0.0", "claude", True), ("0:1.0", "codex", False)):
         user = register(client, pane, flavor=flavor)
-        row = next(r for r in client.get("/api/state").json()["recipients"] if r["user_id"] == user)
-        assert row["send_now"] is has
         if not has:
             assert client.post(f"/agents/{user}/terminal", json={"send_queued": True}).status_code == 422
         assert client.post(f"/agents/{user}/terminal", json={"send_queued": True, "key": "Up"}).status_code == 422

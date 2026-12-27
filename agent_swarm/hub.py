@@ -71,7 +71,8 @@ def read_json(value: dict) -> Response:
 
 # Default activity shown when the monitor is off or hasn't observed an agent
 # yet. The dashboard must tolerate this shape.
-UNKNOWN_ACTIVITY = {"status": "unknown", "detail": None, "error": None, "since": None, "context": None}
+UNKNOWN_ACTIVITY = {"status": "unknown", "detail": None, "error": None, "since": None, "context": None,
+                    "queued": False}
 
 # The tmux snapshots one HTTP request has taken, by node name. A read-only
 # request (GET) may also use the monitor's recent snapshot instead of its own.
@@ -2047,7 +2048,6 @@ class Hub:
                 {"key": k.key, "label": k.label, "title": k.title}
                 for k in harnesses.control_keys_for_flavor(r.get("flavor"))
             ]
-            r["send_now"] = harnesses.send_now_for_flavor(r.get("flavor")) is not None
             row = self.registry.get(r["user_id"])
             if row and row.get("flavor", r["flavor"]) != r["flavor"]:
                 row = None  # A capture started before the pane switched harnesses.
@@ -2058,6 +2058,7 @@ class Hub:
                     "error": row.get("error"),
                     "since": row["since"],
                     "context": row.get("context"),
+                    "queued": row.get("queued", False),
                 }
                 if row
                 else dict(UNKNOWN_ACTIVITY)

@@ -13894,7 +13894,8 @@ var UNKNOWN_ACTIVITY = Object.freeze({
 	detail: null,
 	error: null,
 	since: null,
-	context: null
+	context: null,
+	queued: false
 });
 function haveHeader(last) {
 	if (!last?.boot || !last.raw) return null;
@@ -14744,21 +14745,28 @@ function SendNow({ m, say }) {
 		setState("busy");
 		say("");
 		const result = await controlRequest(`/agents/${encodeURIComponent(m.recipient)}/terminal`, { json: { send_queued: true } });
+		if (result.ok && result.body.queued === false) {
+			sentNow.delete(m.id);
+			say("nothing is queued any more", "back");
+			setState("none");
+			return;
+		}
 		if (result.ok) {
 			setState("sent");
 			return;
 		}
 		sentNow.delete(m.id);
-		say(result.error ? `not pressed: ${result.error}` : "not confirmed: check the terminal before you try again");
+		if (result.error) say(`not pressed: ${result.error}`, "gone");
+		else say("not confirmed: check the terminal before you try again");
 		setState("");
 	};
 	h(() => {
-		if (state !== "sent") return;
+		if (state !== "sent" && state !== "none") return;
 		const timer = setTimeout(() => setState(""), 3e3);
 		return () => clearTimeout(timer);
 	}, [state]);
 	if (state === "sent") return m$1`<span class="ctx" role="status">sent</span>`;
-	if (state === "" && sentNow.has(m.id)) return null;
+	if (state === "none" || state === "" && sentNow.has(m.id)) return null;
 	return m$1`<button type="button" class="resend send-now" disabled=${state === "busy"} onClick=${press}
     aria-label=${`Send message ${m.id} now`}
     title="Do not wait for the end of the turn: the agent takes all its queued messages now">${state === "busy" ? "sending…" : "send now"}</button>`;
@@ -20245,7 +20253,7 @@ function awaitingReply(msgs, agent) {
 	const since = typeof m.typed_at === "number" ? m.typed_at : null;
 	return !msgs.slice(i + 1).some((x) => x.sender === agent && (since == null || typeof x.ts !== "number" || x.ts >= since));
 }
-function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false, sendNow = false }) {
+function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false, queued = false }) {
 	_(() => {
 		if (search?.open) setExpanded(true);
 	}, [search?.open]);
@@ -20269,7 +20277,9 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 	const autoRead = useAutoRead(recipient, msgs, voice, voiceOwner, walkieOn);
 	const awaited = !!recipient && working && awaitingReply(msgs, recipient);
 	const typing = awaited && !walkieOn;
-	const queuedId = awaited && sendNow ? msgs.findLast((m) => m.sender === "owner" && m.recipient === recipient).id : null;
+	const awaitedId = awaited ? msgs.findLast((m) => m.sender === "owner" && m.recipient === recipient).id : null;
+	const canSend = queued && awaited;
+	h(() => setSendNote((note) => note?.until === (canSend ? "back" : "gone") ? null : note), [canSend]);
 	const openMenu = (e, m) => {
 		if (e.shiftKey || !canReply(m)) return;
 		e.preventDefault();
@@ -20659,16 +20669,17 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
           ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && m$1` <${Resend} m=${m} refresh=${refresh} />`}
           ${isWaiting(m) && typeof m.id === "number" && m$1` <${CancelHeld} m=${m} refresh=${refresh} />`}
           ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status) && m$1` <${MarkSeen} m=${m} refresh=${refresh} />`}
-          ${m.id === queuedId && m$1` <${SendNow} m=${m} say=${(text) => setSendNote({
+          ${canSend && m.id === awaitedId && m$1` <${SendNow} m=${m} say=${(text, until) => setSendNote({
 		id: m.id,
-		text
+		text,
+		until
 	})} />`}
           ${canReply(m) && m$1` <button type="button" class="msg-reply"
             title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
             <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
               aria-label=${`More for message ${m.id}`} onClick=${(e) => openMenu(e, m)}>⋯</button>`}
           ${m.sender !== "owner" && typeof m.id === "number" && m$1`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
-          ${m.id === queuedId && sendNote?.id === m.id && sendNote.text && m$1`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
+          ${m.id === awaitedId && sendNote?.id === m.id && sendNote.text && (canSend || sendNote.until !== "gone") && m$1`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
         </${ChatMessage}>`)}
       ${typing && m$1`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
         <div class="bubble"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>
@@ -20903,7 +20914,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
       pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
       returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
       newTask=${pairKey(a, b) === ownerThread ? newTask : null}
-      working=${pairKey(a, b) === ownerThread && status === "working"} sendNow=${!!r?.send_now} />`;
+      working=${pairKey(a, b) === ownerThread && status === "working"} queued=${!!r?.activity?.queued} />`;
 	};
 	return m$1`<div class="agent-page">
     <div class="focus-top">
