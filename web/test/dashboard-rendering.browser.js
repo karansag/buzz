@@ -64,46 +64,6 @@ test("folded peer threads mount Markdown only while open and still open at a lin
   } finally { await page.close(); }
 });
 
-test("hive frames leave closed task history alone and refresh the task comb on state change", async () => {
-  const { page, errors } = await openPage(browser, { viewport: { width: 1280, height: 840 } });
-  const state = await mock(page);
-  await page.addInitScript(() => {
-    // Detect work on one closed task that the canvas never lays out.
-    window.closedStatusReads = 0;
-    window.shippedFrames = 0;
-    const json = Response.prototype.json;
-    Response.prototype.json = async function () {
-      const body = await json.call(this);
-      if (this.url.endsWith("/api/state")) {
-        const closed = body.tasks.find(t => t.id === 72);
-        const status = closed.status;
-        Object.defineProperty(closed, "status", {
-          enumerable: true,
-          get() { window.closedStatusReads++; return status; },
-        });
-      }
-      return body;
-    };
-    const fillText = CanvasRenderingContext2D.prototype.fillText;
-    CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
-      if (text.startsWith("shipped · ")) window.shippedFrames++;
-      return fillText.call(this, text, ...args);
-    };
-  });
-  try {
-    await page.goto(base + "#/");
-    await page.waitForFunction(() => window.__hive?.taskCells().some(cell => cell.task.id === 74));
-    const before = await page.evaluate(() => ({ frames: window.shippedFrames, reads: window.closedStatusReads }));
-    await page.waitForFunction(frames => window.shippedFrames >= frames + 12, before.frames);
-    const reads = await page.evaluate(() => window.closedStatusReads);
-    assert.ok(reads - before.reads < 12, `12+ frames reread the closed task ${reads - before.reads} times`);
-
-    state.tasks.push({ id: 90, title: "New work from the poll", status: "open", created_at: state.now, updated_at: state.now });
-    await page.waitForFunction(() => window.__hive.taskCells().some(cell => cell.task.id === 90));
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
 test("new team displays the hub reason, keeps the draft, and clears it on success", async () => {
   const { page, errors } = await openPage(browser, { viewport: { width: 1280, height: 840 } });
   const state = await mock(page);
@@ -168,7 +128,7 @@ test("all chat views distinguish an HTTP failure from a successful empty list", 
   } finally { await page.close(); }
 });
 
-test("board, hive, and agent page send the same task assignment patches", async () => {
+test("board, history, and agent page send the same task assignment patches", async () => {
   const { page, errors } = await openPage(browser, { viewport: { width: 390, height: 840 }, hasTouch: true, isMobile: true });
   const state = await mock(page);
   const task = state.tasks.find(t => t.id === 74);
@@ -182,18 +142,32 @@ test("board, hive, and agent page send the same task assignment patches", async 
   });
 
   try {
-    await page.goto(base + "#/");
+    const assigned = (picker, to) => picker.locator(`option[value="${to}"]:checked`).waitFor({ state: "attached" });
+    await page.goto(base + "#/board?team=1");
     const board = page.locator(".board").getByRole("combobox", { name: "Assign task #74" });
     await board.selectOption("stoat");
-    await board.locator('option[value="stoat"]:checked').waitFor({ state: "attached" });
-    await page.getByRole("combobox", { name: "Expand task" }).selectOption("74");
-    const hive = page.locator(".hive-task-detail").getByRole("combobox", { name: "Assign task #74" });
-    await hive.selectOption("t:1");
-    await board.locator('option[value="t:1"]:checked').waitFor({ state: "attached" });
-    await hive.selectOption("stoat");
-    await board.locator('option[value="stoat"]:checked').waitFor({ state: "attached" });
+    await assigned(board, "stoat");
     await board.selectOption("t:1");
-    await hive.locator('option[value="t:1"]:checked').waitFor({ state: "attached" });
+    await assigned(board, "t:1");
+
+    await page.evaluate(() => localStorage.setItem("agent-swarm.history.groupByTeam", "0"));
+    await page.goto(base + "#/tasks");
+    const tile = page.locator(".htile").getByRole("combobox", { name: "Assign task #74" });
+    // The menu is made on demand: one of every agent in each tile is slow.
+    assert.equal(await page.locator(".htile select").count(), 0);
+    await page.locator(".htile").getByRole("button", { name: "Assign task #74" }).click();
+    assert.equal(await tile.evaluate(el => el === document.activeElement), true);
+    await tile.selectOption("stoat");
+    await assigned(tile, "stoat");
+    await tile.selectOption("t:1");
+    await assigned(tile, "t:1");
+    await tile.selectOption("");
+    await assigned(tile, "");
+    await page.locator(".htile", { hasText: "#74" }).locator("button:disabled", { hasText: "start work" }).waitFor();
+    await tile.selectOption("t:1");
+    await assigned(tile, "t:1");
+    // A finished task is nobody's to give away.
+    assert.equal(await page.locator(".htile").getByRole("combobox", { name: "Assign task #72" }).count(), 0);
 
     await page.goto(base + "#/agent/stoat");
     const row = page.locator(".trow").getByRole("combobox", { name: "Assign task #74" });
@@ -205,6 +179,7 @@ test("board, hive, and agent page send the same task assignment patches", async 
     assert.deepEqual(patches, [
       { assignee: "stoat" }, { team_id: 1, assignee: null },
       { assignee: "stoat" }, { team_id: 1, assignee: null },
+      { assignee: null, team_id: null }, { team_id: 1, assignee: null },
       { assignee: "stoat" }, { assignee: null, team_id: null },
     ]);
     assert.deepEqual(errors, []);

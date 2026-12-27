@@ -1,0 +1,382 @@
+// The start page: what waits, what finished, the small hive.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { launch, openPage } from './fixtures/browser.js';
+import { fit } from './fixtures/page.js';
+import { mock, now } from './fixtures/mobile-state.js';
+import { overview } from './fixtures/overview-state.js';
+import { stubs } from './fixtures/voice-stubs.js';
+
+let browser, base;
+launch(started => ({ browser, base } = started));
+
+async function open(width = 1440, { touch = width < 1000, change = () => {}, hash = '#/' } = {}) {
+  const { page, errors } = await openPage(browser, { viewport: { width, height: 844 }, hasTouch: touch, isMobile: touch });
+  const state = overview();
+  change(state);
+  await mock(page, state);
+  const sent = [];
+  await page.route('**/owner/send', route => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    const message = { id: 990 + sent.length, sender: 'owner', ts: now + sent.length, status: 'delivered', attachments: [], ...body };
+    state.messages.push(message);
+    state.waiting = state.waiting.filter(w => w.user_id !== body.recipient);
+    return route.fulfill({ json: { ok: true, status: 'delivered', id: message.id, message } });
+  });
+  await page.addInitScript(stubs);
+  await page.route('**/voice', r => r.fulfill({ json: { stt: true, tts: false, voices: ['eve'], default_voice: 'eve', max_text: 5000, max_audio_bytes: 1e7 } }));
+  await page.route('**/voice/transcribe', r => r.fulfill({ json: { text: 'Yes, do it' } }));
+  await page.goto(base + hash);
+  if (hash === '#/') await page.locator('.comb-cell').first().waitFor();
+  return { page, errors, state, sent, card: name => page.locator('.need', { has: page.locator('.need-name', { hasText: name }) }) };
+}
+
+test('the cards: what waits, in order, each with what the owner needs for it', async () => {
+  const { page, errors, card } = await open();
+  try {
+    assert.deepEqual(await page.locator('.need-name').allTextContents(), ['alpha-2', 'owl', 'alpha-1', 'bravo-2', 'charlie-2']);
+    assert.match(await page.locator('.overview-top').innerText(), /5 things wait for you/);
+    // The header's own list of stuck agents would say it twice.
+    assert.equal(await page.locator('.stuck').count(), 0);
+    assert.equal(await card('alpha-2').locator('textarea').count(), 0);
+    await card('alpha-2').getByRole('button', { name: "Show alpha-2's screen" }).click();
+    await card('alpha-2').getByText('Reviewing mobile layouts').waitFor();
+    // The end of a long message is in sight, where the question is.
+    const long = card('alpha-1');
+    const seen = await long.locator('.need-text').evaluate(el => {
+      const last = el.querySelector('.md > :last-child').getBoundingClientRect(), box = el.getBoundingClientRect();
+      return last.bottom <= box.bottom + 1 && last.top >= box.top;
+    });
+    assert.ok(seen);
+    await long.getByRole('button', { name: 'show all of it' }).click();
+    assert.ok(await long.locator('.need-text').evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+    assert.match(await card('charlie-2').innerText(), /#63 Tidy the store[\s\S]*stopped with an error[\s\S]*529 overloaded/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('an answer goes out as a reply to the question, and the card leaves', async () => {
+  const { page, errors, sent, card } = await open();
+  try {
+    const box = card('owl').getByRole('textbox');
+    await box.fill('Yes, send it');
+    await box.press('Enter');
+    await card('owl').waitFor({ state: 'detached' });
+    assert.equal(sent.length, 1);
+    assert.deepEqual([sent[0].recipient, sent[0].content, sent[0].reply_to], ['owl', 'Yes, send it', 903]);
+    assert.match(await page.locator('.overview-top').innerText(), /4 things wait/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('an answer that cannot go out says so on its card', async () => {
+  const { page, card } = await open();
+  try {
+    await page.route('**/owner/send', route => route.fulfill({ status: 422, json: { detail: { error: 'the hub said no' } } }));
+    await card('owl').getByRole('textbox').fill('Yes');
+    await card('owl').getByRole('button', { name: 'send', exact: true }).click();
+    await card('owl').locator('.need-sent.failed').getByText('the hub said no').waitFor();
+  } finally { await page.close(); }
+});
+
+test('what is put aside stays so after a reload, and can be put back', async () => {
+  const { page, errors, card } = await open();
+  try {
+    await card('owl').getByRole('button', { name: 'no answer needed' }).click();
+    await card('charlie-2').getByRole('button', { name: 'I know' }).click();
+    assert.match(await page.locator('.overview-top').innerText(), /3 things wait/);
+    await page.reload();
+    await page.locator('.comb-cell').first().waitFor();
+    assert.deepEqual(await page.locator('.need-name').allTextContents(), ['alpha-2', 'alpha-1', 'bravo-2']);
+    await page.locator('.need-rest > summary').click();
+    assert.match(await page.locator('.need-rest > summary').innerText(), /3 more chats/);
+    await page.getByRole('button', { name: 'put back' }).click();
+    await card('owl').waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('the hive: a comb per team, a mark for what waits; mouse and keyboard show a bee and open its chat', async () => {
+  const { page, errors } = await open();
+  try {
+    assert.deepEqual(await page.locator('.comb h3 > :first-child').allTextContents(), ['alpha', 'bravo', 'charlie', 'delta', 'no team']);
+    assert.equal(await page.locator('.comb-cell').count(), 20);
+    assert.equal(await page.locator('.comb-cell.works').count(), 8);
+    assert.deepEqual(await page.locator('.comb-cell.asks').evaluateAll(all => all.map(a => a.getAttribute('aria-label').split(',')[0])), ['alpha-1', 'owl']);
+    assert.equal(await page.locator('.comb-cell.trouble').count(), 3);
+    const cell = name => page.locator(`.comb-cell[aria-label^="${name},"]`);
+    await cell('bravo-1').hover();
+    await page.getByRole('tooltip').getByText("Working on bravo-1's task").waitFor();
+    await page.mouse.move(5, 5);
+    await page.getByRole('tooltip').waitFor({ state: 'detached' });
+    await cell('bravo-1').focus();
+    await page.keyboard.press('Tab');
+    await page.getByRole('tooltip').getByText('bravo-2', { exact: true }).waitFor();
+    await page.keyboard.press('Enter');
+    await page.waitForURL(/#\/agent\/bravo-2$/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a bee keeps its cell when it starts to work', async () => {
+  const { page, state } = await open();
+  try {
+    const at = () => page.locator('.comb-cell[aria-label^="alpha-3,"]').evaluate(a => a.style.cssText);
+    const before = await at();
+    state.recipients.find(r => r.user_id === 'alpha-3').activity.status = 'working';
+    await page.locator('.comb-cell.works[aria-label^="alpha-3,"]').waitFor();
+    assert.equal(await at(), before);
+  } finally { await page.close(); }
+});
+
+for (const width of [320, 390]) test(`on a phone, ${width} px: it fits, a tap shows a bee, and every chat is two taps away`, async () => {
+  const { page, errors } = await open(width);
+  try {
+    await fit(page);
+    const cells = await page.locator('.comb-cell').evaluateAll(all => all.map(a => a.getBoundingClientRect()).filter(r => r.width < 44 || r.height < 44).length);
+    assert.equal(cells, 0);
+    // One: the bee. Two: its chat.
+    await page.locator('.comb-cell[aria-label^="alpha-3,"]').tap();
+    const tip = page.getByRole('group', { name: 'alpha-3' });
+    await tip.getByText("Working on alpha-3's task").waitFor();
+    const box = await tip.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width);
+    await tip.getByRole('link', { name: 'open chat' }).tap();
+    await page.waitForURL(/#\/agent\/alpha-3$/);
+    // The other way, for any agent: the sidebar, and the agent in it.
+    await page.goto(base + '#/');
+    const button = page.locator('.roster-toggle');
+    assert.ok((await button.boundingBox()).y < 200);
+    await button.tap();
+    await page.locator('#agent-sidebar.is-open').getByText('fox', { exact: true }).tap();
+    await page.waitForURL(/#\/agent\/fox$/);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('finished: since the last visit, with the note; "seen" starts the list again', async () => {
+  const { page, errors } = await open();
+  try {
+    const titles = page.locator('.finished-title');
+    assert.deepEqual(await titles.allTextContents(), ['Fix the tests that fail at night', 'Write the notes']);
+    assert.match(await page.locator('.finished h2').innerText(), /in the last 24 hours/i);
+    await titles.first().click();
+    await page.locator('.finished').getByText('The clock was wrong.').waitFor();
+    await page.locator('.finished').getByRole('button', { name: /open #60/ }).click();
+    await page.locator('dialog[open]').getByText('Fix the tests that fail at night').first().waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'seen', exact: true }).click();
+    await page.locator('.finished').getByText('nothing new; older ones').waitFor();
+    // Another visit, after an hour away: since then.
+    await page.evaluate(at => localStorage.setItem('agent-swarm:overview-visit', JSON.stringify({ since: at - 9000, seen: at - 1200 })), now);
+    await page.reload();
+    await titles.first().waitFor();
+    assert.deepEqual(await titles.allTextContents(), ['Fix the tests that fail at night']);
+    assert.match(await page.locator('.finished h2').innerText(), /since your last visit, 20m ago/i);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('nothing waits: the page says so, and machines that are fine take no room', async () => {
+  const { page, errors } = await open(390, { change: state => {
+    Object.assign(state, { waiting: [], stuck: [], nodes: state.nodes.filter(n => n.connected) });
+    for (const r of state.recipients) Object.assign(r.activity, { status: 'idle', error: undefined });
+  } });
+  try {
+    await page.getByRole('heading', { name: 'Nothing waits for you' }).waitFor();
+    assert.equal(await page.locator('.need, .machine-lines, .need-rest').count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a machine that is away has a line, also without agents', async () => {
+  const { page } = await open();
+  try { assert.deepEqual(await page.locator('.machine-lines li').allTextContents(), ['attic is away, last here 2h ago · 0 agents']); } finally { await page.close(); }
+});
+
+test('"+ task" and Alt+T open the window for a new task, for nobody yet', async () => {
+  const { page, errors } = await open();
+  try {
+    const dialog = page.locator('dialog.task-dialog[open]');
+    await page.locator('.overview-top').getByRole('button', { name: '+ task' }).click();
+    await dialog.getByRole('heading', { name: 'New task', exact: true }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'detached' });
+    for (const at of ['#/', '#/chats']) {
+      await page.goto(base + at);
+      await page.locator('header.top, header').first().waitFor();
+      await page.keyboard.press('Alt+t');
+      await dialog.getByRole('heading', { name: 'New task', exact: true }).waitFor();
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+    }
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('what the old page kept in the browser is removed', async () => {
+  const { page } = await open();
+  try {
+    await page.evaluate(() => { localStorage.setItem('agent-swarm-hive-team-pos', '{}'); localStorage.setItem('agent-swarm:mobile-agents-view', 'tiles'); });
+    await page.reload();
+    await page.locator('.comb-cell').first().waitFor();
+    assert.deepEqual(await page.evaluate(() => Object.keys(localStorage).filter(k => /hive|mobile-agents/.test(k))), []);
+  } finally { await page.close(); }
+});
+
+// Two questions of alpha-3 on the hub's list, and one of the owl that has no message.
+const listed = (user_id, id, question, message, extra = {}) => ({ user_id, id, version: 2, why: 'asked', question, maybe_answered: false,
+  message: { id: message ? id + 800 : null, ts: now - 600, content: message || question, context: null }, ...extra });
+const list = state => { state.waiting = [listed('alpha-3', 1, 'May I start run 7?', 'Run 6 is done.\n\n**Question: May I start run 7?**'),
+  listed('alpha-3', 2, 'Delete run 5?', 'Run 5 has no use now.'), listed('fox', 3, 'Which name?', null, { maybe_answered: true })]; };
+
+test('questions of the list: each has a card and a draft of its own, and each answer names its question', async () => {
+  const { page, errors, sent } = await open(1440, { change: list });
+  try {
+    const card = text => page.locator('.need', { hasText: text });
+    // Said once: apart only when the message does not say it.
+    assert.deepEqual(await page.locator('.need-asked').allTextContents(), ['Delete run 5?']);
+    assert.match(await card('Which name?').innerText(), /maybe answered/);
+    await card('run 7').getByRole('textbox').fill('Yes');
+    assert.equal(await card('run 5').getByRole('textbox').inputValue(), '');
+    assert.equal(await card('run 7').getByRole('button', { name: 'no answer needed' }).isDisabled(), true);
+    await card('run 5').getByRole('textbox').fill('No');
+    await card('run 5').getByRole('textbox').press('Enter');
+    await card('Which name?').getByRole('textbox').fill('Blue');
+    await card('Which name?').getByRole('textbox').press('Enter');
+    while (sent.length < 2) await page.waitForTimeout(50);
+    assert.deepEqual(sent.map(s => [s.content, s.reply_to, s.seen_message_id]), [['No', 802, 802], ['> Which name?\n\nBlue', null, undefined]]);
+    assert.equal(await card('run 7').getByRole('textbox').inputValue(), 'Yes');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+const ask = (user_id, id, content, why = 'question') => ({ user_id, why, message: { id, ts: now, content, context: null, notify: false } });
+for (const [what, next] of [['asks something else', ask('owl', 950, 'Shall I delete the old backup too?')], ['writes something else', ask('owl', 950, 'I go on with the tests.', 'last')], ['has its answer', null]]) {
+  test(`a card in use stays when its agent ${what}: the words answer what the owner read, also after a reload`, async () => {
+    const { page, errors, state, sent } = await open(390);
+    const card = page.locator('.need', { hasText: 'to the reviewer now' }), box = card.getByRole('textbox');
+    const change = async () => {
+      state.waiting = [ask('alpha-3', 951, 'And which color?'), ...(next ? [next] : []), ...state.waiting.filter(w => w.user_id !== 'owl')];
+      await page.locator('.need', { hasText: 'which color' }).waitFor();
+    };
+    try {
+      await box.click();
+      await page.keyboard.type('Yes, ');
+      const before = await box.boundingBox();
+      await change();
+      await card.locator('.need-changed').filter({ hasText: next ? 'owl wrote again' : 'waits no longer' }).waitFor();
+      await page.keyboard.type('do');
+      assert.equal(await box.inputValue(), 'Yes, do');
+      // Nothing above it came or went; only the line in the card itself is new.
+      assert.ok(Math.abs((await box.boundingBox()).y - before.y) < 60);
+      await page.reload();
+      await box.waitFor();
+      assert.equal(await box.inputValue(), 'Yes, do');
+      if (next?.why === 'question') assert.equal(await page.locator('.need', { hasText: 'old backup' }).getByRole('textbox').inputValue(), '');
+      await box.press('Enter');
+      await card.waitFor({ state: 'detached' });
+      assert.deepEqual(sent.map(s => [s.content, s.reply_to, s.seen_message_id]), [['Yes, do', 903, 903]]);
+      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-swarm:overview-answers'))), []);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test('an answer that cannot go out keeps its card, also when the question is gone', async () => {
+  const { page, state, card } = await open();
+  try {
+    await page.route('**/owner/send', route => route.fulfill({ status: 422, json: { detail: { error: 'the hub said no' } } }));
+    await card('owl').getByRole('textbox').fill('Yes');
+    await card('owl').getByRole('textbox').press('Enter');
+    await card('owl').locator('.need-sent.failed').waitFor();
+    state.waiting = state.waiting.filter(w => w.user_id !== 'owl');
+    await page.reload();
+    await card('owl').locator('.need-sent.failed').getByText('the hub said no').waitFor();
+  } finally { await page.close(); }
+});
+
+test('with many cards the first ten show, and the rest on a tap', async () => {
+  const { page } = await open(390, { change: s => { s.waiting = Array.from({ length: 30 }, (_, i) => ask(`alpha-${i % 9 + 1}`, 900 + i, `Question ${i}?`)); } });
+  try {
+    assert.equal(await page.locator('.need').count(), 10);
+    assert.match(await page.locator('.overview-top').innerText(), /33 things wait/);
+    await page.getByRole('button', { name: 'show all 33' }).click();
+    assert.equal(await page.locator('.need').count(), 33);
+  } finally { await page.close(); }
+});
+
+test('"no answer needed" closes a question of the list on the hub; put back opens it; a change meanwhile is said', async () => {
+  const { page, errors, state } = await open(390, { change: list });
+  const calls = [];
+  let status = 200;
+  await page.route('**/waiting/*/*', route => {
+    const [, id, step] = new URL(route.request().url()).pathname.match(/waiting\/(\d+)\/(\w+)$/);
+    calls.push([+id, step, route.request().postDataJSON()]);
+    const entry = state.waiting.find(e => e.id === +id);
+    if (status === 200) { entry.closed = step === 'close'; entry.version += 1; }
+    return route.fulfill({ status, json: status === 200 ? entry : { detail: 'entry changed, reload it' } });
+  });
+  const card = page.locator('.need', { hasText: 'run 7' });
+  try {
+    status = 409;
+    await card.getByRole('button', { name: 'no answer needed' }).click();
+    await card.getByText('It changed meanwhile').waitFor();
+    status = 200;
+    await card.getByRole('button', { name: 'no answer needed' }).click();
+    await card.waitFor({ state: 'detached' });
+    await page.locator('.need-rest > summary').click();
+    await page.getByRole('button', { name: 'put back' }).click();
+    await card.waitFor();
+    assert.deepEqual(calls, [[1, 'close', { version: 2 }], [1, 'close', { version: 2 }], [1, 'reopen', { version: 3 }]]);
+    assert.equal(await page.evaluate(() => localStorage.getItem('agent-swarm:overview-aside')), null);
+    await fit(page);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('spoken words go to the question they were spoken for, though the agent asks another one meanwhile', async () => {
+  const { page, errors, state, sent } = await open(390);
+  const card = page.locator('.need', { hasText: 'to the reviewer now' });
+  try {
+    await card.getByRole('button', { name: 'Dictate a message' }).tap();
+    await card.getByRole('button', { name: 'Stop dictation' }).waitFor();
+    state.waiting = [ask('owl', 950, 'Shall I delete the old backup too?'), ...state.waiting.filter(w => w.user_id !== 'owl')];
+    await page.locator('.need', { hasText: 'old backup' }).waitFor();
+    await card.getByRole('button', { name: 'Stop dictation' }).tap();
+    await page.waitForFunction(() => [...document.querySelectorAll('.need textarea')].filter(t => t.value === 'Yes, do it').length === 1);
+    assert.equal(await card.getByRole('textbox').inputValue(), 'Yes, do it');
+    await card.getByRole('button', { name: 'send', exact: true }).tap();
+    await card.waitFor({ state: 'detached' });
+    assert.deepEqual(sent.map(m => [m.content, m.reply_to, m.seen_message_id]), [['Yes, do it', 903, 903]]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('a message from the chat, typed or by walkie-talkie, says what was in sight; not when scrolled up', async () => {
+  const chat = s => { s.messages = Array.from({ length: 40 }, (_, i) => ({ id: 800 + i, sender: i % 2 ? 'owl' : 'owner', recipient: i % 2 ? 'owner' : 'owl', content: `Message ${i} `.repeat(12), ts: now - 4000 + i, status: 'delivered', attachments: [], context: null })); };
+  const { page, errors, sent } = await open(1440, { change: chat, hash: '#/agent/owl' });
+  const say = async text => { const n = sent.length, box = page.locator('.composer textarea'); await box.fill(text); await box.press('Enter'); while (sent.length === n) await page.waitForTimeout(40); };
+  try {
+    await page.getByText('Message 39').first().waitFor();
+    await page.waitForTimeout(300);
+    await say('one');
+    assert.equal(sent[0].seen_message_id, 839);
+    const log = page.locator('.msgs');
+    await log.evaluate(el => { el.scrollTop = 0; });
+    await page.locator('.jump-bottom').waitFor();
+    await say('two');
+    assert.equal('seen_message_id' in sent[1], false);
+    if (await page.locator('.jump-bottom').count()) await page.locator('.jump-bottom').click();
+    await page.locator('.jump-bottom').waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Walkie-talkie mode' }).click();
+    await page.locator('.walkie-talk').click();
+    await page.locator('.walkie-talk[aria-pressed=true]').waitFor();
+    await page.waitForTimeout(500);
+    await page.locator('.walkie-talk').click();
+    while (sent.length < 3) await page.waitForTimeout(40);
+    assert.deepEqual([sent[2].content, sent[2].seen_message_id], ['Yes, do it', 839]);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

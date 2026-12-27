@@ -697,12 +697,15 @@ for (const where of ['a draft', 'a new task']) test(`a page that ends just after
     const remove = Storage.prototype.removeItem;
     Storage.prototype.removeItem = function (key) { if (!key.startsWith('agent-swarm:recording:')) remove.call(this, key); };
   });
+  const newTask = () => page.locator('.overview-top').getByRole('button', { name: '+ task' }).tap();
+  if (where === 'a new task') await newTask();
   const form = where === 'a draft' ? composer(page) : page.locator('.task-composer');
   const field = where === 'a draft' ? box(page) : form.getByRole('textbox', { name: 'Task title' });
   await form.getByRole('button', { name: where === 'a draft' ? 'Dictate a message' : 'Dictate the title' }).tap();
   await form.getByRole('button', { name: 'Stop dictation' }).tap();
   await until(async () => (await field.inputValue()).startsWith('please land it') && (await kept(page)).items.some(i => i.placed), 'the words');
   await page.reload();
+  if (where === 'a new task') await newTask();
   await until(async () => (await kept(page)).items.length === 0, 'the entry to go');
   await later(300);
   assert.equal(await field.inputValue(), 'please land it');
@@ -732,6 +735,7 @@ test('a new task: a failed dictation is kept and named, and try again puts its w
   const hub = await profile(t);
   hub.transcribe = n => (n === 1 ? { status: 400, json: { detail: { error: 'bad sound' } } } : undefined);
   const page = await hub.open('#/');
+  await page.locator('.overview-top').getByRole('button', { name: '+ task' }).tap();
   const form = page.locator('.task-composer');
   await form.getByRole('textbox', { name: 'Task title' }).fill('Typed first');
   await form.getByRole('button', { name: 'Dictate the title' }).tap();
@@ -741,6 +745,7 @@ test('a new task: a failed dictation is kept and named, and try again puts its w
   await row(page).filter({ hasText: 'bad sound' }).waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.reload();
+  await page.locator('.overview-top').getByRole('button', { name: '+ task' }).tap();
   await row(page).filter({ hasText: 'bad sound' }).waitFor();
   await row(page).getByRole('button', { name: 'try again' }).tap();
   await until(async () => await form.getByRole('textbox', { name: 'Task title' }).inputValue() === 'Typed first please land it', 'the words in the title');
@@ -752,6 +757,7 @@ test('words for a form that was closed wait for it, and go to no other', async t
   let answer;
   hub.transcribe = () => new Promise(resolve => { answer = resolve; });
   const page = await hub.open('#/');
+  await page.locator('.overview-top').getByRole('button', { name: '+ task' }).tap();
   const title = page.locator('.task-composer').getByRole('textbox', { name: 'Task title' });
   await page.locator('.task-composer').getByRole('button', { name: 'Dictate the title' }).tap();
   await page.locator('.task-composer').getByRole('button', { name: 'Stop dictation' }).tap();
@@ -762,6 +768,7 @@ test('words for a form that was closed wait for it, and go to no other', async t
   await later(400);
   assert.equal(await box(page).inputValue(), '');
   await page.evaluate(() => { location.hash = '#/'; });
+  await page.locator('.overview-top').getByRole('button', { name: '+ task' }).tap();
   await until(async () => await title.inputValue() === 'please land it', 'the words in the title');
   await until(() => clean(page), 'an empty device');
 });

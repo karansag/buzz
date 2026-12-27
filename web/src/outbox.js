@@ -411,7 +411,8 @@ async function attempt(clientId, recipient) {
       patch(clientId, { state: "sending" });
       const res = await request("/owner/send", {
         recipient: head.recipient, content: head.content, attachments: head.attachments || [],
-        ...(head.context && { context: head.context }), reply_to: head.reply_to ?? null, client_id: head.client_id });
+        ...(head.context && { context: head.context }), reply_to: head.reply_to ?? null, client_id: head.client_id,
+        ...(head.seen_message_id && { seen_message_id: head.seen_message_id }) });
       const result = classify(res.status, res.body);
       // Gone, or the owner takes it back: then withdraw asks the hub next.
       const takenBack = () => { const i = find(clientId); return !i || !!i.wish; };

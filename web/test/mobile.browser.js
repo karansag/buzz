@@ -18,7 +18,6 @@ for (const [width, height] of [[320,568],[390,844],[430,932],[768,1024],[820,118
         await page.goto(base + hash);
         await page.waitForSelector('.stage');
         await fit(page);
-        assert.equal(await page.locator('canvas').count(), 0);
       }
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
@@ -52,6 +51,7 @@ test('mobile attachments, message actions, and conversation controls stay usable
     await toggle.tap(); assert.equal(await toggle.getAttribute('aria-expanded'),'true');
     await fit(page);
     await page.goto(base);
+    await page.getByRole('button',{name:'+ task',exact:true}).tap();
     const taskComposer = page.locator('.task-composer');
     await taskComposer.locator('input[type=file]').setInputFiles({name:'layout.png',mimeType:'image/png',buffer:Buffer.from('mock image bytes')});
     await taskComposer.getByRole('button',{name:'Remove Image'}).waitFor();
@@ -60,25 +60,19 @@ test('mobile attachments, message actions, and conversation controls stay usable
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
 });
-test('desktop baseline and rotation remount the canvas without errors', async () => {
+test('turning the screen keeps the overview and the sidebar in order', async () => {
   const {page, errors} = await setup(1001,900,false);
   try {
     await page.goto(base);
-    await page.waitForSelector('canvas');
-    assert.equal(await page.locator('.compact-hive').count(),0);
+    await page.waitForSelector('.comb-cell');
     await page.getByRole('button',{name:'Hide agents'}).click();
-    await page.setViewportSize({width:390,height:844});
-    await page.waitForSelector('.agents-panel');
-    // The sidebar is still sliding shut from the click above.
-    await page.locator('#agent-sidebar').waitFor({state:'hidden'});
-    assert.equal(await page.locator('.roster-toggle').count(),0);
-    assert.equal(await page.locator('canvas').count(),0);
-    await page.setViewportSize({width:1440,height:900});
-    await page.waitForSelector('canvas');
-    assert.equal(await page.locator('.compact-hive').count(),0);
-    await page.waitForFunction(()=>!!window.__hive);
-    assert.equal(await page.locator('#agent-sidebar').isVisible(),false);
-    assert.equal(await page.locator('canvas').count(),1);
+    for (const [width, height] of [[390,844],[1440,900]]) {
+      await page.setViewportSize({width,height});
+      await page.locator('#agent-sidebar').waitFor({state:'hidden'});
+      assert.equal(await page.locator('.roster-toggle').isVisible(),true);
+      // The cells follow the room there is.
+      await page.waitForFunction(() => { const comb=document.querySelector('.comb-cells').getBoundingClientRect(); return [...document.querySelectorAll('.comb-cells')[0].children].every(c=>c.getBoundingClientRect().right<=comb.right+1); });
+    }
     assert.deepEqual(errors,[]);
   } finally {await page.close();}
 });

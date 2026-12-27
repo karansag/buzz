@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit } from './fixtures/page.js';
+import { openMocked, answer, fit, sidebar } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -466,7 +466,7 @@ test('owner notes edit on the agent detail page, persist beside live status, and
     await note.getByRole('button', {name:'Add owner note for stoat'}).waitFor();
     assert.equal(state.recipients[0].owner_note,null);
     await page.goto(base+'#/');
-    await page.locator('.agents-panel').waitFor();
+    await (await sidebar(page)).locator('.agents-panel').waitFor();
     assert.equal(await page.locator('.owner-note').count(),0);
     await fit(page);
     assert.deepEqual(errors,[]);

@@ -78,6 +78,9 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
   // A submit is waiting for words or on the wire. Set at once: a second tap
   // or key press can arrive before the state above renders.
   const underway = useRef(false);
+  // The last words went out with a submit: they wait for no field, also when
+  // the form closed at once.
+  const used = useRef(false);
   const locked = busy || !!pending;
   const active = mics.findIndex(m => m.phase !== "idle");
   // While the browser asks for the mic, a submit waits: a recording is coming.
@@ -89,7 +92,7 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     if (!ready(-1)) { underway.current = false; pause.start(); setNote(failed); return; }
     setBusy(true); setNote("");
     let sent = false;
-    try { sent = await send() !== false; }
+    try { sent = used.current = await send() !== false; }
     finally {
       if (!sent) pause.start();
       underway.current = false;
@@ -126,6 +129,7 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     setPending(null);
   };
   const dictated = (i, words, thenSend) => {
+    used.current = false;
     if (!popup && !thenSend) mics[i].refocus(); // before the words, so the cursor ends up after them
     mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
     setNote("");
@@ -138,6 +142,7 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     const off = fields.map((_, i) => receive(into(i), {
       take: (words, id) => latest.current(i, words, id),
       has: words => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words),
+      holds: () => used.current,
     }));
     return () => off.forEach(end => end());
   }, [place]);

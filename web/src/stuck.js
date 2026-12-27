@@ -12,9 +12,9 @@ import { trimAnsiEnd } from "./ansi.js";
 import { usePoll } from "./use-poll.js";
 
 const LINES = 12;
-const lasted = minutes => minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+export const lasted = minutes => minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
 
-function Screen({ user }) {
+export function Screen({ user }) {
   const [data, setData] = useState(null);
   const [asked, setAsked] = useState(0);
   const low = useLowBandwidth();

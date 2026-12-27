@@ -23,12 +23,14 @@ for (const width of [390, 1280]) test(`unblock setting and decision history at $
     });
     await page.goto(base);
     const panel = page.locator("details.unblock");
+    // The closed line says it, so the switch is found.
+    await panel.locator("summary").filter({ hasText: "stuck agents · automatic help is off" }).waitFor();
     await panel.locator("summary").click();
     await panel.locator("li").waitFor();
     assert.match(await panel.locator("li").innerText(), /otter *· a feedback survey · survey · 0 · cleared/);
     for (const state of ["on", "off"]) {
       await panel.getByRole("checkbox").click();
-      await panel.locator("summary").filter({ hasText: "automatic help " + state }).waitFor();
+      await panel.locator("summary").filter({ hasText: "automatic help is " + state }).waitFor();
     }
     assert.deepEqual(changes, [{enabled:true}, {enabled:false}]);
     assert.equal(await panel.evaluate(e => e.scrollWidth <= e.clientWidth), true);

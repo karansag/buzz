@@ -548,7 +548,7 @@ function D(n, t) {
 }
 //#endregion
 //#region web/src/machines.js
-var COLORS$1 = [
+var COLORS = [
 	"#80bfff",
 	"#c4a0f5",
 	"#91a4ee",
@@ -562,7 +562,7 @@ var machineName = (name) => name || "Unknown machine";
 function machineColor(name) {
 	let hash = 2166136261;
 	for (const c of machineName(name)) hash = Math.imul(hash ^ c.codePointAt(0), 16777619);
-	return COLORS$1[(hash >>> 0) % COLORS$1.length];
+	return COLORS[(hash >>> 0) % COLORS.length];
 }
 function oldBuzz(node) {
 	if (!node?.outdated) return null;
@@ -629,7 +629,6 @@ function parseAgentRoute(hash = "") {
 var POLL_MS$1 = 2e3;
 var PEEK_MS = 2e3;
 var isServiceSender = (handle) => handle.startsWith("svc:");
-var TASK_DRAG_TYPE = "application/x-agent-swarm-task";
 var IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
 var platformModifier = (e) => IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 function stopAgentPrompt(agent) {
@@ -683,9 +682,7 @@ function harnessChoices(recipients = []) {
 	const generic = recipients.some((r) => r.pane_alive && harnessStyle(r.flavor).key === "generic");
 	return Object.values(HARNESSES).filter((h) => h.key !== "generic" || generic);
 }
-function agentShown(r, machine, harness) {
-	return (machine === null || machineName(r.node) === machine) && (harness === null || harnessStyle(r.flavor).key === harness);
-}
+var agentShown = (r, harness) => harness === null || harnessStyle(r.flavor).key === harness;
 function HarnessFilter({ recipients, harness, setHarness }) {
 	return m$1`<span class="harness-filter" role="group" aria-label="Filter agents by harness">
     ${harnessChoices(recipients).map((h) => m$1`<button key=${h.key} type="button" class="harness-swatch"
@@ -856,7 +853,7 @@ function Bee({ node, flavor, size = "", working = false, error = null }) {
     <path d="M19 12v18M29 11v20" stroke=${harness.color} stroke-width="4" />
     <circle cx="44" cy="21" r="6" fill=${BEE_DARK} /><circle cx="46" cy="19" r="1.3" fill="#f0e6d2" />
     ${error && m$1`<g class="bee-error"><title>${error}</title>
-      <circle cx="46" cy="9" r="10" fill=${"#e5484d"} stroke=${"#16120c"} stroke-width="2" />
+      <circle cx="46" cy="9" r="10" fill=${"#e5484d"} stroke=${BEE_DARK} stroke-width="2" />
       <text x="46" y="14.5" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">!</text>
     </g>`}
   </svg>`;
@@ -11475,7 +11472,8 @@ async function attempt(clientId, recipient) {
 				attachments: head.attachments || [],
 				...head.context && { context: head.context },
 				reply_to: head.reply_to ?? null,
-				client_id: head.client_id
+				client_id: head.client_id,
+				...head.seen_message_id && { seen_message_id: head.seen_message_id }
 			});
 			const result = classify(res.status, res.body);
 			const takenBack = () => {
@@ -13708,40 +13706,10 @@ var themeFrom = (stored) => THEMES.find((t) => t.key === stored) || THEMES[0];
 var events = new EventTarget();
 var unsaved = null;
 var current = () => themeFrom(unsaved ?? readStored("agent-swarm:theme"));
-var COLORS = {};
-var CANVAS = {
-	accent: "accent",
-	accentDim: "accent-dim",
-	ok: "ok",
-	okDim: "ok-dim",
-	alert: "alert",
-	attention: "state-attention",
-	text: "text",
-	textDim: "text-dim",
-	panel: "panel",
-	line: "line",
-	wing: "bee-wing",
-	error: "error",
-	teamLight: "team-light"
-};
-var tint = 0;
-var channels = (color) => [
-	1,
-	3,
-	5
-].map((i) => parseInt(color.slice(i, i + 2), 16));
-var fade = (color, alpha) => `rgb(${channels(color).join(" ")} / ${alpha})`;
-function asText(color) {
-	const text = channels(COLORS.text);
-	return `rgb(${channels(color).map((c, i) => Math.round(c + (text[i] - c) * tint)).join(" ")})`;
-}
 function apply$1() {
 	const { key, bar } = current();
 	document.documentElement.dataset.theme = key;
 	document.querySelector("meta[name=\"theme-color\"]").content = bar;
-	const css = getComputedStyle(document.documentElement);
-	for (const [name, variable] of Object.entries(CANVAS)) COLORS[name] = css.getPropertyValue(`--${variable}`).trim();
-	tint = parseFloat(css.getPropertyValue("--tint")) / 100;
 	events.dispatchEvent(new Event("change"));
 }
 function startTheme() {
@@ -14010,80 +13978,6 @@ function useMedia(query) {
 	return matches;
 }
 //#endregion
-//#region web/src/long-press.js
-var HOLD_MS$1 = 500;
-var SLOP_PX = 8;
-var press = null;
-var cancel = () => {
-	if (press) clearTimeout(press.timer);
-	press = null;
-};
-function longPressProps(onPress) {
-	return {
-		onContextMenu: (e) => {
-			if (e.shiftKey) return;
-			e.preventDefault();
-			if (press?.fired) return;
-			cancel();
-			onPress();
-		},
-		onTouchStart: (e) => {
-			cancel();
-			if (e.touches.length !== 1) return;
-			const { clientX, clientY } = e.touches[0];
-			const p = {
-				x: clientX,
-				y: clientY,
-				fired: false
-			};
-			p.timer = setTimeout(() => {
-				p.fired = true;
-				onPress();
-			}, HOLD_MS$1);
-			press = p;
-		},
-		onTouchMove: (e) => {
-			if (!press || press.fired) return;
-			const t = e.touches[0];
-			if (!t || Math.hypot(t.clientX - press.x, t.clientY - press.y) > SLOP_PX) cancel();
-		},
-		onTouchEnd: (e) => {
-			const fired = press?.fired;
-			cancel();
-			if (fired && e.cancelable) e.preventDefault();
-		},
-		onTouchCancel: cancel
-	};
-}
-//#endregion
-//#region web/src/task-trash.js
-async function trashTask(task) {
-	if (!await confirmDialog(`Permanently trash task #${task.id}: ${task.title}? This cannot be undone. Agent conversations and working files are kept.`)) return false;
-	const res = await api(`/tasks/${task.id}`, { method: "DELETE" });
-	if (!res.ok) throw new Error(res.status ? `Could not trash task: ${res.error}.` : "Trash not confirmed.");
-	return true;
-}
-function TaskTrash({ task, refresh, onDeleted }) {
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const remove = async () => {
-		setBusy(true);
-		setError("");
-		try {
-			if (!await trashTask(task)) return;
-			onDeleted?.();
-			refresh();
-		} catch (err) {
-			setError(`${err.message} Refresh to check the task before retrying.`);
-		} finally {
-			setBusy(false);
-		}
-	};
-	return m$1`<span class="task-trash"><button type="button" class="mini danger" disabled=${busy}
-    title=${`Permanently trash task #${task.id}`} onClick=${remove}>${busy ? "trashing…" : "⌫ trash"}</button>
-    ${error && m$1`<span role="alert" class="tnote-err">${error}</span>`}</span>`;
-}
-//#endregion
 //#region web/src/one-press.js
 var RETRY_AFTER_MS = 1e3;
 function useRetryPause() {
@@ -14169,6 +14063,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 	const [note, setNote] = d("");
 	const [pending, setPending] = d(null);
 	const underway = A(false);
+	const used = A(false);
 	const locked = busy || !!pending;
 	const active = mics.findIndex((m) => m.phase !== "idle");
 	const can = (i, phase) => !locked && phase !== "starting" && !!ready(i);
@@ -14184,7 +14079,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		setNote("");
 		let sent = false;
 		try {
-			sent = await send() !== false;
+			sent = used.current = await send() !== false;
 		} finally {
 			if (!sent) pause.start();
 			underway.current = false;
@@ -14218,6 +14113,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		setPending(null);
 	};
 	const dictated = (i, words, thenSend) => {
+		used.current = false;
 		if (!popup && !thenSend) mics[i].refocus();
 		mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
 		setNote("");
@@ -14229,7 +14125,8 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 	h(() => {
 		const off = fields.map((_, i) => receive(into(i), {
 			take: (words, id) => latest.current(i, words, id),
-			has: (words) => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words)
+			has: (words) => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words),
+			holds: () => used.current
 		}));
 		return () => off.forEach((end) => end());
 	}, [place]);
@@ -14280,1640 +14177,6 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		note,
 		edit: pause.edit
 	};
-}
-//#endregion
-//#region web/src/task-status.js
-function VerificationForm({ taskId, complete, cancel }) {
-	const [note, setNote] = d("");
-	const text = useTextForm({
-		place: `verify:${taskId}`,
-		fields: [{
-			value: note,
-			set: setNote,
-			what: "the verification note"
-		}],
-		ready: (live) => !!note.trim() || live === 0,
-		submit: () => complete(note.trim()),
-		waiting: "Transcribing, then completing the task…",
-		failed: "Task not completed; note kept."
-	});
-	return m$1`<form class="text-form task-verification" ...${text.props}>
-    <div class="text-form-heading">Verification note</div>
-    <div class="text-field">
-      <textarea aria-label=${`Verification note for task #${taskId}`} rows="3" autofocus
-        placeholder="How to use or verify the result, and where to look." ...${text.field(0)} />
-      ${text.mic(0)}
-    </div>
-    ${text.recordings()}
-    <div class="text-form-actions">
-      <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
-      <button type="button" class="mini" disabled=${text.locked} onClick=${() => {
-		text.drop();
-		cancel();
-	}}>cancel</button>
-      <button class="mini" disabled=${!text.canSubmit}>${text.busy ? "updating…" : text.pending ? "transcribing…" : "complete task"}</button>
-    </div>
-    ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
-  </form>`;
-}
-function TaskStatusActions({ task, refresh }) {
-	const [editing, setEditing] = d(false);
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const change = async (patch) => {
-		setBusy(true);
-		setError("");
-		try {
-			const result = await patchTask(task.id, patch);
-			if (!result.ok) {
-				setError(result.error);
-				return false;
-			}
-			setEditing(false);
-			await refresh();
-		} catch {
-			setError("Could not update the task. Try again.");
-			return false;
-		} finally {
-			setBusy(false);
-		}
-	};
-	const complete = (note) => note ? change({
-		status: "done",
-		note
-	}) : setEditing(true);
-	return m$1`<div class=${`task-status-actions ${editing ? "editing" : ""}`}>
-    ${task.status === "done" ? m$1`<button type="button" class="mini" disabled=${busy}
-          onClick=${() => change({ status: task.assignee || task.team_id ? "picked_up" : "open" })}>reopen</button>` : m$1`${task.status === "open" && m$1`<button type="button" class="mini"
-          disabled=${busy || !(task.assignee || task.team_id)}
-          title=${task.assignee || task.team_id ? "Start work on this task" : "Assign this task first"}
-          onClick=${() => change({ status: "picked_up" })}>start work</button>`}
-        ${!editing && m$1`<button type="button" class="mini" disabled=${busy}
-          onClick=${() => complete((task.note || "").trim())}>${busy ? "updating…" : "complete task"}</button>`}`}
-    ${editing && task.status !== "done" && m$1`<${VerificationForm} taskId=${task.id} complete=${complete}
-      cancel=${() => {
-		setEditing(false);
-		setError("");
-	}} />`}
-    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
-  </div>`;
-}
-var nowSeconds$1 = () => Date.now() / 1e3;
-function taskHolder(t, teams, liveIds) {
-	const name = t.assignee || (teams || []).find((x) => x.id === t.team_id)?.queen;
-	if (!name) return void 0;
-	return {
-		name,
-		online: liveIds ? liveIds.includes(name) : void 0
-	};
-}
-function quietHint(t, now = nowSeconds$1()) {
-	if (t.status !== "picked_up") return "";
-	const hours = (now - Math.max(t.updated_at || 0, t.last_reply_at || 0)) / 3600;
-	return hours >= 4 ? `no update for ${Math.floor(hours)}h` : "";
-}
-function TaskPing({ task: t, holder, knownPingAt, onPinged }) {
-	const [busy, setBusy] = d(false);
-	const [refused, setRefused] = d(null);
-	const [status, setStatus] = d("");
-	const [sentAt, setSentAt] = d(0);
-	if (t.status !== "picked_up") return null;
-	const now = nowSeconds$1();
-	const hint = quietHint(t, now);
-	const lastPing = Math.max(t.last_ping_at || 0, knownPingAt || 0, sentAt);
-	const pingedAgo = lastPing && now - lastPing < 600 ? rel(lastPing, now) : "";
-	const refusal = refused && now - refused.at < 60 ? refused.text : "";
-	const label = busy ? "pinging…" : pingedAgo ? `pinged ${pingedAgo}` : holder?.online === false ? `${holder.name} offline` : refusal || "ping for update";
-	const ping = async () => {
-		setBusy(true);
-		setStatus("");
-		setRefused(null);
-		try {
-			const res = await api(`/tasks/${t.id}/ping`, { json: {} });
-			if (res.ok && res.body?.ok === true) {
-				setSentAt(res.body.comment.created_at);
-				const d = res.body.delivery;
-				if (!d.ok) setStatus(d.status === "unknown" ? `Unknown whether ${d.recipient} got the ping.` : d.status === "held" ? `Ping saved; the hub delivers it when ${d.recipient} is ready.` : `Ping saved, but not delivered to ${d.recipient}.`);
-			} else if (res.status === 409 || res.status === 429) {
-				const detail = res.body?.detail || {};
-				if (res.status === 429) setSentAt(detail.last_ping_at || nowSeconds$1());
-				else setRefused({
-					text: detail.error || "cannot ping",
-					at: nowSeconds$1()
-				});
-				return;
-			} else if (res.status && res.status < 500 && res.body?.detail?.error) {
-				setStatus(`Not pinged: ${res.error}.`);
-				return;
-			} else setStatus("Unknown whether the ping went out; check the thread.");
-			await onPinged?.();
-		} finally {
-			setBusy(false);
-		}
-	};
-	const blocked = busy || Boolean(pingedAgo) || holder?.online === false || Boolean(refusal);
-	return m$1`<span class="task-ping">
-    ${hint && m$1`<span class="task-quiet" title="No task change and no post from its holder on the thread">${hint}</span>`}
-    <button type="button" class="mini" disabled=${blocked} onClick=${ping}
-      title=${blocked ? "" : `Ask ${holder?.name || "its holder"} to post a status update on this task's thread`}>${label}</button>
-    ${status && m$1`<span class="task-action-error" role="status">${status}</span>`}
-  </span>`;
-}
-//#endregion
-//#region web/src/hive.js
-var TASK_CELL_RADIUS = 18;
-var MAX_TASK_CELLS = 15;
-var TASK_CELL_CLEARANCE = 22;
-var DANCE_MS = 7e3;
-function taskCellClearsTeams(point, boxes) {
-	return boxes.every((box) => point.x <= box.x - TASK_CELL_CLEARANCE || point.x >= box.x + box.w + TASK_CELL_CLEARANCE || point.y <= box.y - TASK_CELL_CLEARANCE || point.y >= box.y + box.h + TASK_CELL_CLEARANCE);
-}
-function placeTaskCell(ideal, boxes, occupied, width) {
-	const bounds = {
-		minX: TASK_CELL_CLEARANCE,
-		maxX: Math.max(TASK_CELL_CLEARANCE, width - TASK_CELL_CLEARANCE),
-		minY: TASK_CELL_CLEARANCE,
-		maxY: 260 - TASK_CELL_CLEARANCE
-	};
-	const candidate = (x, y) => ({
-		x: Math.max(bounds.minX, Math.min(bounds.maxX, x)),
-		y: Math.max(bounds.minY, Math.min(bounds.maxY, y))
-	});
-	const usable = (point) => taskCellClearsTeams(point, boxes) && occupied.every((other) => Math.hypot(point.x - other.x, point.y - other.y) >= 34);
-	const start = candidate(ideal.x, ideal.y);
-	if (usable(start)) return start;
-	const step = 17;
-	const limit = Math.hypot(width, 260);
-	for (let radius = step; radius <= limit; radius += step) {
-		const samples = Math.max(12, Math.ceil(Math.PI * 2 * radius / step));
-		for (let i = 0; i < samples; i++) {
-			const angle = -Math.PI / 2 + i * Math.PI * 2 / samples;
-			const point = candidate(ideal.x + Math.cos(angle) * radius, ideal.y + Math.sin(angle) * radius);
-			if (usable(point)) return point;
-		}
-	}
-	return start;
-}
-function CompactBees({ state, machine, harness = null, onCreateTask = null }) {
-	const agents = (state.recipients || []).filter((r) => r.pane_alive && agentShown(r, machine, harness));
-	return m$1`<nav class="compact-hive" aria-label="Live agents">
-    <div class="compact-hive-heading"><span>${agents.length} live agents</span><span>${onCreateTask ? "Tap a bee to open · hold for a task" : "Tap a bee to open"}</span></div>
-    <div class="bee-grid">${agents.map((r) => {
-		const status = agentStatus(r);
-		const st = STATE[status] || STATE.unknown;
-		const harness = harnessStyle(r.flavor);
-		return m$1`<a key=${r.user_id} class="bee-tile" href=${focusHash(r.user_id)}
-        ...${onCreateTask ? longPressProps(() => onCreateTask({ user: r.user_id })) : {}}
-        title=${[
-			r.user_id,
-			machineName(r.node),
-			st.word,
-			agentPreview(r)
-		].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
-        <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
-        <span class="bee-name">${r.user_id}<${Crown} teams=${state.teams} user=${r.user_id} /></span>
-        <span class="bee-machine">${machineName(r.node)}</span>
-        <span class="bee-state"><span class=${`status ${st.cls}`} aria-hidden="true"></span>${st.word} · ${harness.mark} ${harness.label}</span>
-      </a>`;
-	})}</div>
-    ${!agents.length && m$1`<p class="compact-hive-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents${machine ? ` on ${machine}` : ""}. Offline agents are listed under their team.</p>`}
-  </nav>`;
-}
-function HiveTaskDetail({ task, state, refresh, onClose }) {
-	const [busy, setBusy] = d(false);
-	const [error, setError] = d("");
-	const assign = async (e) => {
-		const target = e.target.value;
-		setBusy(true);
-		setError("");
-		const result = await assignTask(task.id, target);
-		if (!result.ok) setError(result.error);
-		else refresh();
-		setBusy(false);
-	};
-	const agents = [.../* @__PURE__ */ new Set([...(state.recipients || []).map((r) => r.user_id), ...task.assignee ? [task.assignee] : []])];
-	return m$1`<section class="hive-task-detail" aria-label=${`Task #${task.id} details`}>
-    <header><h3>#${task.id} · ${task.title}</h3>
-      <button type="button" class="mini" onClick=${onClose}>collapse</button></header>
-    <p>${task.status.replaceAll("_", " ")} · ${task.assignee || "unassigned"}${queenSuffix(state.teams, task.assignee)}${task.team_id ? ` · team ${(state.teams || []).find((t) => t.id === task.team_id)?.name || task.team_id}` : ""}</p>
-    ${task.description && m$1`<p class="task-description">${task.description}</p>`}
-    ${task.depends_on?.length > 0 && m$1`<p>Depends on ${task.depends_on.map((id) => `#${id}`).join(", ")}</p>`}
-    ${task.worktree && m$1`<p>Worktree: ${task.worktree_node || ""} ${task.worktree}</p>`}
-    <${AttachmentList} files=${task.attachments} />
-    ${task.note && m$1`<p class="task-description">${task.note}</p>`}
-    <label class="hive-task-assignment">Assign to
-      <select aria-label=${`Assign task #${task.id}`} value=${taskTarget(task)} disabled=${busy || task.status === "done"} onChange=${assign}>
-        <option value="">unassigned</option>
-        <optgroup label="Teams">${(state.teams || []).map((t) => m$1`<option value=${`t:${t.id}`}>${teamOption(t)}</option>`)}</optgroup>
-        <optgroup label="Agents">${agents.map((a) => m$1`<option value=${a}>${a}${queenSuffix(state.teams, a)}</option>`)}</optgroup>
-      </select>
-    </label>
-    ${error && m$1`<p role="alert">${error}</p>`}
-    <${TaskPing} task=${task} onPinged=${refresh}
-      holder=${taskHolder(task, state.teams, (state.recipients || []).filter((r) => r.pane_alive).map((r) => r.user_id))} />
-    <${TaskStatusActions} task=${task} refresh=${refresh} />
-    <${TaskTrash} task=${task} refresh=${refresh} onDeleted=${onClose} />
-  </section>`;
-}
-function indexHiveTasks(tasks, recipients) {
-	const live = new Set(recipients.filter((r) => r.pane_alive).map((r) => r.user_id));
-	const byId = /* @__PURE__ */ new Map(), order = /* @__PURE__ */ new Map(), doneIds = /* @__PURE__ */ new Set();
-	const waiting = [], carriedIds = /* @__PURE__ */ new Set(), byAssignee = /* @__PURE__ */ new Map();
-	for (const task of tasks) {
-		order.set(task.id, byId.size);
-		byId.set(task.id, task);
-		if (task.status === "done") doneIds.add(task.id);
-		else if (!live.has(task.assignee)) waiting.push(task);
-		else {
-			carriedIds.add(task.id);
-			if (!byAssignee.has(task.assignee)) byAssignee.set(task.assignee, []);
-			byAssignee.get(task.assignee).push(task);
-		}
-	}
-	for (const mine of byAssignee.values()) mine.sort((a, b) => (b.status === "picked_up") - (a.status === "picked_up") || b.updated_at - a.updated_at);
-	return {
-		byId,
-		order,
-		doneIds,
-		waiting,
-		carriedIds,
-		byAssignee
-	};
-}
-function HiveView({ state, refresh, machine, harness = null, setHarness = () => {}, compactBody = null }) {
-	const compact = useMedia(COMPACT_LAYOUT);
-	const [selectedTask, setSelectedTask] = d(null);
-	const taskIndex = T(() => indexHiveTasks(state.tasks || [], state.recipients || []), [state.tasks, state.recipients]);
-	const taskDetail = taskIndex.byId.get(selectedTask);
-	const taskIndexRef = A(taskIndex);
-	taskIndexRef.current = taskIndex;
-	const machineRef = A(machine);
-	machineRef.current = machine;
-	const harnessRef = A(harness);
-	harnessRef.current = harness;
-	const canvasRef = A(null);
-	const stateRef = A(state);
-	const beesRef = A(/* @__PURE__ */ new Map());
-	const streaksRef = A([]);
-	const pendingRef = A([]);
-	const lastSeenRef = A(null);
-	const hoverRef = A(null);
-	const taskHoverRef = A(null);
-	const taskCellsRef = A([]);
-	const taskStatusesRef = A(null);
-	const pendingShipmentsRef = A([]);
-	const flightsRef = A(/* @__PURE__ */ new Map());
-	const shipmentsRef = A([]);
-	const dragTaskRef = A(null);
-	const dragBeeRef = A(null);
-	const dragPointRef = A(null);
-	const dropTargetRef = A(null);
-	const dropTeamRef = A(null);
-	const dragBoxRef = A(null);
-	const teamBoxesRef = A([]);
-	const drawRef = A(null);
-	const danceRef = A(null);
-	const [dropStatus, setDropStatus] = d("");
-	stateRef.current = state;
-	const legendHarnesses = harnessChoices(state.recipients);
-	const messages = state.messages || [];
-	const maxId = Math.max(0, ...messages.map((m) => m.id));
-	if (lastSeenRef.current === null) lastSeenRef.current = maxId;
-	else if (maxId > lastSeenRef.current) {
-		if (!compact) pendingRef.current.push(...messages.filter((m) => m.id > lastSeenRef.current).slice(-8));
-		lastSeenRef.current = maxId;
-	}
-	const taskSnapshot = taskIndex.byId;
-	if (taskStatusesRef.current !== taskSnapshot) {
-		const previous = taskStatusesRef.current;
-		if (!compact && previous) for (const id of taskIndex.doneIds) {
-			const before = previous.get(id);
-			if (before && before.status !== "done") pendingShipmentsRef.current.push(taskSnapshot.get(id));
-		}
-		taskStatusesRef.current = taskSnapshot;
-	}
-	h(() => {
-		if (compact) {
-			pendingRef.current = [];
-			pendingShipmentsRef.current = [];
-			flightsRef.current.clear();
-			return;
-		}
-		const canvas = canvasRef.current;
-		const ctx = canvas.getContext("2d");
-		const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-		let frame = 0;
-		let cssWidth = 0;
-		let lastDraw = 0;
-		const POS_KEY = "agent-swarm-hive-team-pos";
-		const teamPos = /* @__PURE__ */ new Map();
-		for (const [k, v] of Object.entries(readJSON(POS_KEY, {}))) if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) teamPos.set(Number(k), {
-			x: v.x,
-			y: v.y
-		});
-		const savePos = () => {
-			const known = new Set((stateRef.current.teams || []).map((t) => t.id));
-			const obj = {};
-			for (const [id, p] of teamPos) if (known.has(id)) obj[id] = {
-				x: Math.round(p.x),
-				y: Math.round(p.y)
-			};
-			writeJSON(POS_KEY, obj);
-		};
-		const hex = (x, y, radius, fill, stroke) => {
-			ctx.beginPath();
-			for (let i = 0; i < 6; i++) {
-				const a = i * Math.PI / 3;
-				const px = x + Math.cos(a) * radius;
-				const py = y + Math.sin(a) * radius;
-				i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-			}
-			ctx.closePath();
-			ctx.fillStyle = fill;
-			ctx.fill();
-			ctx.strokeStyle = stroke;
-			ctx.lineWidth = 1;
-			ctx.stroke();
-		};
-		const token = (task, x, y) => {
-			hex(x, y, 8, fade(COLORS.accent, .15), COLORS.accentDim);
-			ctx.fillStyle = COLORS.accent;
-			ctx.font = "8px ui-monospace, monospace";
-			ctx.textAlign = "center";
-			ctx.textBaseline = "middle";
-			ctx.fillText(`#${task.id}`, x, y + .5);
-		};
-		const ensureSize = () => {
-			const width = Math.max(1, canvas.clientWidth);
-			const dpr = devicePixelRatio || 1;
-			if (width !== cssWidth || canvas.width !== Math.round(width * dpr)) {
-				cssWidth = width;
-				canvas.width = Math.round(width * dpr);
-				canvas.height = Math.round(260 * dpr);
-			}
-			ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-			return width;
-		};
-		const point = (a, b, c, u) => {
-			const v = 1 - u;
-			return {
-				x: v * v * a.x + 2 * v * u * c.x + u * u * b.x,
-				y: v * v * a.y + 2 * v * u * c.y + u * u * b.y
-			};
-		};
-		const flyErrand = (bee, now, corner, taskById) => {
-			const f = flightsRef.current.get(bee.name);
-			if (!f) return;
-			const home = {
-				x: bee.x,
-				y: bee.y
-			};
-			const last = beesRef.current.get(bee.name);
-			for (let guard = 0; guard < 4; guard++) {
-				const e = f.queue[0];
-				if (!e) {
-					flightsRef.current.delete(bee.name);
-					return;
-				}
-				if (!f.leg) f.leg = {
-					n: 0,
-					start: now,
-					from: { ...f.at || (last ? {
-						x: last.x,
-						y: last.y
-					} : home) }
-				};
-				const task = taskById.get(e.id);
-				if (f.leg.n === 0 && e.kind === "fetch" && (!task || task.assignee !== bee.name || task.status === "done")) f.leg = {
-					n: 1,
-					start: now,
-					from: { ...f.at || home },
-					empty: true
-				};
-				const cell = e.kind === "fetch" && (taskCellsRef.current.find((c) => c.task.id === e.id) || e.cell);
-				const to = f.leg.n === 0 ? cell || corner : home;
-				const dist = Math.hypot(to.x - f.leg.from.x, to.y - f.leg.from.y);
-				const ms = 1500 + Math.min(1e3, dist * 2.5);
-				const u = (now - f.leg.start) / ms;
-				if (u >= 1) {
-					if (f.leg.n === 0) f.leg = {
-						n: 1,
-						start: f.leg.start + ms,
-						from: { ...to }
-					};
-					else {
-						f.queue.shift();
-						f.leg = null;
-						f.at = null;
-					}
-					continue;
-				}
-				const ease = u * u * (3 - 2 * u);
-				const c = {
-					x: (f.leg.from.x + to.x) / 2,
-					y: Math.max(14, Math.min(f.leg.from.y, to.y) - 40)
-				};
-				const p = point(f.leg.from, to, c, ease);
-				const ahead = point(f.leg.from, to, c, Math.min(1, ease + .02));
-				bee.x = p.x;
-				bee.y = p.y;
-				f.at = p;
-				if (Math.hypot(ahead.x - p.x, ahead.y - p.y) > .01) {
-					bee.dx = ahead.x - p.x;
-					bee.dy = ahead.y - p.y;
-				}
-				bee.busy = true;
-				if (!f.leg.empty && e.kind === "fetch" === (f.leg.n === 1) && task) bee.cargo = task;
-				return;
-			}
-		};
-		const draw = (now, still = false) => {
-			const width = ensureSize();
-			const data = stateRef.current;
-			const running = (data.recipients || []).filter((r) => r.pane_alive);
-			const live = new Set(running.map((r) => r.user_id));
-			const bees = beesRef.current;
-			for (const name of bees.keys()) if (!live.has(name)) bees.delete(name);
-			ctx.clearRect(0, 0, width, 260);
-			const center = {
-				x: width / 2,
-				y: 118
-			};
-			const ownerNode = {
-				x: width / 2,
-				y: 235
-			};
-			const doneX = width - 28;
-			const corner = {
-				x: doneX,
-				y: 28
-			};
-			const flights = flightsRef.current;
-			const { byId: taskById, order, doneIds, waiting, carriedIds, byAssignee } = taskIndexRef.current;
-			for (const name of flights.keys()) if (!live.has(name)) flights.delete(name);
-			const errand = (name) => {
-				if (!flights.has(name)) flights.set(name, {
-					queue: [],
-					leg: null
-				});
-				return flights.get(name);
-			};
-			const queued = (kind, id) => [...flights.values()].some((f) => f.queue.some((e) => e.kind === kind && e.id === id));
-			const shipments = [];
-			if (still) flights.clear();
-			else {
-				for (const { task: { id }, x, y } of taskCellsRef.current) if (carriedIds.has(id) && !queued("fetch", id)) errand(taskById.get(id).assignee).queue.push({
-					kind: "fetch",
-					id,
-					cell: {
-						x,
-						y
-					}
-				});
-				for (const task of pendingShipmentsRef.current.splice(0)) if (task.assignee && live.has(task.assignee)) errand(task.assignee).queue.push({
-					kind: "ship",
-					id: task.id
-				});
-				else shipments.push(task);
-			}
-			const inComb = /* @__PURE__ */ new Set(), unshipped = /* @__PURE__ */ new Set();
-			for (const f of flights.values()) f.queue.forEach((e, i) => {
-				const out = i > 0 || !f.leg || f.leg.n === 0;
-				if (out && e.kind === "fetch" && carriedIds.has(e.id)) inComb.add(e.id);
-				if (out && e.kind === "ship" && doneIds.has(e.id)) unshipped.add(e.id);
-			});
-			const done = (data.task_counts?.done ?? doneIds.size) - unshipped.size;
-			hex(doneX - 7, 34, 11, fade(COLORS.ok, .07), COLORS.okDim);
-			hex(doneX, 28, 14, fade(COLORS.ok, .15), COLORS.ok);
-			ctx.fillStyle = COLORS.ok;
-			ctx.textAlign = "right";
-			ctx.textBaseline = "middle";
-			ctx.fillText(`shipped · ${done}`, doneX - 24, 28);
-			const teamsList = data.teams || [];
-			const teamById = new Map(teamsList.map((t) => [t.id, t]));
-			const teamColor = (name, alpha) => `hsl(${hue(name)} 45% ${COLORS.teamLight} / ${alpha})`;
-			const grouped = [...running].sort((a, b) => (a.team_id && teamById.has(a.team_id) ? a.team_id : 1e9) - (b.team_id && teamById.has(b.team_id) ? b.team_id : 1e9));
-			const positioned = new Set([...teamPos.keys()].filter((id) => teamById.has(id)));
-			const posOf = (id) => {
-				const p = teamPos.get(id);
-				return {
-					x: Math.max(56, Math.min(width - 56, p.x)),
-					y: Math.max(58, Math.min(202, p.y))
-				};
-			};
-			const clusterCount = /* @__PURE__ */ new Map();
-			for (const r of grouped) if (r.team_id && positioned.has(r.team_id)) clusterCount.set(r.team_id, (clusterCount.get(r.team_id) || 0) + 1);
-			const looseList = grouped.filter((r) => !(r.team_id && positioned.has(r.team_id)));
-			const looseIndex = new Map(looseList.map((r, i) => [r.user_id, i]));
-			const clusterSeen = /* @__PURE__ */ new Map();
-			const homes = grouped.map((r) => {
-				if (r.team_id && positioned.has(r.team_id)) {
-					const pos = posOf(r.team_id);
-					const count = clusterCount.get(r.team_id);
-					const j = clusterSeen.get(r.team_id) || 0;
-					clusterSeen.set(r.team_id, j + 1);
-					const cols = Math.min(3, count);
-					const rows = Math.ceil(count / cols);
-					const row = Math.floor(j / cols);
-					const inRow = row === rows - 1 ? count - row * cols : cols;
-					return {
-						x: pos.x + (j % cols - (inRow - 1) / 2) * 58,
-						y: pos.y + (row - (rows - 1) / 2) * 46
-					};
-				}
-				const i = looseIndex.get(r.user_id);
-				const angle = Math.PI + i / Math.max(1, looseList.length) * Math.PI * 2;
-				return {
-					x: center.x + Math.cos(angle) * Math.min(width * .36, 330),
-					y: 132 + Math.sin(angle) * 67
-				};
-			});
-			teamBoxesRef.current = [];
-			{
-				const bounds = /* @__PURE__ */ new Map();
-				grouped.forEach((r, i) => {
-					if (!r.team_id || !teamById.has(r.team_id)) return;
-					const h = homes[i];
-					const b = bounds.get(r.team_id) || {
-						minX: h.x,
-						maxX: h.x,
-						minY: h.y,
-						maxY: h.y
-					};
-					b.minX = Math.min(b.minX, h.x);
-					b.maxX = Math.max(b.maxX, h.x);
-					b.minY = Math.min(b.minY, h.y);
-					b.maxY = Math.max(b.maxY, h.y);
-					bounds.set(r.team_id, b);
-				});
-				let emptyX = 12;
-				for (const t of teamsList) {
-					const b = bounds.get(t.id);
-					const pos = positioned.has(t.id) ? posOf(t.id) : null;
-					const box = b ? {
-						x: b.minX - 44,
-						y: b.minY - 40,
-						w: b.maxX - b.minX + 88,
-						h: b.maxY - b.minY + 90
-					} : pos ? {
-						x: pos.x - 47,
-						y: pos.y - 22,
-						w: 94,
-						h: 44
-					} : {
-						x: emptyX,
-						y: 28,
-						w: 94,
-						h: 44
-					};
-					if (!b && !pos) emptyX += 104;
-					box.x = Math.max(4, box.x);
-					box.y = Math.max(24, box.y);
-					box.w = Math.min(box.w, width - box.x - 4);
-					box.h = Math.min(box.h, 254 - box.y);
-					teamBoxesRef.current.push({
-						id: t.id,
-						name: t.name,
-						queen: t.queen,
-						...box
-					});
-				}
-				const draggingSomething = dragTaskRef.current !== null || dragBeeRef.current;
-				for (const box of teamBoxesRef.current) {
-					const over = draggingSomething && dropTeamRef.current === box.id;
-					const moving = dragBoxRef.current === box.id;
-					ctx.save();
-					ctx.strokeStyle = teamColor(box.name, over || moving ? .95 : .4);
-					ctx.lineWidth = over || moving ? 2 : 1;
-					ctx.setLineDash(over || moving ? [] : [5, 4]);
-					ctx.beginPath();
-					ctx.roundRect(box.x, box.y, box.w, box.h, 12);
-					ctx.stroke();
-					if (over || moving) {
-						ctx.fillStyle = teamColor(box.name, over ? .08 : .05);
-						ctx.beginPath();
-						ctx.roundRect(box.x, box.y, box.w, box.h, 12);
-						ctx.fill();
-					}
-					ctx.restore();
-					ctx.fillStyle = teamColor(box.name, .95);
-					ctx.font = "9px ui-monospace, monospace";
-					ctx.textAlign = "left";
-					ctx.textBaseline = "alphabetic";
-					ctx.fillText(box.queen ? `${box.name} · ♛ ${box.queen}` : box.name, box.x + 8, box.y + 11);
-				}
-			}
-			const waitingCount = waiting.length + inComb.size;
-			const carriedCount = carriedIds.size - inComb.size;
-			const visible = waiting.slice(0, MAX_TASK_CELLS);
-			if (inComb.size) {
-				for (const id of inComb) visible.push(taskById.get(id));
-				visible.sort((a, b) => order.get(a.id) - order.get(b.id));
-				visible.length = Math.min(visible.length, MAX_TASK_CELLS);
-			}
-			const cols = Math.min(5, Math.max(1, Math.ceil(Math.sqrt(visible.length || 1))));
-			const rows = Math.ceil(visible.length / cols);
-			const cellX = 38, cellY = 34;
-			taskCellsRef.current = [];
-			if (dragTaskRef.current === null && !dragBeeRef.current && dragBoxRef.current === null) {
-				ctx.fillStyle = COLORS.textDim;
-				ctx.font = "10px ui-monospace, monospace";
-				ctx.textAlign = "center";
-				ctx.textBaseline = "middle";
-				ctx.fillText(`task comb · ${waitingCount} waiting · ${carriedCount} carried`, center.x, 17);
-			}
-			const occupiedTaskCells = [];
-			visible.forEach((task, i) => {
-				const col = i % cols, row = Math.floor(i / cols);
-				const { x, y } = placeTaskCell({
-					x: center.x + (col - (cols - 1) / 2) * cellX,
-					y: center.y - (rows - 1) * cellY / 2 + row * cellY + (col % 2 ? cellY / 2 : 0)
-				}, teamBoxesRef.current, occupiedTaskCells, width);
-				occupiedTaskCells.push({
-					x,
-					y
-				});
-				const stranded = task.assignee && !live.has(task.assignee);
-				const team = task.team_id && teamById.get(task.team_id) || null;
-				const blocked = (task.depends_on || []).some((d) => !doneIds.has(d));
-				taskCellsRef.current.push({
-					x,
-					y,
-					task,
-					stranded,
-					team,
-					blocked
-				});
-			});
-			const cellById = new Map(taskCellsRef.current.map((c) => [c.task.id, c]));
-			ctx.save();
-			ctx.strokeStyle = fade(COLORS.accent, .3);
-			ctx.lineWidth = 1;
-			for (const cell of taskCellsRef.current) for (const dep of cell.task.depends_on || []) {
-				const from = cellById.get(dep);
-				if (!from) continue;
-				ctx.beginPath();
-				ctx.moveTo(from.x, from.y);
-				ctx.lineTo(cell.x, cell.y);
-				ctx.stroke();
-			}
-			ctx.restore();
-			for (const cell of taskCellsRef.current) {
-				const { x, y, task, stranded, team, blocked } = cell;
-				const lifted = dragPointRef.current && dragTaskRef.current === task.id;
-				if (lifted) ctx.globalAlpha = .3;
-				ctx.save();
-				if (blocked) ctx.setLineDash([3, 3]);
-				hex(x, y, TASK_CELL_RADIUS, stranded ? fade(COLORS.alert, .1) : team ? teamColor(team.name, .12) : fade(COLORS.accent, .12), stranded ? COLORS.alert : team ? teamColor(team.name, .8) : COLORS.accentDim);
-				ctx.restore();
-				ctx.fillStyle = stranded ? COLORS.alert : COLORS.accent;
-				ctx.font = "9px ui-monospace, monospace";
-				ctx.textAlign = "center";
-				ctx.textBaseline = "middle";
-				ctx.fillText(`#${task.id}`, x, y + .5);
-				if (lifted) ctx.globalAlpha = 1;
-			}
-			if (waitingCount > visible.length) {
-				ctx.fillStyle = COLORS.textDim;
-				ctx.font = "9px ui-monospace, monospace";
-				ctx.textAlign = "center";
-				ctx.textBaseline = "middle";
-				ctx.fillText(`+${waitingCount - visible.length} more`, center.x, 202);
-			}
-			hex(ownerNode.x, ownerNode.y, 8, fade(COLORS.accent, .09), COLORS.accentDim);
-			ctx.fillStyle = COLORS.accent;
-			ctx.font = "9px ui-monospace, monospace";
-			ctx.textAlign = "center";
-			ctx.textBaseline = "alphabetic";
-			ctx.fillText("owner", ownerNode.x, 253);
-			const carried = (name, id) => {
-				const f = flights.get(name);
-				const e = f?.leg && f.queue[0];
-				return !!e && e.id === id && e.kind === "fetch" === (f.leg.n === 1);
-			};
-			const beeData = grouped.map((r, i) => {
-				const name = r.user_id;
-				const seed = hue(name);
-				const harness = harnessStyle(r.flavor);
-				const mine = byAssignee.get(name) || [];
-				const held = mine.filter((t) => !inComb.has(t.id) && !carried(name, t.id));
-				const picked = held.find((t) => t.status === "picked_up");
-				const assigned = !picked && held.find((t) => t.status === "open");
-				const primary = picked || assigned;
-				const extras = held.filter((t) => !primary || t.id !== primary.id);
-				const phase = seed / 57;
-				const working = agentStatus(r) === "working";
-				const busy = mine.some((t) => t.status === "picked_up") || working;
-				const speed = busy ? 2.5 : 1;
-				const clustered = r.team_id && positioned.has(r.team_id);
-				const amp = (busy ? 26 : 18) * (clustered ? .55 : 1);
-				const q = still ? 0 : now / 8e3 * Math.PI * 2 * speed + phase;
-				return {
-					r,
-					name,
-					seed,
-					harness,
-					x: homes[i].x + (still ? 0 : Math.sin(q) * amp),
-					y: homes[i].y + (still ? 0 : Math.sin(q * 1.7 + phase) * amp * .55),
-					dx: still ? 1 : Math.cos(q),
-					dy: still ? 0 : Math.cos(q * 1.7 + phase) * .94,
-					q,
-					picked,
-					assigned,
-					primary,
-					extras,
-					working,
-					busy
-				};
-			});
-			for (const bee of beeData) {
-				for (const box of teamBoxesRef.current) {
-					if (bee.r.team_id === box.id) continue;
-					const m = 14;
-					if (bee.x <= box.x - m || bee.x >= box.x + box.w + m || bee.y <= box.y - m || bee.y >= box.y + box.h + m) continue;
-					const out = [
-						{
-							d: bee.x - (box.x - m),
-							x: box.x - m,
-							y: bee.y
-						},
-						{
-							d: box.x + box.w + m - bee.x,
-							x: box.x + box.w + m,
-							y: bee.y
-						},
-						{
-							d: bee.y - (box.y - m),
-							x: bee.x,
-							y: box.y - m
-						},
-						{
-							d: box.y + box.h + m - bee.y,
-							x: bee.x,
-							y: box.y + box.h + m
-						}
-					].reduce((a, b) => a.d <= b.d ? a : b);
-					bee.x = out.x;
-					bee.y = out.y;
-				}
-				bee.x = Math.max(16, Math.min(width - 16, bee.x));
-				bee.y = Math.max(34, Math.min(bee.busy ? 208 : 224, bee.y));
-			}
-			const dance = danceRef.current;
-			if (dance && !still) {
-				const u = (now - dance.start) / DANCE_MS;
-				if (u >= 1) danceRef.current = null;
-				else if (u >= 0) {
-					const ease = (v) => v * v * (3 - 2 * v);
-					const mix = ease(Math.min(1, u / .15, (1 - u) / .15));
-					const rx = Math.min(width * .38, 300);
-					const loop = (t) => {
-						const s = Math.sin(t), c = Math.cos(t), k = 1 + s * s;
-						return {
-							x: center.x + rx * c / k,
-							y: 128 + rx * .62 * s * c / k
-						};
-					};
-					ctx.save();
-					ctx.strokeStyle = fade(COLORS.accent, .28 * mix);
-					ctx.setLineDash([2, 5]);
-					ctx.beginPath();
-					for (let k = 0; k <= 96; k++) {
-						const p = loop(k / 96 * Math.PI * 2);
-						k ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y);
-					}
-					ctx.stroke();
-					ctx.restore();
-					beeData.forEach((bee, i) => {
-						const t = u * Math.PI * 4 + i / (beeData.length + .5) * Math.PI * 2;
-						const a = loop(t), b = loop(t + .01);
-						const tx = b.x - a.x, ty = b.y - a.y;
-						const len = Math.hypot(tx, ty) || 1;
-						const middle = Math.exp(-(((a.x - center.x) / 60) ** 2));
-						const shimmy = Math.sin(now / 35) * 7 * middle;
-						const fx = a.x - ty / len * shimmy, fy = a.y + tx / len * shimmy;
-						bee.x += (fx - bee.x) * mix;
-						bee.y += (fy - bee.y) * mix;
-						if (mix > .5) {
-							bee.dx = tx;
-							bee.dy = ty;
-						}
-						bee.dancing = true;
-					});
-				}
-			}
-			if (!still) for (const bee of beeData) flyErrand(bee, now, corner, taskById);
-			for (const bee of beeData) {
-				const { r, name, harness, x, y, dx, dy, q, picked, assigned, primary, extras, working, busy, dancing } = bee;
-				const doing = r.summaries?.find((s) => s.source !== "owner");
-				bees.set(name, {
-					x,
-					y,
-					task: primary,
-					node: machineName(r.node),
-					harness: harness.key,
-					doing: doing?.text,
-					error: r.activity?.error
-				});
-				ctx.save();
-				if (!agentShown(r, machineRef.current, harnessRef.current)) ctx.globalAlpha = .18;
-				if (assigned) token(assigned, x + 22, y + Math.sin(q * .8) * 3);
-				const bearing = Math.atan2(dy, dx);
-				ctx.save();
-				ctx.translate(x, y);
-				ctx.rotate(bearing);
-				if (working) {
-					ctx.save();
-					ctx.fillStyle = WORKING_HALO.fill;
-					ctx.strokeStyle = WORKING_HALO.color;
-					ctx.lineWidth = 2.5;
-					ctx.shadowColor = WORKING_HALO.color;
-					ctx.shadowBlur = 12;
-					ctx.beginPath();
-					ctx.arc(0, 0, 24, 0, Math.PI * 2);
-					ctx.fill();
-					ctx.stroke();
-					ctx.restore();
-				}
-				const flap = still ? 0 : Math.sin(now / 1e3 * (dancing ? 60 : busy ? 44 : 30)) * .35;
-				ctx.fillStyle = fade(COLORS.wing, .5);
-				ctx.beginPath();
-				ctx.ellipse(-2, -7, 6, 3, .45 + flap, 0, Math.PI * 2);
-				ctx.fill();
-				ctx.beginPath();
-				ctx.ellipse(-2, 7, 6, 3, -.45 - flap, 0, Math.PI * 2);
-				ctx.fill();
-				ctx.fillStyle = machineColor(r.node);
-				ctx.beginPath();
-				ctx.ellipse(0, 0, 12, 6, 0, 0, Math.PI * 2);
-				ctx.fill();
-				ctx.fillStyle = BEE_DARK;
-				ctx.fillRect(-5, -6, 4.5, 12);
-				ctx.fillRect(1, -6, 4.5, 12);
-				ctx.fillStyle = harness.color;
-				ctx.fillRect(-4, -6, 2.5, 12);
-				ctx.fillRect(2, -6, 2.5, 12);
-				ctx.fillStyle = BEE_DARK;
-				ctx.beginPath();
-				ctx.arc(11, 0, 3.5, 0, Math.PI * 2);
-				ctx.fill();
-				ctx.restore();
-				if (picked) token(picked, x, y + 16);
-				if (bee.cargo) token(bee.cargo, x + (picked ? -16 : 0), y + 16);
-				extras.slice(0, 4).forEach((task, j) => {
-					const a = -1.15 + j * .75;
-					token(task, x + Math.cos(a) * 25, y + Math.sin(a) * 22);
-				});
-				if (extras.length > 4) {
-					ctx.fillStyle = COLORS.textDim;
-					ctx.font = "8px ui-monospace, monospace";
-					ctx.textAlign = "center";
-					ctx.textBaseline = "middle";
-					ctx.fillText(`+${extras.length - 4}`, x + 29, y + 12);
-				}
-				const labelY = y + (picked || bee.cargo ? 35 : working ? 34 : 19);
-				ctx.font = "10px ui-monospace, monospace";
-				ctx.textBaseline = "alphabetic";
-				const markGap = 3;
-				const markW = ctx.measureText(harness.mark).width;
-				const shortName = name.length > 20 ? `${name.slice(0, 19)}…` : name;
-				const nameW = ctx.measureText(shortName).width;
-				const labelLeft = x - (markW + markGap + nameW) / 2;
-				ctx.textAlign = "left";
-				ctx.fillStyle = asText(harness.color);
-				ctx.fillText(harness.mark, labelLeft, labelY);
-				ctx.fillStyle = COLORS.textDim;
-				ctx.fillText(shortName, labelLeft + markW + markGap, labelY);
-				ctx.textAlign = "center";
-				ctx.font = "8px ui-monospace, monospace";
-				ctx.fillStyle = asText(machineColor(r.node));
-				ctx.fillText(machineName(r.node), x, labelY + 11);
-				const error = r.activity?.error;
-				const attention = error || r.activity && r.activity.status === "needs_attention";
-				if (attention) {
-					ctx.fillStyle = error ? COLORS.error : COLORS.attention;
-					ctx.font = `bold ${error ? 17 : 13}px ui-monospace, monospace`;
-					ctx.textBaseline = "alphabetic";
-					ctx.fillText("!", x, y - 14);
-				}
-				const myTeam = r.team_id && teamById.get(r.team_id) || null;
-				if (myTeam && myTeam.queen === name) {
-					ctx.fillStyle = COLORS.accent;
-					ctx.font = "bold 13px ui-monospace, monospace";
-					ctx.textAlign = "center";
-					ctx.textBaseline = "alphabetic";
-					ctx.fillText("♛", x, y - (attention ? 27 : 15));
-				}
-				ctx.restore();
-			}
-			if (dragTaskRef.current !== null && dragPointRef.current) {
-				const dragged = taskById.get(dragTaskRef.current);
-				if (dragged) token(dragged, dragPointRef.current.x, dragPointRef.current.y);
-			}
-			const dragBee = dragBeeRef.current && bees.get(dragBeeRef.current);
-			if (dragBee && dragPointRef.current) {
-				const p = dragPointRef.current;
-				const draggedRecipient = grouped.find((r) => r.user_id === dragBeeRef.current);
-				ctx.save();
-				ctx.strokeStyle = fade(COLORS.text, .3);
-				ctx.setLineDash([3, 4]);
-				ctx.beginPath();
-				ctx.moveTo(dragBee.x, dragBee.y);
-				ctx.lineTo(p.x, p.y);
-				ctx.stroke();
-				ctx.restore();
-				ctx.save();
-				ctx.globalAlpha = .85;
-				ctx.fillStyle = machineColor(draggedRecipient?.node);
-				ctx.beginPath();
-				ctx.ellipse(p.x, p.y, 12, 6, 0, 0, Math.PI * 2);
-				ctx.fill();
-				ctx.fillStyle = harnessStyle(draggedRecipient?.flavor).color;
-				ctx.fillRect(p.x - 4, p.y - 6, 2.5, 12);
-				ctx.fillRect(p.x + 2, p.y - 6, 2.5, 12);
-				ctx.restore();
-			}
-			const dropLabel = (label, ax, ay) => {
-				ctx.font = "11px ui-monospace, monospace";
-				const labelW = ctx.measureText(label).width + 14;
-				const lx = Math.max(5, Math.min(width - labelW - 5, ax - labelW / 2));
-				const ly = Math.max(5, ay);
-				ctx.fillStyle = COLORS.panel;
-				ctx.beginPath();
-				ctx.roundRect(lx, ly, labelW, 21, 6);
-				ctx.fill();
-				ctx.strokeStyle = COLORS.accent;
-				ctx.stroke();
-				ctx.fillStyle = COLORS.text;
-				ctx.textAlign = "left";
-				ctx.textBaseline = "middle";
-				ctx.fillText(label, lx + 7, ly + 11);
-			};
-			const banner = (text) => {
-				ctx.fillStyle = COLORS.accent;
-				ctx.font = "11px ui-monospace, monospace";
-				ctx.textAlign = "center";
-				ctx.textBaseline = "alphabetic";
-				ctx.fillText(text, width / 2, 18);
-			};
-			const targetBox = dropTeamRef.current != null && teamBoxesRef.current.find((b) => b.id === dropTeamRef.current);
-			const dropTarget = dropTargetRef.current && bees.get(dropTargetRef.current);
-			if ((dragTaskRef.current || dragBeeRef.current) && trashZone.classList.contains("over")) banner(dragBeeRef.current ? `release to stop ${dragBeeRef.current}` : `release to trash task #${dragTaskRef.current}`);
-			else if (dragTaskRef.current && dropTarget) {
-				ctx.save();
-				ctx.strokeStyle = COLORS.accent;
-				ctx.lineWidth = 2;
-				ctx.shadowColor = fade(COLORS.accent, .8);
-				ctx.shadowBlur = 13;
-				ctx.beginPath();
-				ctx.arc(dropTarget.x, dropTarget.y, 24, 0, Math.PI * 2);
-				ctx.stroke();
-				ctx.restore();
-				dropLabel(`assign #${dragTaskRef.current} to ${dropTargetRef.current}`, dropTarget.x, Math.max(5, dropTarget.y - 43));
-			} else if (dragTaskRef.current && targetBox) dropLabel(`assign #${dragTaskRef.current} to team ${targetBox.name}`, targetBox.x + targetBox.w / 2, Math.max(5, targetBox.y - 26));
-			else if (dragTaskRef.current) banner(`drop task #${dragTaskRef.current} on a bee, team, or trash corner`);
-			else if (dragBeeRef.current && targetBox) dropLabel(`move ${dragBeeRef.current} to team ${targetBox.name}`, targetBox.x + targetBox.w / 2, Math.max(5, targetBox.y - 26));
-			else if (dragBeeRef.current) {
-				const r = grouped.find((x) => x.user_id === dragBeeRef.current);
-				const home = r && r.team_id && teamById.get(r.team_id);
-				banner(home ? `release to take ${dragBeeRef.current} out of team ${home.name}` : `drop ${dragBeeRef.current} on a team`);
-			} else if (dragBoxRef.current !== null) {
-				const moving = teamBoxesRef.current.find((b) => b.id === dragBoxRef.current);
-				if (moving) banner(`release to place team ${moving.name}`);
-			}
-			const endpoint = (name) => name === "owner" ? ownerNode : bees.get(name) || ownerNode;
-			if (!still && pendingRef.current.length) {
-				const born = now;
-				streaksRef.current.push(...pendingRef.current.splice(0, 8).map((m) => ({
-					born,
-					a: { ...endpoint(m.sender) },
-					b: { ...endpoint(m.recipient) },
-					id: m.id
-				})));
-			} else if (still) pendingRef.current.length = 0;
-			streaksRef.current = streaksRef.current.filter((s) => now - s.born < 900);
-			if (!still) for (const s of streaksRef.current) {
-				const u = Math.min(1, (now - s.born) / 900);
-				const c = {
-					x: (s.a.x + s.b.x) / 2,
-					y: (s.a.y + s.b.y) / 2 - 40
-				};
-				for (let i = 9; i >= 0; i--) {
-					const p = point(s.a, s.b, c, Math.max(0, u - i * .025));
-					ctx.fillStyle = fade(COLORS.accent, (10 - i) / 13);
-					ctx.beginPath();
-					ctx.arc(p.x, p.y, i ? 1.2 : 2.5, 0, Math.PI * 2);
-					ctx.fill();
-				}
-			}
-			if (shipments.length) {
-				const born = now;
-				shipmentsRef.current.push(...shipments.map((task) => ({
-					born,
-					task,
-					a: { ...bees.get(task.assignee) || ownerNode },
-					b: corner
-				})));
-			} else if (still) pendingShipmentsRef.current.length = 0;
-			shipmentsRef.current = shipmentsRef.current.filter((s) => now - s.born < 1100);
-			if (!still) for (const shipment of shipmentsRef.current) {
-				const u = Math.min(1, (now - shipment.born) / 1100);
-				const c = {
-					x: (shipment.a.x + shipment.b.x) / 2,
-					y: Math.min(shipment.a.y, shipment.b.y) - 45
-				};
-				const p = point(shipment.a, shipment.b, c, u);
-				ctx.save();
-				ctx.globalAlpha = Math.min(1, (1 - u) * 2.4);
-				token(shipment.task, p.x, p.y);
-				ctx.restore();
-			}
-			const hovered = hoverRef.current && bees.get(hoverRef.current);
-			if (hovered) {
-				const said = hovered.error ? `! ${hovered.error}` : hovered.doing || hovered.task && hovered.task.title;
-				const title = said ? ` · ${said.length > 70 ? `${said.slice(0, 69)}…` : said}` : "";
-				const harnessLabel = harnessStyle(hovered.harness).label;
-				const label = `${hoverRef.current} · ${hovered.node} · ${harnessLabel}${title}`;
-				ctx.font = "10px ui-monospace, monospace";
-				const w = ctx.measureText(label).width + 12;
-				const tx = Math.max(4, Math.min(width - w - 4, hovered.x - w / 2));
-				const ty = Math.max(4, hovered.y - 31);
-				ctx.fillStyle = COLORS.panel;
-				ctx.beginPath();
-				ctx.roundRect(tx, ty, w, 19, 5);
-				ctx.fill();
-				ctx.strokeStyle = COLORS.line;
-				ctx.stroke();
-				ctx.fillStyle = COLORS.text;
-				ctx.textAlign = "left";
-				ctx.textBaseline = "middle";
-				ctx.fillText(label, tx + 6, ty + 10);
-			}
-			const taskCell = taskHoverRef.current;
-			if (!hovered && taskCell) {
-				const task = taskCell.task;
-				const stateLabel = taskCell.stranded ? `assigned to stopped ${task.assignee}` : taskCell.team ? `team ${taskCell.team.name}` : "waiting";
-				const blockedLabel = taskCell.blocked ? ` · blocked (after ${(task.depends_on || []).map((d) => `#${d}`).join(" ")})` : "";
-				const label = `#${task.id} · ${task.title} · ${stateLabel}${blockedLabel} · click to expand · drag to assign`;
-				ctx.font = "10px ui-monospace, monospace";
-				const w = Math.min(width - 16, ctx.measureText(label).width + 12);
-				const tx = Math.max(8, Math.min(width - w - 8, taskCell.x - w / 2));
-				const ty = Math.min(232, taskCell.y + 25);
-				ctx.fillStyle = COLORS.panel;
-				ctx.beginPath();
-				ctx.roundRect(tx, ty, w, 19, 5);
-				ctx.fill();
-				ctx.strokeStyle = taskCell.stranded ? COLORS.alert : COLORS.accentDim;
-				ctx.stroke();
-				ctx.fillStyle = COLORS.text;
-				ctx.textAlign = "left";
-				ctx.textBaseline = "middle";
-				ctx.fillText(label, tx + 6, ty + 10, w - 12);
-			}
-		};
-		drawRef.current = draw;
-		const at = (e) => {
-			const r = canvas.getBoundingClientRect();
-			return {
-				x: e.clientX - r.left,
-				y: e.clientY - r.top
-			};
-		};
-		const hit = (e) => {
-			const p = at(e);
-			return [...beesRef.current].find(([, b]) => Math.hypot(p.x - b.x, p.y - b.y) < 24)?.[0] || null;
-		};
-		const hitTask = (e) => {
-			const p = at(e);
-			return taskCellsRef.current.find((cell) => Math.hypot(p.x - cell.x, p.y - cell.y) < 20) || null;
-		};
-		const hitTeam = (e) => {
-			const p = at(e);
-			return teamBoxesRef.current.find((b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h) || null;
-		};
-		const trashZone = canvas.parentElement.querySelector(".hive-trash-zone");
-		let nativeTaskDrag = false;
-		const hitTrash = (e) => {
-			if (!trashZone.classList.contains("active")) return false;
-			const r = trashZone.getBoundingClientRect();
-			return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-		};
-		const highlightTrash = (e, kind) => {
-			trashZone.querySelector("strong").textContent = kind === "agent" ? "⌫ Stop agent" : "⌫ Trash task";
-			trashZone.querySelector("span").textContent = kind === "agent" ? "Drop agent here" : "Drop task here";
-			trashZone.classList.toggle("active", !!kind);
-			trashZone.classList.toggle("over", !!kind && hitTrash(e));
-		};
-		const stopBee = async (user) => {
-			const agent = (stateRef.current.recipients || []).find((r) => r.user_id === user);
-			if (!agent || !await confirmDialog(stopAgentPrompt(agent))) return;
-			const result = await stopRequest(user);
-			setDropStatus(!result.ok ? result.error : result.body.already_stopped ? `${user} is already stopped.` : `Stopped ${user}. Messages and tasks are kept; "resume agent" brings it back.`);
-			refresh();
-		};
-		const removeTask = async (id) => {
-			const task = taskIndexRef.current.byId.get(id);
-			if (!task) return;
-			try {
-				if (!await trashTask(task)) return;
-				setSelectedTask((selected) => selected === id ? null : selected);
-				setDropStatus(`Trashed task #${id}.`);
-				refresh();
-			} catch (err) {
-				setDropStatus(`${err.message} Refresh to check the task before retrying.`);
-			}
-		};
-		const hasTask = (e) => Array.from(e.dataTransfer?.types || []).includes(TASK_DRAG_TYPE);
-		const taskId = (e) => {
-			const raw = e.dataTransfer?.getData("application/x-agent-swarm-task") || e.dataTransfer?.getData("text/plain");
-			return /^\d+$/.test(raw || "") ? Number(raw) : null;
-		};
-		const clearDrop = () => {
-			nativeTaskDrag = false;
-			trashZone.classList.remove("active", "over");
-			dragTaskRef.current = null;
-			dragBeeRef.current = null;
-			dragPointRef.current = null;
-			dropTargetRef.current = null;
-			dropTeamRef.current = null;
-			dragBoxRef.current = null;
-			canvas.style.cursor = "default";
-			if (reduced) draw(performance.now(), true);
-		};
-		const teamCenter = (id) => {
-			const stored = teamPos.get(id);
-			if (stored) return stored;
-			const members = (stateRef.current.recipients || []).filter((r) => r.team_id === id && r.pane_alive).map((r) => beesRef.current.get(r.user_id)).filter(Boolean);
-			if (members.length) return {
-				x: members.reduce((s, b) => s + b.x, 0) / members.length,
-				y: members.reduce((s, b) => s + b.y, 0) / members.length
-			};
-			const box = teamBoxesRef.current.find((b) => b.id === id);
-			return box ? {
-				x: box.x + box.w / 2,
-				y: box.y + box.h / 2
-			} : null;
-		};
-		const patchDropped = async (id, target, label = target) => {
-			const result = await assignTask(id, target);
-			setDropStatus(result.ok ? `Assigned #${id} to ${label}.` : result.error);
-			if (result.ok) refresh();
-		};
-		const assign = async (id, assignee) => {
-			const task = taskIndexRef.current.byId.get(id);
-			if (!task || task.status === "done") {
-				setDropStatus(`Task #${id} cannot be assigned by drag.`);
-				return;
-			}
-			if (task.assignee === assignee) {
-				setDropStatus(`#${id} is already assigned to ${assignee}.`);
-				return;
-			}
-			await patchDropped(id, assignee);
-		};
-		const assignTeam = async (id, box) => {
-			const task = taskIndexRef.current.byId.get(id);
-			if (!task || task.status === "done") {
-				setDropStatus(`Task #${id} cannot be assigned by drag.`);
-				return;
-			}
-			if (task.team_id === box.id) {
-				setDropStatus(`#${id} is already assigned to team ${box.name}.`);
-				return;
-			}
-			await patchDropped(id, `t:${box.id}`, `team ${box.name}`);
-		};
-		const setBeeTeam = async (user, teamId, doneLabel) => {
-			const moved = await setAgentTeam(user, teamId);
-			setDropStatus(moved ? doneLabel : `Could not move ${user}.`);
-			if (moved) refresh();
-		};
-		let press = null;
-		let suppressClick = false;
-		const pointerDown = (e) => {
-			if (e.button !== 0) return;
-			const bee = hit(e);
-			if (bee) {
-				press = {
-					bee,
-					start: at(e),
-					moved: false
-				};
-				canvas.setPointerCapture(e.pointerId);
-				return;
-			}
-			const cell = hitTask(e);
-			if (cell) {
-				press = {
-					id: cell.task.id,
-					start: at(e),
-					moved: false
-				};
-				canvas.setPointerCapture(e.pointerId);
-				return;
-			}
-			const box = hitTeam(e);
-			if (!box) return;
-			const p = at(e);
-			const c = teamCenter(box.id) || {
-				x: box.x + box.w / 2,
-				y: box.y + box.h / 2
-			};
-			press = {
-				boxId: box.id,
-				start: p,
-				off: {
-					x: c.x - p.x,
-					y: c.y - p.y
-				},
-				moved: false
-			};
-			canvas.setPointerCapture(e.pointerId);
-		};
-		const pointerMove = (e) => {
-			if (!press) return;
-			const p = at(e);
-			if (!press.moved && Math.hypot(p.x - press.start.x, p.y - press.start.y) < 5) return;
-			press.moved = true;
-			hoverRef.current = null;
-			taskHoverRef.current = null;
-			if (press.boxId != null) {
-				dragBoxRef.current = press.boxId;
-				teamPos.set(press.boxId, {
-					x: p.x + press.off.x,
-					y: p.y + press.off.y
-				});
-				canvas.style.cursor = "grabbing";
-				if (reduced) draw(performance.now(), true);
-				return;
-			}
-			dragPointRef.current = p;
-			highlightTrash(e, press.bee ? "agent" : "task");
-			if (press.bee) {
-				dragBeeRef.current = press.bee;
-				const box = hitTeam(e);
-				dropTeamRef.current = box ? box.id : null;
-				canvas.style.cursor = hitTrash(e) ? "copy" : "grabbing";
-			} else {
-				dragTaskRef.current = press.id;
-				dropTargetRef.current = hit(e);
-				const box = dropTargetRef.current ? null : hitTeam(e);
-				dropTeamRef.current = box ? box.id : null;
-				canvas.style.cursor = hitTrash(e) || dropTargetRef.current || dropTeamRef.current != null ? "copy" : "grabbing";
-			}
-			if (reduced) draw(performance.now(), true);
-		};
-		const pointerUp = async (e) => {
-			if (!press) return;
-			const { id, bee, boxId, moved } = press;
-			press = null;
-			if (!moved) return;
-			suppressClick = true;
-			if (boxId != null) {
-				savePos();
-				clearDrop();
-				return;
-			}
-			const trash = hitTrash(e);
-			const targetBee = hit(e);
-			const box = hitTeam(e);
-			clearDrop();
-			if (trash) {
-				if (bee) await stopBee(bee);
-				else await removeTask(id);
-				return;
-			}
-			if (bee) {
-				const r = (stateRef.current.recipients || []).find((x) => x.user_id === bee);
-				const teams = stateRef.current.teams || [];
-				const current = r && teams.find((t) => t.id === r.team_id);
-				if (box && (!current || current.id !== box.id)) await setBeeTeam(bee, box.id, `Moved ${bee} to team ${box.name}.`);
-				else if (!box && current) await setBeeTeam(bee, null, `Removed ${bee} from team ${current.name}.`);
-				return;
-			}
-			if (targetBee) await assign(id, targetBee);
-			else if (box) await assignTeam(id, box);
-		};
-		const pointerCancel = () => {
-			press = null;
-			clearDrop();
-		};
-		const move = (e) => {
-			if (press) return;
-			hoverRef.current = hit(e);
-			taskHoverRef.current = hoverRef.current ? null : hitTask(e);
-			const overBox = !hoverRef.current && !taskHoverRef.current && hitTeam(e);
-			canvas.style.cursor = hoverRef.current ? "pointer" : taskHoverRef.current || overBox ? "grab" : "default";
-			if (reduced) draw(performance.now(), true);
-		};
-		const leave = () => {
-			if (press) return;
-			hoverRef.current = null;
-			taskHoverRef.current = null;
-			if (dragTaskRef.current && !nativeTaskDrag) clearDrop();
-			else {
-				canvas.style.cursor = "default";
-				if (reduced) draw(performance.now(), true);
-			}
-		};
-		const click = (e) => {
-			if (suppressClick) {
-				suppressClick = false;
-				return;
-			}
-			const name = hit(e);
-			if (name) {
-				location.hash = focusHash(name);
-				return;
-			}
-			const cell = hitTask(e);
-			if (cell) setSelectedTask((id) => id === cell.task.id ? null : cell.task.id);
-		};
-		const dragStart = (e) => {
-			if (!hasTask(e)) return;
-			nativeTaskDrag = true;
-			dragTaskRef.current = taskId(e);
-			highlightTrash(e, "task");
-		};
-		const dragOver = (e) => {
-			if (!hasTask(e)) return;
-			const id = taskId(e);
-			e.preventDefault();
-			e.dataTransfer.dropEffect = "move";
-			dragTaskRef.current = id;
-			nativeTaskDrag = true;
-			highlightTrash(e, "task");
-			dropTargetRef.current = hit(e);
-			const box = dropTargetRef.current ? null : hitTeam(e);
-			dropTeamRef.current = box ? box.id : null;
-			canvas.style.cursor = hitTrash(e) || dropTargetRef.current || dropTeamRef.current != null ? "copy" : "not-allowed";
-			if (reduced) draw(performance.now(), true);
-		};
-		const dragLeave = () => {
-			dropTargetRef.current = null;
-			dropTeamRef.current = null;
-			trashZone.classList.remove("over");
-			canvas.style.cursor = "default";
-			if (reduced) draw(performance.now(), true);
-		};
-		const drop = async (e) => {
-			if (!hasTask(e)) return;
-			const id = taskId(e);
-			const trash = hitTrash(e);
-			const assignee = hit(e);
-			const box = hitTeam(e);
-			e.preventDefault();
-			clearDrop();
-			if (id === null) return;
-			if (trash) await removeTask(id);
-			else if (assignee) await assign(id, assignee);
-			else if (box) await assignTeam(id, box);
-		};
-		window.__hive = {
-			bees: () => beesRef.current,
-			teamBoxes: () => teamBoxesRef.current,
-			taskCells: () => taskCellsRef.current,
-			dancing: () => danceRef.current !== null,
-			errands: () => [...flightsRef.current].map(([name, f]) => ({
-				name,
-				queue: f.queue.map((e) => `${e.kind}:${e.id}`),
-				leg: f.leg && f.leg.n
-			}))
-		};
-		canvas.addEventListener("mousemove", move);
-		canvas.addEventListener("mouseleave", leave);
-		canvas.addEventListener("click", click);
-		canvas.addEventListener("pointerdown", pointerDown);
-		canvas.addEventListener("pointermove", pointerMove);
-		canvas.addEventListener("pointerup", pointerUp);
-		canvas.addEventListener("pointercancel", pointerCancel);
-		canvas.addEventListener("dragover", dragOver);
-		canvas.addEventListener("dragleave", dragLeave);
-		canvas.addEventListener("drop", drop);
-		canvas.addEventListener("dragend", clearDrop);
-		window.addEventListener("dragstart", dragStart);
-		window.addEventListener("drop", clearDrop);
-		window.addEventListener("dragend", clearDrop);
-		const offTheme = onTheme(() => {
-			if (reduced) draw(performance.now(), true);
-		});
-		const resize = new ResizeObserver(() => {
-			if (reduced) draw(performance.now(), true);
-		});
-		resize.observe(canvas);
-		if (reduced) draw(performance.now(), true);
-		else {
-			const tick = (now) => {
-				if (!document.hidden && now - lastDraw >= 32) {
-					draw(now);
-					lastDraw = now;
-				}
-				frame = requestAnimationFrame(tick);
-			};
-			frame = requestAnimationFrame(tick);
-		}
-		return () => {
-			resize.disconnect();
-			offTheme();
-			cancelAnimationFrame(frame);
-			drawRef.current = null;
-			delete window.__hive;
-			canvas.removeEventListener("mousemove", move);
-			canvas.removeEventListener("mouseleave", leave);
-			canvas.removeEventListener("click", click);
-			canvas.removeEventListener("pointerdown", pointerDown);
-			canvas.removeEventListener("pointermove", pointerMove);
-			canvas.removeEventListener("pointerup", pointerUp);
-			canvas.removeEventListener("pointercancel", pointerCancel);
-			canvas.removeEventListener("dragover", dragOver);
-			canvas.removeEventListener("dragleave", dragLeave);
-			canvas.removeEventListener("drop", drop);
-			canvas.removeEventListener("dragend", clearDrop);
-			window.removeEventListener("dragstart", dragStart);
-			window.removeEventListener("drop", clearDrop);
-			window.removeEventListener("dragend", clearDrop);
-		};
-	}, [compact]);
-	h(() => {
-		if (matchMedia("(prefers-reduced-motion: reduce)").matches && drawRef.current) drawRef.current(performance.now(), true);
-	}, [
-		state,
-		machine,
-		harness
-	]);
-	return m$1`<div class="hive-panel">${compact ? compactBody || m$1`<${CompactBees} state=${state} machine=${machine} harness=${harness} />` : m$1`<div class="hive-scroll"><canvas ref=${canvasRef} tabindex="0"
-    aria-label="Live activity map. Body color and the name under each bee show its machine. Stripe color and the symbol by its name show its harness. Drag a comb cell or task card onto a bee or team outline to assign the task, or onto the trash corner to delete it; drop a bee on that corner to stop its agent (resume agent brings it back). Drag a bee into or out of a team outline to change its team. Drag a team outline by its empty space to move the team. Keyboard and touch: use the task assignee select, the sidebar team boxes and the stop button on the agent page."></canvas><div class="hive-trash-zone" aria-hidden="true"><strong>⌫ Trash task</strong><span>Drop task here</span></div></div>`}
-    <div class="harness-legend" aria-label="Bee harness legend">
-      <span class="legend-title">Body = machine · stripes + symbol = harness</span>
-      <span class="working-halo-key" style=${`--working:${WORKING_HALO.color}`}><span aria-hidden="true"></span>Green halo = working</span>
-      ${legendHarnesses.map((h) => compact ? m$1`<span class="harness-key" key=${h.key}>
-            <span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span>${h.label}</span>` : m$1`<button type="button" class="harness-key" key=${h.key} aria-pressed=${harness === h.key}
-            title=${harness === h.key ? "Click to show all harnesses" : `Highlight only ${h.label} agents`}
-            onClick=${() => setHarness(harness === h.key ? null : h.key)}>
-            <span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span>${h.label}</button>`)}
-      ${!compact && !matchMedia("(prefers-reduced-motion: reduce)").matches && m$1`<button type="button" class="hive-dance"
-        title="Every bee flies a figure eight for a few seconds"
-        onClick=${() => {
-		if (!danceRef.current) danceRef.current = { start: performance.now() };
-	}}>🐝 waggle dance</button>`}
-    </div>
-    <div class="hive-task-picker"><label>Expand task <select value=${selectedTask ?? ""}
-      onChange=${(e) => setSelectedTask(e.target.value ? Number(e.target.value) : null)}>
-      <option value="">${compact ? "Choose a task…" : "Click a honeycomb or choose a task…"}</option>
-      ${(state.tasks || []).filter((t) => t.status !== "done" || t.id === selectedTask).map((t) => m$1`<option value=${t.id}>#${t.id} · ${t.title}</option>`)}
-    </select></label></div>
-    ${taskDetail && m$1`<${HiveTaskDetail} key=${taskDetail.id} task=${taskDetail} state=${state} refresh=${refresh} onClose=${() => setSelectedTask(null)} />`}
-    <span class="hive-drop-status" role="status" aria-live="polite">${dropStatus}</span></div>`;
-}
-//#endregion
-//#region web/src/tabs.js
-function forwardShortcuts(frame) {
-	let win;
-	try {
-		win = frame.contentWindow;
-		win.document;
-	} catch {
-		return;
-	}
-	win.addEventListener("keydown", (e) => {
-		if (!(e.altKey || e.ctrlKey || e.metaKey)) return;
-		const copy = new KeyboardEvent("keydown", {
-			key: e.key,
-			code: e.code,
-			altKey: e.altKey,
-			ctrlKey: e.ctrlKey,
-			metaKey: e.metaKey,
-			shiftKey: e.shiftKey,
-			repeat: e.repeat,
-			cancelable: true
-		});
-		if (!window.dispatchEvent(copy)) e.preventDefault();
-	});
-	win.addEventListener("keyup", (e) => {
-		if (e.key === "Control" || e.key === "Meta") window.dispatchEvent(new KeyboardEvent("keyup", {
-			key: e.key,
-			code: e.code
-		}));
-	});
-	win.addEventListener("blur", () => window.dispatchEvent(new Event("blur")));
-}
-function TabView({ name, tabs }) {
-	if (!tabs.includes(name)) return m$1`<div class="empty">No tab named <b>${name}</b>. Tabs come from the hub's
-      <code>AGENT_SWARM_TABS</code> setting, e.g. <code>usage=http://127.0.0.1:8531</code>.</div>`;
-	const src = `/tabs/${encodeURIComponent(name)}/`;
-	return m$1`<section class="tab-view">
-    <div class="tab-bar"><h2>${name}</h2><a class="mini" href=${src} target="_blank" rel="noopener">open alone ↗</a></div>
-    <iframe key=${name} class="tab-frame" src=${src} title=${name} onLoad=${(e) => forwardShortcuts(e.currentTarget)}></iframe>
-  </section>`;
-}
-//#endregion
-//#region web/src/nav-more.js
-var Place = ({ n }) => n ? m$1`<span class="view-place" aria-hidden="true">${n}</span>` : null;
-function MoreMenu({ items }) {
-	const [open, setOpen] = d(false);
-	const wrap = A(null);
-	const button = A(null);
-	const id = g();
-	const active = items.find((i) => i.on);
-	const places = items.map((i) => i.n).filter(Boolean);
-	_(() => {
-		if (!open) return;
-		const outside = (e) => {
-			if (!wrap.current?.contains(e.target)) setOpen(false);
-		};
-		const key = (e) => {
-			if (e.key !== "Escape" || e.defaultPrevented) return;
-			setOpen(false);
-			button.current?.focus();
-		};
-		let later;
-		const left = () => {
-			clearTimeout(later);
-			later = setTimeout(() => {
-				if (document.activeElement?.tagName === "IFRAME") setOpen(false);
-			});
-		};
-		document.addEventListener("pointerdown", outside, true);
-		document.addEventListener("keydown", key);
-		addEventListener("blur", left);
-		return () => {
-			clearTimeout(later);
-			document.removeEventListener("pointerdown", outside, true);
-			document.removeEventListener("keydown", key);
-			removeEventListener("blur", left);
-		};
-	}, [open]);
-	return m$1`<div class="nav-more" ref=${wrap}
-    onFocusOut=${(e) => {
-		if (e.relatedTarget && !wrap.current?.contains(e.relatedTarget)) setOpen(false);
-	}}>
-    <button type="button" ref=${button} class=${`nav-more-button ${active ? "on" : ""}`}
-      aria-expanded=${open} aria-controls=${id}
-      aria-label=${active ? `More views, showing ${active.label}` : "More views"}
-      onClick=${() => setOpen(!open)}>
-      ${active ? m$1`<span class="nav-more-word">more ·</span><span class="nav-more-current">${active.label}</span>` : "more"}<span class="nav-more-caret" aria-hidden="true">▾</span>
-      ${places.length > 0 && m$1`<${Place} n=${[.../* @__PURE__ */ new Set([places[0], places.at(-1)])].join("–")} />`}
-    </button>
-    <div class="nav-more-list" id=${id} hidden=${!open}>
-      ${items.map((i) => m$1`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}
-        aria-current=${i.on ? "page" : null} ...${i.keys}
-        onClick=${(e) => {
-		if (!(e.ctrlKey || e.metaKey || e.shiftKey)) setOpen(false);
-	}}>${i.label}<${Place} n=${i.n} /></a>`)}
-    </div>
-  </div>`;
-}
-//#endregion
-//#region web/src/usage-summary.js
-var REFRESH_MS = 12e4;
-var resetFormat = new Intl.DateTimeFormat(void 0, {
-	weekday: "short",
-	hour: "2-digit",
-	minute: "2-digit",
-	hourCycle: "h23"
-});
-function ProviderUsage({ provider }) {
-	const { label, percent, resets_at, severity, error } = provider;
-	const measured = Number.isInteger(percent) && percent >= 0 && percent <= 100;
-	const reset = resets_at ? new Date(resets_at) : null;
-	const resets = reset && Number.isFinite(reset.getTime()) ? ` · resets ${resetFormat.format(reset)}` : "";
-	const detail = measured ? `${label} ${percent}% used${resets}` : `${label}: unavailable${error ? ` · ${error}` : ""}`;
-	return m$1`<span class=${`usage-provider ${measured ? severity === "critical" || severity === "warning" ? severity : "normal" : "unavailable"}`}
-    role="img" aria-label=${detail} title=${detail}>
-    <span class="usage-provider-label">${label}</span>
-    <span class="usage-percent">${measured ? `${percent}%` : "—"}</span>
-    <span class="usage-track" aria-hidden="true">
-      ${measured && m$1`<span class="usage-fill" style=${{ width: `${percent}%` }}></span>`}
-    </span>
-  </span>`;
-}
-function UsageSummary({ tabs }) {
-	const [summary, setSummary] = d(null);
-	const loading = A(false);
-	usePoll(async (signal) => {
-		if (loading.current) return;
-		loading.current = true;
-		const { ok, body: next } = await api("/api/usage-summary", {
-			signal,
-			cache: "no-store"
-		});
-		loading.current = false;
-		if (signal.aborted) return;
-		if (ok && Array.isArray(next?.providers)) setSummary(next);
-		else setSummary((current) => current && {
-			...current,
-			stale: true
-		});
-	}, REFRESH_MS, [], { visible: true });
-	const providers = summary?.providers.filter((p) => typeof p?.label === "string" && p.label);
-	if (!providers?.length) return null;
-	const detailsTab = tabs.includes("usage");
-	const content = m$1`
-    <span class="usage-summary-caption">weekly${summary.stale && m$1`<span class="usage-stale">stale</span>`}</span>
-    <span class="usage-providers">
-      ${providers.map((p, i) => m$1`<${ProviderUsage} key=${p.id ?? i} provider=${p} />`)}
-    </span>`;
-	return detailsTab ? m$1`<a class="usage-summary" href=${tabHash("usage")} title="Open the usage tab">${content}</a>` : m$1`<div class="usage-summary" role="group" aria-label="Weekly usage">${content}</div>`;
 }
 //#endregion
 //#region web/src/board.js
@@ -16217,6 +14480,670 @@ function BoardView({ teamId, postId, view, teams, now, tasksView, onCreateTask }
     ${postId !== null && m$1`<a href=${feed}>Back to feed</a>`}
     ${forum ? m$1`<${Forum} key=${postId ?? "feed"} teamId=${teamId} postId=${postId} team=${team} now=${now} onLoad=${setForumName} />` : tasksView}
   </section>`;
+}
+//#endregion
+//#region web/src/combs.js
+var CELL = 44;
+var LARGE_CELL = 60;
+function cells(count, width) {
+	const columns = Math.min(6, Math.max(2, Math.floor(width / CELL)));
+	const w = Math.min(LARGE_CELL, width / columns), h = w * 1.15, places = [];
+	for (let row = 0; places.length < count; row++) for (let x = 0; x < columns - row % 2 && places.length < count; x++) places.push({
+		left: (x + row % 2 / 2) * w,
+		top: row * w * .87,
+		width: w,
+		height: h
+	});
+	return {
+		places,
+		height: count ? places[count - 1].top + h : 0
+	};
+}
+function Tip({ r, state, mark, at, pinned, onCreateTask }) {
+	const box = A(null), st = STATE[agentStatus(r)] || STATE.unknown;
+	const team = (state.teams || []).find((t) => t.id === r.team_id);
+	_(() => {
+		const el = box.current, room = el.offsetParent.getBoundingClientRect(), cell = at.getBoundingClientRect();
+		const below = cell.bottom + 6 + el.offsetHeight <= innerHeight || cell.top - 6 - el.offsetHeight < 0;
+		el.style.left = `${Math.max(0, Math.min(room.width - el.offsetWidth, cell.left + cell.width / 2 - el.offsetWidth / 2 - room.left))}px`;
+		el.style.top = `${(below ? cell.bottom + 6 : cell.top - 6 - el.offsetHeight) - room.top}px`;
+	});
+	const does = r.activity?.error || st.cls === "attention" && r.activity?.detail || agentPreview(r);
+	return m$1`<div ref=${box} class=${`comb-tip ${pinned ? "pinned" : ""}`} role=${pinned ? "group" : "tooltip"} id="comb-tip" aria-label=${pinned ? r.user_id : null}>
+    <p><b>${r.user_id}</b><${Crown} teams=${state.teams} user=${r.user_id} /> <span class="dim">${team?.name || "no team"} · ${harnessStyle(r.flavor).label} · ${machineName(r.node)}</span></p>
+    <p><span class=${`status ${st.cls}`}></span> ${mark ? m$1`<b class=${mark.cls}>${mark.word}</b> · ` : ""}${st.word}${r.activity?.since ? m$1` <span class="dim">· since ${rel(r.activity.since, state.now)}</span>` : ""}</p>
+    ${does && m$1`<p class="comb-does">${does}</p>`}
+    ${pinned && m$1`<p class="comb-actions"><a class="act" href=${agentHash(r.user_id)}>open chat</a>
+      <button type="button" class="mini" onClick=${() => onCreateTask({ user: r.user_id })}>+ task</button></p>`}
+  </div>`;
+}
+var MARKS = {
+	question: {
+		sign: "?",
+		word: "asks you",
+		cls: "asks"
+	},
+	screen: {
+		sign: "!",
+		word: "its screen asks",
+		cls: "trouble"
+	},
+	stuck: {
+		sign: "!",
+		word: "stuck",
+		cls: "trouble"
+	},
+	error: {
+		sign: "!",
+		word: "error",
+		cls: "trouble"
+	}
+};
+/** `cards`: what waits for the owner (waiting.js), marked on the bees. */
+function Combs({ state, cards, harness = null, onCreateTask }) {
+	const grid = A(null), root = A(null), touch = A(false);
+	const [width, setWidth] = d(0);
+	const [tip, setTip] = d(null);
+	_(() => {
+		const measure = () => {
+			const el = grid.current?.querySelector(".comb-cells");
+			if (el) setWidth(el.clientWidth);
+		};
+		const watch = new ResizeObserver(measure);
+		watch.observe(grid.current);
+		measure();
+		return () => watch.disconnect();
+	}, []);
+	h(() => {
+		if (!tip?.pinned) return;
+		const away = (e) => {
+			if (!root.current?.contains(e.target) || !e.target.closest(".comb-tip, .comb-cell")) setTip(null);
+		};
+		const key = (e) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				setTip(null);
+			}
+		};
+		document.addEventListener("pointerdown", away);
+		document.addEventListener("keydown", key);
+		return () => {
+			document.removeEventListener("pointerdown", away);
+			document.removeEventListener("keydown", key);
+		};
+	}, [tip?.pinned]);
+	const marks = /* @__PURE__ */ new Map();
+	for (const card of [...cards].reverse()) marks.set(card.user, MARKS[card.kind]);
+	const live = state.recipients.filter((r) => r.pane_alive), teams = state.teams || [];
+	const combs = [...teams, null].map((team) => ({
+		team,
+		members: live.filter((r) => team ? r.team_id === team.id : !teams.some((t) => t.id === r.team_id)).sort((a, b) => (b.user_id === team?.queen) - (a.user_id === team?.queen) || a.user_id.localeCompare(b.user_id))
+	})).filter((c) => c.members.length);
+	const works = (r) => agentStatus(r) === "working";
+	const shown = tip && live.find((r) => r.user_id === tip.user);
+	return m$1`<section class="combs-box" aria-label="Agents by team" ref=${root}>
+    <h2>agents <span class="count">· ${live.filter(works).length} of ${live.length} work</span></h2>
+    <div class="combs" ref=${grid}>
+      ${combs.map(({ team, members }) => {
+		const { places, height } = cells(members.length, width || 174), busy = members.filter(works).length;
+		return m$1`<section class="comb" key=${team?.id ?? "none"} style=${`--hue:${hue(team?.name || "")}`}>
+          <h3>${team ? m$1`<a href=${boardHash(team.id)} title=${`Open ${team.name}'s board`}>${team.name}</a>` : m$1`<span>no team</span>`}
+            <span class="dim">${members.length}</span>${busy > 0 && m$1`<span class="comb-busy" title=${`${busy} work`}>● ${busy}</span>`}</h3>
+          <div class="comb-cells" style=${`height:${height}px`}>${members.map((r, i) => {
+			const mark = marks.get(r.user_id), on = works(r), place = places[i];
+			const st = STATE[agentStatus(r)] || STATE.unknown;
+			const named = (on || mark) && r.user_id.length * 6 <= place.width * .8;
+			return m$1`<a key=${r.user_id} href=${agentHash(r.user_id)}
+              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
+              style=${`left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`}
+              aria-label=${[
+				r.user_id,
+				mark?.word,
+				st.word,
+				machineName(r.node),
+				harnessStyle(r.flavor).label
+			].filter(Boolean).join(", ")}
+              aria-describedby=${tip?.user === r.user_id ? "comb-tip" : null}
+              onPointerDown=${(e) => {
+				touch.current = e.pointerType === "touch";
+			}}
+              onPointerEnter=${(e) => {
+				const at = e.currentTarget;
+				if (e.pointerType === "mouse") setTip((t) => t?.pinned ? t : {
+					user: r.user_id,
+					at
+				});
+			}}
+              onPointerLeave=${() => setTip((t) => t?.pinned ? t : null)}
+              onFocus=${(e) => {
+				const at = e.currentTarget;
+				if (!touch.current && at.matches(":focus-visible")) setTip({
+					user: r.user_id,
+					at
+				});
+			}}
+              onBlur=${() => setTip((t) => t?.pinned ? t : null)}
+              onKeyDown=${() => {
+				touch.current = false;
+			}}
+              onClick=${(e) => {
+				if (!touch.current) return;
+				e.preventDefault();
+				const at = e.currentTarget;
+				setTip((t) => t?.pinned && t.user === r.user_id ? null : {
+					user: r.user_id,
+					at,
+					pinned: true
+				});
+			}}>
+              <svg class="comb-wax" viewBox="0 0 50 58" aria-hidden="true"><path d="M25 2 48 15.5V42.5L25 56 2 42.5V15.5Z" /></svg>
+              <${Bee} node=${r.node} flavor=${r.flavor} working=${on} error=${r.activity?.error} />
+              ${mark && !r.activity?.error && m$1`<span class="comb-mark" aria-hidden="true">${mark.sign}</span>`}
+              ${named && m$1`<span class="comb-name" aria-hidden="true">${r.user_id}</span>`}
+            </a>`;
+		})}</div>
+        </section>`;
+	})}
+    </div>
+    ${!live.length && m$1`<p class="empty">No agent runs now.</p>`}
+    ${shown && m$1`<${Tip} key=${shown.user_id} r=${shown} state=${state} mark=${marks.get(shown.user_id)} at=${tip.at} pinned=${tip.pinned} onCreateTask=${onCreateTask} />`}
+    <details class="comb-key"><summary>what the bees show</summary>
+      <p>Large, with a green ring: works. Small: idle. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks.</p>
+      <p>The body's colour is the machine, the stripes are the harness:
+        ${harnessChoices(state.recipients).map((h) => m$1` <span class="harness-key" key=${h.key}><span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span> ${h.label}</span>`)}</p>
+    </details>
+  </section>`;
+}
+//#endregion
+//#region web/src/seen.js
+var shown = /* @__PURE__ */ new Map();
+var showing = (agent, id) => {
+	if (id) shown.set(agent, id);
+	else shown.delete(agent);
+};
+var seenIn = (agent) => shown.has(agent) && !document.hidden ? shown.get(agent) : null;
+//#endregion
+//#region web/src/composer.js
+async function ownerSend(message) {
+	const res = await api("/owner/send", { json: message });
+	return res.status ? deliveryOutcome(res.status >= 200 && res.status < 300, res.body) : null;
+}
+function Resend({ m, refresh }) {
+	const [busy, setBusy] = d(false);
+	const [sent, setSent] = d(false);
+	const [note, setNote] = d("");
+	const clientId = A(null);
+	const resend = async () => {
+		if (busy || sent) return;
+		if (m.status === "unknown" && !await confirmDialog("The agent may already have it. Send it again as a new message?")) return;
+		if (!clientId.current) clientId.current = newClientId();
+		setBusy(true);
+		setNote("");
+		const outcome = await ownerSend({
+			recipient: m.recipient,
+			content: m.content,
+			context: m.context,
+			attachments: m.attachments || [],
+			reply_to: m.reply_to ?? null,
+			client_id: clientId.current
+		});
+		if (!outcome) setNote(`not confirmed: ${unansweredOutcome().reason}`);
+		else if (["delivered", "held"].includes(outcome.status)) setSent(true);
+		else setNote(`${outcome.status}: ${outcome.reason}`);
+		setBusy(false);
+		refresh();
+	};
+	return m$1`<button type="button" class="resend" disabled=${busy || sent} onClick=${resend}
+    aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
+    title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
+}
+function CancelHeld({ m, refresh }) {
+	const [busy, setBusy] = d(false);
+	const [note, setNote] = d("");
+	const cancel = async () => {
+		if (busy) return;
+		setBusy(true);
+		setNote("");
+		const result = await controlRequest(`/api/messages/${m.id}/cancel`);
+		if (!result.ok) setNote(result.error ? `not cancelled: ${result.error}` : "cancel not confirmed");
+		setBusy(false);
+		refresh();
+	};
+	return m$1`<button type="button" class="resend" disabled=${busy || !!m.cancel_wanted} onClick=${cancel}
+    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy || m.cancel_wanted ? "cancelling…" : "cancel"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
+}
+var sentNow = /* @__PURE__ */ new Set();
+function SendNow({ m, say }) {
+	const [state, setState] = d("");
+	const press = async () => {
+		if (sentNow.has(m.id)) return;
+		sentNow.add(m.id);
+		setState("busy");
+		say("");
+		const result = await controlRequest(`/agents/${encodeURIComponent(m.recipient)}/terminal`, { json: { send_queued: true } });
+		if (result.ok) {
+			setState("sent");
+			return;
+		}
+		sentNow.delete(m.id);
+		say(result.error ? `not pressed: ${result.error}` : "not confirmed: check the terminal before you try again");
+		setState("");
+	};
+	h(() => {
+		if (state !== "sent") return;
+		const timer = setTimeout(() => setState(""), 3e3);
+		return () => clearTimeout(timer);
+	}, [state]);
+	if (state === "sent") return m$1`<span class="ctx" role="status">sent</span>`;
+	if (state === "" && sentNow.has(m.id)) return null;
+	return m$1`<button type="button" class="resend send-now" disabled=${state === "busy"} onClick=${press}
+    aria-label=${`Send message ${m.id} now`}
+    title="Do not wait for the end of the turn: the agent takes all its queued messages now">${state === "busy" ? "sending…" : "send now"}</button>`;
+}
+function MarkSeen({ m, refresh }) {
+	const [busy, setBusy] = d(false);
+	const [note, setNote] = d("");
+	const seen = async () => {
+		if (busy) return;
+		setBusy(true);
+		setNote("");
+		const result = await controlRequest(`/api/messages/${m.id}/seen`);
+		if (!result.ok) setNote(result.error ? `not marked: ${result.error}` : "not confirmed");
+		setBusy(false);
+		refresh();
+	};
+	return m$1`<button type="button" class="resend" disabled=${busy} onClick=${seen}
+    aria-label=${`Mark message ${m.id} seen`}
+    title="The agent has this message (or it does not matter): a restart or switch no longer waits for it in the transcript">${busy ? "marking…" : "seen"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
+}
+var draftEvents = new EventTarget();
+var mountedDrafts = /* @__PURE__ */ new Set();
+var joinText = (before, after) => {
+	if (!after) return before || "";
+	const head = (before || "").replace(/\s+$/, "");
+	return head ? `${head}\n\n${after}` : after;
+};
+var joinImages = (a, b) => [.../* @__PURE__ */ new Set([...Array.isArray(a) ? a : [], ...b || []])];
+var draftKeyFor = (recipient) => `agent-swarm:draft:${recipient}:thread`;
+function intoDraft(item) {
+	const key = draftKeyFor(item.recipient);
+	const mounted = mountedDrafts.has(key);
+	const draft = readJSON(key) || {};
+	const merged = {
+		text: joinText(draft.text, item.text ?? item.content),
+		images: joinImages(draft.images, item.attachments),
+		reply: draft.reply || item.reply || null
+	};
+	writeJSON(key, merged);
+	if (readStored(key) !== JSON.stringify(merged) && !mounted) return false;
+	if (mounted) draftEvents.dispatchEvent(new CustomEvent("reload", { detail: {
+		key,
+		item
+	} }));
+	return true;
+}
+var editIntoDraft = async (item) => {
+	const now = find(item.client_id);
+	if (!now?.recording) return withdraw(item, {
+		wish: "edit",
+		take: intoDraft
+	});
+	if (!intoDraft(now)) return null;
+	if (now.kind === "lost") withdraw(now);
+	else recordingInto(now.client_id, draftKeyFor(now.recipient));
+	return "cancelled";
+};
+function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, answers = null, replyTo = null, clearReply = () => {}, hidden = false }) {
+	const narrow = useMedia(COMPACT_LAYOUT);
+	const compact = !!answers || focused && narrow;
+	const [optionsOpen, setOptionsOpen] = d(false);
+	const [text, setText] = d("");
+	const [images, setImages] = d([]);
+	const [status, setStatus] = d(null);
+	const [draftReply, setDraftReply] = d(null);
+	const picked = replyTo || draftReply;
+	const reply = picked || answers && (answers.id ? answers : {
+		...answers,
+		quote: answers.content.replace(/\n/g, "\n> ")
+	});
+	const cancelReply = () => {
+		clearReply();
+		setDraftReply(null);
+	};
+	const composerRef = A(null);
+	const { cursor, insert, at } = useWordsAtCursor(composerRef, setText);
+	const voice = useVoiceStatus();
+	const mic = A(null);
+	const [micPhase, setMicPhase] = d("idle");
+	const pause = useRetryPause();
+	const draftKey = answers?.draftKey || draftKeyFor(recipient);
+	const attachments = useAttachments(images, pause.edit(setImages), (message) => setStatus({
+		tone: "error",
+		message
+	}), draftKey);
+	const { uploading, dragging } = attachments;
+	const loadDraft = () => {
+		const draft = readJSON(draftKey);
+		setText(draft?.text || "");
+		setImages(Array.isArray(draft?.images) ? draft.images : []);
+		setDraftReply(draft?.reply || null);
+	};
+	h(() => {
+		loadDraft();
+		setStatus(null);
+		cursor.current = null;
+		pause.clear();
+		const reload = (e) => {
+			if (e.detail.key !== draftKey) return;
+			const { item } = e.detail;
+			setText((t) => joinText(t, item.text ?? item.content));
+			setImages((i) => joinImages(i, item.attachments));
+			setDraftReply((r) => r || item.reply || null);
+		};
+		mountedDrafts.add(draftKey);
+		draftEvents.addEventListener("reload", reload);
+		const holds = (words) => !!readJSON(draftKey)?.text?.includes(words);
+		const off = receive(draftKey, {
+			take: insert,
+			has: holds,
+			holds
+		});
+		return () => {
+			off();
+			mountedDrafts.delete(draftKey);
+			draftEvents.removeEventListener("reload", reload);
+		};
+	}, [draftKey]);
+	h(() => {
+		const el = composerRef.current;
+		const busy = document.activeElement?.closest?.("input, textarea, select, [contenteditable]");
+		if (autoFocus && el && (!busy || busy === el) && !matchMedia("(pointer: coarse)").matches) el.focus({ preventScroll: true });
+	}, [autoFocus, recipient]);
+	h(() => {
+		const el = composerRef.current;
+		if (!el) return;
+		el.style.height = "auto";
+		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+	}, [text, compact]);
+	h(() => {
+		if (replyTo) composerRef.current?.focus({ preventScroll: true });
+	}, [replyTo]);
+	h(() => {
+		let timer;
+		const off = onSettled((e) => {
+			if (e.detail.recipient !== recipient) return;
+			const { ok, status: hub, kind, reason, recording } = e.detail;
+			const next = ok ? hub === "delivered" ? {
+				tone: "sent",
+				message: "delivered"
+			} : hub === "held" ? {
+				tone: "sent",
+				message: "waiting: the hub delivers it when the agent is ready"
+			} : hub === "cancelled" ? {
+				tone: "warning",
+				message: "cancelled: the agent does not get it"
+			} : {
+				tone: "warning",
+				message: `outcome unknown: ${reason}. The agent may have it; see the marked message.`
+			} : {
+				tone: kind === "transient" ? "warning" : "error",
+				message: `not sent: ${reason.replace(/\.$/, "")}. ${kind === "transient" ? "It waits in the outbox and will be tried again." : !recording ? "It waits in the outbox." : kind === "lost" ? "The message is kept above." : "The recording is kept above."}${outboxError() ? ` ${outboxError()}` : ""}`
+			};
+			setStatus(next);
+			clearTimeout(timer);
+			if (next.tone === "sent") timer = setTimeout(() => setStatus((st) => st === next ? null : st), 2500);
+		});
+		return () => {
+			clearTimeout(timer);
+			off();
+		};
+	}, [recipient]);
+	const loadedKey = A(null);
+	_(() => {
+		if (loadedKey.current !== draftKey) {
+			loadedKey.current = draftKey;
+			return;
+		}
+		writeJSON(draftKey, text || images.length || draftReply ? {
+			text,
+			images,
+			reply: draftReply
+		} : null);
+	}, [
+		draftKey,
+		text,
+		images,
+		draftReply
+	]);
+	const hasContent = !!text.trim() || images.length > 0;
+	const micBusy = micPhase === "recording" || micPhase === "transcribing";
+	const ready = uploading === 0;
+	const [here, setHere] = d(false);
+	const words = hasContent || !!draftReply || !ready;
+	_(() => {
+		answers?.onUse({
+			here: here || micPhase !== "idle" || !ready,
+			words
+		});
+	}, [
+		here,
+		micPhase,
+		ready,
+		words
+	]);
+	const sendable = (phase) => ready && phase !== "starting" && (hasContent || phase !== "idle");
+	const canSend = sendable(micPhase);
+	const sentText = A(null);
+	_(() => {
+		sentText.current = null;
+	}, [text, images]);
+	const send = (e) => {
+		e?.preventDefault();
+		const phase = mic.current?.phase() ?? "idle";
+		if (!sendable(phase) || pause.on()) return;
+		const message = {
+			recipient,
+			attachments: images,
+			text,
+			seen_message_id: answers ? answers.id : seenIn(recipient),
+			...answers && { answers: answers.key },
+			reply_to: reply?.id || null,
+			reply_preview: reply ? {
+				sender: reply.sender,
+				content: replySnippet(reply)
+			} : null,
+			reply: reply ? {
+				id: reply.id,
+				sender: reply.sender,
+				quote: reply.quote || "",
+				content: replySnippet(reply)
+			} : null
+		};
+		if (sentText.current === text && phase === "idle" && hasContent) return;
+		if (phase === "idle" || !mic.current.send({
+			...message,
+			at: at()
+		})) {
+			if (!hasContent) return;
+			const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
+			enqueue$2({
+				client_id: newClientId(),
+				content,
+				...message
+			});
+		}
+		sentText.current = text;
+		clearReply();
+		setDraftReply(null);
+		setOptionsOpen(false);
+		setStatus(outboxError() ? {
+			tone: "warning",
+			message: outboxError()
+		} : null);
+		setText("");
+		setImages([]);
+		writeStored(draftKey, null);
+		setHere(false);
+		answers?.onUse({
+			here: false,
+			words: false,
+			done: true
+		});
+	};
+	const clearDraft = () => {
+		setText("");
+		setImages([]);
+		setStatus(null);
+		composerRef.current?.focus();
+	};
+	_(() => {
+		pause.clear();
+	}, [reply?.id, reply?.quote]);
+	const wasHidden = A(hidden);
+	h(() => {
+		if (hidden && !wasHidden.current && (micBusy || micPhase === "starting")) setStatus({
+			tone: "warning",
+			message: "Dictation stopped for walkie-talkie mode. Nothing was sent; its words come into the draft.",
+			mic: true
+		});
+		wasHidden.current = hidden;
+	}, [hidden]);
+	const micButton = m$1`<${MicButton} key=${recipient} into=${draftKey} hold=${() => answers ? composerRef.current?.form.contains(document.activeElement) : focused || !keysForm()} status=${voice}
+    onPhase=${(phase) => {
+		setMicPhase(phase);
+		if (phase === "recording") setStatus((s) => s?.mic ? null : s);
+	}} handle=${mic}
+    onError=${(message, listed) => {
+		pause.start();
+		if (!listed) setStatus({
+			tone: "error",
+			message,
+			mic: true
+		});
+	}} />`;
+	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}
+    title=${micPhase === "recording" ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
+    ${uploading ? "uploading…" : "send"}
+  </button>`;
+	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
+	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
+	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter}
+    onFocusIn=${() => setHere(true)} onInput=${() => setHere(true)} onFocusOut=${(e) => {
+		if (!e.currentTarget.contains(e.relatedTarget)) setHere(false);
+	}} ...${attachments.dropProps}>
+    ${picked && m$1`<div class="compose-reply">
+      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
+      <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
+    </div>`}
+    <div class="compose-row">
+      ${compact ? m$1`<button type="button" class="compose-options-toggle" aria-label="Message options"
+        aria-expanded=${optionsOpen} aria-controls=${optionsId}
+        onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
+      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
+        onInput=${(e) => pause.edit(setText)(e.target.value)}
+        onBlur=${(e) => {
+		cursor.current = e.target.selectionEnd;
+	}}
+        onPaste=${attachments.onPaste}
+        onKeyDown=${(e) => {
+		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) if (e.repeat) e.preventDefault();
+		else send(e);
+		else if (e.key === "Escape" && picked) {
+			e.stopPropagation();
+			cancelReply();
+		}
+	}}
+        placeholder=${answers ? `Answer ${recipient}…` : compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
+      ${!hidden && micButton}
+      ${compact && submit}
+    </div>
+    <${AttachmentPicker} files=${images} controls=${attachments} />
+    <${Recordings} into=${[draftKey]} />
+    <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
+      <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
+      ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
+      <${VoicePicker} status=${voice} />
+      <div class="actions">
+        ${!compact && feedback}
+        ${(text || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
+        ${!compact && submit}
+      </div>
+    </div>
+    ${compact && feedback}
+  </form>`;
+}
+var EVENT = "agent-swarm:full-terminal";
+var pending = null;
+function requestFullTerminal(user, { toggle = false } = {}) {
+	pending = user;
+	dispatchEvent(new CustomEvent(EVENT, { detail: {
+		user,
+		toggle
+	} }));
+}
+function takeFullTerminal(user) {
+	if (pending !== user) return false;
+	pending = null;
+	return true;
+}
+function onFullTerminal(listener) {
+	addEventListener(EVENT, listener);
+	return () => removeEventListener(EVENT, listener);
+}
+function supervisorTarget(state) {
+	return state?.supervisor?.user_id || null;
+}
+//#endregion
+//#region web/src/held-cards.js
+var KEY = "agent-swarm:overview-answers";
+var answerDraftKey = (card) => `agent-swarm:draft:${card.user}:${card.key}`;
+var LET_GO_MS = 1e3;
+var filled = (draft) => !!(draft?.text || draft?.images?.length || draft?.reply);
+/** `outbox`: a card also stays while its answer, or a recording for its box,
+* waits there. Returns { held: the cards, busy: whether the owner is at one of
+* them now, use(card, {here, words, done}) }. `done`: sent or closed. */
+function useHeldCards(outbox) {
+	const [cards, setCards] = d(() => readJSON(KEY, []));
+	const [here, setHereNow] = d(null);
+	const at = A(null);
+	const setHere = (key) => {
+		at.current = key;
+		setHereNow(key);
+	};
+	const timer = A(null);
+	h(() => () => clearTimeout(timer.current), []);
+	const waits = (card) => filled(readJSON(answerDraftKey(card))) || outbox.some((i) => i.into === answerDraftKey(card) || !i.into && i.recipient === card.user && i.answers === card.key);
+	const held = cards.filter((c) => c.key === here || waits(c));
+	h(() => {
+		if (held.length === cards.length) return;
+		const gone = new Set(cards.filter((c) => !held.includes(c)).map((c) => c.key));
+		writeJSON(KEY, readJSON(KEY, []).filter((c) => !gone.has(c.key)));
+		setCards(held);
+	});
+	const use = (card, { here: isHere, words, done }) => {
+		if (isHere || words) setCards((list) => {
+			if (list.some((c) => c.key === card.key)) return list;
+			const { agent, ...kept } = card;
+			writeJSON(KEY, [...readJSON(KEY, []).filter((c) => c.key !== card.key), kept]);
+			return [...list, kept];
+		});
+		if (!isHere && at.current !== card.key) return;
+		clearTimeout(timer.current);
+		if (isHere) setHere(card.key);
+		else if (done) setHere(null);
+		else timer.current = setTimeout(() => setHere(null), LET_GO_MS);
+	};
+	return {
+		held,
+		busy: here !== null,
+		use
+	};
+}
+/** `cards` in the order they had, new ones at the end: nothing moves the box
+* under the owner's hand. */
+function inOldOrder(cards, order) {
+	const at = new Map(order.map((key, i) => [key, i]));
+	return cards.map((c, i) => [c, at.get(c.key) ?? order.length + i]).sort((a, b) => a[1] - b[1]).map(([c]) => c);
 }
 //#endregion
 //#region web/src/kept-lines.js
@@ -16618,6 +15545,67 @@ function TaskCommentForm({ task: t, thread, teamName }) {
     <p class="text-form-status" role="status">${text.note || status}</p>
   </form>`;
 }
+var nowSeconds$1 = () => Date.now() / 1e3;
+function taskHolder(t, teams, liveIds) {
+	const name = t.assignee || (teams || []).find((x) => x.id === t.team_id)?.queen;
+	if (!name) return void 0;
+	return {
+		name,
+		online: liveIds ? liveIds.includes(name) : void 0
+	};
+}
+function quietHint(t, now = nowSeconds$1()) {
+	if (t.status !== "picked_up") return "";
+	const hours = (now - Math.max(t.updated_at || 0, t.last_reply_at || 0)) / 3600;
+	return hours >= 4 ? `no update for ${Math.floor(hours)}h` : "";
+}
+function TaskPing({ task: t, holder, knownPingAt, onPinged }) {
+	const [busy, setBusy] = d(false);
+	const [refused, setRefused] = d(null);
+	const [status, setStatus] = d("");
+	const [sentAt, setSentAt] = d(0);
+	if (t.status !== "picked_up") return null;
+	const now = nowSeconds$1();
+	const hint = quietHint(t, now);
+	const lastPing = Math.max(t.last_ping_at || 0, knownPingAt || 0, sentAt);
+	const pingedAgo = lastPing && now - lastPing < 600 ? rel(lastPing, now) : "";
+	const refusal = refused && now - refused.at < 60 ? refused.text : "";
+	const label = busy ? "pinging…" : pingedAgo ? `pinged ${pingedAgo}` : holder?.online === false ? `${holder.name} offline` : refusal || "ping for update";
+	const ping = async () => {
+		setBusy(true);
+		setStatus("");
+		setRefused(null);
+		try {
+			const res = await api(`/tasks/${t.id}/ping`, { json: {} });
+			if (res.ok && res.body?.ok === true) {
+				setSentAt(res.body.comment.created_at);
+				const d = res.body.delivery;
+				if (!d.ok) setStatus(d.status === "unknown" ? `Unknown whether ${d.recipient} got the ping.` : d.status === "held" ? `Ping saved; the hub delivers it when ${d.recipient} is ready.` : `Ping saved, but not delivered to ${d.recipient}.`);
+			} else if (res.status === 409 || res.status === 429) {
+				const detail = res.body?.detail || {};
+				if (res.status === 429) setSentAt(detail.last_ping_at || nowSeconds$1());
+				else setRefused({
+					text: detail.error || "cannot ping",
+					at: nowSeconds$1()
+				});
+				return;
+			} else if (res.status && res.status < 500 && res.body?.detail?.error) {
+				setStatus(`Not pinged: ${res.error}.`);
+				return;
+			} else setStatus("Unknown whether the ping went out; check the thread.");
+			await onPinged?.();
+		} finally {
+			setBusy(false);
+		}
+	};
+	const blocked = busy || Boolean(pingedAgo) || holder?.online === false || Boolean(refusal);
+	return m$1`<span class="task-ping">
+    ${hint && m$1`<span class="task-quiet" title="No task change and no post from its holder on the thread">${hint}</span>`}
+    <button type="button" class="mini" disabled=${blocked} onClick=${ping}
+      title=${blocked ? "" : `Ask ${holder?.name || "its holder"} to post a status update on this task's thread`}>${label}</button>
+    ${status && m$1`<span class="task-action-error" role="status">${status}</span>`}
+  </span>`;
+}
 //#endregion
 //#region web/src/task-details.js
 var fmtDate = (ts) => (/* @__PURE__ */ new Date(ts * 1e3)).toLocaleString([], {
@@ -16868,6 +15856,142 @@ function AgentFilter({ agents, counts, total, selected, heading, teams, agentLab
       </div>
     </dialog>
   </div>`;
+}
+//#endregion
+//#region web/src/task-status.js
+function VerificationForm({ taskId, complete, cancel }) {
+	const [note, setNote] = d("");
+	const text = useTextForm({
+		place: `verify:${taskId}`,
+		fields: [{
+			value: note,
+			set: setNote,
+			what: "the verification note"
+		}],
+		ready: (live) => !!note.trim() || live === 0,
+		submit: () => complete(note.trim()),
+		waiting: "Transcribing, then completing the task…",
+		failed: "Task not completed; note kept."
+	});
+	return m$1`<form class="text-form task-verification" ...${text.props}>
+    <div class="text-form-heading">Verification note</div>
+    <div class="text-field">
+      <textarea aria-label=${`Verification note for task #${taskId}`} rows="3" autofocus
+        placeholder="How to use or verify the result, and where to look." ...${text.field(0)} />
+      ${text.mic(0)}
+    </div>
+    ${text.recordings()}
+    <div class="text-form-actions">
+      <span class="text-form-hint">Enter to complete · ${ENTER_HINT}</span>
+      <button type="button" class="mini" disabled=${text.locked} onClick=${() => {
+		text.drop();
+		cancel();
+	}}>cancel</button>
+      <button class="mini" disabled=${!text.canSubmit}>${text.busy ? "updating…" : text.pending ? "transcribing…" : "complete task"}</button>
+    </div>
+    ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}
+  </form>`;
+}
+function TaskStatusActions({ task, refresh }) {
+	const [editing, setEditing] = d(false);
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const change = async (patch) => {
+		setBusy(true);
+		setError("");
+		try {
+			const result = await patchTask(task.id, patch);
+			if (!result.ok) {
+				setError(result.error);
+				return false;
+			}
+			setEditing(false);
+			await refresh();
+		} catch {
+			setError("Could not update the task. Try again.");
+			return false;
+		} finally {
+			setBusy(false);
+		}
+	};
+	const complete = (note) => note ? change({
+		status: "done",
+		note
+	}) : setEditing(true);
+	return m$1`<div class=${`task-status-actions ${editing ? "editing" : ""}`}>
+    ${task.status === "done" ? m$1`<button type="button" class="mini" disabled=${busy}
+          onClick=${() => change({ status: task.assignee || task.team_id ? "picked_up" : "open" })}>reopen</button>` : m$1`${task.status === "open" && m$1`<button type="button" class="mini"
+          disabled=${busy || !(task.assignee || task.team_id)}
+          title=${task.assignee || task.team_id ? "Start work on this task" : "Assign this task first"}
+          onClick=${() => change({ status: "picked_up" })}>start work</button>`}
+        ${!editing && m$1`<button type="button" class="mini" disabled=${busy}
+          onClick=${() => complete((task.note || "").trim())}>${busy ? "updating…" : "complete task"}</button>`}`}
+    ${editing && task.status !== "done" && m$1`<${VerificationForm} taskId=${task.id} complete=${complete}
+      cancel=${() => {
+		setEditing(false);
+		setError("");
+	}} />`}
+    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
+  </div>`;
+}
+//#endregion
+//#region web/src/task-assign.js
+function TaskAssign({ task: t, teams, agentIds, live = agentIds, refresh }) {
+	const [error, setError] = d("");
+	const assign = async (e) => {
+		const result = await assignTask(t.id, e.target.value);
+		setError(result.ok ? "" : result.error);
+		if (result.ok) refresh();
+	};
+	const ids = t.assignee && !agentIds.includes(t.assignee) ? agentIds.concat(t.assignee) : agentIds;
+	return m$1`<${S}><select title="assignee" aria-label=${`Assign task #${t.id}`} value=${taskTarget(t)} disabled=${t.status === "done"} onChange=${assign}>
+      <option value="">unassigned</option>
+      ${teams?.length > 0 && m$1`<optgroup label="teams">${teams.map((x) => m$1`<option key=${x.id} value=${`t:${x.id}`}>${teamOption(x)}</option>`)}</optgroup>`}
+      ${ids.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${live.includes(a) ? "" : " (stopped)"}</option>`)}
+    </select>
+    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}</${S}>`;
+}
+function TaskAssignButton(props) {
+	const [open, setOpen] = d(false);
+	const box = A(null);
+	h(() => {
+		if (!open) return;
+		const menu = box.current.querySelector("select");
+		menu.focus();
+		try {
+			menu.showPicker?.();
+		} catch {}
+	}, [open]);
+	if (!open) return m$1`<button type="button" class="mini" aria-label=${`Assign task #${props.task.id}`} onClick=${() => setOpen(true)}>assign</button>`;
+	return m$1`<span class="task-assign" ref=${box}><${TaskAssign} ...${props} /></span>`;
+}
+//#endregion
+//#region web/src/task-trash.js
+async function trashTask(task) {
+	if (!await confirmDialog(`Permanently trash task #${task.id}: ${task.title}? This cannot be undone. Agent conversations and working files are kept.`)) return false;
+	const res = await api(`/tasks/${task.id}`, { method: "DELETE" });
+	if (!res.ok) throw new Error(res.status ? `Could not trash task: ${res.error}.` : "Trash not confirmed.");
+	return true;
+}
+function TaskTrash({ task, refresh, onDeleted }) {
+	const [busy, setBusy] = d(false);
+	const [error, setError] = d("");
+	const remove = async () => {
+		setBusy(true);
+		setError("");
+		try {
+			if (!await trashTask(task)) return;
+			onDeleted?.();
+			refresh();
+		} catch (err) {
+			setError(`${err.message} Refresh to check the task before retrying.`);
+		} finally {
+			setBusy(false);
+		}
+	};
+	return m$1`<span class="task-trash"><button type="button" class="mini danger" disabled=${busy}
+    title=${`Permanently trash task #${task.id}`} onClick=${remove}>${busy ? "trashing…" : "⌫ trash"}</button>
+    ${error && m$1`<span role="alert" class="tnote-err">${error}</span>`}</span>`;
 }
 //#endregion
 //#region web/src/task-search.js
@@ -17148,6 +16272,7 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
     <div class="h-actions">
       <button type="button" class="mini" onClick=${() => setEditing(true)}
         aria-label=${`Edit task #${t.id}`}>edit</button>
+      ${t.status !== "done" && m$1`<${TaskAssignButton} task=${t} teams=${teams} agentIds=${liveIds} refresh=${refresh} />`}
       <${TaskStatusActions} task=${t} refresh=${refresh} />
       <${TaskTrash} task=${t} refresh=${refresh} />
     </div>
@@ -17479,6 +16604,1199 @@ function HistoryView({ state, refresh }) {
     ${!byTeam && shown.length > limit && m$1`<button type="button" class="mini h-more"
       onClick=${() => setLimit((value) => value + HISTORY_PAGE_SIZE)}>show more · ${shown.length - limit} remaining</button>`}
   </div>`;
+}
+//#endregion
+//#region web/src/idle-compact.js
+var when = (t) => (/* @__PURE__ */ new Date(t * 1e3)).toLocaleString([], {
+	month: "short",
+	day: "numeric",
+	hour: "2-digit",
+	minute: "2-digit"
+});
+function IdleCompactPanel() {
+	const [open, setOpen] = d(false);
+	const [view, setView] = d(null);
+	const [error, setError] = d("");
+	const [saving, setSaving] = d(false);
+	const [draft, setDraft] = d(null);
+	const endDraft = (key) => setDraft((d) => d?.key === key ? null : d);
+	const saves = A(0), underway = A(false);
+	usePoll(async (signal) => {
+		const before = saves.current;
+		const res = await api("/idle-compact", { signal });
+		if (signal.aborted || saves.current !== before) return;
+		if (res.ok) {
+			setView(res.body);
+			setError("");
+		} else setError(res.error || "The hub did not answer.");
+	}, open ? 6e4 : null, [open]);
+	const change = async (changes) => {
+		saves.current++;
+		underway.current = true;
+		setSaving(true);
+		const res = await api("/idle-compact", {
+			method: "PUT",
+			json: changes
+		});
+		saves.current++;
+		underway.current = false;
+		setSaving(false);
+		if (res.ok) {
+			setView(res.body);
+			setError("");
+		} else setError(res.status ? `Not changed: ${res.error}` : "Change not confirmed. Reopen the panel to see the settings.");
+	};
+	const number = (key, label, min) => m$1`<label>${label}
+    <input type="number" min=${min} value=${draft?.key === key ? draft.text : view.settings[key]} disabled=${saving}
+      onInput=${(e) => setDraft({
+		key,
+		text: e.currentTarget.value
+	})}
+      onChange=${async (e) => {
+		const v = Number(e.currentTarget.value);
+		if (Number.isInteger(v) && v >= min) await change({ [key]: v });
+		endDraft(key);
+	}}
+      onBlur=${() => {
+		if (!underway.current) endDraft(key);
+	}} /></label>`;
+	const s = view?.settings;
+	return m$1`<details class="idle-compact" onToggle=${(e) => setOpen(e.currentTarget.open)}>
+    <summary>idle compaction${s ? s.enabled ? " · on" : " · off" : ""}</summary>
+    ${error && m$1`<p class="idle-compact-error" role="status">${error}</p>`}
+    ${view && m$1`<div class="idle-compact-body">
+      <p>Types /compact into a queen's or the supervisor's agy pane (agy 1.6.1 or newer, on this machine) after it has been idle a while with a large context. One agent a minute at most, once per idle period.</p>
+      <div class="idle-compact-settings">
+        <label><input type="checkbox" checked=${s.enabled} disabled=${saving} onChange=${(e) => change({ enabled: e.currentTarget.checked })} /> on</label>
+        ${number("min_tokens", "from tokens", 1e3)}
+        ${number("idle_minutes", "after idle minutes", 1)}
+      </div>
+      <table class="idle-compact-harnesses"><tbody>
+        ${view.harnesses.map((h) => m$1`<tr key=${h.flavor}><th>${h.flavor}</th><td>${h.mode}</td><td>${h.note}</td></tr>`)}
+      </tbody></table>
+      <h4>at the last check</h4>
+      ${view.agents.length ? m$1`<ul class="idle-compact-agents">
+        ${view.agents.map((a) => m$1`<li key=${a.user_id}><b>${a.user_id}</b> ${a.state}${a.reason ? `: ${a.reason}` : ""}</li>`)}
+      </ul>` : m$1`<p>No queen or supervisor is registered, or no check has run yet.</p>`}
+      ${view.recent.length > 0 && m$1`<h4>last attempts</h4><ul class="idle-compact-recent">
+        ${view.recent.map((c) => m$1`<li key=${c.id}>${when(c.claimed_at)} <b>${c.user_id}</b> ${c.result}${c.detail ? `: ${c.detail}` : ""}${c.tokens ? ` · ${c.tokens.toLocaleString()} tokens` : ""}</li>`)}
+      </ul>`}
+    </div>`}
+  </details>`;
+}
+//#endregion
+//#region web/src/page-update.js
+var PLACE_KEY = "agent-swarm:update-place";
+var RESTART_LATE_S = 120;
+var mine = globalThis.document?.querySelector("meta[name=\"buzz-page\"]")?.content || "";
+var changes = new EventTarget();
+var told = {
+	outdated: false,
+	waiting: null
+};
+var place = () => ({});
+function noteUpdate({ page, restart_since: since, now }) {
+	told = {
+		outdated: !!mine && !!page && page !== mine,
+		waiting: since ? Date.now() / 1e3 - (now - since) : null
+	};
+	changes.dispatchEvent(new Event("change"));
+}
+function UpdateNote() {
+	const [{ outdated, waiting }, setShown] = d(told);
+	const [, tick] = d(0);
+	usePoll(() => tick((n) => n + 1), waiting ? 1e4 : null);
+	h(() => {
+		const update = () => setShown(told);
+		changes.addEventListener("change", update);
+		update();
+		return () => changes.removeEventListener("change", update);
+	}, []);
+	const waited = waiting ? Date.now() / 1e3 - waiting : 0;
+	const late = waited >= RESTART_LATE_S;
+	return (outdated || late) && m$1`<p class="update-note">
+    ${late && m$1`<span role="status">An update waits for a hub restart</span><span>${waited < 5400 ? `${Math.round(waited / 60)}m` : `${Math.round(waited / 3600)}h`}</span>`}
+    ${outdated && m$1`<span role="status">Buzz was updated</span><button type="button" class="mini" onClick=${reloadPage}>reload</button>`}
+  </p>`;
+}
+function keepPlace(read) {
+	place = read;
+}
+var KEPT = ".composer, .task-composer, .h-search, [type=search]";
+var NO_TEXT = [
+	"checkbox",
+	"radio",
+	"file",
+	"number"
+].map((type) => `[type=${type}]`).join();
+var RECORDING = [".mic.recording"].concat(["starting", "listening"].map((phase) => `.walkie-talk.${phase}`));
+var UPLOADING = ".compose-images [role=status]";
+var loses = () => !!outboxError() || savingRecording() || !!document.querySelector([...RECORDING, UPLOADING].join()) || [...document.querySelectorAll(`textarea, input:not(${NO_TEXT})`)].some((field) => field.value.trim() && !field.closest(KEPT));
+async function reloadPage() {
+	if (loses() && !await confirmDialog("Something on this page is not saved or sent yet. Reload anyway?", { confirmLabel: "reload" })) return;
+	const now = {
+		hash: location.hash,
+		...place()
+	};
+	for (const kept of [now, {
+		...now,
+		conversation: null
+	}]) try {
+		sessionStorage.setItem(PLACE_KEY, JSON.stringify(kept));
+		break;
+	} catch {}
+	location.reload();
+}
+function takePlace() {
+	try {
+		const kept = JSON.parse(sessionStorage.getItem(PLACE_KEY));
+		sessionStorage.removeItem(PLACE_KEY);
+		return kept?.hash === location.hash ? kept : null;
+	} catch {
+		return null;
+	}
+}
+var viewTop = () => scrollY + document.querySelector(".stage").getBoundingClientRect().top;
+var scrolled = () => ({
+	y: scrollY,
+	past: scrollY - viewTop()
+});
+var HANDS = [
+	"pointerdown",
+	"keydown",
+	"wheel",
+	"touchstart"
+];
+function returnTo({ y, past }) {
+	if (!y) return;
+	const stop = () => {
+		size.disconnect();
+		clearTimeout(timer);
+		for (const type of HANDS) removeEventListener(type, stop, true);
+	};
+	const go = () => {
+		const top = past > 0 ? viewTop() + past : y;
+		scrollTo({
+			top,
+			behavior: "instant"
+		});
+		if (Math.abs(scrollY - top) < 2) stop();
+	};
+	const size = new ResizeObserver(go);
+	const timer = setTimeout(stop, 5e3);
+	for (const type of HANDS) addEventListener(type, stop, {
+		capture: true,
+		passive: true
+	});
+	size.observe(document.body);
+}
+//#endregion
+//#region web/src/terminal-fit.js
+var MIN_FONT = 9;
+var SPARE_ROWS = 2;
+var MAX_EMPTY_ROWS = 7;
+function fitFont({ width, font, room, base }) {
+	if (!room || width <= room) return Math.min(font, base);
+	const fits = Math.floor(room / width * font * 10 + 1e-6) / 10;
+	return Math.min(base, Math.max(MIN_FONT, fits));
+}
+function fitRows(rows, before) {
+	if (before !== null && rows <= before && before - rows <= MAX_EMPTY_ROWS) return before;
+	return rows + SPARE_ROWS;
+}
+//#endregion
+//#region web/src/ansi.js
+var BASIC = [
+	"#2b2419",
+	"#e06c55",
+	"#8fbf6f",
+	"#f2c14e",
+	"#6fa8dc",
+	"#c38fd6",
+	"#5fc4bf",
+	"#d8ccb4",
+	"#7a6a52",
+	"#ff8f78",
+	"#b5e08f",
+	"#ffd97a",
+	"#9cc8f0",
+	"#ddb0ee",
+	"#8ee6e0",
+	"#f8f1e3"
+];
+var CUBE = [
+	0,
+	95,
+	135,
+	175,
+	215,
+	255
+];
+function hex(r, g, b) {
+	return "#" + [
+		r,
+		g,
+		b
+	].map((v) => v.toString(16).padStart(2, "0")).join("");
+}
+function color256(n) {
+	if (n < 16) return BASIC[n];
+	if (n < 232) {
+		const i = n - 16;
+		return hex(CUBE[Math.floor(i / 36)], CUBE[Math.floor(i / 6) % 6], CUBE[i % 6]);
+	}
+	const v = 8 + (n - 232) * 10;
+	return hex(v, v, v);
+}
+var byte = (v) => Number.isInteger(v) && v >= 0 && v <= 255;
+function styles(params) {
+	const groups = params.split(";").map((group) => group.split(":").map(Number));
+	const out = [];
+	for (let i = 0; i < groups.length; i++) {
+		let [code, ...values] = groups[i];
+		if (code === 38 || code === 48 || code === 58) if (values.length) {
+			if (values[0] === 2 && values.length >= 5) values.splice(1, 1);
+		} else {
+			const size = {
+				5: 2,
+				2: 4
+			}[groups[i + 1]?.[0]] || 0;
+			values = groups.slice(i + 1, i + 1 + size).map((group) => group[0]);
+			i += size;
+		}
+		out.push([code, ...values]);
+	}
+	return out;
+}
+function color([mode, ...values]) {
+	if (mode === 5) return byte(values[0]) ? color256(values[0]) : null;
+	if (mode !== 2) return null;
+	const [r, g, b] = values;
+	return byte(r) && byte(g) && byte(b) ? hex(r, g, b) : null;
+}
+function apply(style, params) {
+	const s = { ...style };
+	for (const [c, ...values] of styles(params)) if (c === 0) Object.keys(s).forEach((k) => delete s[k]);
+	else if (c === 1) s.bold = true;
+	else if (c === 2) s.dim = true;
+	else if (c === 3) s.italic = true;
+	else if (c === 4 && values[0] !== 0) s.underline = true;
+	else if (c === 7) s.reverse = true;
+	else if (c === 9) s.strike = true;
+	else if (c === 22) {
+		delete s.bold;
+		delete s.dim;
+	} else if (c === 23) delete s.italic;
+	else if (c === 24 || c === 4) delete s.underline;
+	else if (c === 27) delete s.reverse;
+	else if (c === 29) delete s.strike;
+	else if (c >= 30 && c <= 37) s.fg = BASIC[c - 30];
+	else if (c >= 90 && c <= 97) s.fg = BASIC[c - 90 + 8];
+	else if (c >= 40 && c <= 47) s.bg = BASIC[c - 40];
+	else if (c >= 100 && c <= 107) s.bg = BASIC[c - 100 + 8];
+	else if (c === 39) delete s.fg;
+	else if (c === 49) delete s.bg;
+	else if (c === 38 || c === 48) {
+		const value = color(values);
+		if (value) s[c === 38 ? "fg" : "bg"] = value;
+	}
+	return s;
+}
+var ESCAPE = /\x1b(?:\[([0-9;:?<=>]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_]?)/g;
+function parseAnsi(input) {
+	const text = input || "";
+	const runs = [];
+	let style = {};
+	let last = 0;
+	const push = (chunk) => {
+		if (!chunk) return;
+		const prev = runs[runs.length - 1];
+		if (prev && prev.style === style) prev.text += chunk;
+		else runs.push({
+			text: chunk,
+			style
+		});
+	};
+	for (const m of text.matchAll(ESCAPE)) {
+		push(text.slice(last, m.index));
+		last = m.index + m[0].length;
+		if (m[2] === "m" && /^[0-9;:]*$/.test(m[1])) style = apply(style, m[1]);
+	}
+	push(text.slice(last));
+	return runs;
+}
+function runStyle(style) {
+	let fg = style.fg, bg = style.bg;
+	if (style.reverse) [fg, bg] = [bg || "var(--term-bg)", fg || "var(--term-fg)"];
+	const css = {};
+	if (fg) css.color = fg;
+	if (bg) css.background = bg;
+	if (style.bold) css.fontWeight = "bold";
+	if (style.dim) css.opacity = "0.65";
+	if (style.italic) css.fontStyle = "italic";
+	const lines = [style.underline && "underline", style.strike && "line-through"].filter(Boolean);
+	if (lines.length) css.textDecoration = lines.join(" ");
+	return Object.keys(css).length ? css : void 0;
+}
+function trimAnsiEnd(text) {
+	return (text || "").replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, "");
+}
+//#endregion
+//#region web/src/terminal.js
+function terminalRuns(text) {
+	const runs = parseAnsi(trimAnsiEnd(text));
+	if (!runs.some((r) => r.text.trim())) return "(pane is blank)";
+	return runs.map((r) => {
+		const css = runStyle(r.style);
+		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
+	});
+}
+var px = (value) => parseFloat(value) || 0;
+function useFit(preRef, pinned, { user, open, full, data }) {
+	const fit = A({});
+	const apply = () => {
+		const pre = preRef.current;
+		const text = pre?.firstElementChild;
+		if (!text || !pre.clientWidth) return;
+		const css = getComputedStyle(pre);
+		const last = fit.current;
+		const key = [
+			user,
+			full,
+			pre.offsetWidth
+		].join();
+		if (last.key !== key) {
+			pre.style.removeProperty("--term-font");
+			fit.current = {
+				key,
+				font: px(css.fontSize),
+				rows: null
+			};
+		}
+		const now = fit.current;
+		const font = fitFont({
+			width: text.getBoundingClientRect().width,
+			font: px(css.fontSize),
+			base: now.font,
+			room: pre.clientWidth - px(css.paddingLeft) - px(css.paddingRight)
+		});
+		if (font !== px(css.fontSize)) pre.style.setProperty("--term-font", `${font}px`);
+		now.font = font;
+		const line = px(css.lineHeight);
+		now.rows = fitRows(Math.round(text.getBoundingClientRect().height / line), now.rows);
+		const around = px(css.paddingTop) + px(css.paddingBottom) + pre.offsetHeight - pre.clientHeight;
+		pre.style.setProperty("--term-height", `${Math.ceil(now.rows * line + around)}px`);
+		if (pinned.current) pre.scrollTop = pre.scrollHeight;
+	};
+	_(() => {
+		if (!open) fit.current = {};
+	}, [open]);
+	_(apply, [
+		user,
+		open,
+		full,
+		data
+	]);
+	h(() => {
+		const pre = preRef.current;
+		if (!pre || !open) return;
+		const watch = new ResizeObserver(apply);
+		watch.observe(pre);
+		return () => watch.disconnect();
+	}, [
+		user,
+		open,
+		full,
+		!data?.error
+	]);
+}
+function Scope({ user, open, setOpen, button }) {
+	const [full, setFull] = d(false);
+	const fullRef = A(false);
+	fullRef.current = full;
+	const scopeRef = A(null);
+	const reveal = A(false);
+	const showFull = (next) => {
+		const scope = scopeRef.current;
+		if (!scope) return;
+		if (next) {
+			scope.open = true;
+			setOpen(true);
+			requestAnimationFrame(() => scope.querySelector(".terminal-input input")?.focus({ preventScroll: true }));
+		} else if (scope.contains(document.activeElement)) scope.querySelector("summary")?.focus({ preventScroll: true });
+		setFull(next);
+	};
+	_(() => {
+		if (takeFullTerminal(user)) showFull(true);
+		const stop = onFullTerminal((e) => {
+			if (e.detail.user !== user) return;
+			takeFullTerminal(user);
+			showFull(!(e.detail.toggle && fullRef.current));
+		});
+		const onKey = (e) => {
+			if (e.key === "Escape" && fullRef.current && !e.isComposing && !document.querySelector("dialog[open]")) {
+				e.preventDefault();
+				e.stopImmediatePropagation();
+				showFull(false);
+				return;
+			}
+			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
+			e.preventDefault();
+			e.stopImmediatePropagation();
+			if (e.repeat) return;
+			const scope = scopeRef.current;
+			const next = !scope.open;
+			if (!next && scope.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+			scope.open = next;
+			setOpen(next);
+			if (!next) setFull(false);
+			reveal.current = next;
+			if (next) scope.scrollIntoView({ block: "nearest" });
+		};
+		addEventListener("keydown", onKey, true);
+		return () => {
+			stop();
+			removeEventListener("keydown", onKey, true);
+		};
+	}, []);
+	_(() => {
+		document.documentElement.classList.toggle("terminal-full", full);
+		return () => document.documentElement.classList.remove("terminal-full");
+	}, [full]);
+	const [data, setData] = d(null);
+	const preRef = A(null);
+	const pinned = A(true);
+	h(() => {
+		setData(null);
+		pinned.current = true;
+	}, [user, open]);
+	const low = useLowBandwidth();
+	const [snapshot, setSnapshot] = d(0);
+	const capture = async (signal) => {
+		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
+		if (!signal.aborted && body) setData(body);
+	};
+	usePoll(capture, open && !low ? PEEK_MS : null, [user]);
+	h(() => {
+		if (!open || !low) return;
+		const controller = new AbortController();
+		capture(controller.signal);
+		return () => controller.abort();
+	}, [
+		user,
+		open,
+		low,
+		snapshot
+	]);
+	const refresh = () => setSnapshot((n) => n + 1);
+	useFit(preRef, pinned, {
+		user,
+		open,
+		full,
+		data
+	});
+	h(() => {
+		if (!data || !reveal.current) return;
+		reveal.current = false;
+		scopeRef.current.scrollIntoView({ block: "nearest" });
+	}, [data]);
+	const onScroll = (e) => {
+		const el = e.target;
+		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
+	};
+	const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
+	return m$1`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef} open=${open}
+    onToggle=${(e) => {
+		const now = e.currentTarget.open;
+		setOpen(now);
+		if (now) return;
+		setFull(false);
+		if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
+	}}>
+    <summary class="bar" title=${`Hide the terminal (${shortcut("terminal")})`}>
+      <span class="t">terminal</span>
+      <span class="pane">${data ? data.pane_label : ""}</span>
+      <span class="state">${low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
+      ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
+        title="Take a new snapshot of the terminal" onClick=${(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		refresh();
+	}}>↻<span class="long"> refresh</span></button>`}
+      <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
+        onClick=${(e) => {
+		e.preventDefault();
+		e.stopPropagation();
+		showFull(!full);
+	}}>${full ? "⤡ exit" : "⤢ full"}</button>
+    </summary>
+    ${full && m$1`<${UpdateNote} />`}
+    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data ? terminalRuns(data.text) : "capturing pane…"}</span></pre>`}
+    <${TerminalInput} user=${user} onSent=${() => {
+		if (low) setTimeout(refresh, 400);
+	}} />
+  </details>`;
+}
+var TERMINAL_KEYS = [
+	["Escape", "esc"],
+	["Up", "↑"],
+	["Down", "↓"],
+	["Enter", "⏎"],
+	["Tab", "tab"]
+];
+var ANSWER_KEYS = [..."1234567890yn"];
+var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
+var typeInto = (user, body) => api(terminalUrl(user), { json: body });
+function InterruptAgent({ r, report }) {
+	const [busy, setBusy] = d(false);
+	const [cooling, setCooling] = d(false);
+	const flight = A(false);
+	const cooldown = A({
+		until: 0,
+		timer: null
+	});
+	h(() => () => clearTimeout(cooldown.current.timer), []);
+	const keys = r.control_keys || [];
+	if (!keys.length || !r.pane_alive) return null;
+	const press = async (key, label) => {
+		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
+		flight.current = true;
+		setBusy(true);
+		report("");
+		if (key === "C-c") setCooling(true);
+		const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
+		report(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`, result.ok);
+		if (key === "C-c") {
+			cooldown.current.until = Date.now() + 2e3;
+			clearTimeout(cooldown.current.timer);
+			cooldown.current.timer = setTimeout(() => setCooling(false), 2e3);
+		}
+		flight.current = false;
+		setBusy(false);
+	};
+	return m$1`<div class="agent-control-group agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
+    <span class="agent-control-label" aria-hidden="true">Keys</span>
+    <div class="agent-control-buttons">${keys.map(({ key, label, title }) => {
+		const wait = key === "C-c" && cooling;
+		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || wait}
+        aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
+        title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
+        onClick=${() => press(key, label)}>${label}</button>`;
+	})}</div>
+  </div>`;
+}
+function TerminalInput({ user, onSent }) {
+	const [text, setText] = d("");
+	const [busy, setBusy] = d(false);
+	const [status, setStatus] = d("");
+	const send = async (body) => {
+		setBusy(true);
+		setStatus("");
+		const res = await typeInto(user, body);
+		setBusy(false);
+		if (!res.status) {
+			setStatus("The hub did not answer. Please try again.");
+			return false;
+		}
+		if (!res.ok) {
+			setStatus(res.error);
+			return false;
+		}
+		onSent?.();
+		return true;
+	};
+	const submit = async (e) => {
+		e.preventDefault();
+		if (!text.trim() || busy) return;
+		if (await send({ text })) setText("");
+	};
+	return m$1`<form class="composer terminal-input" onSubmit=${submit}>
+    <div class="compose-row">
+      <span class="mark">$</span>
+      <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
+        placeholder="e.g. /model sonnet"
+        onInput=${(e) => setText(e.target.value)} />
+      <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
+    </div>
+    <div class="compose-meta">
+      <span>keys</span>
+      ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
+        disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
+      <span class="answer-keys" role="group" aria-label="Answer with one key, without Enter">${ANSWER_KEYS.map((key) => m$1`<button key=${key} type="button" class="mini"
+        disabled=${busy} title=${`Press ${key} in ${user}'s pane, without Enter`} onClick=${() => send({ key })}>${key}</button>`)}</span>
+      ${status && m$1`<span class="err">${status}</span>`}
+    </div>
+  </form>`;
+}
+//#endregion
+//#region web/src/stuck.js
+var lasted = (minutes) => minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+function Screen({ user }) {
+	const [data, setData] = d(null);
+	const [asked, setAsked] = d(0);
+	const low = useLowBandwidth();
+	const look = async (signal) => {
+		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
+		if (!signal.aborted && body) setData(body);
+	};
+	usePoll(look, low ? null : PEEK_MS, [user]);
+	h(() => {
+		if (!low) return;
+		const controller = new AbortController();
+		look(controller.signal);
+		return () => controller.abort();
+	}, [low, asked]);
+	const text = data?.text && trimAnsiEnd(data.text).split("\n").slice(-12).join("\n");
+	return m$1`<div class="stuck-screen">
+    ${data?.error ? m$1`<p class="err">could not capture pane: ${data.error}</p>` : m$1`<pre aria-label=${`The last lines of ${user}'s screen`}>${data ? terminalRuns(text || "") : "capturing pane…"}</pre>`}
+    <${TerminalInput} user=${user} onSent=${() => setTimeout(() => setAsked((n) => n + 1), 400)} />
+  </div>`;
+}
+function Line({ agent, here }) {
+	const [open, setOpen] = d(here);
+	h(() => {
+		if (here) setOpen(true);
+	}, [here]);
+	const user = agent.user_id;
+	return m$1`<li>
+    <p><span role="status"><a href=${focusHash(user)}>${user}</a> has not taken messages for ${lasted(agent.minutes)}: ${agent.why}. <span class="stuck-count">${agent.waiting} waiting</span></span>
+      ${agent.running && m$1`<span class="stuck-buttons"><button type="button" class="mini" aria-expanded=${open} aria-label=${`${open ? "Hide" : "Show"} ${user}'s screen`} onClick=${() => setOpen(!open)}>${open ? "hide screen" : "show screen"}</button>
+      <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
+		location.hash = focusHash(user);
+		requestFullTerminal(user);
+	}}>terminal</button></span>`}</p>
+    ${open && agent.running && m$1`<${Screen} user=${user} />`}
+  </li>`;
+}
+function StuckAgents({ stuck, focusUser }) {
+	if (!stuck?.length) return null;
+	const list = m$1`<ul class="stuck" aria-label="Agents that cannot take messages">
+    ${stuck.map((agent) => m$1`<${Line} key=${agent.user_id} agent=${agent} here=${agent.user_id === focusUser} />`)}
+  </ul>`;
+	return stuck.length < 3 ? list : m$1`<details class="stuck-many">
+    <summary role="status">${stuck.length} agents cannot take messages</summary>${list}</details>`;
+}
+//#endregion
+//#region web/src/unblock.js
+function UnblockPanel() {
+	const [open, setOpen] = d(false);
+	const [view, setView] = d(null);
+	const [error, setError] = d("");
+	const [saving, setSaving] = d(false);
+	const sequence = A(0);
+	const show = (res) => {
+		if (res.ok) {
+			setView(res.body);
+			setError("");
+		} else setError(res.error || "Could not read the current setting.");
+	};
+	usePoll(async (signal) => {
+		const current = ++sequence.current;
+		const res = await api("/unblock", { signal });
+		if (!signal.aborted && current === sequence.current) show(res);
+	}, open && !saving ? 15e3 : null, [open, saving]);
+	h(() => {
+		const controller = new AbortController(), current = ++sequence.current;
+		api("/unblock", { signal: controller.signal }).then((res) => {
+			if (!controller.signal.aborted && current === sequence.current) show(res);
+		});
+		return () => controller.abort();
+	}, []);
+	const change = async (enabled) => {
+		sequence.current++;
+		setSaving(true);
+		const res = await api("/unblock", {
+			method: "PUT",
+			json: { enabled }
+		});
+		setSaving(false);
+		show(res);
+	};
+	return m$1`<details class="unblock" onToggle=${(e) => setOpen(e.currentTarget.open)}>
+    <summary>stuck agents${view ? view.enabled ? " · automatic help is on" : " · automatic help is off" : ""}</summary>
+    <div class="idle-compact-body">
+      <p>After 20 minutes, Buzz can send the question and your unblock policy to a model and try one choice.
+         You get a notification if it needs you or the choice didn’t help. Questions that need you from the start still notify after 10 minutes.</p>
+      ${error && m$1`<p role="alert">${error}</p>`}
+      ${view && m$1`<label><input type="checkbox" disabled=${saving} checked=${view.enabled}
+          onChange=${(e) => change(e.currentTarget.checked)} /> Automatic help for stuck agents</label>
+        <p>Policy on the hub in <code>~/.agent-swarm/unblock-policy.org</code></p>
+        ${view.looks.length ? m$1`<ol class="idle-compact-recent">
+          ${view.looks.map((r) => m$1`<li key=${r.id}>
+            <time>${(/* @__PURE__ */ new Date(r.started * 1e3)).toLocaleString()}</time> · <b>${r.agent}</b>
+            · ${r.question} · ${r.rule || "no rule"} · ${r.key || "no key"} · ${r.result}
+          </li>`)}
+        </ol>` : m$1`<p>No decisions yet.</p>`}`}
+    </div>
+  </details>`;
+}
+//#endregion
+//#region web/src/waiting.js
+var waitingKey = (w) => `w:${w.id ?? w.message.id}`;
+var errorKey = (r) => `e:${r.user_id}:${r.activity.since}`;
+var newestOf = (user, waiting) => Math.max(0, ...waiting.filter((w) => w.user_id === user).map((w) => w.message.id || 0));
+var newer = (card, waiting) => newestOf(card.user, waiting) > card.newest ? "newer" : null;
+/** { cards, rest }: what waits, most urgent kind first (questions in the
+* hub's order, the others oldest first); and the chats that end with an agent's
+* message but wait for nothing.
+* `aside`: the keys that the owner has put aside. `held`: cards that stay as
+* they are (held-cards.js); `changed` says what happened to such a question. */
+function needs(state, aside = [], held = []) {
+	const agents = new Map((state.recipients || []).map((r) => [r.user_id, r]));
+	const off = new Set(aside), kinds = {
+		screen: [],
+		question: [],
+		stuck: [],
+		error: []
+	}, rest = [];
+	const stuck = new Set((state.stuck || []).map((s) => s.user_id));
+	for (const s of state.stuck || []) kinds.stuck.push({
+		key: `s:${s.user_id}`,
+		kind: "stuck",
+		user: s.user_id,
+		agent: agents.get(s.user_id),
+		at: state.now - s.minutes * 60,
+		stuck: s
+	});
+	for (const r of agents.values()) {
+		if (!r.pane_alive) continue;
+		const activity = r.activity || {};
+		if (activity.status === "needs_attention" && !stuck.has(r.user_id)) kinds.screen.push({
+			key: `a:${r.user_id}`,
+			kind: "screen",
+			user: r.user_id,
+			agent: r,
+			at: activity.since,
+			text: activity.detail || ""
+		});
+		if (activity.error && !off.has(errorKey(r))) kinds.error.push({
+			key: errorKey(r),
+			kind: "error",
+			user: r.user_id,
+			agent: r,
+			at: activity.since,
+			text: activity.error
+		});
+	}
+	const waiting = state.waiting || [], heldBy = new Map(held.map((h) => [h.key, h]));
+	const keyOf = (w) => (held.find((h) => !h.id && h.message.id && h.message.id === w.message.id) || { key: waitingKey(w) }).key;
+	const open = /* @__PURE__ */ new Set();
+	for (const w of waiting) {
+		const card = {
+			key: keyOf(w),
+			kind: "question",
+			why: w.why,
+			id: w.id,
+			version: w.version,
+			question: w.question,
+			maybeAnswered: !!w.maybe_answered,
+			user: w.user_id,
+			agent: agents.get(w.user_id),
+			at: w.message.ts,
+			message: w.message,
+			newest: newestOf(w.user_id, waiting)
+		};
+		const aside = w.id ? !!w.closed : off.has(card.key) && w.why !== "last";
+		if (heldBy.has(card.key) && (w.why === "last" || aside)) continue;
+		if (w.why === "last" || aside) rest.push({
+			...card,
+			aside
+		});
+		else {
+			kinds.question.push(heldBy.has(card.key) ? {
+				...card,
+				message: heldBy.get(card.key).message,
+				question: heldBy.get(card.key).question,
+				newest: heldBy.get(card.key).newest
+			} : card);
+			open.add(card.key);
+		}
+	}
+	for (const h of kinds.question) if (heldBy.has(h.key)) h.changed = newer(h, waiting);
+	kinds.question.unshift(...held.filter((h) => !open.has(h.key)).map((h) => ({
+		...h,
+		agent: agents.get(h.user),
+		changed: newer(h, waiting) || "gone"
+	})));
+	const oldest = (a, b) => (a.at ?? 0) - (b.at ?? 0);
+	return {
+		cards: [
+			...kinds.screen.sort(oldest),
+			...kinds.question,
+			...kinds.stuck.sort(oldest),
+			...kinds.error.sort(oldest)
+		],
+		rest
+	};
+}
+var DAY = 24 * 3600;
+/** The visit that a look at `now` belongs to: `since` is the end of the one
+* before it, `seen` the last look. The first visit ever goes back a day. */
+function visitAt(last, now) {
+	if (!Number.isFinite(last?.since) || !Number.isFinite(last?.seen)) return {
+		since: now - DAY,
+		seen: now
+	};
+	if (now - last.seen > 600) return {
+		since: last.seen,
+		seen: now
+	};
+	return {
+		since: last.since,
+		seen: Math.max(last.seen, now)
+	};
+}
+/** The tasks closed since then, newest first. The page holds every task closed
+* in the last day, so it never claims more than that. */
+function finishedSince(tasks, since, now) {
+	const from = Math.max(since, now - DAY);
+	return {
+		from,
+		all: since > now - DAY,
+		tasks: (tasks || []).filter((t) => t.status === "done" && t.updated_at > from).sort((a, b) => b.updated_at - a.updated_at)
+	};
+}
+//#endregion
+//#region web/src/overview.js
+var ASIDE_KEY = "agent-swarm:overview-aside";
+var VISIT_KEY = "agent-swarm:overview-visit";
+var SHOWN = 8;
+var CARDS = 10;
+function useAside() {
+	const [aside, setAside] = d(() => readJSON(ASIDE_KEY, []));
+	const change = (make) => {
+		const next = make(readJSON(ASIDE_KEY, [])).slice(-300);
+		writeJSON(ASIDE_KEY, next);
+		setAside(next);
+	};
+	return {
+		aside,
+		put: (key) => change((list) => [...list.filter((k) => k !== key), key]),
+		back: (key) => change((list) => list.filter((k) => k !== key))
+	};
+}
+function useVisit(now) {
+	const [visit, setVisit] = d(() => visitAt(readJSON(VISIT_KEY), now));
+	const look = (make) => {
+		if (document.hidden) return;
+		const next = make(readJSON(VISIT_KEY));
+		writeJSON(VISIT_KEY, next);
+		setVisit(next);
+	};
+	h(() => {
+		look((last) => visitAt(last, now));
+	}, [now]);
+	return {
+		since: visit.since,
+		clear: () => look(() => ({
+			since: now,
+			seen: now
+		}))
+	};
+}
+function MessageText({ text, names }) {
+	const box = A(null);
+	const [open, setOpen] = d(false), [long, setLong] = d(false);
+	_(() => {
+		const el = box.current;
+		if (open) return;
+		setLong(el.scrollHeight > el.clientHeight + 4);
+		el.scrollTop = el.scrollHeight;
+	}, [text, open]);
+	return m$1`${(long || open) && m$1`<button type="button" class="need-link" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? "show less" : "show all of it"}</button>`}
+    <div ref=${box} class=${`need-text prose ${open ? "open" : ""} ${long && !open ? "cut" : ""}`}><${Prose} text=${text} names=${names} /></div>`;
+}
+var WHY = {
+	screen: "its screen asks, it cannot go on",
+	error: "stopped with an error"
+};
+var why = (card) => card.kind === "stuck" ? `cannot take messages, ${card.stuck.waiting} waiting` : card.kind === "question" ? `${card.why === "asked" ? "waits for your answer" : "ends with a question"}${card.maybeAnswered ? ", maybe answered" : ""}` : WHY[card.kind];
+function OnItsWay({ item }) {
+	return item.state === "failed" ? m$1`<p class="need-sent failed" role="status">Not sent yet: ${item.error || "no answer from the hub"}. <a href=${focusHash(item.recipient)}>open chat</a></p>` : m$1`<p class="need-sent" role="status">Your message is on its way.</p>`;
+}
+var plain = (text) => text.replace(/[\s*_`~#>]+/g, "").toLowerCase();
+var asksItself = ({ question, message }) => !question || plain(message.content).includes(plain(question));
+function Need({ card, state, refresh, names, outbox, put, use, note }) {
+	const { agent: r, user, kind } = card;
+	const [screen, setScreen] = d(false), [words, setWords] = d(false);
+	const task = kind === "question" ? null : (state.tasks || []).find((t) => t.assignee === user && t.status === "picked_up");
+	const team = (state.teams || []).find((t) => t.id === r?.team_id);
+	const runs = kind === "stuck" ? card.stuck.running : true;
+	const sent = kind === "question" && outbox.find((i) => !i.into && i.recipient === user && (!i.reply_to || i.reply_to === card.message.id));
+	return m$1`<li class=${`need need-${kind}`}>
+    <header>
+      ${r && m$1`<${Bee} node=${r.node} flavor=${r.flavor} working=${r.activity?.status === "working"} error=${r.activity?.error} />`}
+      <div><p><a class="need-name" href=${agentHash(user, card.message?.id)}>${user}</a> <span class="dim">${team?.name || "no team"}${r && !r.pane_alive ? " · stopped" : ""}${task ? ` · #${task.id} ${task.title}` : ""}</span></p>
+        <p><span class="need-why">${why(card)}</span>${card.at ? m$1` <span class="dim">· ${kind === "stuck" ? lasted(card.stuck.minutes) : rel(card.at, state.now)}</span>` : ""}</p></div>
+    </header>
+    ${kind === "question" && !asksItself(card) && m$1`<p class="need-text need-asked">${card.question}</p>`}
+    ${kind === "question" ? m$1`<${MessageText} text=${card.message.content} names=${names} />` : m$1`<p class="need-text">${kind === "stuck" ? `${card.stuck.why[0].toUpperCase()}${card.stuck.why.slice(1)}.` : card.text}</p>`}
+    ${card.changed && !sent && m$1`<p class="need-changed" role="status">${card.changed === "newer" ? m$1`${user} wrote again: <a href=${focusHash(user)}>show</a>. This box still answers the message above.` : "This waits no longer: it has an answer, or was closed. This box still answers it."}</p>`}
+    ${sent && m$1`<${OnItsWay} item=${sent} />`}
+    ${kind === "question" && m$1`<${MessageComposer} recipient=${user} refresh=${refresh} answers=${{
+		...card.message,
+		sender: user,
+		key: card.key,
+		draftKey: answerDraftKey(card),
+		onUse: (how) => {
+			setWords(how.words);
+			use(card, how);
+		}
+	}} />`}
+    ${screen && runs && m$1`<${Screen} user=${user} />`}
+    <p class="need-actions">
+      ${["stuck", "screen"].includes(kind) && runs && m$1`<button type="button" class="act" aria-expanded=${screen} aria-label=${`${screen ? "Hide" : "Show"} ${user}'s screen`}
+          onClick=${() => setScreen(!screen)}>${screen ? "hide screen" : "show screen"}</button>
+        <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
+		location.hash = focusHash(user);
+		requestFullTerminal(user);
+	}}>terminal</button>`}
+      <a class="need-link" href=${agentHash(user, card.message?.id)}>open chat</a>
+      ${["question", "error"].includes(kind) && m$1`<button type="button" class="need-link" disabled=${words} title=${words ? "Send or clear your words first" : null} onClick=${() => {
+		use(card, {
+			here: false,
+			words: false,
+			done: true
+		});
+		put(card);
+	}}>${kind === "error" ? "I know" : "no answer needed"}</button>`}
+    </p>
+    ${note && m$1`<p class="need-sent failed" role="alert">${note}</p>`}
+  </li>`;
+}
+function Rest({ rest, now, back }) {
+	const [all, setAll] = d(false);
+	if (!rest.length) return null;
+	return m$1`<details class="need-rest"><summary>${rest.length} more ${rest.length === 1 ? "chat ends" : "chats end"} with a message to you, without a question</summary>
+    <ul>${(all ? rest : rest.slice(0, SHOWN * 2)).map((c) => m$1`<li key=${c.key}>
+      ${c.agent && m$1`<${Bee} node=${c.agent.node} flavor=${c.agent.flavor} working=${c.agent.activity?.status === "working"} error=${c.agent.activity?.error} />`}
+      <a href=${agentHash(c.user, c.message.id)}><b>${c.user}</b> <span>${c.message.content.replace(/[\s*_\`#>|]+/g, " ").trim().slice(0, 200)}</span></a>
+      ${c.aside && m$1`<button type="button" class="need-link" title="It waits for you again" onClick=${() => back(c)}>put back</button>`}
+      <span class="dim">${rel(c.at, now)}</span></li>`)}</ul>
+    ${!all && rest.length > SHOWN * 2 && m$1`<button type="button" class="need-link" onClick=${() => setAll(true)}>show all ${rest.length}</button>`}
+  </details>`;
+}
+function Finished({ state, names }) {
+	const { since, clear } = useVisit(state.now);
+	const [all, setAll] = d(false);
+	const done = finishedSince(state.tasks, since, state.now);
+	const live = state.recipients.filter((r) => r.pane_alive).map((r) => r.user_id);
+	return m$1`<section class="finished" aria-label="Finished tasks">
+    <h2>finished <span class="count">${done.all ? `since your last visit, ${rel(done.from, state.now)}` : "in the last 24 hours"} · ${done.tasks.length}</span>
+      ${done.tasks.length > 0 && m$1`<button type="button" class="need-link" title="Start the list again from now" onClick=${clear}>seen</button>`}</h2>
+    ${done.tasks.slice(0, all ? void 0 : SHOWN).map((t) => m$1`<details key=${t.id}>
+      <summary><span class="finished-mark" aria-hidden="true">✓</span><span class="finished-title">${t.title}</span><span class="dim">${t.assignee ? `${t.assignee} · ` : ""}${rel(t.updated_at, state.now)}</span></summary>
+      <div class="prose">${t.note && m$1`<${Prose} text=${t.note} names=${names} />`}</div>
+      <${TaskOpener} task=${t} teams=${state.teams} holder=${taskHolder(t, state.teams, live)}>open #${t.id}</${TaskOpener}>
+    </details>`)}
+    <p>${!all && done.tasks.length > SHOWN && m$1`<button type="button" class="need-link" onClick=${() => setAll(true)}>show all ${done.tasks.length}</button> `}
+      <a class="need-link" href=${historyHash({ status: "done" })}>${done.tasks.length ? "older ones" : "nothing new; older ones"}</a></p>
+  </section>`;
+}
+function Machines({ state }) {
+	const lines = machineList(state.nodes, state.recipients).filter((n) => !n.missing).flatMap((n) => [...n.connected ? [] : [{
+		key: `${n.name} away`,
+		cls: "away",
+		text: `${n.name} is away${n.last_seen ? `, last here ${rel(n.last_seen, state.now)}` : ""} · ${plural(n.total, "agent")}`
+	}], ...oldBuzz(n) ? [{
+		key: `${n.name} old`,
+		cls: "old-buzz",
+		text: `Buzz on ${n.name} ${oldBuzz(n).text}`,
+		title: oldBuzz(n).title
+	}] : []]);
+	return lines.length > 0 && m$1`<ul class="machine-lines" aria-label="Machines">${lines.map((l) => m$1`<li key=${l.key} class=${l.cls} title=${l.title}>${l.text}</li>`)}</ul>`;
+}
+function Overview({ state, refresh, outbox, harness, onCreateTask }) {
+	const { aside, put, back } = useAside();
+	const { held, busy, use } = useHeldCards(outbox);
+	const { cards: all, rest } = needs(state, aside, held);
+	const order = A([]);
+	const cards = busy ? inOldOrder(all, order.current) : all;
+	_(() => {
+		order.current = cards.map((c) => c.key);
+	});
+	const [showAll, setShowAll] = d(false);
+	const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || held.some((h) => h.key === c.key));
+	const [note, setNote] = d(null);
+	const move = (step, local) => async (card) => {
+		if (!card.id) return local(card.key);
+		setNote(null);
+		const res = await api(`/waiting/${card.id}/${step}`, { json: { version: card.version } });
+		if (!res.ok) setNote({
+			key: card.key,
+			text: res.status === 409 ? "It changed meanwhile. Look at it again." : `Not saved: ${res.error || "no answer from the hub"}.`
+		});
+		refresh();
+	};
+	const names = state.recipients.map((r) => r.user_id);
+	return m$1`<div class="overview">
+    <div class="overview-top"><h2>${cards.length === 0 ? "Nothing waits for you" : m$1`<span><b>${cards.length}</b> ${cards.length === 1 ? "thing waits" : "things wait"} for you</span>`}</h2>
+      <button type="button" class="act" onClick=${() => onCreateTask({})}>+ task</button></div>
+    <${Machines} state=${state} />
+    <div class="overview-columns">
+      <div>
+        <ul class="needs" aria-label="What waits for you">${shown.map((card) => m$1`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
+          put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text} />`)}</ul>
+        ${shown.length < cards.length && m$1`<button type="button" class="act need-all" onClick=${() => setShowAll(true)}>show all ${cards.length}</button>`}
+        <${Rest} rest=${rest} now=${state.now} back=${move("reopen", back)} />
+        ${note && !cards.some((c) => c.key === note.key) && m$1`<p class="need-sent failed" role="alert">${note.text}</p>`}
+        <${Finished} state=${state} names=${names} />
+      </div>
+      <${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />
+    </div>
+    <${IdleCompactPanel} />
+    <${UnblockPanel} />
+  </div>`;
+}
+//#endregion
+//#region web/src/tabs.js
+function forwardShortcuts(frame) {
+	let win;
+	try {
+		win = frame.contentWindow;
+		win.document;
+	} catch {
+		return;
+	}
+	win.addEventListener("keydown", (e) => {
+		if (!(e.altKey || e.ctrlKey || e.metaKey)) return;
+		const copy = new KeyboardEvent("keydown", {
+			key: e.key,
+			code: e.code,
+			altKey: e.altKey,
+			ctrlKey: e.ctrlKey,
+			metaKey: e.metaKey,
+			shiftKey: e.shiftKey,
+			repeat: e.repeat,
+			cancelable: true
+		});
+		if (!window.dispatchEvent(copy)) e.preventDefault();
+	});
+	win.addEventListener("keyup", (e) => {
+		if (e.key === "Control" || e.key === "Meta") window.dispatchEvent(new KeyboardEvent("keyup", {
+			key: e.key,
+			code: e.code
+		}));
+	});
+	win.addEventListener("blur", () => window.dispatchEvent(new Event("blur")));
+}
+function TabView({ name, tabs }) {
+	if (!tabs.includes(name)) return m$1`<div class="empty">No tab named <b>${name}</b>. Tabs come from the hub's
+      <code>AGENT_SWARM_TABS</code> setting, e.g. <code>usage=http://127.0.0.1:8531</code>.</div>`;
+	const src = `/tabs/${encodeURIComponent(name)}/`;
+	return m$1`<section class="tab-view">
+    <div class="tab-bar"><h2>${name}</h2><a class="mini" href=${src} target="_blank" rel="noopener">open alone ↗</a></div>
+    <iframe key=${name} class="tab-frame" src=${src} title=${name} onLoad=${(e) => forwardShortcuts(e.currentTarget)}></iframe>
+  </section>`;
+}
+//#endregion
+//#region web/src/nav-more.js
+var Place = ({ n }) => n ? m$1`<span class="view-place" aria-hidden="true">${n}</span>` : null;
+function MoreMenu({ items }) {
+	const [open, setOpen] = d(false);
+	const wrap = A(null);
+	const button = A(null);
+	const id = g();
+	const active = items.find((i) => i.on);
+	const places = items.map((i) => i.n).filter(Boolean);
+	_(() => {
+		if (!open) return;
+		const outside = (e) => {
+			if (!wrap.current?.contains(e.target)) setOpen(false);
+		};
+		const key = (e) => {
+			if (e.key !== "Escape" || e.defaultPrevented) return;
+			setOpen(false);
+			button.current?.focus();
+		};
+		let later;
+		const left = () => {
+			clearTimeout(later);
+			later = setTimeout(() => {
+				if (document.activeElement?.tagName === "IFRAME") setOpen(false);
+			});
+		};
+		document.addEventListener("pointerdown", outside, true);
+		document.addEventListener("keydown", key);
+		addEventListener("blur", left);
+		return () => {
+			clearTimeout(later);
+			document.removeEventListener("pointerdown", outside, true);
+			document.removeEventListener("keydown", key);
+			removeEventListener("blur", left);
+		};
+	}, [open]);
+	return m$1`<div class="nav-more" ref=${wrap}
+    onFocusOut=${(e) => {
+		if (e.relatedTarget && !wrap.current?.contains(e.relatedTarget)) setOpen(false);
+	}}>
+    <button type="button" ref=${button} class=${`nav-more-button ${active ? "on" : ""}`}
+      aria-expanded=${open} aria-controls=${id}
+      aria-label=${active ? `More views, showing ${active.label}` : "More views"}
+      onClick=${() => setOpen(!open)}>
+      ${active ? m$1`<span class="nav-more-word">more ·</span><span class="nav-more-current">${active.label}</span>` : "more"}<span class="nav-more-caret" aria-hidden="true">▾</span>
+      ${places.length > 0 && m$1`<${Place} n=${[.../* @__PURE__ */ new Set([places[0], places.at(-1)])].join("–")} />`}
+    </button>
+    <div class="nav-more-list" id=${id} hidden=${!open}>
+      ${items.map((i) => m$1`<a key=${i.href} href=${i.href} class=${i.on ? "on" : ""}
+        aria-current=${i.on ? "page" : null} ...${i.keys}
+        onClick=${(e) => {
+		if (!(e.ctrlKey || e.metaKey || e.shiftKey)) setOpen(false);
+	}}>${i.label}<${Place} n=${i.n} /></a>`)}
+    </div>
+  </div>`;
+}
+//#endregion
+//#region web/src/usage-summary.js
+var REFRESH_MS = 12e4;
+var resetFormat = new Intl.DateTimeFormat(void 0, {
+	weekday: "short",
+	hour: "2-digit",
+	minute: "2-digit",
+	hourCycle: "h23"
+});
+function ProviderUsage({ provider }) {
+	const { label, percent, resets_at, severity, error } = provider;
+	const measured = Number.isInteger(percent) && percent >= 0 && percent <= 100;
+	const reset = resets_at ? new Date(resets_at) : null;
+	const resets = reset && Number.isFinite(reset.getTime()) ? ` · resets ${resetFormat.format(reset)}` : "";
+	const detail = measured ? `${label} ${percent}% used${resets}` : `${label}: unavailable${error ? ` · ${error}` : ""}`;
+	return m$1`<span class=${`usage-provider ${measured ? severity === "critical" || severity === "warning" ? severity : "normal" : "unavailable"}`}
+    role="img" aria-label=${detail} title=${detail}>
+    <span class="usage-provider-label">${label}</span>
+    <span class="usage-percent">${measured ? `${percent}%` : "—"}</span>
+    <span class="usage-track" aria-hidden="true">
+      ${measured && m$1`<span class="usage-fill" style=${{ width: `${percent}%` }}></span>`}
+    </span>
+  </span>`;
+}
+function UsageSummary({ tabs }) {
+	const [summary, setSummary] = d(null);
+	const loading = A(false);
+	usePoll(async (signal) => {
+		if (loading.current) return;
+		loading.current = true;
+		const { ok, body: next } = await api("/api/usage-summary", {
+			signal,
+			cache: "no-store"
+		});
+		loading.current = false;
+		if (signal.aborted) return;
+		if (ok && Array.isArray(next?.providers)) setSummary(next);
+		else setSummary((current) => current && {
+			...current,
+			stale: true
+		});
+	}, REFRESH_MS, [], { visible: true });
+	const providers = summary?.providers.filter((p) => typeof p?.label === "string" && p.label);
+	if (!providers?.length) return null;
+	const detailsTab = tabs.includes("usage");
+	const content = m$1`
+    <span class="usage-summary-caption">weekly${summary.stale && m$1`<span class="usage-stale">stale</span>`}</span>
+    <span class="usage-providers">
+      ${providers.map((p, i) => m$1`<${ProviderUsage} key=${p.id ?? i} provider=${p} />`)}
+    </span>`;
+	return detailsTab ? m$1`<a class="usage-summary" href=${tabHash("usage")} title="Open the usage tab">${content}</a>` : m$1`<div class="usage-summary" role="group" aria-label="Weekly usage">${content}</div>`;
 }
 //#endregion
 //#region web/src/native.js
@@ -18270,571 +18588,6 @@ function SwitchHarnessButton({ r, refresh, report }) {
   `;
 }
 //#endregion
-//#region web/src/page-update.js
-var PLACE_KEY = "agent-swarm:update-place";
-var RESTART_LATE_S = 120;
-var mine = globalThis.document?.querySelector("meta[name=\"buzz-page\"]")?.content || "";
-var changes = new EventTarget();
-var told = {
-	outdated: false,
-	waiting: null
-};
-var place = () => ({});
-function noteUpdate({ page, restart_since: since, now }) {
-	told = {
-		outdated: !!mine && !!page && page !== mine,
-		waiting: since ? Date.now() / 1e3 - (now - since) : null
-	};
-	changes.dispatchEvent(new Event("change"));
-}
-function UpdateNote() {
-	const [{ outdated, waiting }, setShown] = d(told);
-	const [, tick] = d(0);
-	usePoll(() => tick((n) => n + 1), waiting ? 1e4 : null);
-	h(() => {
-		const update = () => setShown(told);
-		changes.addEventListener("change", update);
-		update();
-		return () => changes.removeEventListener("change", update);
-	}, []);
-	const waited = waiting ? Date.now() / 1e3 - waiting : 0;
-	const late = waited >= RESTART_LATE_S;
-	return (outdated || late) && m$1`<p class="update-note">
-    ${late && m$1`<span role="status">An update waits for a hub restart</span><span>${waited < 5400 ? `${Math.round(waited / 60)}m` : `${Math.round(waited / 3600)}h`}</span>`}
-    ${outdated && m$1`<span role="status">Buzz was updated</span><button type="button" class="mini" onClick=${reloadPage}>reload</button>`}
-  </p>`;
-}
-function keepPlace(read) {
-	place = read;
-}
-var KEPT = ".composer, .task-composer, .h-search, [type=search]";
-var NO_TEXT = [
-	"checkbox",
-	"radio",
-	"file",
-	"number"
-].map((type) => `[type=${type}]`).join();
-var RECORDING = [".mic.recording"].concat(["starting", "listening"].map((phase) => `.walkie-talk.${phase}`));
-var UPLOADING = ".compose-images [role=status]";
-var loses = () => !!outboxError() || savingRecording() || !!document.querySelector([...RECORDING, UPLOADING].join()) || [...document.querySelectorAll(`textarea, input:not(${NO_TEXT})`)].some((field) => field.value.trim() && !field.closest(KEPT));
-async function reloadPage() {
-	if (loses() && !await confirmDialog("Something on this page is not saved or sent yet. Reload anyway?", { confirmLabel: "reload" })) return;
-	const now = {
-		hash: location.hash,
-		...place()
-	};
-	for (const kept of [now, {
-		...now,
-		conversation: null
-	}]) try {
-		sessionStorage.setItem(PLACE_KEY, JSON.stringify(kept));
-		break;
-	} catch {}
-	location.reload();
-}
-function takePlace() {
-	try {
-		const kept = JSON.parse(sessionStorage.getItem(PLACE_KEY));
-		sessionStorage.removeItem(PLACE_KEY);
-		return kept?.hash === location.hash ? kept : null;
-	} catch {
-		return null;
-	}
-}
-var viewTop = () => scrollY + document.querySelector(".stage").getBoundingClientRect().top;
-var scrolled = () => ({
-	y: scrollY,
-	past: scrollY - viewTop()
-});
-var HANDS = [
-	"pointerdown",
-	"keydown",
-	"wheel",
-	"touchstart"
-];
-function returnTo({ y, past }) {
-	if (!y) return;
-	const stop = () => {
-		size.disconnect();
-		clearTimeout(timer);
-		for (const type of HANDS) removeEventListener(type, stop, true);
-	};
-	const go = () => {
-		const top = past > 0 ? viewTop() + past : y;
-		scrollTo({
-			top,
-			behavior: "instant"
-		});
-		if (Math.abs(scrollY - top) < 2) stop();
-	};
-	const size = new ResizeObserver(go);
-	const timer = setTimeout(stop, 5e3);
-	for (const type of HANDS) addEventListener(type, stop, {
-		capture: true,
-		passive: true
-	});
-	size.observe(document.body);
-}
-var EVENT = "agent-swarm:full-terminal";
-var pending = null;
-function requestFullTerminal(user, { toggle = false } = {}) {
-	pending = user;
-	dispatchEvent(new CustomEvent(EVENT, { detail: {
-		user,
-		toggle
-	} }));
-}
-function takeFullTerminal(user) {
-	if (pending !== user) return false;
-	pending = null;
-	return true;
-}
-function onFullTerminal(listener) {
-	addEventListener(EVENT, listener);
-	return () => removeEventListener(EVENT, listener);
-}
-function supervisorTarget(state) {
-	return state?.supervisor?.user_id || null;
-}
-//#endregion
-//#region web/src/terminal-fit.js
-var MIN_FONT = 9;
-var SPARE_ROWS = 2;
-var MAX_EMPTY_ROWS = 7;
-function fitFont({ width, font, room, base }) {
-	if (!room || width <= room) return Math.min(font, base);
-	const fits = Math.floor(room / width * font * 10 + 1e-6) / 10;
-	return Math.min(base, Math.max(MIN_FONT, fits));
-}
-function fitRows(rows, before) {
-	if (before !== null && rows <= before && before - rows <= MAX_EMPTY_ROWS) return before;
-	return rows + SPARE_ROWS;
-}
-//#endregion
-//#region web/src/ansi.js
-var BASIC = [
-	"#2b2419",
-	"#e06c55",
-	"#8fbf6f",
-	"#f2c14e",
-	"#6fa8dc",
-	"#c38fd6",
-	"#5fc4bf",
-	"#d8ccb4",
-	"#7a6a52",
-	"#ff8f78",
-	"#b5e08f",
-	"#ffd97a",
-	"#9cc8f0",
-	"#ddb0ee",
-	"#8ee6e0",
-	"#f8f1e3"
-];
-var CUBE = [
-	0,
-	95,
-	135,
-	175,
-	215,
-	255
-];
-function hex(r, g, b) {
-	return "#" + [
-		r,
-		g,
-		b
-	].map((v) => v.toString(16).padStart(2, "0")).join("");
-}
-function color256(n) {
-	if (n < 16) return BASIC[n];
-	if (n < 232) {
-		const i = n - 16;
-		return hex(CUBE[Math.floor(i / 36)], CUBE[Math.floor(i / 6) % 6], CUBE[i % 6]);
-	}
-	const v = 8 + (n - 232) * 10;
-	return hex(v, v, v);
-}
-var byte = (v) => Number.isInteger(v) && v >= 0 && v <= 255;
-function styles(params) {
-	const groups = params.split(";").map((group) => group.split(":").map(Number));
-	const out = [];
-	for (let i = 0; i < groups.length; i++) {
-		let [code, ...values] = groups[i];
-		if (code === 38 || code === 48 || code === 58) if (values.length) {
-			if (values[0] === 2 && values.length >= 5) values.splice(1, 1);
-		} else {
-			const size = {
-				5: 2,
-				2: 4
-			}[groups[i + 1]?.[0]] || 0;
-			values = groups.slice(i + 1, i + 1 + size).map((group) => group[0]);
-			i += size;
-		}
-		out.push([code, ...values]);
-	}
-	return out;
-}
-function color([mode, ...values]) {
-	if (mode === 5) return byte(values[0]) ? color256(values[0]) : null;
-	if (mode !== 2) return null;
-	const [r, g, b] = values;
-	return byte(r) && byte(g) && byte(b) ? hex(r, g, b) : null;
-}
-function apply(style, params) {
-	const s = { ...style };
-	for (const [c, ...values] of styles(params)) if (c === 0) Object.keys(s).forEach((k) => delete s[k]);
-	else if (c === 1) s.bold = true;
-	else if (c === 2) s.dim = true;
-	else if (c === 3) s.italic = true;
-	else if (c === 4 && values[0] !== 0) s.underline = true;
-	else if (c === 7) s.reverse = true;
-	else if (c === 9) s.strike = true;
-	else if (c === 22) {
-		delete s.bold;
-		delete s.dim;
-	} else if (c === 23) delete s.italic;
-	else if (c === 24 || c === 4) delete s.underline;
-	else if (c === 27) delete s.reverse;
-	else if (c === 29) delete s.strike;
-	else if (c >= 30 && c <= 37) s.fg = BASIC[c - 30];
-	else if (c >= 90 && c <= 97) s.fg = BASIC[c - 90 + 8];
-	else if (c >= 40 && c <= 47) s.bg = BASIC[c - 40];
-	else if (c >= 100 && c <= 107) s.bg = BASIC[c - 100 + 8];
-	else if (c === 39) delete s.fg;
-	else if (c === 49) delete s.bg;
-	else if (c === 38 || c === 48) {
-		const value = color(values);
-		if (value) s[c === 38 ? "fg" : "bg"] = value;
-	}
-	return s;
-}
-var ESCAPE = /\x1b(?:\[([0-9;:?<=>]*)([@-~])|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_]?)/g;
-function parseAnsi(input) {
-	const text = input || "";
-	const runs = [];
-	let style = {};
-	let last = 0;
-	const push = (chunk) => {
-		if (!chunk) return;
-		const prev = runs[runs.length - 1];
-		if (prev && prev.style === style) prev.text += chunk;
-		else runs.push({
-			text: chunk,
-			style
-		});
-	};
-	for (const m of text.matchAll(ESCAPE)) {
-		push(text.slice(last, m.index));
-		last = m.index + m[0].length;
-		if (m[2] === "m" && /^[0-9;:]*$/.test(m[1])) style = apply(style, m[1]);
-	}
-	push(text.slice(last));
-	return runs;
-}
-function runStyle(style) {
-	let fg = style.fg, bg = style.bg;
-	if (style.reverse) [fg, bg] = [bg || "var(--term-bg)", fg || "var(--term-fg)"];
-	const css = {};
-	if (fg) css.color = fg;
-	if (bg) css.background = bg;
-	if (style.bold) css.fontWeight = "bold";
-	if (style.dim) css.opacity = "0.65";
-	if (style.italic) css.fontStyle = "italic";
-	const lines = [style.underline && "underline", style.strike && "line-through"].filter(Boolean);
-	if (lines.length) css.textDecoration = lines.join(" ");
-	return Object.keys(css).length ? css : void 0;
-}
-function trimAnsiEnd(text) {
-	return (text || "").replace(/(?:\s|\x1b\[[0-9;:]*m)+$/, "");
-}
-//#endregion
-//#region web/src/terminal.js
-function terminalRuns(text) {
-	const runs = parseAnsi(trimAnsiEnd(text));
-	if (!runs.some((r) => r.text.trim())) return "(pane is blank)";
-	return runs.map((r) => {
-		const css = runStyle(r.style);
-		return css ? m$1`<span style=${css}>${r.text}</span>` : r.text;
-	});
-}
-var px = (value) => parseFloat(value) || 0;
-function useFit(preRef, pinned, { user, open, full, data }) {
-	const fit = A({});
-	const apply = () => {
-		const pre = preRef.current;
-		const text = pre?.firstElementChild;
-		if (!text || !pre.clientWidth) return;
-		const css = getComputedStyle(pre);
-		const last = fit.current;
-		const key = [
-			user,
-			full,
-			pre.offsetWidth
-		].join();
-		if (last.key !== key) {
-			pre.style.removeProperty("--term-font");
-			fit.current = {
-				key,
-				font: px(css.fontSize),
-				rows: null
-			};
-		}
-		const now = fit.current;
-		const font = fitFont({
-			width: text.getBoundingClientRect().width,
-			font: px(css.fontSize),
-			base: now.font,
-			room: pre.clientWidth - px(css.paddingLeft) - px(css.paddingRight)
-		});
-		if (font !== px(css.fontSize)) pre.style.setProperty("--term-font", `${font}px`);
-		now.font = font;
-		const line = px(css.lineHeight);
-		now.rows = fitRows(Math.round(text.getBoundingClientRect().height / line), now.rows);
-		const around = px(css.paddingTop) + px(css.paddingBottom) + pre.offsetHeight - pre.clientHeight;
-		pre.style.setProperty("--term-height", `${Math.ceil(now.rows * line + around)}px`);
-		if (pinned.current) pre.scrollTop = pre.scrollHeight;
-	};
-	_(() => {
-		if (!open) fit.current = {};
-	}, [open]);
-	_(apply, [
-		user,
-		open,
-		full,
-		data
-	]);
-	h(() => {
-		const pre = preRef.current;
-		if (!pre || !open) return;
-		const watch = new ResizeObserver(apply);
-		watch.observe(pre);
-		return () => watch.disconnect();
-	}, [
-		user,
-		open,
-		full,
-		!data?.error
-	]);
-}
-function Scope({ user, open, setOpen, button }) {
-	const [full, setFull] = d(false);
-	const fullRef = A(false);
-	fullRef.current = full;
-	const scopeRef = A(null);
-	const reveal = A(false);
-	const showFull = (next) => {
-		const scope = scopeRef.current;
-		if (!scope) return;
-		if (next) {
-			scope.open = true;
-			setOpen(true);
-			requestAnimationFrame(() => scope.querySelector(".terminal-input input")?.focus({ preventScroll: true }));
-		} else if (scope.contains(document.activeElement)) scope.querySelector("summary")?.focus({ preventScroll: true });
-		setFull(next);
-	};
-	_(() => {
-		if (takeFullTerminal(user)) showFull(true);
-		const stop = onFullTerminal((e) => {
-			if (e.detail.user !== user) return;
-			takeFullTerminal(user);
-			showFull(!(e.detail.toggle && fullRef.current));
-		});
-		const onKey = (e) => {
-			if (e.key === "Escape" && fullRef.current && !e.isComposing && !document.querySelector("dialog[open]")) {
-				e.preventDefault();
-				e.stopImmediatePropagation();
-				showFull(false);
-				return;
-			}
-			if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
-			e.preventDefault();
-			e.stopImmediatePropagation();
-			if (e.repeat) return;
-			const scope = scopeRef.current;
-			const next = !scope.open;
-			if (!next && scope.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
-			scope.open = next;
-			setOpen(next);
-			if (!next) setFull(false);
-			reveal.current = next;
-			if (next) scope.scrollIntoView({ block: "nearest" });
-		};
-		addEventListener("keydown", onKey, true);
-		return () => {
-			stop();
-			removeEventListener("keydown", onKey, true);
-		};
-	}, []);
-	_(() => {
-		document.documentElement.classList.toggle("terminal-full", full);
-		return () => document.documentElement.classList.remove("terminal-full");
-	}, [full]);
-	const [data, setData] = d(null);
-	const preRef = A(null);
-	const pinned = A(true);
-	h(() => {
-		setData(null);
-		pinned.current = true;
-	}, [user, open]);
-	const low = useLowBandwidth();
-	const [snapshot, setSnapshot] = d(0);
-	const capture = async (signal) => {
-		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
-		if (!signal.aborted && body) setData(body);
-	};
-	usePoll(capture, open && !low ? PEEK_MS : null, [user]);
-	h(() => {
-		if (!open || !low) return;
-		const controller = new AbortController();
-		capture(controller.signal);
-		return () => controller.abort();
-	}, [
-		user,
-		open,
-		low,
-		snapshot
-	]);
-	const refresh = () => setSnapshot((n) => n + 1);
-	useFit(preRef, pinned, {
-		user,
-		open,
-		full,
-		data
-	});
-	h(() => {
-		if (!data || !reveal.current) return;
-		reveal.current = false;
-		scopeRef.current.scrollIntoView({ block: "nearest" });
-	}, [data]);
-	const onScroll = (e) => {
-		const el = e.target;
-		pinned.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 8;
-	};
-	const fullLabel = full ? "Return the terminal to the page (Esc)" : "Fill the window with the terminal";
-	return m$1`<details class=${`scope ${full ? "full" : ""}`} ref=${scopeRef} open=${open}
-    onToggle=${(e) => {
-		const now = e.currentTarget.open;
-		setOpen(now);
-		if (now) return;
-		setFull(false);
-		if ([document.body, null].includes(document.activeElement) || e.currentTarget.contains(document.activeElement)) button.current?.focus({ preventScroll: true });
-	}}>
-    <summary class="bar" title=${`Hide the terminal (${shortcut("terminal")})`}>
-      <span class="t">terminal</span>
-      <span class="pane">${data ? data.pane_label : ""}</span>
-      <span class="state">${low ? m$1`snapshot<span class="long"> · low data</span>` : m$1`live<span class="long"> capture</span> · 2s`}</span>
-      ${open && low && m$1`<button type="button" class="mini scope-refresh" aria-label="Refresh the terminal snapshot"
-        title="Take a new snapshot of the terminal" onClick=${(e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		refresh();
-	}}>↻<span class="long"> refresh</span></button>`}
-      <button type="button" class="mini scope-full" aria-pressed=${full} aria-label=${fullLabel} title=${fullLabel}
-        onClick=${(e) => {
-		e.preventDefault();
-		e.stopPropagation();
-		showFull(!full);
-	}}>${full ? "⤡ exit" : "⤢ full"}</button>
-    </summary>
-    ${full && m$1`<${UpdateNote} />`}
-    ${data && data.error ? m$1`<div class="err">could not capture pane: ${data.error}</div>` : m$1`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data ? terminalRuns(data.text) : "capturing pane…"}</span></pre>`}
-    <${TerminalInput} user=${user} onSent=${() => {
-		if (low) setTimeout(refresh, 400);
-	}} />
-  </details>`;
-}
-var TERMINAL_KEYS = [
-	["Escape", "esc"],
-	["Up", "↑"],
-	["Down", "↓"],
-	["Enter", "⏎"],
-	["Tab", "tab"]
-];
-var ANSWER_KEYS = [..."1234567890yn"];
-var terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
-var typeInto = (user, body) => api(terminalUrl(user), { json: body });
-function InterruptAgent({ r, report }) {
-	const [busy, setBusy] = d(false);
-	const [cooling, setCooling] = d(false);
-	const flight = A(false);
-	const cooldown = A({
-		until: 0,
-		timer: null
-	});
-	h(() => () => clearTimeout(cooldown.current.timer), []);
-	const keys = r.control_keys || [];
-	if (!keys.length || !r.pane_alive) return null;
-	const press = async (key, label) => {
-		if (!r.pane_alive || flight.current || key === "C-c" && Date.now() < cooldown.current.until) return;
-		flight.current = true;
-		setBusy(true);
-		report("");
-		if (key === "C-c") setCooling(true);
-		const result = await controlRequest(terminalUrl(r.user_id), { json: { key } });
-		report(result.ok ? `${label} sent.` : result.error === null ? `${label} not confirmed. Check the terminal before trying again.` : `Could not send ${label}: ${result.error}`, result.ok);
-		if (key === "C-c") {
-			cooldown.current.until = Date.now() + 2e3;
-			clearTimeout(cooldown.current.timer);
-			cooldown.current.timer = setTimeout(() => setCooling(false), 2e3);
-		}
-		flight.current = false;
-		setBusy(false);
-	};
-	return m$1`<div class="agent-control-group agent-interrupt" role="group" aria-label=${`Keys for ${r.user_id}`}>
-    <span class="agent-control-label" aria-hidden="true">Keys</span>
-    <div class="agent-control-buttons">${keys.map(({ key, label, title }) => {
-		const wait = key === "C-c" && cooling;
-		return m$1`<button key=${key} type="button" class="mini" disabled=${busy || wait}
-        aria-label=${`Send ${label} to ${r.user_id}`} aria-description=${title}
-        title=${wait ? "Wait two seconds between Ctrl+C presses" : `${label}: ${title}`}
-        onClick=${() => press(key, label)}>${label}</button>`;
-	})}</div>
-  </div>`;
-}
-function TerminalInput({ user, onSent }) {
-	const [text, setText] = d("");
-	const [busy, setBusy] = d(false);
-	const [status, setStatus] = d("");
-	const send = async (body) => {
-		setBusy(true);
-		setStatus("");
-		const res = await typeInto(user, body);
-		setBusy(false);
-		if (!res.status) {
-			setStatus("The hub did not answer. Please try again.");
-			return false;
-		}
-		if (!res.ok) {
-			setStatus(res.error);
-			return false;
-		}
-		onSent?.();
-		return true;
-	};
-	const submit = async (e) => {
-		e.preventDefault();
-		if (!text.trim() || busy) return;
-		if (await send({ text })) setText("");
-	};
-	return m$1`<form class="composer terminal-input" onSubmit=${submit}>
-    <div class="compose-row">
-      <span class="mark">$</span>
-      <input type="text" value=${text} disabled=${busy} aria-label=${`Type into ${user}'s terminal`}
-        placeholder="e.g. /model sonnet"
-        onInput=${(e) => setText(e.target.value)} />
-      <button type="submit" class="mini" disabled=${busy || !text.trim()}>enter</button>
-    </div>
-    <div class="compose-meta">
-      <span>keys</span>
-      ${TERMINAL_KEYS.map(([key, label]) => m$1`<button key=${key} type="button" class="mini"
-        disabled=${busy} title=${`Press ${key} in ${user}'s pane`} onClick=${() => send({ key })}>${label}</button>`)}
-      <span class="answer-keys" role="group" aria-label="Answer with one key, without Enter">${ANSWER_KEYS.map((key) => m$1`<button key=${key} type="button" class="mini"
-        disabled=${busy} title=${`Press ${key} in ${user}'s pane, without Enter`} onClick=${() => send({ key })}>${key}</button>`)}</span>
-      ${status && m$1`<span class="err">${status}</span>`}
-    </div>
-  </form>`;
-}
-//#endregion
 //#region web/src/agent-controls.js
 function CopyPaneCommand({ command, paneLabel }) {
 	const [copied, setCopied] = d(false);
@@ -18995,421 +18748,14 @@ function ResumeAgentButton({ r, refresh, report, source }) {
     ${busy ? "resuming…" : source ? `go back to ${source}` : "resume agent"}</button>`;
 }
 //#endregion
-//#region web/src/composer.js
-async function ownerSend(message) {
-	const res = await api("/owner/send", { json: message });
-	return res.status ? deliveryOutcome(res.status >= 200 && res.status < 300, res.body) : null;
-}
-function Resend({ m, refresh }) {
-	const [busy, setBusy] = d(false);
-	const [sent, setSent] = d(false);
-	const [note, setNote] = d("");
-	const clientId = A(null);
-	const resend = async () => {
-		if (busy || sent) return;
-		if (m.status === "unknown" && !await confirmDialog("The agent may already have it. Send it again as a new message?")) return;
-		if (!clientId.current) clientId.current = newClientId();
-		setBusy(true);
-		setNote("");
-		const outcome = await ownerSend({
-			recipient: m.recipient,
-			content: m.content,
-			context: m.context,
-			attachments: m.attachments || [],
-			reply_to: m.reply_to ?? null,
-			client_id: clientId.current
-		});
-		if (!outcome) setNote(`not confirmed: ${unansweredOutcome().reason}`);
-		else if (["delivered", "held"].includes(outcome.status)) setSent(true);
-		else setNote(`${outcome.status}: ${outcome.reason}`);
-		setBusy(false);
-		refresh();
-	};
-	return m$1`<button type="button" class="resend" disabled=${busy || sent} onClick=${resend}
-    aria-label=${m.status === "failed" ? `Retry message ${m.id}` : null}
-    title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
-}
-function CancelHeld({ m, refresh }) {
-	const [busy, setBusy] = d(false);
-	const [note, setNote] = d("");
-	const cancel = async () => {
-		if (busy) return;
-		setBusy(true);
-		setNote("");
-		const result = await controlRequest(`/api/messages/${m.id}/cancel`);
-		if (!result.ok) setNote(result.error ? `not cancelled: ${result.error}` : "cancel not confirmed");
-		setBusy(false);
-		refresh();
-	};
-	return m$1`<button type="button" class="resend" disabled=${busy || !!m.cancel_wanted} onClick=${cancel}
-    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy || m.cancel_wanted ? "cancelling…" : "cancel"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
-}
-var sentNow = /* @__PURE__ */ new Set();
-function SendNow({ m, say }) {
-	const [state, setState] = d("");
-	const press = async () => {
-		if (sentNow.has(m.id)) return;
-		sentNow.add(m.id);
-		setState("busy");
-		say("");
-		const result = await controlRequest(`/agents/${encodeURIComponent(m.recipient)}/terminal`, { json: { send_queued: true } });
-		if (result.ok) {
-			setState("sent");
-			return;
-		}
-		sentNow.delete(m.id);
-		say(result.error ? `not pressed: ${result.error}` : "not confirmed: check the terminal before you try again");
-		setState("");
-	};
-	h(() => {
-		if (state !== "sent") return;
-		const timer = setTimeout(() => setState(""), 3e3);
-		return () => clearTimeout(timer);
-	}, [state]);
-	if (state === "sent") return m$1`<span class="ctx" role="status">sent</span>`;
-	if (state === "" && sentNow.has(m.id)) return null;
-	return m$1`<button type="button" class="resend send-now" disabled=${state === "busy"} onClick=${press}
-    aria-label=${`Send message ${m.id} now`}
-    title="Do not wait for the end of the turn: the agent takes all its queued messages now">${state === "busy" ? "sending…" : "send now"}</button>`;
-}
-function MarkSeen({ m, refresh }) {
-	const [busy, setBusy] = d(false);
-	const [note, setNote] = d("");
-	const seen = async () => {
-		if (busy) return;
-		setBusy(true);
-		setNote("");
-		const result = await controlRequest(`/api/messages/${m.id}/seen`);
-		if (!result.ok) setNote(result.error ? `not marked: ${result.error}` : "not confirmed");
-		setBusy(false);
-		refresh();
-	};
-	return m$1`<button type="button" class="resend" disabled=${busy} onClick=${seen}
-    aria-label=${`Mark message ${m.id} seen`}
-    title="The agent has this message (or it does not matter): a restart or switch no longer waits for it in the transcript">${busy ? "marking…" : "seen"}</button>${note && m$1` <span class="ctx" role="status">${note}</span>`}`;
-}
-var draftEvents = new EventTarget();
-var mountedDrafts = /* @__PURE__ */ new Set();
-var joinText = (before, after) => {
-	if (!after) return before || "";
-	const head = (before || "").replace(/\s+$/, "");
-	return head ? `${head}\n\n${after}` : after;
-};
-var joinImages = (a, b) => [.../* @__PURE__ */ new Set([...Array.isArray(a) ? a : [], ...b || []])];
-var draftKeyFor = (recipient) => `agent-swarm:draft:${recipient}:thread`;
-function intoDraft(item) {
-	const key = draftKeyFor(item.recipient);
-	const mounted = mountedDrafts.has(key);
-	const draft = readJSON(key) || {};
-	const merged = {
-		text: joinText(draft.text, item.text ?? item.content),
-		images: joinImages(draft.images, item.attachments),
-		reply: draft.reply || item.reply || null
-	};
-	writeJSON(key, merged);
-	if (readStored(key) !== JSON.stringify(merged) && !mounted) return false;
-	if (mounted) draftEvents.dispatchEvent(new CustomEvent("reload", { detail: {
-		key,
-		item
-	} }));
-	return true;
-}
-var editIntoDraft = async (item) => {
-	const now = find(item.client_id);
-	if (!now?.recording) return withdraw(item, {
-		wish: "edit",
-		take: intoDraft
-	});
-	if (!intoDraft(now)) return null;
-	if (now.kind === "lost") withdraw(now);
-	else recordingInto(now.client_id, draftKeyFor(now.recipient));
-	return "cancelled";
-};
-function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {}, hidden = false }) {
-	const narrow = useMedia(COMPACT_LAYOUT);
-	const compact = focused && narrow;
-	const [optionsOpen, setOptionsOpen] = d(false);
-	const [text, setText] = d("");
-	const [images, setImages] = d([]);
-	const [status, setStatus] = d(null);
-	const [draftReply, setDraftReply] = d(null);
-	const reply = replyTo || draftReply;
-	const cancelReply = () => {
-		clearReply();
-		setDraftReply(null);
-	};
-	const composerRef = A(null);
-	const { cursor, insert, at } = useWordsAtCursor(composerRef, setText);
-	const voice = useVoiceStatus();
-	const mic = A(null);
-	const [micPhase, setMicPhase] = d("idle");
-	const pause = useRetryPause();
-	const draftKey = draftKeyFor(recipient);
-	const attachments = useAttachments(images, pause.edit(setImages), (message) => setStatus({
-		tone: "error",
-		message
-	}), draftKey);
-	const { uploading, dragging } = attachments;
-	const loadDraft = () => {
-		const draft = readJSON(draftKey);
-		setText(draft?.text || "");
-		setImages(Array.isArray(draft?.images) ? draft.images : []);
-		setDraftReply(draft?.reply || null);
-	};
-	h(() => {
-		loadDraft();
-		setStatus(null);
-		cursor.current = null;
-		pause.clear();
-		const reload = (e) => {
-			if (e.detail.key !== draftKey) return;
-			const { item } = e.detail;
-			setText((t) => joinText(t, item.text ?? item.content));
-			setImages((i) => joinImages(i, item.attachments));
-			setDraftReply((r) => r || item.reply || null);
-		};
-		mountedDrafts.add(draftKey);
-		draftEvents.addEventListener("reload", reload);
-		const holds = (words) => !!readJSON(draftKey)?.text?.includes(words);
-		const off = receive(draftKey, {
-			take: insert,
-			has: holds,
-			holds
-		});
-		return () => {
-			off();
-			mountedDrafts.delete(draftKey);
-			draftEvents.removeEventListener("reload", reload);
-		};
-	}, [draftKey]);
-	h(() => {
-		const el = composerRef.current;
-		const busy = document.activeElement?.closest?.("input, textarea, select, [contenteditable]");
-		if (autoFocus && el && (!busy || busy === el) && !matchMedia("(pointer: coarse)").matches) el.focus({ preventScroll: true });
-	}, [autoFocus, recipient]);
-	h(() => {
-		const el = composerRef.current;
-		if (!el) return;
-		el.style.height = "auto";
-		el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-	}, [text, compact]);
-	h(() => {
-		if (replyTo) composerRef.current?.focus({ preventScroll: true });
-	}, [replyTo]);
-	h(() => {
-		let timer;
-		const off = onSettled((e) => {
-			if (e.detail.recipient !== recipient) return;
-			const { ok, status: hub, kind, reason, recording } = e.detail;
-			const next = ok ? hub === "delivered" ? {
-				tone: "sent",
-				message: "delivered"
-			} : hub === "held" ? {
-				tone: "sent",
-				message: "waiting: the hub delivers it when the agent is ready"
-			} : hub === "cancelled" ? {
-				tone: "warning",
-				message: "cancelled: the agent does not get it"
-			} : {
-				tone: "warning",
-				message: `outcome unknown: ${reason}. The agent may have it; see the marked message.`
-			} : {
-				tone: kind === "transient" ? "warning" : "error",
-				message: `not sent: ${reason.replace(/\.$/, "")}. ${kind === "transient" ? "It waits in the outbox and will be tried again." : !recording ? "It waits in the outbox." : kind === "lost" ? "The message is kept above." : "The recording is kept above."}${outboxError() ? ` ${outboxError()}` : ""}`
-			};
-			setStatus(next);
-			clearTimeout(timer);
-			if (next.tone === "sent") timer = setTimeout(() => setStatus((st) => st === next ? null : st), 2500);
-		});
-		return () => {
-			clearTimeout(timer);
-			off();
-		};
-	}, [recipient]);
-	const loadedKey = A(null);
-	_(() => {
-		if (loadedKey.current !== draftKey) {
-			loadedKey.current = draftKey;
-			return;
-		}
-		writeJSON(draftKey, text || images.length || draftReply ? {
-			text,
-			images,
-			reply: draftReply
-		} : null);
-	}, [
-		draftKey,
-		text,
-		images,
-		draftReply
-	]);
-	const hasContent = !!text.trim() || images.length > 0;
-	const micBusy = micPhase === "recording" || micPhase === "transcribing";
-	const ready = uploading === 0;
-	const sendable = (phase) => ready && phase !== "starting" && (hasContent || phase !== "idle");
-	const canSend = sendable(micPhase);
-	const sentText = A(null);
-	_(() => {
-		sentText.current = null;
-	}, [text, images]);
-	const send = (e) => {
-		e?.preventDefault();
-		const phase = mic.current?.phase() ?? "idle";
-		if (!sendable(phase) || pause.on()) return;
-		const message = {
-			recipient,
-			attachments: images,
-			text,
-			reply_to: reply?.id || null,
-			reply_preview: reply ? {
-				sender: reply.sender,
-				content: replySnippet(reply)
-			} : null,
-			reply: reply ? {
-				id: reply.id,
-				sender: reply.sender,
-				quote: reply.quote || "",
-				content: replySnippet(reply)
-			} : null
-		};
-		if (sentText.current === text && phase === "idle" && hasContent) return;
-		if (phase === "idle" || !mic.current.send({
-			...message,
-			at: at()
-		})) {
-			if (!hasContent) return;
-			const content = [reply?.quote && `> ${reply.quote}`, text.trim()].filter(Boolean).join("\n\n");
-			enqueue$2({
-				client_id: newClientId(),
-				content,
-				...message
-			});
-		}
-		sentText.current = text;
-		clearReply();
-		setDraftReply(null);
-		setOptionsOpen(false);
-		setStatus(outboxError() ? {
-			tone: "warning",
-			message: outboxError()
-		} : null);
-		setText("");
-		setImages([]);
-		writeStored(draftKey, null);
-	};
-	const clearDraft = () => {
-		setText("");
-		setImages([]);
-		setStatus(null);
-		composerRef.current?.focus();
-	};
-	_(() => {
-		pause.clear();
-	}, [reply?.id, reply?.quote]);
-	const wasHidden = A(hidden);
-	h(() => {
-		if (hidden && !wasHidden.current && (micBusy || micPhase === "starting")) setStatus({
-			tone: "warning",
-			message: "Dictation stopped for walkie-talkie mode. Nothing was sent; its words come into the draft.",
-			mic: true
-		});
-		wasHidden.current = hidden;
-	}, [hidden]);
-	const micButton = m$1`<${MicButton} key=${recipient} into=${draftKey} hold=${() => focused || !keysForm()} status=${voice}
-    onPhase=${(phase) => {
-		setMicPhase(phase);
-		if (phase === "recording") setStatus((s) => s?.mic ? null : s);
-	}} handle=${mic}
-    onError=${(message, listed) => {
-		pause.start();
-		if (!listed) setStatus({
-			tone: "error",
-			message,
-			mic: true
-		});
-	}} />`;
-	const submit = m$1`<button class="act" type="submit" disabled=${!canSend}
-    title=${micPhase === "recording" ? "Stop dictation and send" : micPhase === "starting" ? "Waiting for the microphone" : null}>
-    ${uploading ? "uploading…" : "send"}
-  </button>`;
-	const feedback = status && m$1`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
-	const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-	return m$1`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter} ...${attachments.dropProps}>
-    ${reply && m$1`<div class="compose-reply">
-      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
-      <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
-    </div>`}
-    <div class="compose-row">
-      ${compact ? m$1`<button type="button" class="compose-options-toggle" aria-label="Message options"
-        aria-expanded=${optionsOpen} aria-controls=${optionsId}
-        onClick=${() => setOptionsOpen((v) => !v)}>${optionsOpen ? "×" : "+"}</button>` : m$1`<span class="mark">❯</span>`}
-      <textarea ref=${composerRef} value=${text} rows=${compact ? 1 : 2}
-        onInput=${(e) => pause.edit(setText)(e.target.value)}
-        onBlur=${(e) => {
-		cursor.current = e.target.selectionEnd;
-	}}
-        onPaste=${attachments.onPaste}
-        onKeyDown=${(e) => {
-		if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) if (e.repeat) e.preventDefault();
-		else send(e);
-		else if (e.key === "Escape" && reply) {
-			e.stopPropagation();
-			cancelReply();
-		}
-	}}
-        placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
-      ${!hidden && micButton}
-      ${compact && submit}
-    </div>
-    <${AttachmentPicker} files=${images} controls=${attachments} />
-    <${Recordings} into=${[draftKey]} />
-    <div id=${optionsId} class="compose-meta" hidden=${compact && !optionsOpen}>
-      <span class="count">${plural(text.length, "character")}${images.length > 0 ? ` · ${plural(images.length, "file")}` : ""}</span>
-      ${!compact && m$1`<span class="hint">Enter to send · Shift + Enter for a new line</span>`}
-      <${VoicePicker} status=${voice} />
-      <div class="actions">
-        ${!compact && feedback}
-        ${(text || images.length > 0) && m$1`<button type="button" class="mini" onClick=${clearDraft}>clear</button>`}
-        ${!compact && submit}
-      </div>
-    </div>
-    ${compact && feedback}
-  </form>`;
-}
-//#endregion
 //#region web/src/tasks.js
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 	const holder = taskHolder(t, teams, agentIds);
-	const [dragging, setDragging] = d(false);
 	const [showNote, setShowNote] = d(false);
-	const [err, setErr] = d("");
 	const when = stamp(t.created_at);
-	const ids = t.assignee && !agentIds.includes(t.assignee) ? agentIds.concat(t.assignee) : agentIds;
-	const draggable = t.status !== "done";
 	const blocked = blockers.length > 0 && t.status !== "done";
 	const deps = t.depends_on || [];
-	const dragStart = (e) => {
-		if (!draggable || e.target.closest?.("dialog")) {
-			e.preventDefault();
-			return;
-		}
-		e.dataTransfer.effectAllowed = "move";
-		e.dataTransfer.setData(TASK_DRAG_TYPE, String(t.id));
-		e.dataTransfer.setData("text/plain", String(t.id));
-		setDragging(true);
-	};
-	const onAssign = async (e) => {
-		const result = await assignTask(t.id, e.target.value);
-		if (!result.ok) {
-			setErr(result.error);
-			return;
-		}
-		setErr("");
-		refresh();
-	};
-	return m$1`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
-      onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
-      title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
+	return m$1`<div class=${`tcard ${blocked ? "blocked" : ""}`}>
     <div class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}>${t.title}</${TaskOpener}></div>
     <div class="meta"><span class="tid">#${t.id}</span> · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map((d) => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && m$1`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map((d) => `#${d}`).join(" ")}</div>`}
@@ -19421,41 +18767,18 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
       ${showNote && m$1`<div class="tnote-body">${t.note}</div>`}
     </div>`}
     ${t.comment_count > 0 && m$1`<div class="meta tcomments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</div>`}
-    ${err && m$1`<div class="meta tnote-err">${err}</div>`}
     <div class="foot">
       <${TaskTrash} task=${t} refresh=${refresh} />
-      <select title="assignee" aria-label=${`Assign task #${t.id}`} disabled=${t.status === "done"}
-        value=${taskTarget(t)}
-        onChange=${onAssign}>
-        <option value="">unassigned</option>
-        ${teams.length > 0 && m$1`<optgroup label="teams">
-          ${teams.map((x) => m$1`<option key=${`t:${x.id}`} value=${`t:${x.id}`}>${teamOption(x)}</option>`)}
-        </optgroup>`}
-        ${ids.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
-      </select>
+      <${TaskAssign} task=${t} teams=${teams} agentIds=${agentIds} refresh=${refresh} />
       <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
       <${TaskStatusActions} task=${t} refresh=${refresh} />
     </div>
   </div>`;
 }
 var DONE_ON_BOARD = 10;
-var taskFocusPending = false;
-function focusTaskBox() {
-	const input = document.querySelector("dialog.task-dialog[open] .task-title") || [...document.querySelectorAll(".task-title")].find((el) => !el.closest("dialog"));
-	if (!input) return false;
-	input.focus({ preventScroll: true });
-	input.scrollIntoView({ block: "center" });
-	return true;
-}
-function requestTaskFocus() {
-	if (focusTaskBox()) return;
-	taskFocusPending = true;
-	location.hash = "#/";
-}
 var CREATE_TIMEOUT_MS = 2e4;
-function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
+function TaskComposer({ state, refresh, user = "", team = null, onClose, onCreated }) {
 	const dialog = A(null);
-	const modal = !!onClose;
 	const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
 	const [draft] = d(() => readJSON(draftKey) || {});
 	const [title, setTitle] = d(draft.title || "");
@@ -19484,13 +18807,12 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		submit: () => submit(),
 		waiting: "Transcribing, then creating the task…",
 		failed: "Task not created; draft kept.",
-		popup: modal
+		popup: true
 	});
 	const { busy, pending, locked } = text;
 	const posting = A(false);
 	const [openedAt] = d(() => location.hash);
 	h(() => {
-		if (!modal) return;
 		const left = () => {
 			if (location.hash !== openedAt && !posting.current) onClose();
 		};
@@ -19511,9 +18833,6 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		assignee,
 		files
 	]);
-	h(() => {
-		if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
-	}, []);
 	const submit = async () => {
 		posting.current = true;
 		setStatus("Creating task…");
@@ -19535,7 +18854,7 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 				signal: wait.signal
 			});
 			if (!ok || !result?.task?.id) {
-				setStatus(code >= 400 && code < 500 ? `Task not created: ${result?.detail?.error || error}. Draft kept.` : `Creation not confirmed${error ? ` (${error})` : ""}. Check the board before retrying; draft kept.`);
+				setStatus(code >= 400 && code < 500 ? `Task not created: ${result?.detail?.error || error}. Draft kept.` : `Creation not confirmed${error ? ` (${error})` : ""}. Check the task history before retrying; draft kept.`);
 				return false;
 			}
 			const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
@@ -19543,10 +18862,8 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 			setTitle("");
 			setDescription("");
 			setFiles([]);
-			if (dialog.current) {
-				onCreated(confirmation);
-				dialog.current.close();
-			} else setStatus(confirmation);
+			onCreated(confirmation);
+			dialog.current?.close();
 			refresh();
 		} finally {
 			clearTimeout(timer);
@@ -19554,14 +18871,13 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
 		}
 	};
 	const form = m$1`<form class=${`text-form task-composer ${attachments.dragging ? "dragging" : ""}`} ...${text.props} ...${locked ? {} : attachments.dropProps}>
-    ${!modal && m$1`<div class="text-form-heading">New task</div>`}
     <div class="text-field">
-      <input class="task-title" aria-label="Task title" placeholder="What needs doing?" autofocus=${modal} required=${text.active !== 0}
+      <input class="task-title" aria-label="Task title" placeholder="What needs doing?" autofocus required=${text.active !== 0}
         ...${text.field(0)} onPaste=${locked ? void 0 : attachments.onPaste} />
       ${text.mic(0)}
     </div>
     <div class="text-field">
-      <textarea aria-label="Task details" placeholder=${`Details (optional) · Enter to create · ${ENTER_HINT}`} rows=${modal ? 3 : 2}
+      <textarea aria-label="Task details" placeholder=${`Details (optional) · Enter to create · ${ENTER_HINT}`} rows="3"
         ...${text.field(1)} onPaste=${locked ? void 0 : attachments.onPaste} />
       ${text.mic(1)}
     </div>
@@ -19578,30 +18894,21 @@ function TaskComposer({ state, refresh, user = "", team = null, onClose = null, 
     ${text.note && m$1`<p class="task-compose-status" role="status">${text.note}</p>`}
     ${status && m$1`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
-	if (modal) return m$1`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"
+	return m$1`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"
       onClose=${onClose} locked=${busy || !!attachments.uploading}>
     <header class="task-dialog-heading">
-      <h2 id="task-dialog-title">New task for ${team ? team.name : user}</h2>
+      <h2 id="task-dialog-title">New task${team || user ? ` for ${team ? team.name : user}` : ""}</h2>
       <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
         onClick=${() => dialog.current.close()}>close</button>
     </header>
     ${form}
   </${Dialog}>`;
-	return form;
 }
-function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
+function TeamBoard({ state, refresh, tasks, teamId }) {
 	const agentIds = state.recipients.filter((r) => r.pane_alive).map((r) => r.user_id);
 	const teams = state.teams || [];
 	const byId = new Map(state.tasks.map((t) => [t.id, t]));
-	const count = (status) => (teamId === null ? state.task_counts?.[status] : void 0) ?? tasks.filter((t) => t.status === status).length;
-	const total = [
-		"open",
-		"picked_up",
-		"done"
-	].reduce((n, status) => n + count(status), 0);
 	return m$1`<div>
-    ${teamId === null && m$1`<h2>tasks ${total > 0 && m$1`<span class="count">· ${total}</span>`}</h2>
-      <${TaskComposer} key="board" state=${state} refresh=${refresh} />`}
     <div class="board">
       ${[
 		["open", "open"],
@@ -19611,7 +18918,7 @@ function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
 		const all = tasks.filter((t) => t.status === status);
 		const items = status === "done" ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD) : all;
 		return m$1`<div key=${status} class=${`col ${status}`}>
-          <div class="colhead">${label}<span class="n">${count(status)}</span></div>
+          <div class="colhead">${label}<span class="n">${all.length}</span></div>
           <div class="cards">
             ${items.length === 0 ? m$1`<div class="colempty">none</div>` : items.map((t) => m$1`<${TaskCard} key=${t.id} t=${t}
                   agentIds=${agentIds} teams=${teams}
@@ -19622,7 +18929,7 @@ function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
 			status: "done",
 			teamId
 		})}
-            title=${teamId === null ? "Search every task in the history view" : "Search this team's done tasks"}>${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
+            title="Search this team's done tasks">${all.length > items.length ? `all ${all.length} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
 	})}
     </div>
@@ -19655,40 +18962,22 @@ function TeamTasks({ teamId, state, refresh }) {
     ${error && m$1`<div class="board-error" role="alert">Could not load team tasks.
       <button type="button" class="mini" onClick=${() => setRetry((n) => n + 1)}>retry</button>
     </div>`}
-    ${tasks ? m$1`<${Kanban} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />` : !error && m$1`<p class="board-status" role="status">Loading team tasks…</p>`}
+    ${tasks ? m$1`<${TeamBoard} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />` : !error && m$1`<p class="board-status" role="status">Loading team tasks…</p>`}
   </${S}>`;
 }
 function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
 	const holder = taskHolder(t, teams, agentIds);
-	const [error, setError] = d("");
-	const assign = async (e) => {
-		const result = await assignTask(t.id, e.target.value);
-		if (!result.ok) {
-			setError(result.error);
-			return;
-		}
-		setError("");
-		refresh();
-	};
 	return m$1`<div class=${`trow ${t.status}`}>
     <span class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
       ${t.comment_count > 0 && m$1`<span class="trow-comments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</span>`}
       ${t.note && m$1`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${taskTarget(t)}
-      disabled=${t.status === "done"} onChange=${assign}>
-      <option value="">unassigned</option>
-      ${teams?.length > 0 && m$1`<optgroup label="teams">
-        ${teams.map((team) => m$1`<option key=${team.id} value=${`t:${team.id}`}>${teamOption(team)}</option>`)}
-      </optgroup>`}
-      ${taskIds.map((a) => m$1`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
-    </select>
+    <${TaskAssign} task=${t} teams=${teams} agentIds=${taskIds} live=${agentIds} refresh=${refresh} />
     ${t.assignee && m$1`<a class="trow-agent" href=${focusHash(t.assignee)}
       title=${`Open ${t.assignee}`}><span>open ${t.assignee} →</span></a>`}
     <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
     <${TaskStatusActions} task=${t} refresh=${refresh} />
-    ${error && m$1`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;
 }
 //#endregion
@@ -19818,6 +19107,79 @@ function SpawnControl({ refresh, nodes }) {
     <button class="act" type="submit" disabled=${busy || !target.ok || !!rexBlocked}>${busy ? "spawning…" : "spawn agent"}</button>
     ${err && m$1`<span style="color:var(--alert); font-size:11px">${err}</span>`}
   </form>`;
+}
+//#endregion
+//#region web/src/long-press.js
+var HOLD_MS$1 = 500;
+var SLOP_PX = 8;
+var press = null;
+var cancel = () => {
+	if (press) clearTimeout(press.timer);
+	press = null;
+};
+function longPressProps(onPress) {
+	return {
+		onContextMenu: (e) => {
+			if (e.shiftKey) return;
+			e.preventDefault();
+			if (press?.fired) return;
+			cancel();
+			onPress();
+		},
+		onTouchStart: (e) => {
+			cancel();
+			if (e.touches.length !== 1) return;
+			const { clientX, clientY } = e.touches[0];
+			const p = {
+				x: clientX,
+				y: clientY,
+				fired: false
+			};
+			p.timer = setTimeout(() => {
+				p.fired = true;
+				onPress();
+			}, HOLD_MS$1);
+			press = p;
+		},
+		onTouchMove: (e) => {
+			if (!press || press.fired) return;
+			const t = e.touches[0];
+			if (!t || Math.hypot(t.clientX - press.x, t.clientY - press.y) > SLOP_PX) cancel();
+		},
+		onTouchEnd: (e) => {
+			const fired = press?.fired;
+			cancel();
+			if (fired && e.cancelable) e.preventDefault();
+		},
+		onTouchCancel: cancel
+	};
+}
+//#endregion
+//#region web/src/agent-tiles.js
+function AgentTiles({ state, harness = null, onCreateTask }) {
+	const agents = (state.recipients || []).filter((r) => r.pane_alive && agentShown(r, harness));
+	return m$1`<nav class="agent-tiles" aria-label="Live agents">
+    <div class="agent-tiles-heading"><span>${agents.length} live agents</span><span>Tap a bee to open · hold for a task</span></div>
+    <div class="bee-grid">${agents.map((r) => {
+		const status = agentStatus(r);
+		const st = STATE[status] || STATE.unknown;
+		const harness = harnessStyle(r.flavor);
+		return m$1`<a key=${r.user_id} class="bee-tile" href=${focusHash(r.user_id)}
+        ...${longPressProps(() => onCreateTask({ user: r.user_id }))}
+        title=${[
+			r.user_id,
+			machineName(r.node),
+			st.word,
+			agentPreview(r)
+		].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
+        <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />
+        <span class="bee-name">${r.user_id}<${Crown} teams=${state.teams} user=${r.user_id} /></span>
+        <span class="bee-machine">${machineName(r.node)}</span>
+        <span class="bee-state"><span class=${`status ${st.cls}`} aria-hidden="true"></span>${st.word} · ${harness.mark} ${harness.label}</span>
+      </a>`;
+	})}</div>
+    ${!agents.length && m$1`<p class="agent-tiles-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents. Offline agents are listed under their team.</p>`}
+  </nav>`;
 }
 //#endregion
 //#region web/src/team-bees.js
@@ -19951,7 +19313,7 @@ function NewTeam({ refresh }) {
     ${error && m$1`<p class="team-manage-error" role="alert">${error}</p>`}
   </form>`;
 }
-var AGENTS_VIEW_KEY = "agent-swarm:mobile-agents-view";
+var VIEW_KEY = "agent-swarm:sidebar-agents-view";
 var AGENTS_VIEWS = [["teams", "teams"], ["tiles", "tiles"]];
 var COLLAPSED_TEAMS_KEY = "agent-swarm:collapsed-teams";
 function TeamManage({ team, members, focusQueen, refresh, onDone }) {
@@ -20044,7 +19406,7 @@ function TeamMate({ r, team, unread, supervisor = false }) {
     <span class=${`status ${st.cls}`}></span>
     ${unread && m$1`<span class="team-mate-unread" title="new reply">●</span>`}`;
 }
-function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
+function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
 	const [dragging, setDragging] = d(null);
 	const [over, setOver] = d(null);
 	const [managing, setManaging] = d(null);
@@ -20064,8 +19426,8 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
 		writeJSON(COLLAPSED_TEAMS_KEY, [...next]);
 		return next;
 	});
-	const live = state.recipients.filter((r) => r.pane_alive && agentShown(r, machine, harness));
-	const offline = state.recipients.filter((r) => !r.pane_alive && !r.reserved && agentShown(r, machine, harness));
+	const live = state.recipients.filter((r) => r.pane_alive && agentShown(r, harness));
+	const offline = state.recipients.filter((r) => !r.pane_alive && !r.reserved && agentShown(r, harness));
 	const teams = state.teams || [];
 	const groups = teams.map((t) => ({
 		key: `t:${t.id}`,
@@ -20165,7 +19527,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
 		dropAgent(user, "stop");
 	});
 	return m$1`<div class="team-bees">
-    ${!live.length && m$1`<p class="compact-hive-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents${machine ? ` on ${machine}` : ""}.</p>`}
+    ${!live.length && m$1`<p class="agent-tiles-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents.</p>`}
     ${orderedGroups.map((g) => {
 		const busy = g.members.filter((r) => agentStatus(r) === "working").length;
 		const attention = g.members.filter((r) => agentStatus(r) === "needs_attention").length;
@@ -20254,25 +19616,23 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     <${SpawnControl} refresh=${refresh} nodes=${state.nodes || []} />
   </div>`;
 }
-function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, storageKey = AGENTS_VIEW_KEY, focusUser = null, onClose = null, onCreateTask }) {
-	const [view, setView] = d(() => readStored(storageKey) === "tiles" ? "tiles" : "teams");
+function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser = null, onClose, onCreateTask }) {
+	const [view, setView] = d(() => readStored(VIEW_KEY) === "tiles" ? "tiles" : "teams");
 	const pick = (v) => {
 		setView(v);
-		writeStored(storageKey, v);
+		writeStored(VIEW_KEY, v);
 	};
 	const [menuFor, setMenuFor] = d(null);
-	const live = state.recipients.filter((r) => r.pane_alive && agentShown(r, machine, harness)).length;
-	const filter = m$1`<${HarnessFilter} recipients=${state.recipients} harness=${harness} setHarness=${setHarness} />`;
+	const live = state.recipients.filter((r) => r.pane_alive && agentShown(r, harness)).length;
 	return m$1`<div class="agents-panel">
-    ${onClose && m$1`<div class="roster-heading"><h2>agents ${live > 0 && m$1`<span class="count">· ${live}</span>`}</h2>
-      ${filter}
-      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide →</button></div>`}
+    <div class="roster-heading"><h2>agents ${live > 0 && m$1`<span class="count">· ${live}</span>`}</h2>
+      <${HarnessFilter} recipients=${state.recipients} harness=${harness} setHarness=${setHarness} />
+      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide →</button></div>
     <div class="agents-view-switch" role="group" aria-label="Agents view">
       <span>view</span>
       ${AGENTS_VIEWS.map(([v, label]) => m$1`<button key=${v} type="button" aria-pressed=${view === v} onClick=${() => pick(v)}>${label}</button>`)}
-      ${!onClose && filter}
     </div>
-    ${view === "tiles" ? m$1`<${CompactBees} state=${state} machine=${machine} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />` : m$1`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
+    ${view === "tiles" ? m$1`<${AgentTiles} state=${state} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />` : m$1`<${TeamBees} state=${state} refresh=${refresh} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
           onCreateTask=${onCreateTask} onHold=${setMenuFor} />`}
     ${menuFor && state.recipients.some((r) => r.user_id === menuFor) && m$1`<${AgentMenu} key=${menuFor} user=${menuFor} state=${state} refresh=${refresh}
       focusUser=${focusUser} onCreateTask=${onCreateTask} onDone=${() => setMenuFor(null)} />`}
@@ -20716,7 +20076,8 @@ function session(recipient) {
 		},
 		send: (blob, id) => record({
 			recipient,
-			context: VOICE_CONTEXT
+			context: VOICE_CONTEXT,
+			seen_message_id: seenIn(recipient)
 		}, blob.then((b) => b ? { blob: b } : { error: "Nothing was recorded." }), id).client_id,
 		speak(list) {
 			const now = speechState();
@@ -21154,6 +20515,12 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		const newest = msgs.findLast((m) => typeof m.id === "number")?.id ?? 0;
 		setAwayFrom((prev) => away ? prev ?? newest : null);
 	};
+	const seenId = recipient && expanded && awayFrom === null && caughtUp && !jumpTo ? msgs.findLast((m) => m.sender === recipient && typeof m.id === "number")?.id : null;
+	_(() => {
+		if (!recipient) return;
+		showing(recipient, seenId);
+		return () => showing(recipient, null);
+	}, [recipient, seenId]);
 	const jumpToBottom = () => {
 		const el = boxRef.current;
 		if (!el) return;
@@ -21592,54 +20959,6 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
   </div>`;
 }
 //#endregion
-//#region web/src/stuck.js
-var lasted = (minutes) => minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
-function Screen({ user }) {
-	const [data, setData] = d(null);
-	const [asked, setAsked] = d(0);
-	const low = useLowBandwidth();
-	const look = async (signal) => {
-		const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
-		if (!signal.aborted && body) setData(body);
-	};
-	usePoll(look, low ? null : PEEK_MS, [user]);
-	h(() => {
-		if (!low) return;
-		const controller = new AbortController();
-		look(controller.signal);
-		return () => controller.abort();
-	}, [low, asked]);
-	const text = data?.text && trimAnsiEnd(data.text).split("\n").slice(-12).join("\n");
-	return m$1`<div class="stuck-screen">
-    ${data?.error ? m$1`<p class="err">could not capture pane: ${data.error}</p>` : m$1`<pre aria-label=${`The last lines of ${user}'s screen`}>${data ? terminalRuns(text || "") : "capturing pane…"}</pre>`}
-    <${TerminalInput} user=${user} onSent=${() => setTimeout(() => setAsked((n) => n + 1), 400)} />
-  </div>`;
-}
-function Line({ agent, here }) {
-	const [open, setOpen] = d(here);
-	h(() => {
-		if (here) setOpen(true);
-	}, [here]);
-	const user = agent.user_id;
-	return m$1`<li>
-    <p><span role="status"><a href=${focusHash(user)}>${user}</a> has not taken messages for ${lasted(agent.minutes)}: ${agent.why}. <span class="stuck-count">${agent.waiting} waiting</span></span>
-      ${agent.running && m$1`<span class="stuck-buttons"><button type="button" class="mini" aria-expanded=${open} aria-label=${`${open ? "Hide" : "Show"} ${user}'s screen`} onClick=${() => setOpen(!open)}>${open ? "hide screen" : "show screen"}</button>
-      <button type="button" class="mini" aria-label=${`Open ${user}'s terminal`} onClick=${() => {
-		location.hash = focusHash(user);
-		requestFullTerminal(user);
-	}}>terminal</button></span>`}</p>
-    ${open && agent.running && m$1`<${Screen} user=${user} />`}
-  </li>`;
-}
-function StuckAgents({ stuck, focusUser }) {
-	if (!stuck?.length) return null;
-	const list = m$1`<ul class="stuck" aria-label="Agents that cannot take messages">
-    ${stuck.map((agent) => m$1`<${Line} key=${agent.user_id} agent=${agent} here=${agent.user_id === focusUser} />`)}
-  </ul>`;
-	return stuck.length < 3 ? list : m$1`<details class="stuck-many">
-    <summary role="status">${stuck.length} agents cannot take messages</summary>${list}</details>`;
-}
-//#endregion
 //#region web/src/supervisor-pin.js
 function useSupervisorShortcut(state, route) {
 	const stateRef = A(state);
@@ -21689,132 +21008,6 @@ function SupervisorPin({ state, focusUser }) {
     ${line && m$1`<span class="supervisor-pin-line">${line}</span>`}
     <span class="supervisor-pin-go" aria-hidden="true">→</span>
   </a>`;
-}
-//#endregion
-//#region web/src/idle-compact.js
-var when = (t) => (/* @__PURE__ */ new Date(t * 1e3)).toLocaleString([], {
-	month: "short",
-	day: "numeric",
-	hour: "2-digit",
-	minute: "2-digit"
-});
-function IdleCompactPanel() {
-	const [open, setOpen] = d(false);
-	const [view, setView] = d(null);
-	const [error, setError] = d("");
-	const [saving, setSaving] = d(false);
-	const [draft, setDraft] = d(null);
-	const endDraft = (key) => setDraft((d) => d?.key === key ? null : d);
-	const saves = A(0), underway = A(false);
-	usePoll(async (signal) => {
-		const before = saves.current;
-		const res = await api("/idle-compact", { signal });
-		if (signal.aborted || saves.current !== before) return;
-		if (res.ok) {
-			setView(res.body);
-			setError("");
-		} else setError(res.error || "The hub did not answer.");
-	}, open ? 6e4 : null, [open]);
-	const change = async (changes) => {
-		saves.current++;
-		underway.current = true;
-		setSaving(true);
-		const res = await api("/idle-compact", {
-			method: "PUT",
-			json: changes
-		});
-		saves.current++;
-		underway.current = false;
-		setSaving(false);
-		if (res.ok) {
-			setView(res.body);
-			setError("");
-		} else setError(res.status ? `Not changed: ${res.error}` : "Change not confirmed. Reopen the panel to see the settings.");
-	};
-	const number = (key, label, min) => m$1`<label>${label}
-    <input type="number" min=${min} value=${draft?.key === key ? draft.text : view.settings[key]} disabled=${saving}
-      onInput=${(e) => setDraft({
-		key,
-		text: e.currentTarget.value
-	})}
-      onChange=${async (e) => {
-		const v = Number(e.currentTarget.value);
-		if (Number.isInteger(v) && v >= min) await change({ [key]: v });
-		endDraft(key);
-	}}
-      onBlur=${() => {
-		if (!underway.current) endDraft(key);
-	}} /></label>`;
-	const s = view?.settings;
-	return m$1`<details class="idle-compact" onToggle=${(e) => setOpen(e.currentTarget.open)}>
-    <summary>idle compaction${s ? s.enabled ? " · on" : " · off" : ""}</summary>
-    ${error && m$1`<p class="idle-compact-error" role="status">${error}</p>`}
-    ${view && m$1`<div class="idle-compact-body">
-      <p>Types /compact into a queen's or the supervisor's agy pane (agy 1.6.1 or newer, on this machine) after it has been idle a while with a large context. One agent a minute at most, once per idle period.</p>
-      <div class="idle-compact-settings">
-        <label><input type="checkbox" checked=${s.enabled} disabled=${saving} onChange=${(e) => change({ enabled: e.currentTarget.checked })} /> on</label>
-        ${number("min_tokens", "from tokens", 1e3)}
-        ${number("idle_minutes", "after idle minutes", 1)}
-      </div>
-      <table class="idle-compact-harnesses"><tbody>
-        ${view.harnesses.map((h) => m$1`<tr key=${h.flavor}><th>${h.flavor}</th><td>${h.mode}</td><td>${h.note}</td></tr>`)}
-      </tbody></table>
-      <h4>at the last check</h4>
-      ${view.agents.length ? m$1`<ul class="idle-compact-agents">
-        ${view.agents.map((a) => m$1`<li key=${a.user_id}><b>${a.user_id}</b> ${a.state}${a.reason ? `: ${a.reason}` : ""}</li>`)}
-      </ul>` : m$1`<p>No queen or supervisor is registered, or no check has run yet.</p>`}
-      ${view.recent.length > 0 && m$1`<h4>last attempts</h4><ul class="idle-compact-recent">
-        ${view.recent.map((c) => m$1`<li key=${c.id}>${when(c.claimed_at)} <b>${c.user_id}</b> ${c.result}${c.detail ? `: ${c.detail}` : ""}${c.tokens ? ` · ${c.tokens.toLocaleString()} tokens` : ""}</li>`)}
-      </ul>`}
-    </div>`}
-  </details>`;
-}
-//#endregion
-//#region web/src/unblock.js
-function UnblockPanel() {
-	const [open, setOpen] = d(false);
-	const [view, setView] = d(null);
-	const [error, setError] = d("");
-	const [saving, setSaving] = d(false);
-	const sequence = A(0);
-	const show = (res) => {
-		if (res.ok) {
-			setView(res.body);
-			setError("");
-		} else setError(res.error || "Could not read the current setting.");
-	};
-	usePoll(async (signal) => {
-		const current = ++sequence.current;
-		const res = await api("/unblock", { signal });
-		if (!signal.aborted && current === sequence.current) show(res);
-	}, open && !saving ? 15e3 : null, [open, saving]);
-	const change = async (enabled) => {
-		sequence.current++;
-		setSaving(true);
-		const res = await api("/unblock", {
-			method: "PUT",
-			json: { enabled }
-		});
-		setSaving(false);
-		show(res);
-	};
-	return m$1`<details class="unblock" onToggle=${(e) => setOpen(e.currentTarget.open)}>
-    <summary>stuck agents${view ? view.enabled ? " · automatic help on" : " · automatic help off" : ""}</summary>
-    <div class="idle-compact-body">
-      <p>After 20 minutes, Buzz can send the question and your unblock policy to a model and try one choice.
-         You get a notification if it needs you or the choice didn’t help. Questions that need you from the start still notify after 10 minutes.</p>
-      ${error && m$1`<p role="alert">${error}</p>`}
-      ${view && m$1`<label><input type="checkbox" disabled=${saving} checked=${view.enabled}
-          onChange=${(e) => change(e.currentTarget.checked)} /> Automatic help for stuck agents</label>
-        <p>Policy on the hub in <code>~/.agent-swarm/unblock-policy.org</code></p>
-        ${view.looks.length ? m$1`<ol class="idle-compact-recent">
-          ${view.looks.map((r) => m$1`<li key=${r.id}>
-            <time>${(/* @__PURE__ */ new Date(r.started * 1e3)).toLocaleString()}</time> · <b>${r.agent}</b>
-            · ${r.question} · ${r.rule || "no rule"} · ${r.key || "no key"} · ${r.result}
-          </li>`)}
-        </ol>` : m$1`<p>No decisions yet.</p>`}`}
-    </div>
-  </details>`;
 }
 //#endregion
 //#region \0vite/preload-helper.js
@@ -21919,36 +21112,8 @@ function loadMathWhenWanted(loaded) {
 }
 //#endregion
 //#region web/src/main.js
-function MachineBar({ state, machine, selectMachine }) {
-	const machines = machineList(state.nodes, state.recipients);
-	return m$1`<section class="machine-bar" aria-label="Machine selector">
-    <div class="machine-heading"><span>Machines</span><small>Color identifies the machine</small></div>
-    <div class="machine-choices">
-      <button class=${`machine-choice all ${machine === null ? "active" : ""}`} aria-pressed=${machine === null}
-        onClick=${() => selectMachine(null)}><strong>all machines</strong><span>${machines.length} machines · ${state.recipients.filter((r) => r.pane_alive).length} live agents</span></button>
-      ${machines.map((n) => m$1`<button key=${n.name} class=${`machine-choice ${machine === n.name ? "active" : ""} ${n.connected ? "" : "disconnected"}`}
-          style=${`--machine:${machineColor(n.name)}`} aria-pressed=${machine === n.name}
-          onClick=${() => selectMachine(machine === n.name ? null : n.name)}>
-        <strong><span class="machine-mark" aria-hidden="true"></span>${n.name}${n.local && m$1`<small>hub</small>`}</strong>
-        <span>${n.connected ? "Connected" : n.missing ? "Not enrolled" : "Disconnected"} · ${n.live} live${n.total > n.live ? ` / ${n.total} registered` : " agents"}</span>
-        ${oldBuzz(n) && m$1`<span class="old-buzz" title=${oldBuzz(n).title}>Buzz ${oldBuzz(n).text}</span>`}
-      </button>`)}
-    </div>
-    ${machine !== null && m$1`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}
-  </section>`;
-}
 var HIDDEN_POLL_MS = 1e4;
 var CLOCK_REFRESH_MS = 3e4;
-function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
-	return m$1`<div>
-    <h2>activity</h2>
-    <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
-      compactBody=${m$1`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
-    <${Kanban} state=${state} refresh=${refresh} />
-    <${IdleCompactPanel} />
-    <${UnblockPanel} />
-  </div>`;
-}
 var STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
 var ROSTER_OPEN_KEY = "swarm-roster-open";
 var LAST_AGENT_KEY = "swarm-last-agent";
@@ -22003,7 +21168,11 @@ function App() {
 		setRefTask(null);
 	};
 	h(() => {
-		writeStored("agent-swarm:task-popup", null);
+		for (const key of [
+			"agent-swarm:task-popup",
+			"agent-swarm-hive-team-pos",
+			"agent-swarm:mobile-agents-view"
+		]) writeStored(key, null);
 	}, []);
 	const taskKeys = A(null);
 	h(() => {
@@ -22011,7 +21180,6 @@ function App() {
 		const timer = setTimeout(() => setTaskNotice(""), 8e3);
 		return () => clearTimeout(timer);
 	}, [taskNotice]);
-	const [machine, setMachine] = d(before?.machine ?? null);
 	const [harness, setHarness] = d(before?.harness ?? null);
 	const [rosterPinned, setRosterPinned] = d(() => (readStored(ROSTER_OPEN_KEY) ?? "true") === "true");
 	const [rosterOver, setRosterOver] = d(false);
@@ -22195,7 +21363,6 @@ function App() {
 	};
 	if (state && !agentTab) conversation.current = null;
 	keepPlace(() => ({
-		machine,
 		harness,
 		conversation: conversation.current,
 		window: scrolled(),
@@ -22370,8 +21537,8 @@ function App() {
 			if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing && !document.querySelector("dialog[open]")) {
 				e.preventDefault();
 				const user = parseAgentRoute(location.hash)?.user;
-				if (taskKeys.current.some((r) => r.user_id === user)) openTask({ user });
-				else requestTaskFocus();
+				const recipients = taskKeys.current;
+				openTask(recipients.some((r) => r.user_id === user) ? { user } : {});
 			}
 			const by = e.code === "BracketRight" ? 1 : e.code === "BracketLeft" ? -1 : 0;
 			if (by && platformModifier(e) && e.shiftKey && !e.altKey && !e.isComposing && !document.querySelector("dialog[open]")) {
@@ -22436,14 +21603,13 @@ function App() {
 			composer: !!previous?.closest?.(".thread .composer"),
 			focus: !!document.querySelector(".thread.focused")
 		});
-		setMachine(null);
 		location.hash = focusHash(user);
 	}} />
-    ${!(compact && onOverview) && m$1`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
+    <button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
       aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
       title=${`Toggle agent sidebar (${shortcut("sidebar")})`} aria-keyshortcuts=${ariaKeys("sidebar")}>
       sidebar ${state?.recipients?.filter((r) => r.pane_alive).length ?? 0}
-    </button>`}
+    </button>
     <div class="right">
       ${state && m$1`<${UsageSummary} tabs=${state.tabs || []} />`}
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
@@ -22455,7 +21621,7 @@ function App() {
     </div>
   </header>
   <div class="update-bar"><${UpdateNote} /></div>
-  <${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`;
+  ${!onOverview && m$1`<${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`}`;
 	const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
 	if (!state) return m$1`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
 	const view = outboxView(state, outbox);
@@ -22463,7 +21629,6 @@ function App() {
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
-    ${onOverview && m$1`<${MachineBar} state=${state} machine=${machine} selectMachine=${setMachine} />`}
     <div class="stage">
       ${focusUser ? m$1`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
             state=${view} refresh=${poll} freshIds=${freshIds} unreadFor=${unreadFor}
@@ -22471,7 +21636,7 @@ function App() {
             onCreateTask=${openTask} />` : onHistory ? m$1`<${HistoryView} state=${state} refresh=${poll} />` : onChats ? m$1`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />` : boardRoute ? m$1`<${BoardView} key=${boardRoute.team ?? "index"} teamId=${boardRoute.team} postId=${boardRoute.post}
                   view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
                   tasksView=${m$1`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
-                  onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
+                  onCreateTask=${openTask} />` : onTab !== null ? m$1`<${TabView} name=${onTab} tabs=${state.tabs || []} />` : m$1`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask} />`}
     </div>
     </div>
     ${compact && rosterOpen && m$1`<div class="roster-backdrop" onClick=${closeRoster}
@@ -22479,8 +21644,8 @@ function App() {
     <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
       onClick=${drawerClick} onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}>
       <aside class="roster">
-        ${(!compact || rosterOpen || rosterLingers) && m$1`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${"agent-swarm:sidebar-agents-view"} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
+        ${(!compact || rosterOpen || rosterLingers) && m$1`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+          focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
       </aside>
     </div>
     ${taskTarget && m$1`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}

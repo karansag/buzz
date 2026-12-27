@@ -1,6 +1,6 @@
 // Run with `npm run test:browser` (see fixtures/browser.js).
-// Dictation into the new-task form: the popup for an agent or a team and the
-// board's form. The microphone and the recorder are stubbed in the page.
+// Dictation into the new-task form: its window for an agent, a team or
+// nobody yet. The microphone and the recorder are stubbed in the page.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
@@ -42,11 +42,12 @@ async function setup(width = 1280, voice = { stt: true, tts: true }) {
   return { page, errors, calls, control };
 }
 
-// The popup for ferret, or the board's own form, with its parts.
+// The window for ferret, or the overview's for nobody yet, with its parts.
 async function openForm(page, where = "popup") {
   await page.goto(base + (where === "popup" ? "#/agent/ferret" : "#/"));
   if (where === "popup") await page.locator(".focus-top").getByRole("button", { name: "Create task for ferret" }).click();
-  const form = page.locator(where === "popup" ? "dialog.task-dialog .task-composer" : ".task-composer");
+  else await page.locator(".overview-top").getByRole("button", { name: "+ task" }).click();
+  const form = page.locator("dialog.task-dialog .task-composer");
   await form.waitFor();
   const button = name => form.getByRole("button", { name });
   return { form, button, title: form.getByRole("textbox", { name: "Task title" }), details: form.getByRole("textbox", { name: "Task details" }),
@@ -65,7 +66,7 @@ function holdTranscription(control) {
 const mics = page => page.evaluate(() => ({ opened: window.__audioLog.filter(x => x === "mic").length, closed: window.__micStops }));
 const closed = page => page.locator("dialog.task-dialog").waitFor({ state: "detached" });
 
-for (const width of [390, 1280]) for (const where of ["popup", "board"]) {
+for (const width of [390, 1280]) for (const where of ["popup", "overview"]) {
   test(`words land in the field whose mic was used, and the form fits: ${where} at ${width}px`, async () => {
     const { page, errors, calls, control } = await setup(width);
     try {
@@ -142,20 +143,20 @@ for (const [how, field] of [["the button", "title"], ["Enter", "title"], ["the b
   });
 }
 
-test("Create after the mic's own stop waits for the words; the board's form is clean after", async () => {
+test("Create after the mic's own stop waits for the words, and the next window is empty", async () => {
   const { page, errors, calls, control } = await setup();
   const held = holdTranscription(control);
   try {
-    const { button, title, submit, form } = await openForm(page, "board");
+    const { button, submit } = await openForm(page, "overview");
     await button(TITLE).click();
     await button(STOP).click();
     await page.locator(".mic.transcribing").waitFor();
     await submit.click();
     held.answer({ json: { text: "fix the login page" } });
-    await form.getByRole("status").filter({ hasText: "Created task #101" }).waitFor();
+    await page.getByRole("status").filter({ hasText: "Created task #101 · unassigned" }).waitFor();
     assert.equal(calls.tasks.length, 1);
     assert.equal(calls.tasks[0].title, "fix the login page");
-    assert.equal(await title.inputValue(), "");
+    assert.equal(await (await openForm(page, "overview")).title.inputValue(), "");
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -247,29 +248,11 @@ test("a team's popup has the mics too, and Create while recording files on the t
   } finally { await page.close(); }
 });
 
-test("leaving the board while recording frees the mic and keeps the words for its form", async () => {
-  const { page, errors, calls } = await setup();
-  try {
-    const { button } = await openForm(page, "board");
-    await button(TITLE).click();
-    await button(STOP).waitFor();
-    await page.evaluate(() => { location.hash = "#/chats"; });
-    await page.locator(".task-composer").waitFor({ state: "detached" });
-    await later(200);
-    assert.deepEqual(await mics(page), { opened: 1, closed: 1 });
-    assert.equal(calls.transcribe, 1);
-    await page.evaluate(() => { location.hash = "#/"; });
-    await page.waitForFunction(() => document.querySelector(".task-composer .task-title")?.value === "fix the login page");
-    assert.deepEqual(calls.tasks, []);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
 for (const [how, twice] of Object.entries(TWICE)) for (const [what, posts, text, arrange] of [
   ["a transcription that fails at once", 0, /Could not transcribe.*not created/, c => { c.transcribe = async () => ({ status: 502, json: { detail: "down" } }); }],
   ["empty words", 0, /No speech heard.*not created/, c => { c.transcribe = async () => ({ json: { text: "" } }); }],
   ["a recorder whose stop() throws", 0, /Nothing was recorded.*not created/, (c, page) => page.evaluate(() => { window.__stopThrow = true; })],
-  ["a hub error on create", 1, /not confirmed \(HTTP 500\)\. Check the board before retrying; draft kept/, c => { c.create = async () => ({ status: 500, json: { detail: "boom" } }); }],
+  ["a hub error on create", 1, /not confirmed \(HTTP 500\)\. Check the task history before retrying; draft kept/, c => { c.create = async () => ({ status: 500, json: { detail: "boom" } }); }],
   ["a refused create", 1, /Task not created: no such team\. Draft kept/, c => { c.create = async () => ({ status: 422, json: { detail: { error: "no such team" } } }); }],
 ]) {
   test(`${how} on Create after ${what} makes no extra request`, async () => {
@@ -374,10 +357,10 @@ for (const name of [TITLE, DETAILS]) {
   });
 }
 
-// Back from an agent's page to the board, with the popup open.
+// Back from an agent's page to the overview, with the popup open.
 async function openThenBack(page) {
   await page.goto(base + "#/");
-  await page.locator(".task-composer").waitFor();
+  await page.locator(".overview").waitFor();
   const form = await openForm(page);
   return { ...form, back: async () => {
     await page.goBack();
@@ -476,7 +459,7 @@ for (const headers of [false, true]) for (const withBack of [false, true]) {
       await page.clock.runFor(15_000);
       assert.equal(await close.isDisabled(), true, "still waiting");
       await page.clock.runFor(6_000);
-      await note.filter({ hasText: "Creation not confirmed. Check the board before retrying; draft kept." }).waitFor();
+      await note.filter({ hasText: "Creation not confirmed. Check the task history before retrying; draft kept." }).waitFor();
       assert.equal(await title.inputValue(), "Only once");
       hub.finish(); // too late: nothing changes
       await later(200);
@@ -583,10 +566,6 @@ test("no mic without speech to text, or in a browser that cannot record", async 
   }
 });
 
-// The mic button loses the focus when it is switched off, so nothing on the
-// page has it when the words come. The board's form then takes the hold keys
-// only if the focus is put back into it.
-const focused = page => page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.tagName);
 const keysFrom = async page => {
   await page.evaluate(() => {
     window.__passed = 0;
@@ -595,50 +574,6 @@ const keysFrom = async page => {
   return { hold: async () => { for (const key of ["Control", "Shift", "KeyD"]) await page.keyboard.down(key); },
     letGo: async () => { for (const key of ["KeyD", "Shift", "Control"]) await page.keyboard.up(key); } };
 };
-for (const [name, field, other] of [[TITLE, "title", "details"], [DETAILS, "details", "title"]]) {
-  test(`the hold keys work on the board after the mic button was clicked: ${field}`, async () => {
-    const { page, errors, calls } = await setup();
-    try {
-      const form = await openForm(page, "board");
-      await form[other].fill("untouched");
-      await form[field].fill("Now please");
-      await form[field].evaluate(el => el.setSelectionRange(3, 3));
-      const keys = await keysFrom(page);
-      await form.button(name).click();
-      await form.button(STOP).click();
-      await page.waitForFunction(() => [...document.querySelectorAll(".task-composer input, .task-composer textarea")].some(e => e.value === "Now fix the login page please"));
-      // The cursor is after the words, so the next ones follow them.
-      await keys.hold();
-      await form.button(STOP).waitFor();
-      await later(400);
-      await keys.letGo();
-      await page.waitForFunction(() => [...document.querySelectorAll(".task-composer input, .task-composer textarea")].some(e => e.value === "Now fix the login page fix the login page please"));
-      assert.equal(await form[other].inputValue(), "untouched");
-      assert.equal(calls.transcribe, 2);
-      assert.equal(await page.evaluate(() => window.__passed), 0); // none reached the browser
-      assert.deepEqual(errors, []);
-    } finally { await page.close(); }
-  });
-}
-
-test("the hold keys work on the board after a dictation without speech", async () => {
-  const { page, errors, control } = await setup();
-  try {
-    control.transcribe = async () => ({ json: { text: "" } });
-    const { button } = await openForm(page, "board");
-    const keys = await keysFrom(page);
-    await button(TITLE).click();
-    await button(STOP).click();
-    await page.waitForFunction(() => document.querySelector(".task-composer").textContent.includes("no speech heard"));
-    assert.equal(await focused(page), "Task title");
-    await keys.hold();
-    await button(STOP).waitFor();
-    await keys.letGo();
-    assert.equal(await page.evaluate(() => window.__passed), 0);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
 test("in the popup a second hold after a click on the title's mic goes to the details", async () => {
   const { page, errors } = await setup();
   try {
@@ -658,11 +593,12 @@ test("in the popup a second hold after a click on the title's mic goes to the de
   } finally { await page.close(); }
 });
 
+const focused = page => page.evaluate(() => document.activeElement?.getAttribute("aria-label") || document.activeElement?.tagName);
 test("a dictation takes the focus from nothing else, and brings up no phone keyboard", async () => {
   for (const width of [1280, 390]) {
     const { page, errors, control } = await setup(width);
     try {
-      const { button, title } = await openForm(page, "board");
+      const { button, title } = await openForm(page, "overview");
       const held = holdTranscription(control);
       await button(TITLE).click();
       await button(STOP).click();
@@ -674,40 +610,4 @@ test("a dictation takes the focus from nothing else, and brings up no phone keyb
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   }
-});
-
-test("on the board the keys stay with the form while the words are on the way, and after a slip", async () => {
-  const { page, errors, calls } = await setup();
-  try {
-    let answer;
-    const held = new Promise(resolve => { answer = resolve; });
-    await page.route("**/voice/transcribe", async r => { calls.transcribe++; await held; await r.fulfill({ json: { text: "fix the login page" } }); });
-    const { button, title } = await openForm(page, "board");
-    const keys = await keysFrom(page);
-    const passed = () => page.evaluate(() => window.__passed);
-    // A slip: let go before the mic is open. It records nothing and says nothing.
-    await button(TITLE).focus();
-    await keys.hold(); await keys.letGo();
-    await button(TITLE).waitFor();
-    await page.evaluate(() => document.activeElement.blur()); // as when the button is switched off
-    await keys.hold();
-    await button(STOP).waitFor();
-    await later(400);
-    await keys.letGo();
-    // The words are on the way: the keys do nothing, also not in the browser.
-    await page.waitForFunction(() => !document.querySelector(".task-composer .mic.recording"));
-    await page.evaluate(() => document.activeElement.blur());
-    await keys.hold(); await keys.letGo();
-    assert.equal(await passed(), 0);
-    answer();
-    await page.waitForFunction(() => document.querySelector(".task-composer .task-title").value === "fix the login page");
-    assert.equal(calls.transcribe, 1);
-    // A press on the page beside the form ends it.
-    await title.evaluate(el => el.blur());
-    await page.locator(".board .colhead").first().click();
-    await keys.hold(); await keys.letGo();
-    assert.equal(await passed(), 1);
-    assert.equal(await page.locator(".task-composer .mic.recording").count(), 0);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
 });

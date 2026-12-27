@@ -1,4 +1,4 @@
-// A machine that runs older Buzz code than the hub says so in the machine bar
+// A machine that runs older Buzz code than the hub says so on the overview
 // and on its agents' pages (#1188). Run with `npm run test:browser`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ let browser, base;
 launch(started => ({ browser, base } = started));
 
 for (const [width, theme] of [[1280, 'honey'], [390, 'solarized-light']]) {
-  test(`the machine bar and the agent page say it, quietly: ${width}px, ${theme}`, async () => {
+  test(`the overview and the agent page say it, quietly: ${width}px, ${theme}`, async () => {
     const touch = width < 500;
     const { page, errors } = await openPage(browser, { viewport: { width, height: 800 }, hasTouch: touch, isMobile: touch });
     await page.addInitScript(t => localStorage.setItem('agent-swarm:theme', t), theme);
@@ -20,10 +20,9 @@ for (const [width, theme] of [[1280, 'honey'], [390, 'solarized-light']]) {
     mac.outdated = true;
     await mock(page, state);
     try {
-      const card = name => page.locator('.machine-choice').filter({ hasText: name });
       const line = page.locator('.old-buzz');
       await page.goto(base + '#/');
-      await card('karans-mbp').getByText('Buzz is out of date', { exact: true }).waitFor();
+      await page.getByText('Buzz on karans-mbp is out of date', { exact: true }).waitFor();
       assert.equal(await line.count(), 1);
       assert.match(await line.getAttribute('title'), /Update Buzz there and restart its buzz-node/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);

@@ -13,7 +13,7 @@ launch(started => ({ browser, base } = started));
 const LONG = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n');
 const TABLE = '| Harness | Key |\n|---|---|\n| Codex | Enter |\n| Claude Code | Ctrl+S |';
 
-async function open({ width = 1280, height = 900, theme, seen, hash = '#/', change = () => {} } = {}) {
+async function open({ width = 1280, height = 900, theme, seen, hash = '#/board?team=1', change = () => {} } = {}) {
   const phone = width < 500;
   const { page, errors } = await openPage(browser, { viewport: { width, height }, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' });
   await page.addInitScript(({ theme, seen }) => {
@@ -29,6 +29,7 @@ async function open({ width = 1280, height = 900, theme, seen, hash = '#/', chan
     c(1, 'stoat', 3000, `**Plan**\n\n${TABLE}\n\n${LONG}`), c(2, 'stoat', 2900, 'One more thing.'),
     c(3, 'owner', 2000, 'Fine.'), c(4, 'ferret', 1000, 'ferret here: see #74 and hedgehog.'), c(5, 'stoat', 300, `Last words\n${LONG}`),
   ] };
+  for (const t of state.tasks) t.team_id ??= 1;
   change(state, task);
   Object.assign(task, { comment_count: state.comments[73].length, last_comment_at: state.comments[73].at(-1)?.created_at ?? null });
   await mock(page, state);
@@ -36,7 +37,7 @@ async function open({ width = 1280, height = 900, theme, seen, hash = '#/', chan
   const posts = [];
   page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/tasks/73/comments')) posts.push(r.postDataJSON()); });
   await page.goto(base + hash);
-  if (hash === '#/') await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first().click();
+  if (hash.startsWith('#/board')) await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first().click();
   const win = page.locator('dialog.task-details');
   await win.locator('.thread-bar h3').waitFor();
   const comment = id => win.locator(`[data-comment-id="${id}"]`);

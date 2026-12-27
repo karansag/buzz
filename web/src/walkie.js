@@ -12,6 +12,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { VOICE_CONTEXT } from "./shared.js";
 import { onSettled, onWords, record, startRecording } from "./outbox.js";
 import { draftKeyFor } from "./composer.js";
+import { seenIn } from "./seen.js";
 import { createWalkie } from "./walkie-machine.js";
 import {
   MAX_RECORD_SECONDS, canRecord, enqueue as queueSpeech, onSpeech, openRecording, resumeBlocked,
@@ -83,7 +84,7 @@ function session(recipient) {
       const keep = () => record({ into }, opened.stop().then(blob => (blob ? { blob } : { error: "Nothing was recorded." })), stored.id);
       return { id: stored.id, keep, stop: opened.stop, cancel: () => { opened.cancel(); if (!over) stored.drop(); } };
     },
-    send: (blob, id) => record({ recipient, context: VOICE_CONTEXT },
+    send: (blob, id) => record({ recipient, context: VOICE_CONTEXT, seen_message_id: seenIn(recipient) },
       blob.then(b => (b ? { blob: b } : { error: "Nothing was recorded." })), id).client_id,
     // Start now, unless a walkie reply is still loading, playing or waiting
     // for a tap: then queue behind it, so a reply is never cut off by the next.

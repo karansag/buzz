@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch, openPage } from './fixtures/browser.js';
 import { mock } from './fixtures/mobile-state.js';
+import { sidebar } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -160,7 +161,7 @@ test('a long press on an agent at phone width opens its menu without opening its
   const { page, errors, submitted } = await setup(390, true);
   try {
     await page.goto(base + '#/');
-    const chip = page.locator('.agents-panel .team-mate', { hasText: 'ferret' });
+    const chip = (await sidebar(page)).locator('.team-mate', { hasText: 'ferret' });
     await chip.scrollIntoViewIfNeeded();
     // Moved: no popup, and no tap.
     await hold(page, chip, 700, 30);
@@ -173,6 +174,7 @@ test('a long press on an agent at phone width opens its menu without opening its
     await page.waitForTimeout(400);
     assert.equal(await page.locator('dialog.task-dialog').count(), 0);
     await page.goto(base + '#/');
+    await sidebar(page);
     await chip.scrollIntoViewIfNeeded();
 
     await hold(page, chip, 700);

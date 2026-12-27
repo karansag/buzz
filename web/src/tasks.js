@@ -1,4 +1,4 @@
-// Tasks: the overview board, task cards, the create-task form, and the
+// Tasks: a team's board, task cards, the window for a new task, and the
 // task rows on an agent's page.
 import { TaskTrash } from "./task-trash.js";
 import { TaskStatusActions } from "./task-status.js";
@@ -7,8 +7,9 @@ import { html } from "htm/preact";
 import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "./dialogs.js";
-import { TASK_DRAG_TYPE, stamp, focusHash } from "./shared.js";
-import { api, assignTask, taskTarget } from "./api.js";
+import { TaskAssign } from "./task-assign.js";
+import { stamp, focusHash } from "./shared.js";
+import { api } from "./api.js";
 import { machineName } from "./machines.js";
 import { historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
@@ -19,32 +20,11 @@ import { ENTER_HINT, useTextForm } from "./text-form.js";
 
 function TaskCard({ t, agentIds, teams, blockers, refresh }) {
   const holder = taskHolder(t, teams, agentIds);
-  const [dragging, setDragging] = useState(false);
   const [showNote, setShowNote] = useState(false);
-  const [err, setErr] = useState("");
   const when = stamp(t.created_at);
-  const ids = t.assignee && !agentIds.includes(t.assignee)
-    ? agentIds.concat(t.assignee) : agentIds;
-  const draggable = t.status !== "done";
   const blocked = blockers.length > 0 && t.status !== "done";
   const deps = t.depends_on || [];
-  const dragStart = (e) => {
-    // A drag that starts inside the open detail dialog is text selection.
-    if (!draggable || e.target.closest?.("dialog")) { e.preventDefault(); return; }
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData(TASK_DRAG_TYPE, String(t.id));
-    e.dataTransfer.setData("text/plain", String(t.id));
-    setDragging(true);
-  };
-  const onAssign = async (e) => {
-    const result = await assignTask(t.id, e.target.value);
-    if (!result.ok) { setErr(result.error); return; }
-    setErr("");
-    refresh();
-  };
-  return html`<div class=${`tcard ${dragging ? "dragging" : ""} ${blocked ? "blocked" : ""}`} draggable=${draggable}
-      onDragStart=${dragStart} onDragEnd=${() => setDragging(false)}
-      title=${draggable ? "Drag onto a bee or team to assign" : "Reopen to assign by drag"}>
+  return html`<div class=${`tcard ${blocked ? "blocked" : ""}`}>
     <div class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}>${t.title}</${TaskOpener}></div>
     <div class="meta"><span class="tid">#${t.id}</span> · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map(d => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
     ${blocked && html`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map(d => `#${d}`).join(" ")}</div>`}
@@ -56,18 +36,9 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
       ${showNote && html`<div class="tnote-body">${t.note}</div>`}
     </div>`}
     ${t.comment_count > 0 && html`<div class="meta tcomments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</div>`}
-    ${err && html`<div class="meta tnote-err">${err}</div>`}
     <div class="foot">
       <${TaskTrash} task=${t} refresh=${refresh} />
-      <select title="assignee" aria-label=${`Assign task #${t.id}`} disabled=${t.status === "done"}
-        value=${taskTarget(t)}
-        onChange=${onAssign}>
-        <option value="">unassigned</option>
-        ${teams.length > 0 && html`<optgroup label="teams">
-          ${teams.map(x => html`<option key=${`t:${x.id}`} value=${`t:${x.id}`}>${teamOption(x)}</option>`)}
-        </optgroup>`}
-        ${ids.map(a => html`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
-      </select>
+      <${TaskAssign} task=${t} teams=${teams} agentIds=${agentIds} refresh=${refresh} />
       <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
       <${TaskStatusActions} task=${t} refresh=${refresh} />
     </div>
@@ -76,33 +47,13 @@ function TaskCard({ t, agentIds, teams, blockers, refresh }) {
 
 const DONE_ON_BOARD = 10;
 
-// Alt+T: focus the page's create-task box. A page without one (chats,
-// history, a tab) goes to the overview, whose board mounts the box and
-// takes the pending request on its first render.
-let taskFocusPending = false;
-function focusTaskBox() {
-  const input = document.querySelector("dialog.task-dialog[open] .task-title")
-    || [...document.querySelectorAll(".task-title")].find(el => !el.closest("dialog")); // a popup just closed is still there
-  if (!input) return false;
-  input.focus({ preventScroll: true });
-  input.scrollIntoView({ block: "center" });
-  return true;
-}
-export function requestTaskFocus() {
-  if (focusTaskBox()) return;
-  taskFocusPending = true;
-  location.hash = "#/";
-}
-
 // How long a create waits for the hub's whole answer. The form is locked
 // meanwhile, so a hub that never answers must not hold it for good.
 const CREATE_TIMEOUT_MS = 20_000;
 
-// One form, two ways to show it. With `onClose` it is a modal dialog for
-// `team` or for the agent `user`. Otherwise it sits inline on the board.
-export function TaskComposer({ state, refresh, user = "", team = null, onClose = null, onCreated }) {
+// A window for a new task: for `team`, for the agent `user`, or for nobody yet.
+export function TaskComposer({ state, refresh, user = "", team = null, onClose, onCreated }) {
   const dialog = useRef(null);
-  const modal = !!onClose;
   // Reuses the plain agent key so drafts from the old inline form carry over.
   const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
   const [draft] = useState(() => readJSON(draftKey) || {});
@@ -125,7 +76,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
     // A title still being dictated counts: its words are on the way.
     ready: live => !attachments.uploading && targetExists && (!!title.trim() || live === 0),
     submit: () => submit(),
-    waiting: "Transcribing, then creating the task…", failed: "Task not created; draft kept.", popup: modal,
+    waiting: "Transcribing, then creating the task…", failed: "Task not created; draft kept.", popup: true,
   });
   const { busy, pending, locked } = text;
   // Leaving the page (Back, for one) closes the popup, which frees the mic
@@ -138,7 +89,6 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   // still be on its way (Alt+] and then Alt+T), and must not close it.
   const [openedAt] = useState(() => location.hash);
   useEffect(() => {
-    if (!modal) return;
     const left = () => { if (location.hash !== openedAt && !posting.current) onClose(); };
     addEventListener("hashchange", left);
     return () => removeEventListener("hashchange", left);
@@ -146,9 +96,6 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
   useEffect(() => {
     writeJSON(draftKey, title || description || files.length ? { title, description, assignee, files } : null);
   }, [draftKey, title, description, assignee, files]);
-  useEffect(() => {
-    if (taskFocusPending && focusTaskBox()) taskFocusPending = false;
-  }, []);
   const submit = async () => {
     posting.current = true;
     setStatus("Creating task…");
@@ -159,7 +106,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
       if (assignee) body.assignee = assignee;
     }
     // Over the request and the reading of its body. An answer that comes
-    // after this is never seen; the board's next poll shows the task.
+    // after this is never seen; the next poll shows the task.
     const wait = new AbortController();
     const timer = setTimeout(() => wait.abort(), CREATE_TIMEOUT_MS);
     try {
@@ -167,30 +114,25 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
       if (!ok || !result?.task?.id) {
         // Only a 4xx says for sure that no task was made.
         setStatus(code >= 400 && code < 500 ? `Task not created: ${result?.detail?.error || error}. Draft kept.`
-          : `Creation not confirmed${error ? ` (${error})` : ""}. Check the board before retrying; draft kept.`);
+          : `Creation not confirmed${error ? ` (${error})` : ""}. Check the task history before retrying; draft kept.`);
         return false;
       }
       const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
       writeJSON(draftKey, null);
       setTitle(""); setDescription(""); setFiles([]);
-      if (dialog.current) {
-        onCreated(confirmation);
-        dialog.current.close();
-      } else {
-        setStatus(confirmation);
-      }
+      onCreated(confirmation);
+      dialog.current?.close();
       refresh(); // not awaited: a slow poll must not keep the form locked
     } finally { clearTimeout(timer); posting.current = false; }
   };
   const form = html`<form class=${`text-form task-composer ${attachments.dragging ? "dragging" : ""}`} ...${text.props} ...${locked ? {} : attachments.dropProps}>
-    ${!modal && html`<div class="text-form-heading">New task</div>`}
     <div class="text-field">
-      <input class="task-title" aria-label="Task title" placeholder="What needs doing?" autofocus=${modal} required=${text.active !== 0}
+      <input class="task-title" aria-label="Task title" placeholder="What needs doing?" autofocus required=${text.active !== 0}
         ...${text.field(0)} onPaste=${locked ? undefined : attachments.onPaste} />
       ${text.mic(0)}
     </div>
     <div class="text-field">
-      <textarea aria-label="Task details" placeholder=${`Details (optional) · Enter to create · ${ENTER_HINT}`} rows=${modal ? 3 : 2}
+      <textarea aria-label="Task details" placeholder=${`Details (optional) · Enter to create · ${ENTER_HINT}`} rows="3"
         ...${text.field(1)} onPaste=${locked ? undefined : attachments.onPaste} />
       ${text.mic(1)}
     </div>
@@ -207,34 +149,27 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose =
     ${text.note && html`<p class="task-compose-status" role="status">${text.note}</p>`}
     ${status && html`<p class="task-compose-status" role="status">${status}</p>`}
   </form>`;
-  if (modal) return html`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"
+  return html`<${Dialog} dialogRef=${dialog} className="task-dialog" labelledBy="task-dialog-title"
       onClose=${onClose} locked=${busy || !!attachments.uploading}>
     <header class="task-dialog-heading">
-      <h2 id="task-dialog-title">New task for ${team ? team.name : user}</h2>
+      <h2 id="task-dialog-title">New task${team || user ? ` for ${team ? team.name : user}` : ""}</h2>
       <button type="button" class="mini" disabled=${busy || !!attachments.uploading}
         onClick=${() => dialog.current.close()}>close</button>
     </header>
     ${form}
   </${Dialog}>`;
-  return form;
 }
 
-export function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
+function TeamBoard({ state, refresh, tasks, teamId }) {
   const agentIds = state.recipients.filter(r => r.pane_alive).map(r => r.user_id);
   const teams = state.teams || [];
   const byId = new Map(state.tasks.map(t => [t.id, t]));
-  // The state carries only recent done tasks; the counts cover all of them.
-  const count = status => (teamId === null ? state.task_counts?.[status] : undefined)
-    ?? tasks.filter(t => t.status === status).length;
-  const total = ["open", "picked_up", "done"].reduce((n, status) => n + count(status), 0);
   const cols = [
     ["open", "open"],
     ["picked_up", "picked up"],
     ["done", "done"],
   ];
   return html`<div>
-    ${teamId === null && html`<h2>tasks ${total > 0 && html`<span class="count">· ${total}</span>`}</h2>
-      <${TaskComposer} key="board" state=${state} refresh=${refresh} />`}
     <div class="board">
       ${cols.map(([status, label]) => {
         const all = tasks.filter(t => t.status === status);
@@ -244,7 +179,7 @@ export function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
           ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD)
           : all;
         return html`<div key=${status} class=${`col ${status}`}>
-          <div class="colhead">${label}<span class="n">${count(status)}</span></div>
+          <div class="colhead">${label}<span class="n">${all.length}</span></div>
           <div class="cards">
             ${items.length === 0
               ? html`<div class="colempty">none</div>`
@@ -254,7 +189,7 @@ export function Kanban({ state, refresh, tasks = state.tasks, teamId = null }) {
                   refresh=${refresh} />`)}
           </div>
           ${status === "done" && all.length > 0 && html`<a class="col-more" href=${historyHash({ status: "done", teamId })}
-            title=${teamId === null ? "Search every task in the history view" : "Search this team's done tasks"}>${count(status) > items.length ? `all ${count(status)} done tasks →` : "search done tasks →"}</a>`}
+            title="Search this team's done tasks">${all.length > items.length ? `all ${all.length} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
       })}
     </div>
@@ -281,38 +216,23 @@ export function TeamTasks({ teamId, state, refresh }) {
     ${error && html`<div class="board-error" role="alert">Could not load team tasks.
       <button type="button" class="mini" onClick=${() => setRetry(n => n + 1)}>retry</button>
     </div>`}
-    ${tasks ? html`<${Kanban} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />`
+    ${tasks ? html`<${TeamBoard} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />`
       : !error && html`<p class="board-status" role="status">Loading team tasks…</p>`}
   </${Fragment}>`;
 }
 
 export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {
   const holder = taskHolder(t, teams, agentIds);
-  const [error, setError] = useState("");
-  const assign = async e => {
-    const result = await assignTask(t.id, e.target.value);
-    if (!result.ok) { setError(result.error); return; }
-    setError("");
-    refresh();
-  };
   return html`<div class=${`trow ${t.status}`}>
     <span class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}><span class="tid">#${t.id}</span> ${t.title}</${TaskOpener}><${AttachmentList} files=${t.attachments} />
       ${t.comment_count > 0 && html`<span class="trow-comments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</span>`}
       ${t.note && html`<details class="task-row-note"><summary>How to verify</summary><div>${t.note}</div></details>`}
     </span>
     <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-    <select title="assignee" aria-label=${`Assign task #${t.id}`} value=${taskTarget(t)}
-      disabled=${t.status === "done"} onChange=${assign}>
-      <option value="">unassigned</option>
-      ${teams?.length > 0 && html`<optgroup label="teams">
-        ${teams.map(team => html`<option key=${team.id} value=${`t:${team.id}`}>${teamOption(team)}</option>`)}
-      </optgroup>`}
-      ${taskIds.map(a => html`<option key=${a} value=${a}>${a}${queenSuffix(teams, a)}${agentIds.includes(a) ? "" : " (stopped)"}</option>`)}
-    </select>
+    <${TaskAssign} task=${t} teams=${teams} agentIds=${taskIds} live=${agentIds} refresh=${refresh} />
     ${t.assignee && html`<a class="trow-agent" href=${focusHash(t.assignee)}
       title=${`Open ${t.assignee}`}><span>open ${t.assignee} →</span></a>`}
     <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
     <${TaskStatusActions} task=${t} refresh=${refresh} />
-    ${error && html`<span class="task-action-error" role="alert">${error}</span>`}
   </div>`;
 }

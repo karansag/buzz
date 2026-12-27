@@ -1,27 +1,24 @@
-// Tasks on the board and in the hive.
+// Tasks on a team's board, in the history and on an agent's page.
 // Run with `npm run test:browser` (see fixtures/browser.js).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit, freezeClock, advanceUntil, settled } from './fixtures/page.js';
+import { openMocked, fit, settled, sidebar, teamBoard } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
 const setup = (width, height, touch = true) => openMocked(browser, width, height, touch);
 
-test('touch navigation, filtering, agent chips, task details and assignment', async () => {
-  const { page, state, errors } = await setup(390,844);
-  const patches = [];
-  await page.route('**/tasks/73', async route => {
-    const patch = route.request().postDataJSON();
-    patches.push(patch); Object.assign(state.tasks[0], patch);
-    await route.fulfill({ json: { ok: true } });
-  });
+test('touch navigation, filtering and agent chips', async () => {
+  const { page, errors } = await setup(390,844);
   try {
-    // These checks are about the tile grid, one of the phone agents views.
-    await page.addInitScript(() => localStorage.setItem('agent-swarm:mobile-agents-view', 'tiles'));
+    // These checks are about the tile grid, one of the sidebar's views.
+    await page.addInitScript(() => localStorage.setItem('agent-swarm:sidebar-agents-view', 'tiles'));
     await page.goto(base);
+    await page.waitForSelector('.overview');
+    assert.equal(await page.locator('#agent-sidebar').isVisible(), false);
+    await sidebar(page);
     await page.waitForSelector('.bee-tile');
     assert.equal(await page.locator('.bee-tile').count(), 8);
     assert.equal(await page.locator('.bee-tile .bee-working-halo').count(), 2);
@@ -34,7 +31,7 @@ test('touch navigation, filtering, agent chips, task details and assignment', as
     assert.equal(identity.machine, identity.body);
     assert.equal(identity.harness, '#56b4e9');
     assert.equal(identity.halo, '#9be879');
-    await page.getByRole('button', { name: /karans-mbp.*connected/i }).tap();
+    await page.locator('#agent-sidebar .harness-filter button[aria-label*="Claude" i]').tap();
     assert.equal(await page.locator('.bee-tile').count(), 4);
     await page.locator('.bee-tile').first().tap();
     await page.waitForSelector('.focus-back');
@@ -44,16 +41,7 @@ test('touch navigation, filtering, agent chips, task details and assignment', as
     await page.locator('.status-history summary').tap();
     assert.notEqual(await page.locator('.status-history').getAttribute('open'), null);
     await page.locator('.focus-back').tap();
-    await page.locator('.hive-task-picker select').selectOption('73');
-    await page.locator('.hive-task-detail').getByRole('combobox', { name: 'Assign task #73' }).selectOption('t:1');
-    await page.waitForFunction(() => document.querySelector('.hive-task-detail p').textContent.includes('team agent-swarm'));
-    await page.locator('.hive-task-detail').getByRole('combobox', { name: 'Assign task #73' }).selectOption('ferret');
-    await page.waitForFunction(() => document.querySelector('.hive-task-detail p').textContent.includes('ferret'));
-    assert.deepEqual(patches, [{team_id:1,assignee:null}, {assignee:'ferret'}]);
-    await fit(page);
-    // The sidebar stays closed until asked for: the agents panel at the top
-    // holds the agents, and its teams view has the management controls.
-    assert.equal(await page.locator('#agent-sidebar').isVisible(), false);
+    await sidebar(page);
     assert.deepEqual(await page.locator('.agents-view-switch > button').allTextContents(), ['teams', 'tiles']);
     await page.locator('.agents-view-switch button', { hasText: 'teams' }).tap();
     await page.locator('.agents-panel .team-mate', { hasText: names[1] }).first().tap();
@@ -61,7 +49,7 @@ test('touch navigation, filtering, agent chips, task details and assignment', as
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('task completion has one note-aware action across board, agent, and honeycomb', async () => {
+test('task completion has one note-aware action across board, agent page, and history', async () => {
   const { page, state, errors } = await setup(390,844);
   const patches = [];
   await page.route('**/tasks/*', async route => {
@@ -74,7 +62,7 @@ test('task completion has one note-aware action across board, agent, and honeyco
     await route.fulfill({ json: { ok: true, task } });
   });
   try {
-    await page.goto(base);
+    await teamBoard(page, base, state);
     const card = page.locator('.col.picked_up .tcard').first();
     await card.getByRole('button', { name: 'complete task' }).tap();
     assert.equal(patches.length, 0);
@@ -90,7 +78,6 @@ test('task completion has one note-aware action across board, agent, and honeyco
       .some(e => e.textContent.includes('Make the dashboard mobile friendly')));
     assert.deepEqual(patches[1], { id: 73, status: 'picked_up' });
     const unassigned = page.locator('.col.open .tcard').filter({ hasText: 'Long path regression' });
-    assert.equal(await unassigned.getByRole('button', { name: 'start work' }).isDisabled(), true);
     await unassigned.getByRole('combobox', { name: 'Assign task #74' }).selectOption('stoat');
     await unassigned.getByRole('button', { name: 'start work' }).tap();
     await page.waitForFunction(() => [...document.querySelectorAll('.col.picked_up .tcard')]
@@ -105,13 +92,13 @@ test('task completion has one note-aware action across board, agent, and honeyco
       .some(e => e.textContent.includes('Make the dashboard mobile friendly')));
     assert.deepEqual(patches[4], { id: 73, status: 'done', note: 'Check the mobile dashboard at 390px.' });
 
-    await page.goto(base);
-    await page.locator('.hive-task-picker select').selectOption('74');
-    const detail = page.locator('.hive-task-detail');
-    await detail.getByRole('button', { name: 'complete task' }).tap();
-    await detail.locator('.task-verification textarea').fill('Open the board and inspect task #74.');
-    await detail.getByRole('button', { name: 'complete task' }).tap();
-    await page.waitForFunction(() => document.querySelector('.hive-task-detail')?.textContent.includes('done'));
+    await page.evaluate(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
+    await page.goto(base + '#/tasks');
+    const tile = page.locator('.htile').filter({ hasText: 'Long path regression' });
+    await tile.getByRole('button', { name: 'complete task' }).tap();
+    await tile.locator('.task-verification textarea').fill('Open the board and inspect task #74.');
+    await tile.getByRole('button', { name: 'complete task' }).tap();
+    await tile.getByRole('button', { name: 'reopen' }).waitFor();
     assert.deepEqual(patches[5], { id: 74, status: 'done', note: 'Open the board and inspect task #74.' });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -140,110 +127,6 @@ test("a queen's page lists the team's tasks; a member's page lists only theirs",
     assert.equal(await page.locator('h2', { hasText: 'whole team' }).count(), 0);
     await page.locator('.focus-top').getByRole('button', { name: `Create task for ${names[2]}` }).click();
     assert.equal(await page.locator('dialog.task-dialog[open] select[aria-label="Task assignee"]').inputValue(), names[2]);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-test('waggle dance button sends every bee round a figure eight, then home', async () => {
-  const { page, errors } = await setup(1440, 900, false);
-  try {
-    await page.goto(base);
-    await page.waitForFunction(() => window.__hive && window.__hive.bees().size > 1);
-    const spots = () => page.evaluate(() =>
-      [...window.__hive.bees()].map(([name, b]) => ({ name, x: b.x, y: b.y })));
-    const before = await spots();
-    await page.getByRole('button', { name: /waggle dance/ }).click();
-    assert.equal(await page.evaluate(() => window.__hive.dancing()), true);
-    await page.waitForTimeout(2500);
-    const mid = await spots();
-    // Mid-dance the bees share one figure eight around the canvas middle.
-    const width = await page.evaluate(() => document.querySelector('canvas').clientWidth);
-    const rx = Math.min(width * .38, 300);
-    for (const b of mid) {
-      assert.ok(Math.abs(b.x - width / 2) <= rx + 10, `${b.name} x ${b.x}`);
-      assert.ok(Math.abs(b.y - 128) <= rx * .32 + 10, `${b.name} y ${b.y}`);
-    }
-    assert.ok(mid.some((b, i) => Math.hypot(b.x - before[i].x, b.y - before[i].y) > 40));
-    await page.waitForFunction(() => !window.__hive.dancing(), null, { timeout: 8000 });
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-test('a bee fetches a task from the comb, carries it home, then ships it to the corner', async () => {
-  const { page, state, errors } = await setup(1440, 900, false);
-  try {
-    // The page's clock (animation frames, timers, the state poll) moves only
-    // when the test moves it, however busy the host is. The hive draws every
-    // 32 ms of it, so a sample each 32 ms sees exactly one new frame.
-    await freezeClock(page);
-    await page.goto(base);
-    await advanceUntil(page, () => page.evaluate(() =>
-      !!(window.__hive?.taskCells().some(c => c.task.id === 74) && window.__hive.bees().has('ferret'))));
-    // Let the comb settle around the team outlines before reading the cell.
-    await page.clock.runFor(500);
-    const cell = await page.evaluate(() => { const c = window.__hive.taskCells().find(c => c.task.id === 74); return { x: c.x, y: c.y }; });
-    const home = await page.evaluate(() => { const b = window.__hive.bees().get('ferret'); return { x: b.x, y: b.y }; });
-    // Sample ferret's drawn spot (the one hover and drag test against) and its errands.
-    const STEP = 32;
-    const track = async (ms) => {
-      const out = [];
-      for (let t = 0; t < ms; t += STEP) {
-        out.push(await page.evaluate(() => {
-          const b = window.__hive.bees().get('ferret');
-          return { x: b.x, y: b.y, errands: window.__hive.errands(),
-            inComb: window.__hive.taskCells().some(c => c.task.id === 74) };
-        }));
-        await page.clock.runFor(STEP);
-      }
-      return out;
-    };
-    const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
-    // No jumps: from one frame to the next the bee moves a short way (under
-    // 6 px here at its fastest).
-    const smooth = (track) => Math.max(...track.slice(1).map((s, i) => near(s, track[i])));
-    Object.assign(state.tasks.find(t => t.id === 74), { assignee: 'ferret', status: 'picked_up' });
-    const fetch = await track(9000);
-    const started = fetch.findIndex(s => s.errands.some(e => e.queue.includes('fetch:74')));
-    assert.ok(started >= 0, 'ferret never set off for #74');
-    const atCell = fetch.findIndex(s => near(s, cell) < 10);
-    assert.ok(atCell > started, `ferret never reached the comb cell (closest ${Math.min(...fetch.map(s => near(s, cell))).toFixed(1)}px)`);
-    // The comb holds #74 until ferret takes it, then ferret carries it home.
-    const taken = fetch.findIndex(s => !s.inComb);
-    assert.ok(taken >= atCell && near(fetch[taken], cell) < 6, `taken at sample ${taken}, ${near(fetch[taken], cell).toFixed(1)}px from the cell`);
-    assert.ok(fetch.slice(taken).every(s => !s.inComb));
-    const last = fetch.at(-1);
-    assert.deepEqual(last.errands, []);
-    assert.ok(smooth(fetch) < 10, `ferret jumped ${smooth(fetch).toFixed(1)}px`);
-    assert.ok(near(last, home) < 60, `ferret ended ${near(last, home).toFixed(1)}px from home`);
-    // Each leg takes 1.5-2.5 s, give or take a quarter second.
-    const back = fetch.findIndex((s, i) => i > atCell && s.errands.length === 0);
-    const leg = (from, to) => (to - from) * STEP;
-    assert.ok(leg(started, atCell) >= 1250 && leg(started, atCell) <= 2750, `out leg ${leg(started, atCell)} ms`);
-    assert.ok(leg(atCell, back) >= 1250 && leg(atCell, back) <= 2750, `home leg ${leg(atCell, back)} ms`);
-
-    const corner = await page.evaluate(() => ({ x: document.querySelector('.hive-panel canvas').clientWidth - 28, y: 28 }));
-    Object.assign(state.tasks.find(t => t.id === 74), { status: 'done' });
-    const ship = await track(9000);
-    const shipping = ship.findIndex(s => s.errands.some(e => e.queue.includes('ship:74')));
-    assert.ok(shipping >= 0, 'ferret never set off to ship #74');
-    const atCorner = ship.findIndex(s => near(s, corner) < 10);
-    assert.ok(atCorner > shipping, `ferret never reached the shipped corner (closest ${Math.min(...ship.map(s => near(s, corner))).toFixed(1)}px)`);
-    assert.deepEqual(ship.at(-1).errands, []);
-    assert.ok(near(ship.at(-1), home) < 60);
-    assert.ok(smooth(ship) < 10, `ferret jumped ${smooth(ship).toFixed(1)}px`);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-test('with reduced motion a bee takes and ships a task without flying', async () => {
-  const { page, state, errors } = await setup(1440, 900, false);
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  try {
-    await page.goto(base);
-    await page.waitForFunction(() => window.__hive?.taskCells().some(c => c.task.id === 74));
-    Object.assign(state.tasks.find(t => t.id === 74), { assignee: 'ferret', status: 'picked_up' });
-    await page.waitForFunction(() => !window.__hive.taskCells().some(c => c.task.id === 74), null, { timeout: 6000 });
-    assert.deepEqual(await page.evaluate(() => window.__hive.errands()), []);
-    Object.assign(state.tasks.find(t => t.id === 74), { status: 'done' });
-    await page.waitForTimeout(2500);
-    assert.deepEqual(await page.evaluate(() => window.__hive.errands()), []);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -280,160 +163,6 @@ test('task history tiles edit, complete, and reopen a task', async () => {
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('desktop hive task trash: cancel, failure, success, and card drop', async () => {
-  const { page, state, errors } = await setup(1440, 1000, false);
-  const deleted = [];
-  let fail = false;
-  await page.route('**/tasks/74', async route => {
-    assert.equal(route.request().method(), 'DELETE');
-    deleted.push(74);
-    if (fail) return route.fulfill({status:409,json:{detail:{error:'Task has dependent tasks'}}});
-    state.tasks = state.tasks.filter(t => t.id !== 74);
-    await route.fulfill({json:{ok:true}});
-  });
-  // The page's clock is frozen (below), so the hive draws only when the
-  // test moves it: the cell cannot move between reading it and pressing it.
-  const cellAt = () => page.evaluate(() => {
-    const c = window.__hive?.taskCells().find(c => c.task.id === 74);
-    if (!c) return null;
-    const r = document.querySelector('canvas').getBoundingClientRect();
-    return {x:r.left+c.x,y:r.top+c.y};
-  });
-  const drag = async (cancel = false) => {
-    // Wait for the comb to settle: the cell in the same place two frames running.
-    let cell = null;
-    await advanceUntil(page, async () => {
-      const next = await cellAt();
-      const still = !!next && !!cell && next.x === cell.x && next.y === cell.y;
-      cell = next;
-      return still;
-    }, { step: 32 });
-    const zoneNode = page.locator('.hive-trash-zone');
-    assert.equal(await zoneNode.isVisible(),false);
-    await page.mouse.move(cell.x, cell.y);
-    await page.mouse.down();
-    assert.equal(await zoneNode.isVisible(),false);
-    await page.mouse.move(cell.x+8,cell.y+8,{steps:2});
-    await zoneNode.waitFor({state:'visible'});
-    assert.match(await zoneNode.innerText(),/Trash task/);
-    const zone = await zoneNode.boundingBox();
-    await page.mouse.move(zone.x+zone.width/2, zone.y+zone.height/2, {steps:12});
-    assert.ok(await page.locator('.hive-trash-zone.over').count());
-    if (cancel) await page.locator('canvas').dispatchEvent('pointercancel',{pointerId:1});
-    await page.mouse.up();
-    assert.equal(await zoneNode.isVisible(),false);
-  };
-  try {
-    await freezeClock(page);
-    await page.goto(base+'#/');
-    await advanceUntil(page, () => page.evaluate(() => !!window.__hive));
-    await page.evaluate(() => {
-      const dataTransfer = new DataTransfer();
-      dataTransfer.setData('text/plain','74');
-      document.querySelector('canvas').dispatchEvent(new DragEvent('dragover',{bubbles:true,dataTransfer}));
-    });
-    assert.equal(await page.locator('.hive-trash-zone').isVisible(),false);
-    if (process.env.TASK339_SCREENSHOT) await page.locator('.hive-panel').screenshot({path:process.env.TASK339_SCREENSHOT});
-    await drag(true);
-    assert.deepEqual(deleted,[]);
-    await drag();
-    assert.match(await answer(page, 'cancel'), /#74: Long path regression/);
-    assert.deepEqual(deleted, []);
-    fail = true;
-    await drag();
-    await answer(page);
-    await page.getByRole('status').filter({hasText:'Task has dependent tasks'}).waitFor();
-    assert.equal(state.tasks.some(t => t.id === 74), true);
-    fail = false;
-    await drag();
-    await answer(page);
-    await advanceUntil(page, () => page.evaluate(() => !window.__hive.taskCells().some(c => c.task.id === 74)));
-    assert.deepEqual(deleted, [74,74]);
-    // HTML task-card drops use the same corner and confirmation.
-    state.tasks.push({id:74,title:'Long path regression',status:'open',created_at:state.now,depends_on:[]});
-    await page.reload();
-    // The hive's listeners are in place once it has published __hive.
-    await advanceUntil(page, () => page.evaluate(() => !!window.__hive));
-    await page.evaluate(() => {
-      const canvas = document.querySelector('canvas');
-      const dataTransfer = new DataTransfer();
-      dataTransfer.setData('application/x-agent-swarm-task','74');
-      window.dispatchEvent(new DragEvent('dragstart',{dataTransfer}));
-      const r = document.querySelector('.hive-trash-zone').getBoundingClientRect();
-      if (!r.width) throw Error('Task-card drag must reveal the zone before entering canvas');
-      canvas.dispatchEvent(new DragEvent('dragover',{bubbles:true,clientX:r.x+10,clientY:r.y+10,dataTransfer}));
-      canvas.dispatchEvent(new DragEvent('drop',{bubbles:true,clientX:r.x+10,clientY:r.y+10,dataTransfer}));
-    });
-    await answer(page);
-    await page.waitForFunction(() => document.querySelector('[role="status"]')?.textContent.includes('Trashed task #74'));
-    assert.deepEqual(deleted, [74,74,74]);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-test('hive stop corner appears only during bee drags and preserves registration', async () => {
-  const {page,state,errors} = await setup(1440,1000,false);
-  await page.emulateMedia({reducedMotion:'reduce'});
-  let outcome='failed';
-  const mutations=[];
-  page.on('request',r=>{if(r.method()!=='GET') mutations.push(new URL(r.url()).pathname);});
-  await page.route('**/agents/stoat/stop',async route=>{
-    if(outcome==='failed') return route.fulfill({status:500,json:{detail:{error:'node busy'}}});
-    if(outcome==='unknown') return route.fulfill({status:502,json:{detail:{error:'lost reply',status:'unknown'}}});
-    state.recipients[0].pane_alive=false;
-    await route.fulfill({json:{ok:true}});
-  });
-  const drag=async()=>{
-    const bee=await page.evaluate(()=>{
-      const b=window.__hive.bees().get('stoat');
-      const r=document.querySelector('canvas').getBoundingClientRect();
-      return{x:r.x+b.x,y:r.y+b.y};
-    });
-    const zone=page.locator('.hive-trash-zone');
-    assert.equal(await zone.isVisible(),false);
-    await page.mouse.move(bee.x,bee.y);
-    await page.mouse.down();
-    assert.equal(await zone.isVisible(),false);
-    await page.mouse.move(bee.x+8,bee.y+8,{steps:2});
-    await zone.waitFor({state:'visible'});
-    assert.match(await zone.innerText(),/Stop agent/);
-    const box=await zone.boundingBox();
-    await page.mouse.move(box.x+box.width/2,box.y+box.height/2,{steps:10});
-    assert.equal(await zone.evaluate(e=>e.classList.contains('over')),true);
-    await page.mouse.up();
-    assert.equal(await zone.isVisible(),false);
-  };
-  try {
-    await page.goto(base+'#/');
-    await page.waitForFunction(()=>window.__hive?.bees().has('stoat'));
-    const canvas=page.locator('canvas');
-    assert.match(await canvas.getAttribute('aria-label'),/drop a bee.*stop its agent.*resume agent/);
-    assert.equal(await page.locator('.hive-trash-zone').isVisible(),false);
-    await drag();
-    const prompt=await answer(page,'cancel');
-    assert.match(prompt,/Stop stoat on karans-linux/);
-    assert.match(prompt, /"resume agent" on its page brings it back/);
-    assert.deepEqual(mutations,[]);
-    await drag();
-    await answer(page);
-    await page.getByRole('status').filter({hasText:'Could not stop agent: node busy'}).waitFor();
-    assert.equal(state.recipients[0].pane_alive,true);
-    outcome='unknown';
-    await drag();
-    await answer(page);
-    await page.getByRole('status').filter({hasText:'Stop not confirmed'}).waitFor();
-    assert.equal(state.recipients[0].pane_alive,true);
-    outcome='ok';
-    await drag();
-    await answer(page);
-    await page.waitForFunction(()=>!window.__hive.bees().has('stoat'));
-    assert.equal(state.recipients.some(r=>r.user_id==='stoat'),true);
-    assert.equal(state.recipients[0].team_id,1);
-    assert.equal(state.tasks[0].assignee,'stoat');
-    assert.deepEqual(mutations,Array(3).fill('/agents/stoat/stop'));
-    assert.equal(await page.locator('.hive-trash-zone').isVisible(),false);
-    assert.deepEqual(errors,[]);
-  } finally {await page.close();}
-});
 test('task history searches done tasks the polled state leaves out', async () => {
   const {page,state,errors} = await setup(1440,900,false);
   state.task_counts = {open:1, picked_up:1, done:2};
@@ -451,7 +180,7 @@ test('a task card shows its number as a chip, links to its assignee and shows th
   const { page, state, errors } = await setup(1500, 900, false);
   state.tasks[0].note = 'Open the page at 390px and check the task list.';
   try {
-    await page.goto(base + '#/');
+    await teamBoard(page, base, state);
     const card = page.locator('.tcard', { hasText: 'Make the dashboard mobile friendly' }).first();
     await card.waitFor();
     // The task number is a honey chip, not dim meta text.
@@ -489,8 +218,8 @@ test('on a phone, every task list opens the task detail and links to the agent',
     assert.equal(await opener.evaluate(el => el === document.activeElement), true);
   };
   try {
-    // The overview board.
-    await page.goto(base + '#/');
+    // A team's board.
+    await teamBoard(page, base, state);
     const card = page.locator('.board .tcard', { hasText: task.title }).first();
     await card.waitFor();
     await settled(card);
@@ -505,6 +234,7 @@ test('on a phone, every task list opens the task detail and links to the agent',
     assert.ok(look.height >= 44);
     assert.ok(look.gap < 2);
     await openDetail(card);
+    assert.equal(await card.getByRole('link', { name: 'stoat', exact: true }).count(), 1);
 
     // An agent's page: the row opens the detail, and a link next to the
     // assignee select opens the agent; the select still assigns.
@@ -526,12 +256,6 @@ test('on a phone, every task list opens the task detail and links to the agent',
     await tile.waitFor();
     await openDetail(tile);
 
-    // The team board.
-    await page.goto(base + '#/board?team=1');
-    const teamCard = page.locator('.team-board .tcard', { hasText: task.title });
-    await teamCard.waitFor();
-    await openDetail(teamCard);
-    assert.equal(await teamCard.getByRole('link', { name: 'stoat', exact: true }).count(), 1);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -547,7 +271,7 @@ test('a task thread shows Markdown comments, takes an owner comment, and the car
   const posts = [];
   page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/tasks/73/comments')) posts.push(req.postDataJSON()); });
   try {
-    await page.goto(base + '#/');
+    await teamBoard(page, base, state);
     const card = page.locator('.tcard', { hasText: task.title }).first();
     await card.waitFor();
     assert.equal(await card.locator('.tcomments').innerText(), '💬 2 comments · latest 10m ago');
@@ -588,7 +312,7 @@ test('a quiet picked-up task can be pinged for an update once, and an offline ho
       delivery: { ok: true, status: 'delivered', recipient: 'stoat', message_id: 5 } } });
   });
   try {
-    await page.goto(base + '#/');
+    await teamBoard(page, base, state);
     const card = page.locator('.tcard', { hasText: task.title }).first();
     await card.waitFor();
     assert.equal(await card.locator('.task-quiet').innerText(), 'no update for 5h');
@@ -631,7 +355,7 @@ test('the task dialog knows what the card knows: an offline queen, and a ping a 
     return route.abort();
   });
   try {
-    await page.goto(base + '#/');
+    await teamBoard(page, base, state);
     const queenCard = page.locator('.tcard', { hasText: 'Team task with a stopped queen' }).first();
     await queenCard.getByRole('button', { name: 'stopped-agent offline' }).waitFor();
     await queenCard.getByRole('button', { name: /Team task with a stopped queen/ }).click();
@@ -675,7 +399,7 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
       deliveries: [{ ok: false, status: 'unknown', recipient: 'stoat', delivery_error: 'timed out' }] } });
   });
   try {
-    await page.goto(base + '#/');
+    await teamBoard(page, base, state);
     const card = page.locator('.tcard', { hasText: task.title }).first();
     await card.getByRole('button', { name: new RegExp(task.title) }).click();
     const dialog = page.getByRole('dialog', { name: task.title });

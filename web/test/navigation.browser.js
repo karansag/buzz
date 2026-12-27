@@ -24,7 +24,7 @@ test('Alt+H goes back to the overview from any page, keeping the draft', async (
     await box.focus();
     await page.keyboard.press('Alt+KeyH');
     await page.waitForFunction(() => location.hash === '#/');
-    await page.waitForSelector('.harness-legend');
+    await page.waitForSelector('.overview');
     await page.goto(base + '#/agent/stoat');
     await page.waitForFunction(() => document.querySelector('.thread .composer textarea')?.value === 'draft for stoat');
     await page.goto(base + '#/chats');
@@ -45,16 +45,18 @@ test('Alt+H goes back to the overview from any page, keeping the draft', async (
 const focusedTitle = page => page.evaluate(() => document.activeElement?.classList.contains('task-title')
   && document.activeElement.getBoundingClientRect().height > 0);
 for (const [width, touch] of [[390, true], [1500, false]]) {
-  test(`Alt+T focuses the create-task box from the overview, an agent page, chats and a tab at ${width}px`, async () => {
+  test(`Alt+T opens the window for a new task from the overview, an agent page, chats and a tab at ${width}px`, async () => {
     const { page, state, errors } = await setup(width, 900, touch);
     state.tabs = ['usage'];
     await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>AI Usage</title><input id=q>' }));
     try {
       await page.goto(base + '#/');
-      await page.waitForSelector('.task-composer');
+      await page.waitForSelector('.overview');
       await page.keyboard.press('Alt+KeyT');
       await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
       assert.ok(await focusedTitle(page));
+      await page.keyboard.press('Escape');
+      await page.locator('dialog.task-dialog').waitFor({ state: 'detached' });
       // From the reply box on an agent page: that agent's task popup opens.
       await page.goto(base + '#/agent/stoat');
       const reply = page.locator('.thread .composer textarea').first();
@@ -67,19 +69,21 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
       await page.keyboard.press('Escape');
       assert.equal(await reply.inputValue(), 'half-written reply');
       await page.locator('dialog.task-dialog').waitFor({ state: 'detached' });
-      // Pages without a box go to the overview first.
+      // The other pages stay where they are.
       await page.goto(base + '#/chats');
       await page.waitForSelector('nav.views a.on');
       await page.keyboard.press('Alt+KeyT');
-      await page.waitForFunction(() => location.hash === '#/');
       await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
       assert.ok(await focusedTitle(page));
+      assert.equal(await page.evaluate(() => location.hash), '#/chats');
+      await page.keyboard.press('Escape');
       // From inside a tab's page.
       await page.goto(base + '#/tab/usage');
       await page.frameLocator('iframe.tab-frame').locator('#q').click();
       await page.keyboard.press('Alt+KeyT');
-      await page.waitForFunction(() => location.hash === '#/');
       await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
+      await page.keyboard.press('Escape');
+      await page.locator('dialog.task-dialog').waitFor({ state: 'detached' });
       // An open agent switcher keeps its keys.
       await page.keyboard.press('Control+KeyK');
       await page.waitForSelector('.quick-switch[open]');
@@ -546,7 +550,7 @@ test('Alt+T passes over a task popup that is closed but still in the page', asyn
       document.body.prepend(closed);
     });
     await page.keyboard.press('Alt+KeyT');
-    await page.waitForFunction(() => location.hash === '#/' && document.activeElement?.matches('.task-composer .task-title'));
+    await page.waitForFunction(() => document.activeElement?.matches('.task-composer .task-title'));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

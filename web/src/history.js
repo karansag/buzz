@@ -11,6 +11,7 @@ import { agentCounts } from "./agent-counts.js";
 import { AgentFilter } from "./agent-filter.js";
 import { TaskStatusActions } from "./task-status.js";
 import { taskHolder } from "./task-ping.js";
+import { TaskAssignButton } from "./task-assign.js";
 import { TaskTrash } from "./task-trash.js";
 import { Crown } from "./queen.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
@@ -218,6 +219,7 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
     <div class="h-actions">
       <button type="button" class="mini" onClick=${() => setEditing(true)}
         aria-label=${`Edit task #${t.id}`}>edit</button>
+      ${t.status !== "done" && html`<${TaskAssignButton} task=${t} teams=${teams} agentIds=${liveIds} refresh=${refresh} />`}
       <${TaskStatusActions} task=${t} refresh=${refresh} />
       <${TaskTrash} task=${t} refresh=${refresh} />
     </div>

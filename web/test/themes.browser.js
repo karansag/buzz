@@ -1,11 +1,10 @@
 // The colour themes and the settings dialog. Run with `npm run test:browser`.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { machineColor } from '../src/machines.js';
-import { HARNESSES } from '../src/shared.js';
 import { THEMES as LIST } from '../src/theme.js';
 import { launch, openPage } from './fixtures/browser.js';
 import { fixture, mock } from './fixtures/mobile-state.js';
+import { overview } from './fixtures/overview-state.js';
 import { fit, setLowData } from './fixtures/page.js';
 import { stubs } from './fixtures/voice-stubs.js';
 
@@ -18,7 +17,7 @@ const THEMES = LIST.map(t => t.key);
 const MESSAGE = ['**Bold**, `code` and a [link](https://example.com).', '', '| a | b |', '|---|---|', '| 1 | 2 |', '',
   '```js', '// a comment', 'const n = 42; call("text", n);', '```', '```diff', '+ added', '- removed', '```', '', '$$x^2 + y$$'].join('\n');
 
-async function open(theme, hash = '#/', { width = 1280, low = false, setup } = {}) {
+async function open(theme, hash = '#/', { width = 1280, low = false, setup, state = fixture() } = {}) {
   const phone = width < 500;
   const { page, errors } = await openPage(browser, { viewport: { width, height: 900 }, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' });
   // Only a first visit is given a theme: a reload keeps what the page saved.
@@ -28,7 +27,6 @@ async function open(theme, hash = '#/', { width = 1280, low = false, setup } = {
     if (theme) localStorage.setItem(KEY, theme);
     if (low) localStorage.setItem('agent-swarm:low-bandwidth', '1');
   }, { KEY, theme, low });
-  const state = fixture();
   state.messages[0].content = MESSAGE;
   await mock(page, state);
   await setup?.(page);
@@ -92,7 +90,13 @@ const HONEY = [
   /error|walkie-note/, // --error and --alert on the lighter panels, 4.0
 ];
 const PAGES = {
-  overview: { hash: '#/' },
+  overview: { hash: '#/', state: overview, ready: async page => {
+    await page.locator('.need-rest > summary').click();
+    await page.locator('.comb-key > summary').click();
+    await page.locator('.finished summary').first().click();
+    await page.locator('.comb-cell').first().hover();
+    await page.locator('.comb-tip').waitFor();
+  } },
   agent: { hash: '#/agent/stoat', ready: async page => {
     for (const part of ['.msg .md pre', '.msg .md table', '.msg .katex']) await page.locator(part).first().waitFor();
   } },
@@ -138,10 +142,10 @@ const PAGES = {
     document.querySelector('.stage').prepend(box);
   }) },
 };
-for (const [name, { hash, low, setup, ready }] of Object.entries(PAGES)) {
+for (const [name, { hash, low, setup, ready, state }] of Object.entries(PAGES)) {
   test(`text is readable in every theme: ${name}`, async () => {
     const bad = await Promise.all(THEMES.map(async theme => {
-      const { page, errors } = await open(theme, hash, { low, setup });
+      const { page, errors } = await open(theme, hash, { low, setup, state: state?.() });
       try {
         await ready?.(page);
         const all = await page.evaluate(texts);
@@ -156,36 +160,6 @@ for (const [name, { hash, low, setup, ready }] of Object.entries(PAGES)) {
     assert.deepEqual([...new Set(bad.flat())], []);
   });
 }
-
-// The hive is a canvas: its texts are not on the page. The same colours, as
-// hive.js draws them on its background.
-test('the text colours of the hive are readable in every theme', async () => {
-  const { page } = await open('honey');
-  try {
-    const machines = Array.from({ length: 200 }, (_, i) => machineColor(`machine-${i}`));
-    const bad = await page.evaluate(({ themes, own }) => {
-      const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
-      const parse = color => { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3); };
-      const lum = rgb => rgb.map(c => (c /= 255) <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
-      const out = [];
-      for (const theme of themes) {
-        document.documentElement.dataset.theme = theme;
-        const css = getComputedStyle(document.documentElement), get = name => css.getPropertyValue(`--${name}`).trim();
-        const tint = parseFloat(get('tint')) / 100, text = parse(get('text')), under = lum(parse(get('bg-2')));
-        const check = (what, rgb) => {
-          const [hi, lo] = [lum(rgb), under].sort((a, b) => b - a), ratio = (hi + .05) / (lo + .05);
-          if (ratio < 4.5) out.push(`${theme} ${what} ${ratio.toFixed(2)}`);
-        };
-        for (const name of ['accent', 'ok', 'alert', 'error', 'state-attention', 'text', 'text-dim']) check(name, parse(get(name)));
-        for (const color of own) check(color, parse(color).map((c, i) => c + (text[i] - c) * tint));
-        for (let hue = 0; hue < 360; hue += 10) check(`team ${hue}`, parse(`hsl(${hue} 45% ${get('team-light')})`));
-      }
-      return out;
-    }, { themes: THEMES, own: [...new Set([...machines, ...Object.values(HARNESSES).map(h => h.color)])] });
-    // Honey is kept as it always was: blue and red team names, and its error red.
-    assert.deepEqual(bad.filter(b => !/^honey (team|error)/.test(b)), []);
-  } finally { await page.close(); }
-});
 
 test('the state dots, and ok and errors in Green and Red, stand out, also for red-green colour blindness', async () => {
   const { page } = await open('honey');

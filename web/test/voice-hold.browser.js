@@ -164,7 +164,7 @@ test("leaving the agent while holding frees the mic and keeps what was said", as
 test("does nothing on a page with no message box, and leaves the key to the browser", async () => {
   const { page, errors, press, mics } = await setup({ hash: "#/" });
   try {
-    await page.locator(".task-title").first().waitFor();
+    await page.locator(".overview").waitFor();
     await press(); await later(HELD_MS); await page.keyboard.up("KeyD");
     assert.deepEqual(await mics(), { started: 0, closed: 0 });
     assert.deepEqual(await page.evaluate(() => window.__keys), { prevented: 0, passed: 1 });

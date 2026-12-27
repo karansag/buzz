@@ -1,6 +1,6 @@
 // Run with `npm run test:browser` (see fixtures/browser.js).
-// Hold Cmd+Shift+D (Ctrl+Shift+D off the Mac) in the new-task form: the popup
-// and the board's form. The microphone and the recorder are stubbed.
+// Hold Cmd+Shift+D (Ctrl+Shift+D off the Mac) in the new-task form: over an
+// agent's chat and on the overview. The microphone and the recorder are stubbed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openPage } from "./fixtures/browser.js";
@@ -13,7 +13,7 @@ launch(started => ({ browser, base } = started));
 const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 const HELD_MS = 400; // longer than a slip (HOLD_MIN_MS in voice.js)
 
-// The popup for ferret over ferret's chat, or the board's own form.
+// The popup for ferret over ferret's chat, or the one for nobody yet on the overview.
 async function setup({ where = "popup", mac = false, stt = true } = {}) {
   const { page, errors } = await openPage(browser, { viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(5000);
@@ -33,8 +33,8 @@ async function setup({ where = "popup", mac = false, stt = true } = {}) {
   if (where === "popup") {
     await chat.waitFor();
     await page.locator(".focus-top").getByRole("button", { name: "Create task for ferret" }).click();
-  }
-  const form = page.locator(where === "popup" ? "dialog.task-dialog .task-composer" : ".task-composer");
+  } else await page.locator(".overview-top").getByRole("button", { name: "+ task" }).click();
+  const form = page.locator("dialog.task-dialog .task-composer");
   await form.waitFor();
   if (stt) await form.getByRole("button", { name: "Dictate the title" }).waitFor();
   const mod = mac ? "Meta" : "Control";
@@ -50,7 +50,7 @@ async function setup({ where = "popup", mac = false, stt = true } = {}) {
 }
 const focused = field => field.evaluate(el => document.activeElement === el);
 
-for (const where of ["popup", "board"]) for (const mac of [false, true]) for (const name of ["title", "details"]) {
+for (const where of ["popup", "overview"]) for (const mac of [false, true]) for (const name of ["title", "details"]) {
   test(`holding in the ${name} puts the words at its cursor and keeps the focus: ${where}${mac ? " on a Mac" : ""}`, async () => {
     const s = await setup({ where, mac });
     const { page, errors, calls, press, recording, has, mics } = s;
@@ -79,7 +79,7 @@ for (const where of ["popup", "board"]) for (const mac of [false, true]) for (co
   });
 }
 
-for (const where of ["popup", "board"]) for (const control of ["Task assignee", "+ attach files", "Dictate the title", "Dictate the details"]) {
+for (const where of ["popup", "overview"]) for (const control of ["Task assignee", "+ attach files", "Dictate the title", "Dictate the details"]) {
   test(`with the focus on "${control}" the words go to the empty title, then to the details: ${where}`, async () => {
     const { page, errors, form, title, details, press, release, recording, has, mics } = await setup({ where });
     try {
@@ -164,17 +164,6 @@ test("without speech to text nothing records, and the chat behind stays quiet", 
     assert.deepEqual(await mics(), { started: 0, closed: 0 });
     assert.equal(calls.transcribe, 0);
     assert.equal(await title.inputValue(), "");
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
-test("the board's form leaves the keys to the browser when the focus is elsewhere", async () => {
-  const { page, errors, press, release, mics } = await setup({ where: "board" });
-  try {
-    await page.evaluate(() => document.activeElement.blur());
-    await press(); await later(HELD_MS); await release();
-    assert.deepEqual(await mics(), { started: 0, closed: 0 });
-    assert.deepEqual(await page.evaluate(() => window.__keys), { prevented: 0, passed: 1 });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

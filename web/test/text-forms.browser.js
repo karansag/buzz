@@ -22,11 +22,11 @@ const openTask = async page => {
 };
 // Where each form is, the request it makes and the text in it.
 const FORMS = {
-  comment: { hash: '#/', open: openTask, form: '.task-thread-form', box: 'Comment on task #73',
+  comment: { hash: '#/board?team=1', open: openTask, form: '.task-thread-form', box: 'Comment on task #73',
     sent: ['POST', /\/tasks\/73\/comments$/, b => b.body] },
   'board post': { hash: '#/board?team=1&view=forum', form: '.board-composer', box: 'New post', sent: ['POST', /\/teams\/1\/board$/, b => b.body] },
   'board reply': { hash: '#/board?team=1&post=7', form: '.board-composer', box: 'Reply', sent: ['POST', /\/teams\/1\/board$/, b => b.body] },
-  'verification note': { hash: '#/', open: page => card(page).getByRole('button', { name: 'complete task' }).click(),
+  'verification note': { hash: '#/board?team=1', open: page => card(page).getByRole('button', { name: 'complete task' }).click(),
     form: '.task-verification', box: 'Verification note for task #73', sent: ['PATCH', /\/tasks\/73$/, b => b.note] },
   'your note': { hash: '#/agent/stoat', open: async page => {
     await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
@@ -45,6 +45,7 @@ async function open(name, { width = 1280, theme } = {}) {
   await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   if (theme) await page.addInitScript(t => localStorage.setItem('agent-swarm:theme', t), theme);
   const state = fixture();
+  for (const task of state.tasks) task.team_id ??= 1;
   const sent = [], control = { reply: null, words: async () => WORDS, spoken: 0 };
   const post = { id: 7, team_id: 1, body: 'A post', author: 'stoat', created_at: state.now, subject: null, reply_to: null, preview: 'A post', mentions_me: false, replies: 0 };
   await mock(page, state);
@@ -189,6 +190,25 @@ for (const name of ['verification note', 'your note', 'task edit']) for (const p
     assert.equal((await box.inputValue()).includes(WORDS), false);
     assert.equal(await page.evaluate(() => window.__micStops), 1);
     assert.deepEqual(sent, []);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// The mic button loses the focus when it is switched off, so nothing on the
+// page has it when the words come. The form takes the hold keys only if the
+// focus is put back into it.
+for (const words of [WORDS, '']) test(`the hold keys work after the mic button was clicked, ${words ? 'and the words follow each other' : 'also when nothing was said'}`, async () => {
+  const { page, errors, control, box, until, mic, stop, keys } = await open('board post');
+  control.words = async () => words;
+  try {
+    await box.fill('Now please');
+    await box.evaluate(el => el.setSelectionRange(3, 3));
+    await mic().click(); await stop().click();
+    await until(async () => control.spoken === 1 && await box.evaluate(el => el === document.activeElement), 'the cursor back in the box');
+    if (words) assert.equal(await box.inputValue(), `Now ${WORDS} please`);
+    await keys.hold(); await stop().waitFor(); await later(400); await keys.letGo();
+    await until(() => control.spoken === 2, 'the second dictation');
+    await until(async () => await box.inputValue() === (words ? `Now ${WORDS} ${WORDS} please` : 'Now please'), 'the words');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -15,9 +15,8 @@ import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
 import { openLinksInSafari } from "./safari-links.js";
 import { platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
-import { machineColor, machineList, oldBuzz } from "./machines.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
-import { HiveView } from "./hive.js";
+import { Overview } from "./overview.js";
 import { TabView } from "./tabs.js";
 import { MoreMenu, Place } from "./nav-more.js";
 import { UsageSummary } from "./usage-summary.js";
@@ -33,54 +32,20 @@ import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
 import { showNotice } from "./dialogs.js";
 import { heads, observe, messagesIn, onKept, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
-import { requestTaskFocus, TaskComposer, TeamTasks, Kanban } from "./tasks.js";
-import { SIDEBAR_VIEW_KEY, AgentsPanel } from "./team-bees.js";
+import { TaskComposer, TeamTasks } from "./tasks.js";
+import { AgentsPanel } from "./team-bees.js";
 import { StuckAgents } from "./stuck.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
-import { IdleCompactPanel } from "./idle-compact.js";
-import { UnblockPanel } from "./unblock.js";
 import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
 import { UpdateNote, keepPlace, noteUpdate, reloadPage, returnTo, scrolled, takePlace } from "./page-update.js";
 import { PageState, TaskRefDialog } from "./task-details.js";
 
-// The same machine key drives the hive and roster, including disconnected
-// or removed machines whose agents still have history here.
-function MachineBar({ state, machine, selectMachine }) {
-  const machines = machineList(state.nodes, state.recipients);
-  return html`<section class="machine-bar" aria-label="Machine selector">
-    <div class="machine-heading"><span>Machines</span><small>Color identifies the machine</small></div>
-    <div class="machine-choices">
-      <button class=${`machine-choice all ${machine === null ? "active" : ""}`} aria-pressed=${machine === null}
-        onClick=${() => selectMachine(null)}><strong>all machines</strong><span>${machines.length} machines · ${state.recipients.filter(r => r.pane_alive).length} live agents</span></button>
-      ${machines.map(n => html`<button key=${n.name} class=${`machine-choice ${machine === n.name ? "active" : ""} ${n.connected ? "" : "disconnected"}`}
-          style=${`--machine:${machineColor(n.name)}`} aria-pressed=${machine === n.name}
-          onClick=${() => selectMachine(machine === n.name ? null : n.name)}>
-        <strong><span class="machine-mark" aria-hidden="true"></span>${n.name}${n.local && html`<small>hub</small>`}</strong>
-        <span>${n.connected ? "Connected" : n.missing ? "Not enrolled" : "Disconnected"} · ${n.live} live${n.total > n.live ? ` / ${n.total} registered` : " agents"}</span>
-        ${oldBuzz(n) && html`<span class="old-buzz" title=${oldBuzz(n).title}>Buzz ${oldBuzz(n).text}</span>`}
-      </button>`)}
-    </div>
-    ${machine !== null && html`<div class="machine-filter-note">Highlighting bees and showing agents on <b>${machine}</b>. Task board shows all machines. <button onClick=${() => selectMachine(null)}>clear filter ×</button></div>`}
-  </section>`;
-}
-
 // How often a hidden tab that can notify still polls.
 const HIDDEN_POLL_MS = 10000;
 // How often a quiet dashboard (every poll 304) still moves its clock on.
 const CLOCK_REFRESH_MS = 30000;
-
-function Overview({ state, refresh, machine, harness, setHarness, unreadFor, onCreateTask }) {
-  return html`<div>
-    <h2>activity</h2>
-    <${HiveView} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness}
-      compactBody=${html`<${AgentsPanel} state=${state} refresh=${refresh} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${onCreateTask} />`} />
-    <${Kanban} state=${state} refresh=${refresh} />
-    <${IdleCompactPanel} />
-    <${UnblockPanel} />
-  </div>`;
-}
 
 // A page saved to the iOS home screen opens without Safari's address bar,
 // so it has no reload button and no pull-to-refresh. It gets its own.
@@ -116,7 +81,7 @@ function outboxView(state, items) {
 function App() {
   const compact = useMedia(COMPACT_LAYOUT);
   const [state, setState] = useState(null);
-  // The task popup: {team} or {user}, or null while closed.
+  // The task popup: {team}, {user} or {} (for nobody yet), or null while closed.
   const [taskTarget, setTaskTarget] = useState(null);
   const [taskNotice, setTaskNotice] = useState("");
   const openTask = target => { setTaskNotice(""); setTaskTarget(target); };
@@ -140,8 +105,10 @@ function App() {
     if (parseTaskComment(location.hash)) history.replaceState(null, "", taskHref(refTask.id));
     setRefTask(null);
   };
-  // Drop the removed task-popup preference once so old browsers stay clean.
-  useEffect(() => { writeStored("agent-swarm:task-popup", null); }, []);
+  // Drop what removed parts of the page kept in this browser.
+  useEffect(() => {
+    for (const key of ["agent-swarm:task-popup", "agent-swarm-hive-team-pos", "agent-swarm:mobile-agents-view"]) writeStored(key, null);
+  }, []);
   // The Alt+T listener is attached once; it reads these as they are now.
   const taskKeys = useRef(null);
   useEffect(() => {
@@ -149,7 +116,6 @@ function App() {
     const timer = setTimeout(() => setTaskNotice(""), 8000);
     return () => clearTimeout(timer);
   }, [taskNotice]);
-  const [machine, setMachine] = useState(before?.machine ?? null);
   const [harness, setHarness] = useState(before?.harness ?? null);
   // On a desktop the sidebar sits beside the page and its state is kept. On
   // a phone it slides over the page, so it starts closed on every load.
@@ -313,7 +279,7 @@ function App() {
   }
   if (state && !agentTab) conversation.current = null;
   // What the reload button gives to the next page.
-  keepPlace(() => ({ machine, harness, conversation: conversation.current, window: scrolled(),
+  keepPlace(() => ({ harness, conversation: conversation.current, window: scrolled(),
     roster: drawerRef.current?.querySelector(".roster")?.scrollTop ?? 0,
     seen: { ...seen.current, archives: [...seen.current.archives] } }));
   const loaded = !!state;
@@ -480,18 +446,15 @@ function App() {
         e.preventDefault();
         location.hash = "#/";
       }
-      // Alt+T opens the task popup on an agent's page, or focuses the
-      // create-task box on the board, even while typing. Matched by physical
-      // key (Option+T types a character on a Mac); preventDefault keeps
-      // Firefox from opening its Tools menu.
+      // Alt+T opens the task popup, on an agent's page for that agent, even
+      // while typing. Matched by physical key (Option+T types a character on
+      // a Mac); preventDefault keeps Firefox from opening its Tools menu.
       if (e.code === "KeyT" && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
           && !e.isComposing && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         const user = parseAgentRoute(location.hash)?.user;
         const recipients = taskKeys.current;
-        if (recipients.some(r => r.user_id === user))
-          openTask({ user });
-        else requestTaskFocus();
+        openTask(recipients.some(r => r.user_id === user) ? { user } : {});
       }
       // Cmd+Shift+[ / ] (Ctrl+Shift elsewhere) step through the header's
       // views. Browsers keep these keys for their own tabs; the Mac app and
@@ -568,14 +531,13 @@ function App() {
     <${QuickSwitcher} state=${state} navigate=${(user, previous) => {
       if (location.hash === focusHash(user)) return;
       setSwitchCarry({ composer: !!previous?.closest?.(".thread .composer"), focus: !!document.querySelector(".thread.focused") });
-      setMachine(null);
       location.hash = focusHash(user);
     }} />
-    ${!(compact && onOverview) && html`<button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
+    <button type="button" ref=${toggleRef} class=${`mini roster-toggle ${rosterOpen ? "is-open" : ""}`}
       aria-pressed=${rosterOpen} aria-expanded=${rosterOpen} aria-controls="agent-sidebar" onClick=${toggleRoster}
       title=${`Toggle agent sidebar (${shortcut("sidebar")})`} aria-keyshortcuts=${ariaKeys("sidebar")}>
       sidebar ${state?.recipients?.filter(r => r.pane_alive).length ?? 0}
-    </button>`}
+    </button>
     <div class="right">
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
@@ -587,20 +549,19 @@ function App() {
     </div>
   </header>
   <div class="update-bar"><${UpdateNote} /></div>
-  <${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`;
+  ${!onOverview && html`<${StuckAgents} stuck=${state?.stuck} focusUser=${focusUser} />`}`;
 
   // The same columns while connecting, so the page does not slide into place.
   const layout = `dashboard-layout ${rosterOpen ? "roster-open" : ""}`;
   if (!state) return html`${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main>`;
   const view = outboxView(state, outbox);
 
-  // The header and machine bar sit in the left column, so the roster can run
+  // The header sits in the left column, so the roster can run
   // the full height of the window beside them.
   return html`<${PageState.Provider} value=${state}><main class=${layout}>
     <div class="main-col" inert=${compact && rosterOpen}>
     ${header}
     <${SupervisorPin} state=${state} focusUser=${focusUser} />
-    ${onOverview && html`<${MachineBar} state=${state} machine=${machine} selectMachine=${setMachine} />`}
     <div class="stage">
       ${focusUser
         ? html`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
@@ -618,7 +579,7 @@ function App() {
                   onCreateTask=${openTask} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
-                : html`<${Overview} state=${state} refresh=${poll} machine=${machine} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor} onCreateTask=${openTask} />`}
+                : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask} />`}
     </div>
     </div>
     ${compact && rosterOpen && html`<div class="roster-backdrop" onClick=${closeRoster}
@@ -626,8 +587,8 @@ function App() {
     <div id="agent-sidebar" ref=${drawerRef} class=${`roster-drawer ${rosterOpen ? "is-open" : ""}`} inert=${!rosterOpen} aria-hidden=${!rosterOpen}
       onClick=${drawerClick} onTouchStart=${swipeStart} onTouchEnd=${swipeEnd} onTouchCancel=${swipeCancel}>
       <aside class="roster">
-        ${(!compact || rosterOpen || rosterLingers) && html`<${AgentsPanel} state=${state} refresh=${poll} machine=${onOverview ? machine : null} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-          storageKey=${SIDEBAR_VIEW_KEY} focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
+        ${(!compact || rosterOpen || rosterLingers) && html`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
+          focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} />`}
       </aside>
     </div>
     ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}

@@ -59,9 +59,10 @@ def page(conn, state="open", limit=10, offset=0, actor=None, own_only=False, car
     }
 
 
-def overview(conn):
-    """Adapter for the owner's /api/state. Cards are keyed by entry, not asker."""
-    result = page(conn, cards=True)
+def overview(conn, limit=10):
+    """Adapter for the owner's /api/state. Cards are keyed by entry, not asker.
+    limit -1: every open question, without the share for each agent."""
+    result = page(conn, limit=limit, cards=limit > 0)
     result["items"] = [
         {
             "id": e["id"],

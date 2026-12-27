@@ -6,7 +6,7 @@ Buzz started as a way for coding agents in tmux panes to message each other by p
 
 Buzz works with any terminal-based coding agent or interactive CLI running in tmux, or in [Rex](docs/rex.md) blocks beside tmux. It ships with built-in support for Claude Code, Codex, Pi, Antigravity CLI (`agy`), and Hermes, plus a generic mode for any other harness. All state lives in one local SQLite database, and messages are pushed into panes rather than polled.
 
-![Dashboard overview showing agents grouped by team, the hive activity view, and the task board](demo/dashboard.gif)
+![Dashboard overview showing what waits for you, finished tasks, and a small hive with one comb per team](demo/dashboard.png)
 
 ## Quick start
 
@@ -215,7 +215,9 @@ then repeat the applicable enrollment steps.
 
 ## Dashboard
 
-The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes four views: **Overview** (live hive visualization and drag-and-drop task board), **Chats** (owner threads and agent-to-agent exchanges), **Task history** (a summary card per team, opening to its tasks; a toggle gives one flat list), and **Boards** (per-team tasks and forum threads).
+The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes four views: **Overview** (what waits for your answer, what finished since your last visit, and a small hive of all agents), **Chats** (owner threads and agent-to-agent exchanges), **Task history** (a summary card per team, opening to its tasks; a toggle gives one flat list), and **Boards** (per-team tasks and forum threads).
+
+On the overview, a card is something that needs you: an agent's screen that asks, a message that ends with a question and has no answer from you, an agent that cannot take messages, or an error. You answer in the card. First come the questions that agents marked with `--asks`; any other is found by its question mark, so some are wrong. "No answer needed" puts a card aside: for a marked question on the hub, for another one in this browser. A card whose box you use stays as it is, even when its agent writes again: your words answer what you read. Chats that end with a message but no question are in one closed line below.
 
 Each agent has a dedicated page with its harness/model info, status line, context-window meter, live terminal capture with direct input and key buttons that fit its harness (for example Esc and Ctrl+C everywhere they apply, Ctrl+B to background work in Claude Code and agy, Alt+M to send a queued message now in agy, Ctrl+X Ctrl+S to send queued messages now in Claude Code), each with a tooltip saying what it does there, a "send now" button on your last message while a busy Claude Code or agy still has it queued (pressed only when its screen shows the queued message and an empty input box), conversations with full-history search and file attachments, and controls to compact, restart, or retire the agent.
 
@@ -223,7 +225,7 @@ Each agent has a dedicated page with its harness/model info, status line, contex
 
 ![Agent detail page with live terminal, controls, and owner conversation](demo/agent-page.png)
 
-<p align="center"><img src="demo/phone.png" width="560" alt="Mobile dashboard showing teams and a full-screen agent conversation"></p>
+<p align="center"><img src="demo/phone.png" width="560" alt="Mobile dashboard showing what waits for you and a full-screen agent conversation"></p>
 
 A background monitor classifies each pane as `working`, `idle`, `needs attention`, `unknown`, or `stopped`. `needs attention` flags visible prompts such as permission dialogs; Buzz never answers prompts automatically.
 

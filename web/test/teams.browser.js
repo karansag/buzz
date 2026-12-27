@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit } from './fixtures/page.js';
+import { openMocked, answer, fit, sidebar, teamBoard } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -69,7 +69,8 @@ for (const width of [390, 1500]) {
     });
     try {
       await page.goto(base + '#/');
-      const scope = width < 500 ? '.hive-panel' : '#agent-sidebar';
+      await sidebar(page);
+      const scope = '#agent-sidebar';
       await page.waitForSelector(`${scope} .team-bees-group`);
       const names = async () => (await page.locator(`${scope} .team-bees-group[data-team-id] .team-bees-name`).allInnerTexts()).map(x => x.toLowerCase());
       assert.deepEqual(await names(), ['payments', 'research']);
@@ -159,7 +160,7 @@ test('desktop: long team and queen names stay within the title row above the con
 for (const width of [390, 1500]) {
   test(`a team queen wears a crown in every list and picker: ${width}`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
-    const roster = width < 500 ? '.hive-panel' : '#agent-sidebar';
+    const roster = '#agent-sidebar';
     const numbat = 'numbat-claude-opus-karansmbp';
     // A second team with no queen: the roster says so instead of staying silent.
     state.teams.push({ id: 2, name: 'leaderless', queen: null, members: ['jerboa'] });
@@ -168,6 +169,7 @@ for (const width of [390, 1500]) {
     const label = (name) => 'stoat · ♛ queen';
     try {
       await page.goto(base + '#/');
+      await sidebar(page);
       await page.waitForSelector(`${roster} .team-bees`);
       // The roster chip and the team's own header both name the queen.
       assert.equal(await crownCount(`${roster} .team-mate[href="#/agent/stoat"]`), 1);
@@ -182,6 +184,7 @@ for (const width of [390, 1500]) {
       assert.equal(await crownCount(`.bee-tile[href="#/agent/${numbat}"]`), 0);
       await page.locator(`${roster} .agents-view-switch button`, { hasText: 'teams' }).click();
 
+      if (width < 500) await page.getByRole('button', { name: 'Hide agents' }).click();
       // The agent switcher, in both its modes.
       await page.locator('.quick-switch-launchers > button').last().click();
       const dialog = page.getByRole('dialog', { name: 'Switch agent' });
@@ -211,20 +214,15 @@ for (const width of [390, 1500]) {
       assert.equal(await crownCount('.chat-row[href="#/agent/stoat"]'), 1);
       assert.equal(await page.locator('.chat-row .crown-word').count(), 0);
 
-      // The task board: the assignee line and the assignee menus.
-      await page.goto(base + '#/');
+      // The team's board: the assignee line and the assignee menus; the window for a new task.
+      await teamBoard(page, base, state);
       const card = page.locator('.col.picked_up .tcard').first();
       await card.waitFor();
       assert.equal(await crownCount('.col.picked_up .tcard .meta'), 1);
       assert.ok((await card.getByRole('combobox', { name: 'Assign task #73' }).locator('option').allTextContents()).includes(label()));
+      await page.keyboard.press('Alt+KeyT');
       assert.ok((await page.locator('.task-composer select[aria-label="Task assignee"] option').allTextContents()).some(t => t.startsWith(label())));
-
-      // The hive task detail: the summary line and the agent picker.
-      await page.locator('.hive-task-picker select').selectOption('73');
-      const detail = page.locator('.hive-task-detail');
-      await detail.waitFor();
-      assert.match(await detail.locator('p').first().innerText(), /stoat · ♛ queen/);
-      assert.ok((await detail.getByRole('combobox', { name: 'Assign task #73' }).locator('option').allTextContents()).includes(label()));
+      await page.keyboard.press('Escape');
 
       // The agent's own page: the header, the teammate strip and its task rows.
       await page.goto(base + '#/agent/stoat');
@@ -272,6 +270,7 @@ for (const width of [390, 1500]) {
       state.teams[0].queen = 'stoat';
       state.recipients.find(r => r.user_id === 'stoat').pane_alive = false;
       await page.goto(base + '#/');
+      await sidebar(page);
       await page.getByRole('button', {name: 'Choose queen for agent-swarm, currently stoat'}).waitFor();
       assert.equal(await page.locator('.team-bees-offline', { hasText: 'stoat' }).count(), 1);
       await page.goto(base + '#/agent/stoat');
@@ -285,7 +284,7 @@ test('phone agents panel: team view groups and collapses, and the view choice st
   const { page, errors } = await setup(390, 844);
   try {
     await page.goto(base + '#/');
-    await page.waitForSelector('.agents-panel');
+    await sidebar(page);
     // Default view: live agents in team boxes, then a "no team" box.
     const groups = await page.locator('.team-bees-group .team-bees-name').allInnerTexts();
     assert.equal(groups[0].toLowerCase(), 'agent-swarm');
@@ -296,6 +295,7 @@ test('phone agents panel: team view groups and collapses, and the view choice st
     await page.locator('.agents-view-switch button', { hasText: 'tiles' }).click();
     assert.ok(await page.locator('.bee-grid').isVisible());
     await page.reload();
+    await sidebar(page);
     await page.waitForSelector('.agents-panel .bee-grid');
     await page.locator('.agents-view-switch button', { hasText: 'teams' }).click();
     // Still collapsed after the reload.
@@ -368,17 +368,9 @@ test('edit team dialog focuses the name, changes queen and confirms removal', as
   } finally { await page.close(); }
 });
 for (const width of [390, 1500]) {
-  test(`team rename at ${width}px refreshes sidebar, canvas, switcher and task picker`, async () => {
+  test(`team rename at ${width}px refreshes sidebar, hive, switcher and task picker`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
     const patches = [];
-    await page.addInitScript(() => {
-      window.teamLabels = [];
-      const draw = CanvasRenderingContext2D.prototype.fillText;
-      CanvasRenderingContext2D.prototype.fillText = function(text, ...args) {
-        if (String(text).includes('renamed crew') && !window.teamLabels.includes(text)) window.teamLabels.push(text);
-        return draw.call(this, text, ...args);
-      };
-    });
     await page.route('**/teams/1', async route => {
       const body = route.request().postDataJSON();
       patches.push(body);
@@ -387,7 +379,7 @@ for (const width of [390, 1500]) {
     });
     try {
       await page.goto(base + '#/');
-      const team = page.locator(width < 500 ? '.hive-panel .team-bees-group' : '#agent-sidebar .team-bees-group').first();
+      const team = (await sidebar(page)).locator('.team-bees-group').first();
       await team.getByRole('button', { name: 'Manage team agent-swarm' }).click();
       const dialog = page.getByRole('dialog', {name:'Edit team agent-swarm'});
       await dialog.getByRole('textbox', { name: 'Team name', exact: true }).fill('  renamed crew  ');
@@ -396,13 +388,14 @@ for (const width of [390, 1500]) {
       await team.getByRole('button', { name: 'Manage team renamed crew', exact: true }).waitFor();
       assert.deepEqual(patches, [{ name: 'renamed crew' }]);
       assert.equal(state.teams[0].queen, 'stoat');
-      if (width >= 500) await page.waitForFunction(() => window.teamLabels.some(t => t.startsWith('renamed crew')));
+      await page.locator('.comb h3 a', { hasText: 'renamed crew' }).waitFor();
+      if (width < 500) await page.getByRole('button', { name: 'Hide agents' }).click();
       await page.locator('.quick-switch-launchers').getByRole('button', { name: 'teams' }).click();
       const switcher = page.getByRole('dialog', { name: 'Switch team' });
       assert.match(await switcher.getByRole('option').first().textContent(), /renamed crew/);
       await page.keyboard.press('Escape');
-      await page.locator('.hive-task-picker select').selectOption('73');
-      assert.equal(await page.locator('.hive-task-detail').getByRole('combobox', { name: 'Assign task #73' }).locator('option[value="t:1"]').textContent(), '⬢ renamed crew · team');
+      await page.keyboard.press('Alt+KeyT');
+      assert.equal(await page.getByRole('combobox', { name: 'Task assignee' }).locator('option[value="t:1"]').textContent(), '⬢ renamed crew · team');
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -500,7 +493,7 @@ test('team view: dragging a chip onto the stop zone stops that agent', async () 
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('harness filter: legend keys and sidebar icons filter agents by harness', async () => {
+test('harness filter: icons in the sidebar filter it and dim the other bees in the hive', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   try {
     await page.goto(base + '#/');
@@ -508,16 +501,17 @@ test('harness filter: legend keys and sidebar icons filter agents by harness', a
     const live = h => state.recipients.filter(r => r.pane_alive && r.flavor === h).map(r => r.user_id).sort();
     const shown = () => page.locator('#agent-sidebar .team-mate-name').allInnerTexts().then(n => n.sort());
     assert.equal((await shown()).length, live('claude').length + live('codex').length);
-    // The legend key filters the sidebar (team view) and dims other bees.
-    await page.locator('.harness-legend button.harness-key', { hasText: 'Claude' }).click();
+    const dimmed = () => page.locator('.comb-cell.faded').count();
+    assert.equal(await dimmed(), 0);
+    await page.locator('#agent-sidebar .roster-heading .harness-filter button[aria-label="Only Claude agents"]').click();
     assert.deepEqual(await shown(), live('claude'));
     assert.equal(await page.locator('#agent-sidebar .roster-heading .harness-filter button[aria-pressed=true]').getAttribute('aria-label'), 'Only Claude agents');
     // Sidebar icons switch the filter; the active one clears it.
     const codex = page.locator('#agent-sidebar .roster-heading .harness-filter button', { hasText: '◇' });
     await codex.click();
     assert.deepEqual(await shown(), live('codex'));
-    assert.equal(await page.locator('.harness-legend button[aria-pressed=true]').textContent().then(t => t.replace(/\s/g, '')), '◇Codex');
-    // The filter stays on an agent page, where the legend is gone.
+    assert.equal(await dimmed(), live('claude').length);
+    // The filter stays on an agent page.
     await page.goto(base + '#/agent/stoat');
     assert.deepEqual(await shown(), live('codex'));
     await codex.click();
@@ -643,8 +637,7 @@ test('phone: a long press on an agent opens the menu, which moves it to a team',
   });
   try {
     await page.goto(base + '#/');
-    await page.locator('.agents-view-switch button', { hasText: 'teams' }).tap();
-    const panel = page.locator('.hive-panel');
+    const panel = await sidebar(page);
     const chip = panel.locator('.team-mate[href="#/agent/ferret"]');
     await chip.scrollIntoViewIfNeeded();
     const box = await chip.boundingBox();

@@ -18,15 +18,20 @@ async function open(stuck, at = '#/', width = 1300, touch = false) {
   return { page, state, sent };
 }
 
-test('stuck agents: a line on every page, until it is solved', async () => {
-  const { page, state } = await open([agent('tapir', 3)]);
+test('stuck agents: a line on every page but the overview, which has cards, until it is solved', async () => {
+  const { page, state } = await open([agent('tapir', 3)], '#/chats');
   const line = page.locator('.stuck li');
   await line.waitFor();
   assert.match((await line.textContent()).replace(/\s+/g, ' '), /tapir has not taken messages for 12 min: its screen shows something that Buzz does not know\. 3 waiting/);
-  for (const at of ['#/chats', '#/history', '#/boards']) {
+  for (const at of ['#/tasks', '#/board', '#/agent/ferret']) {
     await page.goto(base + at);
     assert.equal(await line.count(), 1, at);
   }
+  await page.goto(base + '#/');
+  await page.locator('.need-stuck').waitFor();
+  assert.equal(await line.count(), 0);
+  await page.goto(base + '#/chats');
+  await line.waitFor();
   state.stuck = [];
   await line.waitFor({ state: 'detached' });
   await page.close();
@@ -68,7 +73,7 @@ test('stuck agents: one that is not running has no screen and no keys', async ()
 });
 
 test('stuck agents: more than two are one line that opens', async () => {
-  const { page } = await open(['tapir', 'ferret', 'smew', 'stoat'].map(name => agent(name)), '#/', 390, true);
+  const { page } = await open(['tapir', 'ferret', 'smew', 'stoat'].map(name => agent(name)), '#/chats', 390, true);
   const all = page.locator('.stuck-many > summary');
   assert.equal(await all.textContent(), '4 agents cannot take messages');
   assert.equal(await page.locator('.stuck li').first().isVisible(), false);

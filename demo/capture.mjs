@@ -4,9 +4,9 @@
 //
 //   npm ci && npm run build
 //   google-chrome --version          # patched stable Chrome required
-//   node demo/capture.mjs              # needs ffmpeg and ImageMagick
+//   node demo/capture.mjs              # needs ImageMagick
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { preview } from 'vite';
@@ -56,7 +56,7 @@ function makeState() {
     recipients: agents.map(([user_id, flavor, model, team_id, status, line], i) => ({
       user_id, flavor, model, team_id, node: nodeOf(i), pane_alive: true,
       tmux_pane: `%${20 + i}`, pane_label: `work:${i}.0`, registered_at: ago(7200 - i * 400),
-      activity: { status, reason: status === 'needs_attention' ? 'Do you want to run rm -rf dist?' : null },
+      activity: { status, since: ago(240 + i * 200), detail: status === 'needs_attention' ? 'Do you want to run rm -rf dist?' : null },
       summaries: [{ text: line, ts: ago(60 + i * 90), source: 'agent' }],
     })),
     nodes: [
@@ -83,6 +83,12 @@ function makeState() {
       { id: 38, title: 'Add a dark theme to the docs', assignee: 'ferret', team_id: 2, status: 'done', depends_on: [],
         note: 'Open /docs and toggle the theme in the header.' },
     ].map((t, i) => ({ description: '', attachments: [], created_at: ago(9000 - i * 300), updated_at: ago(600 - i * 30), ...t })),
+    waiting: [
+      { user_id: 'tapir', why: 'question', message: { id: 91, ts: ago(300), context: null, notify: false,
+        content: 'The auth test raced the token refresh timer. The fix is ready.\n\nShall I also **remove the old retry helper**? Nothing calls it now.' } },
+      { user_id: 'galago', why: 'last', message: { id: 6, ts: ago(120), context: null, notify: false,
+        content: 'Will do. The retry loop now passes the key on every attempt and the timeout test is green.' } },
+    ],
     messages: [
       msg('owner', 'galago', 'Checkout retries can bill twice when the payment API times out. Can your team fix it? Keep the change behind a flag.', 2400),
       msg('galago', 'owner', 'On it. I split it into #41 (retry loop, me), #42 (idempotency keys, stoat) and #43 (flag rollout, after both). heron already load tested the current path: p99 410ms at 2x.', 2300),
@@ -95,22 +101,15 @@ function makeState() {
   };
 }
 
-// New traffic the overview animation plays while it records.
-const script = [
-  [1500, s => s.messages.push({ sender: 'stoat', recipient: 'galago', content: 'Yes, as of 3f2c1e. A replay inside 24h returns the first response.', context: 'task-42' })],
-  [3500, s => { Object.assign(s.tasks.find(t => t.id === 42), { status: 'done', note: 'curl -XPOST /orders twice with one Idempotency-Key; the second returns the first order.' }); }],
-  [4500, s => s.messages.push({ sender: 'galago', recipient: 'owner', content: '#41 and #42 are in. Ready to roll out #43 behind the flag?' })],
-  [6000, s => s.messages.push({ sender: 'owner', recipient: 'galago', content: 'Yes, go ahead.' })],
-  [7500, s => s.messages.push({ sender: 'otter', recipient: 'ferret', content: 'The Astro build passes. Can you port the theme toggle?', context: 'task-44' })],
-  [9000, s => { Object.assign(s.tasks.find(t => t.id === 45), { status: 'done', note: 'npm test -- auth --repeat 50 passes.' }); }],
-  [10000, s => s.messages.push({ sender: 'tapir', recipient: 'owner', content: 'Fixed #45: the test raced the token refresh timer.' })],
-];
-
 async function mock(page, state) {
   await page.route('**/api/state', r => r.fulfill({ json: state }));
   await page.route('**/api/peek/**', r => r.fulfill({ json: { pane_label: 'work:0.0', text: peek } }));
   await page.route('**/api/spawn-options**', r => r.fulfill({ json: { harnesses: {} } }));
-  await page.route('**/messages?**', r => r.fulfill({ json: { messages: state.messages } }));
+  await page.route('**/messages?**', r => r.fulfill({ json: { messages: state.messages, has_more: false } }));
+  await page.route('**/api/agents/*/messages?**', r => {
+    const user = new URL(r.request().url()).pathname.split('/')[3];
+    return r.fulfill({ json: { messages: state.messages.filter(m => [m.sender, m.recipient].includes(user)).reverse(), has_more: false } });
+  });
 }
 
 const out = new URL('.', import.meta.url).pathname;
@@ -129,41 +128,22 @@ async function open(viewport, hash, extra = {}) {
 }
 
 try {
-  // 1. The overview, recorded while messages fly and tasks ship.
+  // 1. The overview: what waits, what finished, the small hive.
   {
-    const video = mkdtempSync(join(tmpdir(), 'swarm-demo-'));
-    const state = makeState();
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 760 }, colorScheme: 'dark',
-      recordVideo: { dir: video, size: { width: 1440, height: 760 } },
-    });
-    const page = await context.newPage();
-    await mock(page, state);
-    await page.goto(base + '#/');
-    await page.waitForSelector('canvas');
-    const start = Date.now();
-    for (const [at, change] of script) {
-      await page.waitForTimeout(Math.max(0, at - (Date.now() - start)));
-      const before = state.messages.length;
-      change(state);
-      for (const m of state.messages.slice(before))
-        Object.assign(m, { id: state.messages.length, ts: Date.now() / 1000, status: 'delivered', attachments: [], context: m.context ?? null });
-      for (const t of state.tasks) t.updated_at ??= Date.now() / 1000;
-    }
-    await page.waitForTimeout(3000);
+    const { context, page } = await open({ width: 1440, height: 900 }, '#/');
+    await page.locator('.comb-cell').first().waitFor();
+    await page.waitForTimeout(500);
+    const full = join(tmpdir(), 'swarm-overview.png');
+    await page.screenshot({ path: full });
+    execFileSync('convert', [full, '-resize', '1600x', '-colors', '256', join(out, 'dashboard.png')]);
+    rmSync(full);
     await context.close();
-    const webm = join(video, readdirSync(video)[0]);
-    // Skip the page load, keep the header, hive and sidebar, 10 fps, one palette.
-    execFileSync('ffmpeg', ['-loglevel', 'error', '-y', '-ss', '1.2', '-i', webm, '-vf',
-      'crop=1440:500:0:0,fps=8,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96:stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle',
-      join(out, 'dashboard.gif')]);
-    rmSync(video, { recursive: true });
   }
 
   // 2. An agent's page: its live terminal, the owner thread, the team sidebar.
   {
-    const { context, page } = await open({ width: 1440, height: 1560 }, '#/agent/galago');
-    await page.click('details.scope > summary');
+    const { context, page } = await open({ width: 1440, height: 1300 }, '#/agent/galago');
+    await page.locator('.agent-controls').getByRole('button', { name: 'terminal', exact: true }).click();
     await page.waitForFunction(() => document.querySelector('details.scope pre')?.textContent.includes('Waiting'));
     await page.waitForTimeout(500);
     const full = join(tmpdir(), 'swarm-agent.png');

@@ -19,6 +19,18 @@ export async function answer(page, button = 'OK') {
   await answered.waitForElementState('hidden');
   return message;
 }
+// The agents panel: open on a desktop, one tap away on a phone.
+export async function sidebar(page) {
+  const panel = page.locator('#agent-sidebar');
+  if (await page.locator('.roster-toggle').getAttribute('aria-expanded') === 'false') await page.locator('.roster-toggle').click();
+  await panel.and(page.locator('.is-open')).waitFor();
+  return panel;
+}
+// Team 1's board, with every task of the state on it.
+export async function teamBoard(page, base, state) {
+  for (const task of state.tasks) task.team_id ??= 1;
+  await page.goto(base + '#/board?team=1');
+}
 // Asserts that nothing overflows the window and every control is big enough to touch.
 export async function fit(page) {
   await page.locator('img').evaluateAll(images => Promise.all(images.map(img => {

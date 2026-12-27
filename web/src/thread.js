@@ -18,6 +18,7 @@ import { neverSent, retry as retryOutbox, withdraw } from "./outbox.js";
 import { confirmDialog, showNotice } from "./dialogs.js";
 import { RecordingButtons } from "./recording-controls.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
+import { showing } from "./seen.js";
 import { WalkiePanel, WalkieToggle, setWalkieMode, useWalkieMode, walkieAvailable } from "./walkie.js";
 
 // What a teammate switch carries to the next agent's page: whether the reply
@@ -371,6 +372,14 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     const newest = msgs.findLast(m => typeof m.id === "number")?.id ?? 0;
     setAwayFrom(prev => (away ? prev ?? newest : null));
   };
+  // What an answer from here has seen. Not when scrolled up: a newer message
+  // can be out of sight.
+  const seenId = recipient && expanded && awayFrom === null && caughtUp && !jumpTo ? msgs.findLast(m => m.sender === recipient && typeof m.id === "number")?.id : null;
+  useLayoutEffect(() => {
+    if (!recipient) return;
+    showing(recipient, seenId);
+    return () => showing(recipient, null);
+  }, [recipient, seenId]);
   const jumpToBottom = () => {
     const el = boxRef.current;
     if (!el) return;

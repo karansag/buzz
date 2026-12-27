@@ -10,6 +10,7 @@ import { enqueue, find, onSettled, outboxError, receive, recordingInto, withdraw
 import { Recordings } from "./recording-controls.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { AttachmentPicker, useAttachments } from "./attachments.js";
+import { seenIn } from "./seen.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { MicButton, VoicePicker, useVoiceStatus, useWordsAtCursor } from "./voice.js";
 import { heldEnter, useRetryPause } from "./one-press.js";
@@ -161,16 +162,21 @@ export const editIntoDraft = async item => {
 // hidden: walkie-talkie mode covers it. It stays mounted, so its draft
 // survives, but its mic button goes: that ends a dictation, whose words still
 // come into the draft, so the two never record at once.
-export function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, replyTo = null, clearReply = () => {}, hidden = false }) {
+// answers: the message this box is for, on a card that shows it (overview.js).
+// The box is small there, and what it sends is a reply to that message. It has
+// its own draft (draftKey) and says when it is in use: onUse({here, words}).
+export function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, answers = null, replyTo = null, clearReply = () => {}, hidden = false }) {
   const narrow = useMedia(COMPACT_LAYOUT);
-  const compact = focused && narrow;
+  const compact = !!answers || (focused && narrow);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [text, setText] = useState("");
   const [images, setImages] = useState([]);
   const [status, setStatus] = useState(null);
   // A reply that came back into the draft with an edited outbox message.
   const [draftReply, setDraftReply] = useState(null);
-  const reply = replyTo || draftReply;
+  const picked = replyTo || draftReply;
+  // A question without a message of its own goes along as a quote.
+  const reply = picked || (answers && (answers.id ? answers : { ...answers, quote: answers.content.replace(/\n/g, "\n> ") }));
   const cancelReply = () => { clearReply(); setDraftReply(null); };
   const composerRef = useRef(null);
   const { cursor, insert, at } = useWordsAtCursor(composerRef, setText);
@@ -180,7 +186,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const mic = useRef(null);
   const [micPhase, setMicPhase] = useState("idle");
   const pause = useRetryPause(); // after the mic failed
-  const draftKey = draftKeyFor(recipient);
+  const draftKey = answers?.draftKey || draftKeyFor(recipient);
   const attachments = useAttachments(images, pause.edit(setImages), message => setStatus({ tone: "error", message }), draftKey);
   const { uploading, dragging } = attachments;
   const loadDraft = () => {
@@ -261,6 +267,9 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const hasContent = !!text.trim() || images.length > 0;
   const micBusy = micPhase === "recording" || micPhase === "transcribing";
   const ready = uploading === 0;
+  const [here, setHere] = useState(false);
+  const words = hasContent || !!draftReply || !ready;
+  useLayoutEffect(() => { answers?.onUse({ here: here || micPhase !== "idle" || !ready, words }); }, [here, micPhase, ready, words]);
   // While the browser asks for the mic, Send waits: a recording is coming.
   const sendable = phase => ready && phase !== "starting" && (hasContent || phase !== "idle");
   const canSend = sendable(micPhase);
@@ -274,7 +283,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     const phase = mic.current?.phase() ?? "idle";
     if (!sendable(phase) || pause.on()) return;
     const message = {
-      recipient, attachments: images, text,
+      recipient, attachments: images, text, seen_message_id: answers ? answers.id : seenIn(recipient), ...(answers && { answers: answers.key }),
       reply_to: reply?.id || null,
       reply_preview: reply ? { sender: reply.sender, content: replySnippet(reply) } : null,
       reply: reply ? { id: reply.id, sender: reply.sender, quote: reply.quote || "", content: replySnippet(reply) } : null,
@@ -300,6 +309,8 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
     // which mounts before this one's effect runs and would load the old
     // draft back.
     writeStored(draftKey, null);
+    setHere(false); // what is sent needs the box no more, until the next key
+    answers?.onUse({ here: false, words: false, done: true });
   };
   const clearDraft = () => {
     setText("");
@@ -320,7 +331,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   }, [hidden]);
   // Keyed by recipient: switching threads unmounts it, which ends a dictation;
   // its words wait for this agent's draft to open again.
-  const micButton = html`<${MicButton} key=${recipient} into=${draftKey} hold=${() => focused || !keysForm()} status=${voice}
+  const micButton = html`<${MicButton} key=${recipient} into=${draftKey} hold=${() => (answers ? composerRef.current?.form.contains(document.activeElement) : focused || !keysForm())} status=${voice}
     onPhase=${phase => { setMicPhase(phase); if (phase === "recording") setStatus(s => (s?.mic ? null : s)); }} handle=${mic}
     onError=${(message, listed) => { pause.start(); if (!listed) setStatus({ tone: "error", message, mic: true }); }} />`;
   const submit = html`<button class="act" type="submit" disabled=${!canSend}
@@ -329,8 +340,9 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   </button>`;
   const feedback = status && html`<span class=${`compose-status ${status.tone}`} role="status">${status.message}</span>`;
   const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
-  return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter} ...${attachments.dropProps}>
-    ${reply && html`<div class="compose-reply">
+  return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter}
+    onFocusIn=${() => setHere(true)} onInput=${() => setHere(true)} onFocusOut=${e => { if (!e.currentTarget.contains(e.relatedTarget)) setHere(false); }} ...${attachments.dropProps}>
+    ${picked && html`<div class="compose-reply">
       <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
       <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
     </div>`}
@@ -348,9 +360,9 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
           if (e.key === "Enter" && !e.shiftKey && !(e.metaKey || e.ctrlKey) && !e.isComposing) {
             if (e.repeat) e.preventDefault(); else send(e);
           }
-          else if (e.key === "Escape" && reply) { e.stopPropagation(); cancelReply(); }
+          else if (e.key === "Escape" && picked) { e.stopPropagation(); cancelReply(); }
         }}
-        placeholder=${compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
+        placeholder=${answers ? `Answer ${recipient}…` : compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
       ${!hidden && micButton}
       ${compact && submit}
     </div>

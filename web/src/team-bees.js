@@ -8,7 +8,7 @@ import { useRef, useState } from "preact/hooks";
 import { stopAgentPrompt, STATE, agentStatus, Bee, ErrorMark, focusHash, agentShown, harnessStyle, HarnessFilter } from "./shared.js";
 import { api, setAgentTeam, stopRequest } from "./api.js";
 import { machineColor, machineName } from "./machines.js";
-import { CompactBees } from "./hive.js";
+import { AgentTiles } from "./agent-tiles.js";
 import { BoardLink, TeamTaskButton } from "./board.js";
 import { Crown } from "./queen.js";
 import { agentHash } from "./agent-route.js";
@@ -149,12 +149,9 @@ function NewTeam({ refresh }) {
   </form>`;
 }
 
-// Agents panel: a switcher between the team view, which holds every agent
-// control, and the original tile grid. It sits at the
-// top of the phone overview and is the desktop sidebar; each place keeps its
-// own choice per browser, and both start on the team view.
-const AGENTS_VIEW_KEY = "agent-swarm:mobile-agents-view";
-export const SIDEBAR_VIEW_KEY = "agent-swarm:sidebar-agents-view";
+// Agents panel (the sidebar): a switcher between the team view, which holds
+// every agent control, and a tile grid. The choice is kept per browser.
+const VIEW_KEY = "agent-swarm:sidebar-agents-view";
 const AGENTS_VIEWS = [["teams", "teams"], ["tiles", "tiles"]];
 const COLLAPSED_TEAMS_KEY = "agent-swarm:collapsed-teams";
 
@@ -248,7 +245,7 @@ export function TeamMate({ r, team, unread, supervisor = false }) {
 // team, or onto the stop zone that shows during a drag. The header names the
 // team's queen, each team's edit button opens its settings. Offline agents can be retired.
 // New teams and spawning sit at the bottom.
-function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
+function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null, onCreateTask, onHold }) {
   const [dragging, setDragging] = useState(null);
   const [over, setOver] = useState(null);
   const [managing, setManaging] = useState(null);
@@ -266,8 +263,8 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     writeJSON(COLLAPSED_TEAMS_KEY, [...next]);
     return next;
   });
-  const live = state.recipients.filter(r => r.pane_alive && agentShown(r, machine, harness));
-  const offline = state.recipients.filter(r => !r.pane_alive && !r.reserved && agentShown(r, machine, harness));
+  const live = state.recipients.filter(r => r.pane_alive && agentShown(r, harness));
+  const offline = state.recipients.filter(r => !r.pane_alive && !r.reserved && agentShown(r, harness));
   const teams = state.teams || [];
   const groups = teams.map(t => ({
     key: `t:${t.id}`, name: t.name, queen: t.queen,
@@ -355,7 +352,7 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
     on => setOver(cur => on ? "stop" : cur === "stop" ? null : cur),
     user => { setDragging(null); dropAgent(user, "stop"); });
   return html`<div class="team-bees">
-    ${!live.length && html`<p class="compact-hive-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents${machine ? ` on ${machine}` : ""}.</p>`}
+    ${!live.length && html`<p class="agent-tiles-empty">No live ${harness ? `${harnessStyle(harness).label} ` : ""}agents.</p>`}
     ${orderedGroups.map(g => {
     const busy = g.members.filter(r => agentStatus(r) === "working").length;
     const attention = g.members.filter(r => agentStatus(r) === "needs_attention").length;
@@ -429,30 +426,25 @@ function TeamBees({ state, refresh, machine, harness = null, unreadFor, focusUse
   </div>`;
 }
 
-// `onClose` (the desktop sidebar) adds a heading with "hide →" above every view.
-export function AgentsPanel({ state, refresh, machine, harness, setHarness, unreadFor, storageKey = AGENTS_VIEW_KEY, focusUser = null, onClose = null, onCreateTask }) {
-  const [view, setView] = useState(() => (readStored(storageKey) === "tiles" ? "tiles" : "teams"));
+export function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, focusUser = null, onClose, onCreateTask }) {
+  const [view, setView] = useState(() => (readStored(VIEW_KEY) === "tiles" ? "tiles" : "teams"));
   const pick = (v) => {
     setView(v);
-    writeStored(storageKey, v);
+    writeStored(VIEW_KEY, v);
   };
   const [menuFor, setMenuFor] = useState(null);
-  const live = state.recipients.filter(r => r.pane_alive && agentShown(r, machine, harness)).length;
-  // The desktop sidebar has room in its heading row; elsewhere the filter
-  // ends the view row.
-  const filter = html`<${HarnessFilter} recipients=${state.recipients} harness=${harness} setHarness=${setHarness} />`;
+  const live = state.recipients.filter(r => r.pane_alive && agentShown(r, harness)).length;
   return html`<div class="agents-panel">
-    ${onClose && html`<div class="roster-heading"><h2>agents ${live > 0 && html`<span class="count">· ${live}</span>`}</h2>
-      ${filter}
-      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide →</button></div>`}
+    <div class="roster-heading"><h2>agents ${live > 0 && html`<span class="count">· ${live}</span>`}</h2>
+      <${HarnessFilter} recipients=${state.recipients} harness=${harness} setHarness=${setHarness} />
+      <button type="button" class="mini" aria-label="Hide agents" onClick=${onClose}>hide →</button></div>
     <div class="agents-view-switch" role="group" aria-label="Agents view">
       <span>view</span>
       ${AGENTS_VIEWS.map(([v, label]) => html`<button key=${v} type="button" aria-pressed=${view === v} onClick=${() => pick(v)}>${label}</button>`)}
-      ${!onClose && filter}
     </div>
     ${view === "tiles"
-      ? html`<${CompactBees} state=${state} machine=${machine} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />`
-      : html`<${TeamBees} state=${state} refresh=${refresh} machine=${machine} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
+      ? html`<${AgentTiles} state=${state} harness=${harness} onCreateTask=${({ user }) => setMenuFor(user)} />`
+      : html`<${TeamBees} state=${state} refresh=${refresh} harness=${harness} unreadFor=${unreadFor} focusUser=${focusUser}
           onCreateTask=${onCreateTask} onHold=${setMenuFor} />`}
     ${menuFor && state.recipients.some(r => r.user_id === menuFor) && html`<${AgentMenu} key=${menuFor} user=${menuFor} state=${state} refresh=${refresh}
       focusUser=${focusUser} onCreateTask=${onCreateTask} onDone=${() => setMenuFor(null)} />`}

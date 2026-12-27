@@ -154,6 +154,7 @@ from .blockages import (  # noqa: F401
     stuck_agents,
     went_in,
 )
+from .waiting import waiting  # noqa: F401
 from .sightings import (  # noqa: F401
     ended_alone,
     forget_sighting,

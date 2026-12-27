@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openPage } from "./fixtures/browser.js";
 import { fixture, mock } from "./fixtures/mobile-state.js";
+import { sidebar } from "./fixtures/page.js";
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -104,7 +105,7 @@ for (const width of [390, 1280]) {
     });
     try {
       await page.goto(base + "#/");
-      const panel = page.locator(width < 600 ? ".hive-panel" : "#agent-sidebar");
+      const panel = await sidebar(page);
       const group = panel.locator('details[data-team-id="1"]');
       const listButton = group.getByRole("button", { name: "Create task for agent-swarm" });
       const dialog = page.getByRole("dialog", { name: "New task for agent-swarm" });

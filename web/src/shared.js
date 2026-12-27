@@ -5,7 +5,6 @@ import { agentHash } from "./agent-route.js";
 export const POLL_MS = 2000;
 export const PEEK_MS = 2000;
 export const isServiceSender = handle => handle.startsWith("svc:");
-export const TASK_DRAG_TYPE = "application/x-agent-swarm-task";
 // Shortcuts use Cmd on Apple devices and Ctrl elsewhere.
 export const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || "");
 export const platformModifier = (e) => (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
@@ -39,11 +38,8 @@ export function harnessChoices(recipients = []) {
   return Object.values(HARNESSES).filter(h => h.key !== "generic" || generic);
 }
 
-// The machine and harness filters together; null means "all".
-export function agentShown(r, machine, harness) {
-  return (machine === null || machineName(r.node) === machine)
-    && (harness === null || harnessStyle(r.flavor).key === harness);
-}
+// Does the harness filter show this agent? null means "all".
+export const agentShown = (r, harness) => harness === null || harnessStyle(r.flavor).key === harness;
 
 // One small icon button per harness. Clicking the active one clears it.
 export function HarnessFilter({ recipients, harness, setHarness }) {
@@ -57,7 +53,7 @@ export function HarnessFilter({ recipients, harness, setHarness }) {
 
 // Activity state -> dot class, display word, and color. One color per
 // state, matching the --state-* CSS custom properties.
-export const WORKING_HALO = { color: "#9be879", fill: "rgba(155,232,121,.14)" };
+const WORKING_HALO = { color: "#9be879", fill: "rgba(155,232,121,.14)" };
 
 export const STATE = {
   working:         { cls: "working",   word: "working",         color: "var(--state-working)" },
@@ -142,7 +138,7 @@ export function MachineBadge({ node }) {
 
 export const ERROR_RED = "#e5484d";
 // The bees look the same in every theme, but for darker wings on a light page (--bee-wing).
-export const BEE_DARK = "#16120c";
+const BEE_DARK = "#16120c";
 
 // The same error as a mark beside a name, where the bee is too small to show one.
 export function ErrorMark({ error }) {
