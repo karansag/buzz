@@ -2328,9 +2328,9 @@ def test_a_failing_capture_does_not_end_the_monitor_tick(client):
     register(client, "0:0.0", "puffin", node="macbook")
     register(client, "0:1.0", "otter")
     asyncio.run(client.app.state.hub.monitor_tick())
-    by_user = {u: a["status"] for u, a in client.get("/api/state").json()["activity"].items()}
-    assert by_user["puffin"] == "unknown"  # alive, but nothing could be read
-    assert by_user["otter"] == "working"
+    registry = client.app.state.hub.registry
+    assert registry["puffin"]["hash"] is None and registry["puffin"]["status"] == "unknown"  # alive, but nothing could be read
+    assert registry["otter"]["hash"]  # this one was read all the same
 
 
 def test_monitor_flags_an_agent_stopped_by_an_error(client):

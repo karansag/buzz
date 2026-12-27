@@ -34,9 +34,19 @@ def test_changed_capture_reads_working():
 
 def test_static_short_keeps_previous_status():
     reg = {}
-    run(reg, [obs(capture="A")], now=0)  # working
-    run(reg, [obs(capture="A")], now=INTERVAL)  # < 2*interval static
+    run(reg, [obs(capture="B")], now=0)
+    run(reg, [obs(capture="A")], now=INTERVAL)  # working
+    run(reg, [obs(capture="A")], now=2 * INTERVAL)  # < 2*interval static
     assert reg["otter"]["status"] == "working"
+
+
+def test_the_first_look_is_not_known_until_a_later_one_tells():
+    for later, when, status in (("A", INTERVAL, "unknown"), ("A", 2 * INTERVAL, "idle"), ("B", INTERVAL, "working")):
+        reg = {}
+        run(reg, [obs(capture="A")], now=0)
+        assert reg["otter"]["status"] == "unknown"
+        run(reg, [obs(capture=later)], now=when)
+        assert reg["otter"]["status"] == status
 
 
 def test_static_long_reads_idle():

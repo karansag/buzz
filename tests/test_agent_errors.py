@@ -165,7 +165,7 @@ def test_step_flags_a_still_errored_screen_and_clears_when_it_works_again():
     plain = activity.strip_colors(err)
     obs = activity.Observation("a", "codex", True, plain, err)
     activity.step(reg, [obs], 0, 5, 60)
-    assert reg["a"]["status"] == "working" and reg["a"]["error"] is None  # just changed
+    assert reg["a"]["status"] == "unknown" and reg["a"]["error"] is None  # the first look
     activity.step(reg, [obs], 20, 5, 60)
     assert reg["a"]["status"] == "idle" and reg["a"]["error"] == "■ You've hit your usage limit."
     busy = screen("• Working (3s)", "› ")

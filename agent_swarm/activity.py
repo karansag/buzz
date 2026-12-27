@@ -400,12 +400,17 @@ def step(
             status = "unknown"
         else:
             snap = snapshot_hash(obs.capture)
-            if snap != prev_hash:
+            if prev_hash is None:
+                # The first look, as after a hub restart: nothing to compare it
+                # with. A change tells that it works, a still screen that it does not.
+                status = "unknown"
+                changed_at = now
+            elif snap != prev_hash:
                 status = "working"
                 changed_at = now
             elif now - prev_changed_at < 2 * interval:
                 # A pane is not "idle" the instant it stops changing.
-                status = prev_status or "working"
+                status = prev_status
                 detail = prev_detail if status == "needs_attention" else None
             else:
                 from . import input_guard  # it imports this module
@@ -418,7 +423,7 @@ def step(
                 else:
                     status = "idle"
             # Only a still screen: a working agent has got past any error.
-            if status != "working" and obs.colored is not None:
+            if status not in ("working", "unknown") and obs.colored is not None:
                 error = error_detail(obs.flavor, obs.colored)
 
         status_changed = status != prev_status

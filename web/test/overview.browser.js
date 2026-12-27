@@ -407,3 +407,15 @@ test('a message from the chat, typed or by walkie-talkie, says what was in sight
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test('after a hub restart the hive does not say that agents work, or that none does', async () => {
+  const unknown = (s, n) => s.recipients.slice(0, n).forEach(r => { r.activity = { status: 'unknown', since: now }; });
+  const { page, state } = await open(1440, { change: s => unknown(s, 99) });
+  try {
+    const count = page.locator('.combs-box h2 .count');
+    assert.equal(await count.textContent(), '· 20, not known yet if they work');
+    assert.equal(await page.locator('.comb-cell.works, .comb-busy').count(), 0);
+    state.recipients.slice(3).forEach((r, i) => { r.activity = { status: i ? 'idle' : 'working', since: now }; });
+    await count.filter({ hasText: '1 of 20 work, 3 not known yet' }).waitFor();
+  } finally { await page.close(); }
+});

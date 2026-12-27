@@ -713,7 +713,7 @@ var STATE = {
 	},
 	unknown: {
 		cls: "unknown",
-		word: "unknown",
+		word: "not known",
 		color: "var(--state-unknown)"
 	},
 	stopped: {
@@ -1126,7 +1126,7 @@ function switchOptions(state, mode, query, opened = {}) {
 			name: a.user_id,
 			target: a,
 			summary,
-			detail: `${team} · ${a.node || "unknown machine"} · ${a.pane_alive ? (a.activity?.status || "online").replaceAll("_", " ") : "offline"}`,
+			detail: `${team} · ${a.node || "unknown machine"} · ${a.pane_alive ? STATE[agentStatus(a)].word : "offline"}`,
 			search: [
 				a.user_id,
 				team,
@@ -14602,9 +14602,10 @@ function Combs({ state, cards, harness = null, onCreateTask }) {
 		members: live.filter((r) => team ? r.team_id === team.id : !teams.some((t) => t.id === r.team_id)).sort((a, b) => (b.user_id === team?.queen) - (a.user_id === team?.queen) || a.user_id.localeCompare(b.user_id))
 	})).filter((c) => c.members.length);
 	const works = (r) => agentStatus(r) === "working";
+	const unclear = live.filter((r) => agentStatus(r) === "unknown").length;
 	const shown = tip && live.find((r) => r.user_id === tip.user);
 	return m$1`<section class="combs-box" aria-label="Agents by team" ref=${root}>
-    <h2>agents <span class="count">· ${live.filter(works).length} of ${live.length} work</span></h2>
+    <h2>agents <span class="count">· ${unclear && unclear === live.length ? `${unclear}, not known yet if they work` : `${live.filter(works).length} of ${live.length} work${unclear ? `, ${unclear} not known yet` : ""}`}</span></h2>
     <div class="combs" ref=${grid}>
       ${combs.map(({ team, members }) => {
 		const { places, height } = cells(members.length, width || 174), busy = members.filter(works).length;
@@ -14670,7 +14671,7 @@ function Combs({ state, cards, harness = null, onCreateTask }) {
     ${!live.length && m$1`<p class="empty">No agent runs now.</p>`}
     ${shown && m$1`<${Tip} key=${shown.user_id} r=${shown} state=${state} mark=${marks.get(shown.user_id)} at=${tip.at} pinned=${tip.pinned} onCreateTask=${onCreateTask} />`}
     <details class="comb-key"><summary>what the bees show</summary>
-      <p>Large, with a green ring: works. Small: idle. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks.</p>
+      <p>Large, with a green ring: works. Small: idle, or not known yet. <b class="asks">?</b> asks you something. <b class="trouble">!</b> stuck, an error, or its screen asks.</p>
       <p>The body's colour is the machine, the stripes are the harness:
         ${harnessChoices(state.recipients).map((h) => m$1` <span class="harness-key" key=${h.key}><span class="harness-swatch" style=${`--harness:${h.color}`}>${h.mark}</span> ${h.label}</span>`)}</p>
     </details>

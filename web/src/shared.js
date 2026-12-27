@@ -59,7 +59,7 @@ export const STATE = {
   working:         { cls: "working",   word: "working",         color: "var(--state-working)" },
   needs_attention: { cls: "attention", word: "needs attention", color: "var(--state-attention)" },
   idle:            { cls: "idle",      word: "idle",            color: "var(--state-idle)" },
-  unknown:         { cls: "unknown",   word: "unknown",         color: "var(--state-unknown)" },
+  unknown:         { cls: "unknown",   word: "not known",       color: "var(--state-unknown)" },
   stopped:         { cls: "stopped",   word: "stopped",         color: "var(--state-stopped)" },
 };
 // Prefer the monitor's classification; fall back to raw liveness before it

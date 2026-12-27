@@ -1,7 +1,7 @@
 import { agentPreview } from "./agent-preview.js";
 import { html } from "htm/preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { Bee, platformModifier } from "./shared.js";
+import { Bee, STATE, agentStatus, platformModifier } from "./shared.js";
 import { ariaKeys, shortcut } from "./shortcuts.js";
 import { Crown, queenSuffix } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
@@ -46,7 +46,7 @@ export function switchOptions(state, mode, query, opened = {}) {
       const team = teams.find(t => t.id === a.team_id)?.name || "no team";
       const summary = agentPreview(a);
       return { id: `agent-${a.user_id}`, name: a.user_id, target: a, summary,
-        detail: `${team} · ${a.node || "unknown machine"} · ${a.pane_alive ? (a.activity?.status || "online").replaceAll("_", " ") : "offline"}`,
+        detail: `${team} · ${a.node || "unknown machine"} · ${a.pane_alive ? STATE[agentStatus(a)].word : "offline"}`,
         search: [a.user_id, team, a.node, a.flavor, a.model, summary].filter(Boolean).join(" ") };
     });
   }
