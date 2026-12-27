@@ -772,3 +772,119 @@ test('words for a form that was closed wait for it, and go to no other', async t
   await until(async () => await title.inputValue() === 'please land it', 'the words in the title');
   await until(() => clean(page), 'an empty device');
 });
+
+// ---- Words that come while a form, or a message, is being sent (#1237) ----
+
+const REFUSED = { status: 400, json: { detail: { error: 'bad sound' } } };
+const tryAgain = page => row(page).getByRole('button', { name: 'try again' });
+// The new-task form with typed text and a recording that failed; its request waits for release().
+async function newTask(t, { on, answer = {} }) {
+  const hub = await profile(t);
+  const page = await hub.open(on);
+  const created = [];
+  let release;
+  const go = new Promise(resolve => { release = resolve; });
+  await page.route('**/tasks', async r => {
+    if (r.request().method() !== 'POST') return r.fallback();
+    created.push(r.request().postDataJSON());
+    await go;
+    await r.fulfill({ json: { ok: true, task: { id: 500, ...created[0], status: 'open', depends_on: [], attachments: [], created_at: 1, updated_at: 1 } }, ...answer }).catch(() => {});
+  });
+  const openForm = async () => {
+    if (on === '#/') await page.locator('.overview-top').getByRole('button', { name: '+ task' }).tap();
+    else { await box(page).waitFor(); await page.keyboard.press('Alt+t'); }
+    await page.locator('.task-composer').waitFor();
+  };
+  await openForm();
+  const form = page.locator('.task-composer'), title = form.getByRole('textbox', { name: 'Task title' });
+  hub.transcribe = () => REFUSED;
+  await form.getByRole('button', { name: 'Dictate the title' }).tap();
+  await form.getByRole('button', { name: 'Stop dictation' }).tap();
+  await tryAgain(page).waitFor();
+  await title.fill('Typed'); await later(900); // the pause after a failed recording
+  await form.locator('.task-compose-actions button.act').tap();
+  await until(() => created.length === 1, 'the create');
+  return { hub, page, form, title, created, release, openForm };
+}
+for (const [where, on] of [['the overview', '#/'], ['an agent page', '#/agent/stoat']]) for (const wait of [0, 15, 40, 300]) test(`new task from ${where}: words that come ${wait} ms before the hub's answer are in the next form`, async t => {
+  const { hub, page, form, title, created, release, openForm } = await newTask(t, { on });
+  hub.transcribe = () => { setTimeout(release, wait); };
+  await tryAgain(page).tap();
+  await form.waitFor({ state: 'detached' });
+  await later(300);
+  await openForm();
+  await until(async () => await title.inputValue() === 'please land it', 'the words in the next form');
+  await until(() => clean(page), 'an empty device');
+  await later(200);
+  assert.equal(await title.inputValue(), 'please land it');
+  assert.deepEqual(created.map(c => c.title), ['Typed']);
+  assert.deepEqual(hub.errors, []);
+});
+
+test('new task: refused while words are on their way, the form keeps its text and gets them', async t => {
+  const { hub, page, title, release } = await newTask(t, { on: '#/', answer: { status: 400, json: { detail: { error: 'no' } } } });
+  hub.transcribe = () => { setTimeout(release, 100); };
+  await tryAgain(page).tap();
+  await until(async () => await title.inputValue() === 'Typed please land it', 'typed text and words');
+  await until(() => clean(page), 'an empty device');
+  assert.deepEqual(hub.errors, []);
+});
+
+test('new task: a reload while it is sent and words wait: they are in the form once', async t => {
+  const { hub, page, title, release, openForm } = await newTask(t, { on: '#/' });
+  hub.transcribe = () => {};
+  await tryAgain(page).tap();
+  await row(page).filter({ hasText: 'waits until this is sent' }).waitFor();
+  assert.equal(await title.inputValue(), 'Typed');
+  await page.reload();
+  release();
+  await openForm();
+  await until(async () => await title.inputValue() === 'Typed please land it', 'draft and words');
+  await until(() => clean(page), 'an empty device');
+  await later(200);
+  assert.equal(await title.inputValue(), 'Typed please land it');
+});
+
+for (const wait of [0, 40, 300]) test(`chat: words of an older recording that come ${wait} ms before the hub has the message are in the next draft`, async t => {
+  const hub = await profile(t);
+  const page = await hub.open();
+  let release;
+  const go = new Promise(resolve => { release = resolve; });
+  hub.transcribe = () => REFUSED;
+  await talk(page); await stop(page);
+  await tryAgain(page).waitFor();
+  await box(page).fill('Typed'); await later(900);
+  hub.send = async () => { await go; };
+  hub.transcribe = () => { setTimeout(release, wait); };
+  await send(page);
+  await until(() => hub.posts.length === 1, 'the message on its way');
+  await tryAgain(page).tap();
+  await inDraft(page, 'please land it');
+  await until(() => clean(page), 'an empty device');
+  await later(200);
+  assert.equal(await box(page).inputValue(), 'please land it');
+  assert.deepEqual(hub.contents(), ['stoat: Typed']);
+});
+
+test('walkie: a recording that failed in the message box comes there while walkie sends its own', async t => {
+  const hub = await profile(t);
+  const page = await hub.open();
+  hub.transcribe = () => REFUSED;
+  await talk(page); await stop(page);
+  await tryAgain(page).waitFor();
+  let release;
+  const go = new Promise(resolve => { release = resolve; });
+  hub.send = async () => { await go; };
+  hub.transcribe = () => {};
+  await page.getByRole('button', { name: 'Walkie-talkie mode' }).tap();
+  await page.locator('.walkie-talk').tap();
+  await page.locator('.walkie-talk.listening').waitFor();
+  await page.locator('.walkie-talk').tap();
+  await until(() => hub.posts.length === 1, 'the spoken message on its way');
+  await page.getByRole('button', { name: '✕ back to chat' }).tap();
+  await tryAgain(page).tap();
+  await later(100); release();
+  await inDraft(page, 'please land it');
+  await until(() => clean(page), 'an empty device');
+  assert.equal(hub.got.size, 1);
+});

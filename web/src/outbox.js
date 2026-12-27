@@ -446,7 +446,7 @@ async function attempt(clientId, recipient) {
 // ---- Recordings ----
 
 const live = new Set();      // recordings this tab still gets the sound of
-const receivers = new Map(); // text field -> {take(words, id), has?(words), holds?(words)}
+const receivers = new Map(); // text field -> {take(words, id), busy?(), has?(words), holds?(words)}
 let listening = null;        // {id, controller}: the one this tab has transcribed now
 
 // This tab, for the others: it holds a lock with its name while it lives.
@@ -566,10 +566,10 @@ export function recordingInto(id, into) {
   calledOff(item);
 }
 
-// The words for a text field go to `receiver` while it is open. has(words): the
-// field has them already. take(words,
-// id) puts them in; holds(words) says whether they are saved there. Returns
-// the function that ends it.
+// The words for a text field go to `receiver` while it is open. busy(): not now,
+// call pump() when it can. has(words): the field has them already.
+// take(words, id) puts them in; holds(words) says whether they are saved
+// there. Returns the function that ends it.
 export function receive(into, receiver) {
   receivers.set(into, receiver);
   // After the field has loaded its own draft.
@@ -585,6 +585,7 @@ async function place(id) {
   if (item?.words === undefined || elsewhere(item.tab)) return;
   const receiver = receivers.get(item.into);
   if (!receiver) { if (item.tab) patch(id, { tab: null }); return; }
+  if (receiver.busy?.()) return;
   // A page that ended just after they went in: they are there already.
   if (item.placed && receiver.has?.(item.words)) { drop(id); return; }
   patch(id, { placed: true });

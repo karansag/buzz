@@ -54,15 +54,16 @@ export function RecordingButtons({ item }) {
     ${note && html`<span class="ctx" role="status">${note}</span>`}`;
 }
 
-// The recordings of a text field that still have no words after the first try.
-export function Recordings({ into }) {
-  const items = useOutbox().filter(i => i.recording && into.includes(i.into) && i.words === undefined && (i.state === "failed" || i.attempts));
+// The recordings of a text field that still have no words after the first try,
+// and those whose words wait while the form is sent.
+export function Recordings({ into, sending = false }) {
+  const items = useOutbox().filter(i => i.recording && into.includes(i.into) && (i.words === undefined ? i.state === "failed" || i.attempts : sending && !i.placed));
   const remove = async item => {
     if (await confirmDialog("Delete this recording? Its words are not in the text.", { confirmLabel: "delete" }) && find(item.client_id)?.into) withdraw(item);
   };
   return items.map(item => html`<div key=${item.client_id} class="kept-recording" role="status">
-    <span>🎤 ${recordingLength(item.recording)} · ${recordingLabel(item)}</span>
-    <span class="kept-recording-actions"><${RecordingButtons} item=${item} />
-      <button type="button" class="mini" onClick=${() => remove(item)}>delete</button></span>
+    <span>🎤 ${recordingLength(item.recording)} · ${item.words === undefined ? recordingLabel(item) : "transcribed, waits until this is sent"}</span>
+    ${item.words === undefined && html`<span class="kept-recording-actions"><${RecordingButtons} item=${item} />
+      <button type="button" class="mini" onClick=${() => remove(item)}>delete</button></span>`}
   </div>`);
 }

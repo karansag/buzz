@@ -37,7 +37,7 @@ const FORMS = {
   }, form: '.h-edit', box: 'Description', sent: ['PATCH', /\/tasks\/73$/, b => b.description] },
 };
 
-async function open(name, { width = 1280, theme } = {}) {
+async function open(name, { width = 1280, theme, note } = {}) {
   const { hash, open: show, form: selector, box: label, sent: [method, path, textOf] } = FORMS[name];
   const phone = width < 500;
   const { page, errors } = await openPage(browser, { viewport: { width, height: 900 }, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' });
@@ -46,11 +46,12 @@ async function open(name, { width = 1280, theme } = {}) {
   if (theme) await page.addInitScript(t => localStorage.setItem('agent-swarm:theme', t), theme);
   const state = fixture();
   for (const task of state.tasks) task.team_id ??= 1;
+  if (note) state.recipients.find(r => r.user_id === 'stoat').owner_note = note;
   const sent = [], control = { reply: null, words: async () => WORDS, spoken: 0 };
   const post = { id: 7, team_id: 1, body: 'A post', author: 'stoat', created_at: state.now, subject: null, reply_to: null, preview: 'A post', mentions_me: false, replies: 0 };
   await mock(page, state);
   await page.route(/\/voice$/, r => r.fulfill({ json: { voices: ['eve'], default_voice: 'eve', max_text: 5000, max_audio_bytes: 10485760, stt: true, tts: true } }));
-  await page.route('**/voice/transcribe', async r => { control.spoken++; await r.fulfill({ json: { text: await control.words() } }).catch(() => {}); });
+  await page.route('**/voice/transcribe', async r => { control.spoken++; const words = await control.words(); await r.fulfill(typeof words === 'string' ? { json: { text: words } } : words).catch(() => {}); });
   await page.route(/\/tasks$/, r => r.fulfill({ json: { tasks: state.tasks } }));
   await page.route(/\/teams\/1\/board(\/7)?(\?.*)?$/, r => r.fulfill({ json: r.request().url().includes('/board/7') ? { post, replies: [] }
     : { team_id: 1, name: 'agent-swarm', archived: false, posts: [post], has_older: false, has_newer: false, unread: 0 } }));
@@ -209,6 +210,78 @@ for (const words of [WORDS, '']) test(`the hold keys work after the mic button w
     await keys.hold(); await stop().waitFor(); await later(400); await keys.letGo();
     await until(() => control.spoken === 2, 'the second dictation');
     await until(async () => await box.inputValue() === (words ? `Now ${WORDS} ${WORDS} please` : 'Now please'), 'the words');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// The words of an older recording come while the form is on its way to the hub.
+const REFUSED = { status: 400, json: { detail: { error: 'bad sound' } } };
+const again = page => page.locator('.kept-recording').getByRole('button', { name: 'try again' });
+async function sendWithWordsOnTheWay(name, wait, answer) {
+  const it = await open(name, { width: 390 });
+  const { page, control, form, box, mic, stop, until, sent } = it;
+  let release;
+  const go = new Promise(resolve => { release = resolve; });
+  control.words = async () => REFUSED;
+  await mic().click(); await stop().click();
+  await again(page).waitFor();
+  await box.fill('Typed'); await later(900); // the pause after a failed recording
+  control.words = async () => { setTimeout(release, wait); return WORDS; };
+  control.reply = async () => { await go; return answer; };
+  await box.press('Enter');
+  await until(() => sent.length === 1, 'the request');
+  await again(page).click();
+  if (wait === 300) await page.locator('.kept-recording').filter({ hasText: 'waits until this is sent' }).waitFor();
+  await until(async () => await keptItems(page) === 0 || !await form.isVisible(), 'the words placed, or the form closed');
+  await later(300);
+  assert.deepEqual(sent, ['Typed']);
+  return it;
+}
+const CLOSES = ['verification note', 'your note', 'task edit'];
+for (const name of Object.keys(FORMS)) for (const wait of [0, 40, 300]) test(`${name}: words that come ${wait} ms before the hub's answer wait, and are in the form after it`, async () => {
+  const { page, errors, box, form, until } = await sendWithWordsOnTheWay(name, wait);
+  try {
+    if (CLOSES.includes(name)) {
+      await form.waitFor({ state: 'detached' });
+      if (name === 'your note') await page.getByRole('button', { name: /owner note for stoat/ }).click(); else await FORMS[name].open(page);
+    }
+    await until(async () => (await box.inputValue()).includes(WORDS), 'the words in the form');
+    await until(async () => await keptItems(page) === 0, 'nothing left on the device');
+    await later(200);
+    const text = await box.inputValue();
+    assert.equal(text.split(WORDS).length, 2, text);
+    assert.equal(text.includes('Typed'), false, text);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+for (const name of Object.keys(FORMS)) test(`${name}: refused while words are on their way, it keeps the text and gets the words`, async () => {
+  const { page, errors, box, until } = await sendWithWordsOnTheWay(name, 40, { status: 400, json: { detail: { error: 'no' } } });
+  try {
+    await until(async () => (await box.inputValue()) === `Typed ${WORDS}`, 'typed text and words');
+    await until(async () => await keptItems(page) === 0, 'nothing left on the device');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('your note: words that come while it is cleared are in the next one', async () => {
+  const it = await open('your note', { note: 'An old note' });
+  const { page, errors, sent, control, form, box, mic, stop, until } = it;
+  let release;
+  const go = new Promise(resolve => { release = resolve; });
+  try {
+    control.words = async () => REFUSED;
+    await mic().click(); await stop().click();
+    await again(page).waitFor();
+    control.words = async () => { setTimeout(release, 200); return WORDS; };
+    control.reply = async () => { await go; };
+    await form.getByRole('button', { name: 'clear note' }).click();
+    await until(() => sent.length === 1, 'the request');
+    await again(page).click();
+    await form.waitFor({ state: 'detached' });
+    await later(200);
+    await page.getByRole('button', { name: /owner note for stoat/ }).click();
+    await until(async () => (await box.inputValue()).includes(WORDS), 'the words in the form');
+    assert.deepEqual(sent, ['']);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

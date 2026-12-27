@@ -5,7 +5,7 @@
 // keeps its own code; it leaves the keys to these forms (keysForm).
 import { html } from "htm/preact";
 import { useEffect, useRef, useState } from "preact/hooks";
-import { receive } from "./outbox.js";
+import { pump, receive } from "./outbox.js";
 import { Recordings } from "./recording-controls.js";
 import { MicButton, canRecord, useVoiceStatus, useWordsAtCursor } from "./voice.js";
 import { heldEnter, useRetryPause } from "./one-press.js";
@@ -81,18 +81,32 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
   // The last words went out with a submit: they wait for no field, also when
   // the form closed at once.
   const used = useRef(false);
+  // On its way to the hub: it takes no words, as they would miss what is sent
+  // and go with the form when it closes. They wait in the outbox.
+  const sending = useRef(null);
   const locked = busy || !!pending;
   const active = mics.findIndex(m => m.phase !== "idle");
   // While the browser asks for the mic, a submit waits: a recording is coming.
   const can = (i, phase) => !locked && phase !== "starting" && !!ready(i);
   const canSubmit = can(active, mics[active]?.phase);
 
+  // Runs send() with the words held back. Returns whether it was sent.
+  const holding = async send => {
+    const mine = sending.current = {};
+    let sent = false;
+    try { return sent = await send() !== false; }
+    finally {
+      // A form that closes is gone at the next timeout; a popup closes a little
+      // later, so it takes no words any more once it was sent.
+      if (!(sent && popup)) setTimeout(() => { if (sending.current === mine) { sending.current = null; pump(); } }, 0);
+    }
+  };
   const run = async () => {
     // Checked again: things can change while the words are on the way.
-    if (!ready(-1)) { underway.current = false; pause.start(); setNote(failed); return; }
+    if (!ready(-1)) { sending.current = null; underway.current = false; pause.start(); setNote(failed); return; }
     setBusy(true); setNote("");
     let sent = false;
-    try { sent = used.current = await send() !== false; }
+    try { sent = used.current = await holding(send); }
     finally {
       if (!sent) pause.start();
       underway.current = false;
@@ -133,13 +147,14 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     if (!popup && !thenSend) mics[i].refocus(); // before the words, so the cursor ends up after them
     mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
     setNote("");
-    if (thenSend) setPending("send");
+    if (thenSend) { sending.current = {}; setPending("send"); }
   };
   const into = i => `form:${place}:${i}`;
   const latest = useRef(null);
   latest.current = (i, words, id) => dictated(i, words, !!mics[i].mic.current?.takeSend(id));
   useEffect(() => {
     const off = fields.map((_, i) => receive(into(i), {
+      busy: () => !!sending.current,
       take: (words, id) => latest.current(i, words, id),
       has: words => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words),
       holds: () => used.current,
@@ -163,7 +178,7 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
   // For Cancel: the owner does not want what is being said here.
   const drop = () => mics.forEach(m => m.mic.current?.discard());
   // Recordings of this form that have no words yet.
-  const recordings = () => html`<${Recordings} into=${fields.map((_, i) => into(i))} />`;
+  const recordings = () => html`<${Recordings} into=${fields.map((_, i) => into(i))} sending=${busy} />`;
   // Read-only and not switched off while it is sent, so that it keeps the focus.
   const field = i => ({
     ref: mics[i].field, value: fields[i].value, readOnly: locked, onBlur: mics[i].onBlur,
@@ -171,7 +186,7 @@ export function useTextForm({ place, fields, ready, submit: send, waiting, faile
     // In a one-line field the browser submits by itself.
     ...(!fields[i].oneLine && { onKeyDown: e => { if (e.key === "Enter" && !e.repeat && !e.shiftKey && !e.isComposing) submit(e); } }),
   });
-  return { props: { ref: formRef, onSubmit: submit, onKeyDown: heldEnter }, field, mic, recordings, submit, canSubmit, drop,
+  return { props: { ref: formRef, onSubmit: submit, onKeyDown: heldEnter }, field, mic, recordings, submit, canSubmit, drop, holding,
     active, recording: ["recording", "transcribing"].includes(mics[active]?.phase), starting: mics[active]?.phase === "starting",
     busy, pending, locked, note, edit: pause.edit };
 }

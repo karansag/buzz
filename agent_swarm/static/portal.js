@@ -11704,6 +11704,7 @@ async function place$1(id) {
 		if (item.tab) patch(id, { tab: null });
 		return;
 	}
+	if (receiver.busy?.()) return;
 	if (item.placed && receiver.has?.(item.words)) {
 		drop(id);
 		return;
@@ -13298,15 +13299,15 @@ function RecordingButtons({ item }) {
     ${item.state === "failed" && item.kind !== "lost" && m$1`<button type="button" class="mini" onClick=${() => retry(item.client_id)}>try again</button>`}
     ${note && m$1`<span class="ctx" role="status">${note}</span>`}`;
 }
-function Recordings({ into }) {
-	const items = useOutbox().filter((i) => i.recording && into.includes(i.into) && i.words === void 0 && (i.state === "failed" || i.attempts));
+function Recordings({ into, sending = false }) {
+	const items = useOutbox().filter((i) => i.recording && into.includes(i.into) && (i.words === void 0 ? i.state === "failed" || i.attempts : sending && !i.placed));
 	const remove = async (item) => {
 		if (await confirmDialog("Delete this recording? Its words are not in the text.", { confirmLabel: "delete" }) && find(item.client_id)?.into) withdraw(item);
 	};
 	return items.map((item) => m$1`<div key=${item.client_id} class="kept-recording" role="status">
-    <span>🎤 ${recordingLength(item.recording)} · ${recordingLabel(item)}</span>
-    <span class="kept-recording-actions"><${RecordingButtons} item=${item} />
-      <button type="button" class="mini" onClick=${() => remove(item)}>delete</button></span>
+    <span>🎤 ${recordingLength(item.recording)} · ${item.words === void 0 ? recordingLabel(item) : "transcribed, waits until this is sent"}</span>
+    ${item.words === void 0 && m$1`<span class="kept-recording-actions"><${RecordingButtons} item=${item} />
+      <button type="button" class="mini" onClick=${() => remove(item)}>delete</button></span>`}
   </div>`);
 }
 //#endregion
@@ -14064,12 +14065,28 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 	const [pending, setPending] = d(null);
 	const underway = A(false);
 	const used = A(false);
+	const sending = A(null);
 	const locked = busy || !!pending;
 	const active = mics.findIndex((m) => m.phase !== "idle");
 	const can = (i, phase) => !locked && phase !== "starting" && !!ready(i);
 	const canSubmit = can(active, mics[active]?.phase);
+	const holding = async (send) => {
+		const mine = sending.current = {};
+		let sent = false;
+		try {
+			return sent = await send() !== false;
+		} finally {
+			if (!(sent && popup)) setTimeout(() => {
+				if (sending.current === mine) {
+					sending.current = null;
+					pump();
+				}
+			}, 0);
+		}
+	};
 	const run = async () => {
 		if (!ready(-1)) {
+			sending.current = null;
 			underway.current = false;
 			pause.start();
 			setNote(failed);
@@ -14079,7 +14096,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		setNote("");
 		let sent = false;
 		try {
-			sent = used.current = await send() !== false;
+			sent = used.current = await holding(send);
 		} finally {
 			if (!sent) pause.start();
 			underway.current = false;
@@ -14117,13 +14134,17 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		if (!popup && !thenSend) mics[i].refocus();
 		mics[i].insert(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words);
 		setNote("");
-		if (thenSend) setPending("send");
+		if (thenSend) {
+			sending.current = {};
+			setPending("send");
+		}
 	};
 	const into = (i) => `form:${place}:${i}`;
 	const latest = A(null);
 	latest.current = (i, words, id) => dictated(i, words, !!mics[i].mic.current?.takeSend(id));
 	h(() => {
 		const off = fields.map((_, i) => receive(into(i), {
+			busy: () => !!sending.current,
 			take: (words, id) => latest.current(i, words, id),
 			has: (words) => !!mics[i].field.current?.value.includes(fields[i].oneLine ? words.trim().replace(/\s+/g, " ") : words),
 			holds: () => used.current
@@ -14145,7 +14166,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 	}}
     onError=${(message, listed) => micFailed(mics[i], message, listed)} />`;
 	const drop = () => mics.forEach((m) => m.mic.current?.discard());
-	const recordings = () => m$1`<${Recordings} into=${fields.map((_, i) => into(i))} />`;
+	const recordings = () => m$1`<${Recordings} into=${fields.map((_, i) => into(i))} sending=${busy} />`;
 	const field = (i) => ({
 		ref: mics[i].field,
 		value: fields[i].value,
@@ -14168,6 +14189,7 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 		submit,
 		canSubmit,
 		drop,
+		holding,
 		active,
 		recording: ["recording", "transcribing"].includes(mics[active]?.phase),
 		starting: mics[active]?.phase === "starting",
@@ -17923,7 +17945,7 @@ function NoteForm({ agent, save, cancel }) {
         onClick=${async () => {
 		text.drop();
 		setClearing(true);
-		if (!await save("")) setClearing(false);
+		if (!await text.holding(() => save(""))) setClearing(false);
 	}}>clear note</button>`}</div>
     ${tooLong && m$1`<p class="text-form-status" role="alert">The note is too long: ${note.length} characters, the limit is ${NOTE_LIMIT}.</p>`}
     ${text.note && m$1`<p class="text-form-status" role="status">${text.note}</p>`}

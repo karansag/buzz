@@ -26,7 +26,7 @@ function NoteForm({ agent, save, cancel }) {
     <div class="owner-note-actions"><button class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save note"}</button>
       <button type="button" class="mini" disabled=${locked} onClick=${() => { text.drop(); cancel(); }}>cancel</button>
       ${agent.owner_note && html`<button type="button" class="mini" disabled=${locked}
-        onClick=${async () => { text.drop(); setClearing(true); if (!await save("")) setClearing(false); }}>clear note</button>`}</div>
+        onClick=${async () => { text.drop(); setClearing(true); if (!await text.holding(() => save(""))) setClearing(false); }}>clear note</button>`}</div>
     ${tooLong && html`<p class="text-form-status" role="alert">The note is too long: ${note.length} characters, the limit is ${NOTE_LIMIT}.</p>`}
     ${text.note && html`<p class="text-form-status" role="status">${text.note}</p>`}
   </form>`;

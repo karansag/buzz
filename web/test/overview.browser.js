@@ -354,6 +354,33 @@ test('spoken words go to the question they were spoken for, though the agent ask
   } finally { await page.close(); }
 });
 
+for (const wait of [0, 40, 300]) test(`a typed answer goes out while an older recording gets its words, ${wait} ms before the hub's answer: the card stays, with the words`, async () => {
+  const { page, errors, sent } = await open(390);
+  const card = page.locator('.need', { hasText: 'to the reviewer now' });
+  let release, sound = { status: 400, json: { detail: { error: 'bad sound' } } };
+  const go = new Promise(resolve => { release = resolve; });
+  await page.route('**/voice/transcribe', async r => { if (!sound.status) setTimeout(release, wait); await r.fulfill(sound); });
+  await page.route('**/owner/send', async r => { await go; await r.fallback(); });
+  try {
+    await card.getByRole('button', { name: 'Dictate a message' }).tap();
+    await card.getByRole('button', { name: 'Stop dictation' }).tap();
+    const again = card.getByRole('button', { name: 'try again' });
+    await again.waitFor();
+    await card.getByRole('textbox').fill('Typed');
+    await page.waitForTimeout(900); // the pause after a failed recording
+    sound = { json: { text: 'Yes, do it' } };
+    await card.getByRole('button', { name: 'send', exact: true }).tap();
+    await again.tap();
+    await page.waitForFunction(() => [...document.querySelectorAll('.need textarea')].some(t => t.value === 'Yes, do it'));
+    while (!sent.length) await page.waitForTimeout(50);
+    await page.waitForTimeout(1500); // longer than a card is held after the last touch
+    assert.equal(await card.getByRole('textbox').inputValue(), 'Yes, do it');
+    assert.deepEqual(sent.map(m => m.content), ['Typed']);
+    assert.equal(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('agent-swarm:recording:')).length), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('a message from the chat, typed or by walkie-talkie, says what was in sight; not when scrolled up', async () => {
   const chat = s => { s.messages = Array.from({ length: 40 }, (_, i) => ({ id: 800 + i, sender: i % 2 ? 'owl' : 'owner', recipient: i % 2 ? 'owner' : 'owl', content: `Message ${i} `.repeat(12), ts: now - 4000 + i, status: 'delivered', attachments: [], context: null })); };
   const { page, errors, sent } = await open(1440, { change: chat, hash: '#/agent/owl' });
