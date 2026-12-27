@@ -1008,6 +1008,35 @@ def _acting_fields() -> dict:
     return _identity_payload(who)
 
 
+def cmd_waiting_token(args):
+    """Install a dedicated bearer locally. Only its digest goes to the hub."""
+    import secrets
+    import tempfile
+    from .db.scan import PREFIX
+
+    if urlparse(base_url()).hostname not in ("127.0.0.1", "::1", "localhost"):
+        raise HubError("run waiting-token on the hub machine using its loopback URL")
+    if args.revoke:
+        return _report(hub_request("DELETE", "/waiting/token"))
+    path = config.config_path().parent / "waiting.token"
+    token = PREFIX + secrets.token_urlsafe(32)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as temporary:
+            try:
+                temporary.write(token + "\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                hub_request("POST", "/waiting/token", json={"token_hash": hashlib.sha256(token.encode()).hexdigest()})
+                os.replace(temporary.name, path)
+            finally:
+                Path(temporary.name).unlink(missing_ok=True)
+    except OSError as exc:
+        raise HubError(f"cannot install scan credential at {path}: {exc}") from exc
+    print(f"Installed scan credential in {path}")
+    return 0
+
+
 def cmd_waiting(args):
     fields = _acting_fields()
     if not fields:
@@ -1832,6 +1861,9 @@ def main(argv: list[str] | None = None) -> int:
     ntf.set_defaults(func=cmd_notify)
     for command in (snd, ntf):
         command.add_argument("--asks", help="one decision needed from the owner, not an offer")
+    token = sub.add_parser("waiting-token", help="owner only, create or rotate the local brief credential")
+    token.add_argument("--revoke", action="store_true")
+    token.set_defaults(func=cmd_waiting_token)
     wait = sub.add_parser("waiting", help="questions waiting on the owner")
     wait.add_argument("action", nargs="?", default="list", choices=("list", "add", "close"))
     wait.add_argument("id", nargs="?", type=int, help="entry to close")

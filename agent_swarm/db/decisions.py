@@ -228,6 +228,8 @@ def change(conn, ident, version, state, actor, reason=None, reply=None):
     )
     if not cur.rowcount:
         raise Conflict("entry changed, reload it")
+    if opening and actor == "owner":
+        conn.execute("UPDATE waiting_entries SET owner_reopened=1 WHERE id=?", (ident,))
     return get(conn, ident)
 
 

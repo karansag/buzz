@@ -20,7 +20,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from . import db, service_credentials
-from .db import services
+from .db import scan, services
 from .hub import Hub, SnapshotScopeMiddleware
 
 DB_PATH = Path(os.environ.get("AGENT_SWARM_DB", "~/.agent-swarm/db.sqlite")).expanduser()
@@ -31,7 +31,7 @@ DB_PATH = Path(os.environ.get("AGENT_SWARM_DB", "~/.agent-swarm/db.sqlite")).exp
 # what an agent does, on its own behalf, and nothing the owner does.
 @dataclass(frozen=True)
 class Principal:
-    kind: str  # "owner", "node", or "service"
+    kind: str  # owner, node, service or scan
     node: str | None = None  # node name or the owner's Tailscale login
     service: str | None = None
 
@@ -109,11 +109,22 @@ def create_app(
 
         Health stays open so a node can check the hub is up.
         """
+        auth = request.headers.get("authorization", "")
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if request.url.path == scan.PATH or bearer.startswith(scan.PREFIX):
+            local = request.client and request.client.host in LOOPBACK_HOSTS
+            via_proxy = any(h in ("forwarded", "x-real-ip") or h.startswith(("x-forwarded-", "tailscale-"))
+                            for h in request.headers)
+            if (not local or via_proxy or request.url.path != scan.PATH or request.method not in ("GET", "POST")
+                    or len(request.headers.getlist("authorization")) != 1 or not scan.authorized(hub.conn, bearer)):
+                return JSONResponse({"detail": "local scan credential required"}, status_code=403)
+            request.state.principal = Principal("scan")
+            request.state.scan_token = bearer
+            return await call_next(request)
         if request.url.path == "/health":
             return await call_next(request)
-        auth = request.headers.get("authorization", "")
         if auth.lower().startswith("bearer "):
-            token = auth[7:].strip()
+            token = bearer
             if token.startswith(service_credentials.TOKEN_PREFIX):
                 if request.method != "POST" or request.url.path != service_credentials.DELIVERY_PATH:
                     return JSONResponse({"detail": "service credentials only allow delivery to the owner"},
@@ -160,7 +171,9 @@ def create_app(
 
     from .routes import agents, dashboard, messages, nodes, tasks, teams, usage, voice, waiting
 
-    for routes in (dashboard, nodes, tasks, teams, messages, agents, usage, voice, waiting):
+    from .routes import scan as scan_routes
+
+    for routes in (dashboard, nodes, tasks, teams, messages, agents, usage, voice, waiting, scan_routes):
         routes.register_routes(app, hub)
     return app
 

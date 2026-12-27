@@ -378,7 +378,18 @@ CREATE TABLE IF NOT EXISTS launches (
 
 -- Source ids survive message retention and task deletion. A closed key
 -- remains occupied so a later scan cannot bring back a dismissed item.
+CREATE TABLE IF NOT EXISTS waiting_runs (
+    run_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL,
+    through INTEGER NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS waiting_token (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    digest TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS waiting_entries (
+    owner_reopened INTEGER NOT NULL DEFAULT 0,
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     version INTEGER NOT NULL DEFAULT 1,
     source_agent TEXT NOT NULL,
@@ -414,6 +425,7 @@ CREATE TABLE IF NOT EXISTS pins (
 # Columns added since the migrations up to f424a0b were removed: (table,
 # column, definition). connect() adds each one a database lacks.
 ADDED_COLUMNS = (
+    ("waiting_entries", "owner_reopened", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "owner_seen", "INTEGER"),
     ("messages", "asks", "TEXT"),
     ("recipients", "effort", "TEXT"),
