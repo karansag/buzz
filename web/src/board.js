@@ -7,6 +7,7 @@ import { ChatMessage } from "./chat-message.js";
 import { disp, newClientId, plural, rel } from "./shared.js";
 import { api } from "./api.js";
 import { ENTER_HINT, useTextForm } from "./text-form.js";
+import { backLink, useKept } from "./place.js";
 
 export const BOARD_ROUTE = "#/board";
 const POLL_MS = 5000;
@@ -71,6 +72,8 @@ function useBoard(teamId, postId) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const readRef = useRef(null);
+  // Back loads the older posts again that were shown.
+  const [oldest, setOldest] = useKept("oldest", null);
 
   useEffect(() => {
     if (teamId === null) return;
@@ -81,6 +84,7 @@ function useBoard(teamId, postId) {
     let reading = false;
     let queued = false;
     let timer;
+    let wanted = postId === null ? oldest : null;
 
     const read = async mode => {
       if (signal.aborted) return;
@@ -113,12 +117,14 @@ function useBoard(teamId, postId) {
             has_older: older ? page.has_older : current.has_older,
             has_newer: older ? current.has_newer : page.has_newer,
           } : page;
+          if (older && !signal.aborted) setOldest(current.posts[0]?.id ?? null);
         }
         if (!signal.aborted) {
           setData(current);
           setError("");
         }
       } catch (error) {
+        wanted = null; // the button for older posts is still there
         if (!signal.aborted) setError(error.message);
       } finally {
         reading = false;
@@ -127,7 +133,10 @@ function useBoard(teamId, postId) {
           if (queued) {
             queued = false;
             read("refresh");
+          } else if (wanted !== null && current?.has_older && current.posts[0].id > wanted) {
+            read("older");
           } else {
+            wanted = null;
             timer = setTimeout(() => read("refresh"), POLL_MS);
           }
         }
@@ -295,7 +304,7 @@ export function BoardView({ teamId, postId, view, teams, now, tasksView, onCreat
       <a href=${boardHash(teamId)} aria-current=${forum ? null : "page"}>Tasks</a>
       <a href=${feed} aria-current=${forum ? "page" : null}>Forum <${UnreadBadge} count=${team.board_unread} /></a>
     </nav>`}
-    ${postId !== null && html`<a href=${feed}>Back to feed</a>`}
+    ${postId !== null && html`<a href=${feed} onClick=${backLink(feed)}>Back to feed</a>`}
     ${forum
       ? html`<${Forum} key=${postId ?? "feed"} teamId=${teamId} postId=${postId} team=${team} now=${now} onLoad=${setForumName} />`
       : tasksView}

@@ -40,7 +40,7 @@ export function ChatsView({ state, unreadFor, refresh }) {
   });
   const pick = (v) => {
     setView(v);
-    history.replaceState(null, "", v === "you" ? CHATS_ROUTE : `${CHATS_ROUTE}?view=${v}`);
+    history.replaceState(history.state, "", v === "you" ? CHATS_ROUTE : `${CHATS_ROUTE}?view=${v}`);
   };
   return html`<div class="chats">
     <${PinnedList} pins=${state.pins} now=${state.now} refresh=${refresh} />
@@ -99,7 +99,7 @@ function AgentTalk({ state }) {
   const { rows: full, error, retry } = useChatRows(`/messages?limit=${AGENT_TALK_LIMIT}`, "messages");
   const update = (q) => {
     setQuery(q);
-    history.replaceState(null, "", `${CHATS_ROUTE}?view=agents${q ? `&q=${encodeURIComponent(q)}` : ""}`);
+    history.replaceState(history.state, "", `${CHATS_ROUTE}?view=agents${q ? `&q=${encodeURIComponent(q)}` : ""}`);
   };
   const teams = state.teams || [];
   const members = useMemo(
@@ -174,7 +174,7 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
     const params = new URLSearchParams();
     if (queensOnly) params.set("view", "queens");
     if (q) params.set("q", q);
-    history.replaceState(null, "", params.size ? `${CHATS_ROUTE}?${params}` : CHATS_ROUTE);
+    history.replaceState(history.state, "", params.size ? `${CHATS_ROUTE}?${params}` : CHATS_ROUTE);
   };
   const words = searchWords(query);
   const byId = new Map(state.recipients.map(r => [r.user_id, r]));

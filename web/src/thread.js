@@ -166,7 +166,8 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     };
     holdUntil.current = performance.now() + FOCUS_HOLD_MS;
   };
-  // The message that a link opened stays in the middle while the pictures
+  // The message that a link opened stays in the middle, one higher than the
+  // box with its start at the top, while the pictures
   // above it load, until the reader moves or follows the newest message.
   const linked = useRef(null); // { id, top, height }: the place it was given
   const showLinked = () => {
@@ -175,7 +176,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     const target = linked.current && el?.querySelector(`[data-message-id="${linked.current.id}"]`);
     if (!target) return;
     const at = target.getBoundingClientRect(), box = el.getBoundingClientRect();
-    el.scrollTop += at.top + at.height / 2 - box.top - box.height / 2;
+    el.scrollTop += at.height > el.clientHeight ? at.top - box.top - el.clientTop : at.top + at.height / 2 - box.top - box.height / 2;
     Object.assign(linked.current, { top: el.scrollTop, height: el.scrollHeight });
   };
   // Not every reader's scroll has a wheel or a touch. One while nothing changed
@@ -307,7 +308,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     };
   }, [msgs.length, lastId, historyHeight, expanded, caughtUp, typing]);
   // Open at one message: a link like #/agent/<handle>?m=<id>, from the chats
-  // search or another search UI. Scroll it to the middle and flash it with the
+  // search or another search UI. Scroll it into sight and flash it with the
   // same highlight a reply quote uses, once per request, after the follow
   // effect above has had its turn so it cannot drag the view back to the end.
   // The message takes the focus so a keyboard reader lands on it, unless the
@@ -324,7 +325,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       || ["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName);
     follower.current.unpin();
     previousHistory.current = null;
-    target.scrollIntoView({ block: "center", behavior: "instant" });
+    target.scrollIntoView({ block: target.offsetHeight > el.clientHeight ? "start" : "center", behavior: "instant" });
     if (!typing) target.focus({ preventScroll: true });
     target.classList.remove("reply-highlight");
     void target.offsetWidth;

@@ -10,6 +10,7 @@ import { TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
 import { agentCounts } from "./agent-counts.js";
 import { AgentFilter } from "./agent-filter.js";
 import { TaskStatusActions } from "./task-status.js";
+import { useKept } from "./place.js";
 import { taskHolder } from "./task-ping.js";
 import { TaskAssignButton } from "./task-assign.js";
 import { TaskTrash } from "./task-trash.js";
@@ -323,13 +324,13 @@ export function HistoryView({ state, refresh }) {
   const [s, setS] = useState(() => parseHash(location.hash));
   const [showLines, setShowLines] = useState(readLines);
   const [showDesc, setShowDesc] = useState(readDesc);
-  const [limit, setLimit] = useState(HISTORY_PAGE_SIZE);
+  const [limit, setLimit] = useKept("tasks", HISTORY_PAGE_SIZE);
   const [grouped, setGrouped] = useState(readGroup);
   const [opened, setOpened] = useState(readOpened);
   // While searching or filtering, every team with a match is open; these are
   // the ones the viewer closed during this search.
   const [shut, setShut] = useState(() => new Set());
-  const [groupLimit, setGroupLimit] = useState({});
+  const [groupLimit, setGroupLimit] = useKept("teamTasks", {});
   const inputRef = useRef(null);
 
   // Follow real navigation (links, back button, a pasted URL).
@@ -359,7 +360,7 @@ export function HistoryView({ state, refresh }) {
     setS(next);
     setLimit(HISTORY_PAGE_SIZE);
     setGroupLimit({}); setShut(new Set());
-    history.replaceState(null, "", historyHash(next));
+    history.replaceState(history.state, "", historyHash(next));
   };
   const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
 

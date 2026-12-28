@@ -9,6 +9,7 @@ import { ModelLabel } from "./model-label.js";
 import { useKeptLines } from "./kept-lines.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { goBackTo } from "./place.js";
 import { STATE, agentStatus, Bee, MachineBadge, rel, mergeLines, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
 import { BoardLink } from "./board.js";
 import { historyHash } from "./history.js";
@@ -151,7 +152,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const service = isServiceSender(user);
   const readOnly = !!archived || service;
   if (!r && !readOnly) return html`<div class="empty">No agent named "${user}".
-    <br /><br /><button class="mini" onClick=${() => { location.hash = "#/"; }}>back to overview</button></div>`;
+    <br /><br /><button class="mini" onClick=${() => goBackTo("#/")}>back to overview</button></div>`;
   const flavor = (r?.flavor || "generic").toLowerCase();
   const status = r ? agentStatus(r) : "unknown";
   const st = STATE[status] || STATE.unknown;
@@ -204,7 +205,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   };
   return html`<div class="agent-page">
     <div class="focus-top">
-      <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => { location.hash = "#/"; }}>←<span class="focus-back-word"> back to overview</span></button>
+      <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => goBackTo("#/")}>←<span class="focus-back-word"> back to overview</span></button>
       ${newTask && html`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
         aria-label=${`Create task for ${user}`} title="New task (Alt+T)" onClick=${newTask}>+ task</button>`}
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}

@@ -39,8 +39,9 @@ import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
-import { UpdateNote, keepPlace, noteUpdate, reloadPage, returnTo, scrolled, takePlace } from "./page-update.js";
+import { UpdateNote, keepPlace, noteUpdate, reloadPage, takePlace } from "./page-update.js";
 import { BeeProvider } from "./bees.js";
+import { arrive, startPlaces } from "./place.js";
 import { PageState, TaskRefDialog } from "./task-details.js";
 
 // How often a hidden tab that can notify still polls.
@@ -104,7 +105,7 @@ function App() {
   }, []);
   const closeRefTask = () => {
     // A reload must not open the comment again.
-    if (parseTaskComment(location.hash)) history.replaceState(null, "", taskHref(refTask.id));
+    if (parseTaskComment(location.hash)) history.replaceState(history.state, "", taskHref(refTask.id));
     setRefTask(null);
   };
   // Drop what removed parts of the page kept in this browser.
@@ -292,29 +293,32 @@ function App() {
   }
   if (state && !agentTab) conversation.current = null;
   // What the reload button gives to the next page.
-  keepPlace(() => ({ harness, conversation: conversation.current, window: scrolled(),
+  keepPlace(() => ({ harness, conversation: conversation.current,
     roster: drawerRef.current?.querySelector(".roster")?.scrollTop ?? 0,
     seen: { ...seen.current, archives: [...seen.current.archives] } }));
   const loaded = !!state;
   useLayoutEffect(() => {
     if (!loaded || !before) return;
-    returnTo(before.window);
     const roster = drawerRef.current?.querySelector(".roster");
     if (roster) roster.scrollTop = before.roster;
   }, [loaded]);
 
   // Remember when each agent was opened; the agent switcher lists recent ones first.
   useEffect(() => { if (focusUser) noteOpened(focusUser); }, [focusUser]);
-  // A roster link may be several screens down on a phone. Bring the new
-  // view into sight; polling and task-history filters must not move it.
+  // Back returns to the place the page had. A roster link may be several
+  // screens down on a phone: bring a new view into sight. Polling and
+  // task-history filters must not move it.
   const boardKey = boardRoute ? `${boardRoute.team}:${boardRoute.post}:${boardRoute.view}` : null;
   const previousView = useRef({ focusUser, onHistory, boardKey });
-  useEffect(() => {
+  // As the page is drawn, not after: Back can come at once.
+  useLayoutEffect(() => {
+    if (!loaded) return;
     const before = previousView.current;
     previousView.current = { focusUser, onHistory, boardKey };
+    if (arrive()) return;
     if ((before.focusUser !== focusUser || before.onHistory !== onHistory || before.boardKey !== boardKey) && compact)
       document.querySelector(".stage")?.scrollIntoView({ block: "start" });
-  }, [focusUser, onHistory, boardKey, compact]);
+  }, [route, loaded]);
 
   const poll = (refresh = true) => {
     const job = polling.current;
@@ -615,5 +619,6 @@ function App() {
 }
 
 startTheme();
+startPlaces();
 openLinksInSafari();
 render(html`<${App} />`, document.getElementById("app"));

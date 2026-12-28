@@ -20,7 +20,7 @@ export function ReplyPreview({ message, messages }) {
     const thread = quote.closest("dialog") ? null : quote.closest(".thread, .agent-talk-thread");
     const target = thread?.querySelector(`[data-message-id="${id}"]`);
     if (target) {
-      target.scrollIntoView({ block: "center", behavior: "instant" });
+      target.scrollIntoView({ block: target.offsetHeight > (target.closest(".msgs")?.clientHeight ?? innerHeight) ? "start" : "center", behavior: "instant" });
       target.focus({ preventScroll: true });
       target.classList.remove("reply-highlight");
       void target.offsetWidth;

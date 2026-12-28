@@ -952,9 +952,9 @@ var BEES = [
 		"Each harness has its own aircraft. A flag marks a remote machine."
 	]
 ];
-var KEY$1 = "agent-swarm:bee";
+var KEY$2 = "agent-swarm:bee";
 function saved() {
-	const value = readStored(KEY$1);
+	const value = readStored(KEY$2);
 	return BEES.find(([n]) => String(n) === value)?.[0] ?? 1;
 }
 var Choice = X({
@@ -966,7 +966,7 @@ function BeeProvider({ nodes, children }) {
 	const [design, select] = d(saved);
 	h(() => {
 		const sync = (e) => {
-			if (e.key === KEY$1 || e.key === null) select(saved());
+			if (e.key === KEY$2 || e.key === null) select(saved());
 		};
 		addEventListener("storage", sync);
 		return () => removeEventListener("storage", sync);
@@ -978,7 +978,7 @@ function BeeProvider({ nodes, children }) {
 		local,
 		machines,
 		choose(n) {
-			writeStored(KEY$1, String(n));
+			writeStored(KEY$2, String(n));
 			select(n);
 		}
 	}), [
@@ -1140,7 +1140,7 @@ function messageParam(query) {
 	return value && /^\d+$/.test(value) && Number(value) > 0 ? Number(value) : null;
 }
 function showAgentMessage(user, messageId) {
-	history.replaceState(null, "", agentHash(user, messageId));
+	history.replaceState(history.state, "", agentHash(user, messageId));
 	const event = typeof HashChangeEvent === "function" ? new HashChangeEvent("hashchange") : new Event("hashchange");
 	dispatchEvent(event);
 }
@@ -11159,7 +11159,7 @@ function ReplyPreview({ message, messages }) {
 		const target = (quote.closest("dialog") ? null : quote.closest(".thread, .agent-talk-thread"))?.querySelector(`[data-message-id="${id}"]`);
 		if (target) {
 			target.scrollIntoView({
-				block: "center",
+				block: target.offsetHeight > (target.closest(".msgs")?.clientHeight ?? innerHeight) ? "start" : "center",
 				behavior: "instant"
 			});
 			target.focus({ preventScroll: true });
@@ -11996,7 +11996,7 @@ function startRecording(into) {
 		}
 	};
 }
-function record(message, sound, id = newClientId()) {
+function record$1(message, sound, id = newClientId()) {
 	const item = newItem({
 		client_id: id,
 		recipient: "",
@@ -12911,7 +12911,7 @@ async function audioUrl(text, voice, signal, current) {
 	remember(key, url);
 	return url;
 }
-function halt() {
+function halt$1() {
 	generation++;
 	inflight?.abort();
 	inflight = null;
@@ -12930,7 +12930,7 @@ function advance(mine) {
 	if (next) play(next);
 }
 function play(item) {
-	halt();
+	halt$1();
 	const mine = generation;
 	setState({
 		id: item.id,
@@ -13031,7 +13031,7 @@ function sayPart(text, current) {
 }
 function stopSpeaking() {
 	queue = [];
-	halt();
+	halt$1();
 	setState({
 		id: null,
 		phase: "idle",
@@ -13041,7 +13041,7 @@ function stopSpeaking() {
 function stopConversation(owner) {
 	queue = queue.filter((item) => item.owner !== owner);
 	if (state.owner === owner && state.phase !== "idle") {
-		halt();
+		halt$1();
 		setState({
 			id: null,
 			phase: "idle",
@@ -13355,7 +13355,7 @@ function MicButton({ status, into, onError, disabled, onPhase, handle, what = "a
 	const end = (r, message = null) => {
 		r.ended = true;
 		r.stats.ms = Math.round(performance.now() - r.stats.began);
-		mine.current = record(message ?? { into }, new Promise((resolve) => {
+		mine.current = record$1(message ?? { into }, new Promise((resolve) => {
 			r.resolve = resolve;
 		}), r.stored.id).client_id;
 		if (message) mine.current = "";
@@ -13890,7 +13890,7 @@ function ChatsView({ state, unreadFor, refresh }) {
 	});
 	const pick = (v) => {
 		setView(v);
-		history.replaceState(null, "", v === "you" ? CHATS_ROUTE : `${CHATS_ROUTE}?view=${v}`);
+		history.replaceState(history.state, "", v === "you" ? CHATS_ROUTE : `${CHATS_ROUTE}?view=${v}`);
 	};
 	return m$1`<div class="chats">
     <${PinnedList} pins=${state.pins} now=${state.now} refresh=${refresh} />
@@ -13963,7 +13963,7 @@ function AgentTalk({ state }) {
 	const { rows: full, error, retry } = useChatRows(`/messages?limit=${AGENT_TALK_LIMIT}`, "messages");
 	const update = (q) => {
 		setQuery(q);
-		history.replaceState(null, "", `${CHATS_ROUTE}?view=agents${q ? `&q=${encodeURIComponent(q)}` : ""}`);
+		history.replaceState(history.state, "", `${CHATS_ROUTE}?view=agents${q ? `&q=${encodeURIComponent(q)}` : ""}`);
 	};
 	const teams = state.teams || [];
 	const members = T(() => team ? new Set(state.recipients.filter((r) => String(r.team_id) === team).map((r) => r.user_id)) : null, [team, state.recipients]);
@@ -14038,7 +14038,7 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
 		const params = new URLSearchParams();
 		if (queensOnly) params.set("view", "queens");
 		if (q) params.set("q", q);
-		history.replaceState(null, "", params.size ? `${CHATS_ROUTE}?${params}` : CHATS_ROUTE);
+		history.replaceState(history.state, "", params.size ? `${CHATS_ROUTE}?${params}` : CHATS_ROUTE);
 	};
 	const words = searchWords(query);
 	const byId = new Map(state.recipients.map((r) => [r.user_id, r]));
@@ -14636,6 +14636,136 @@ function useTextForm({ place, fields, ready, submit: send, waiting, failed, popu
 	};
 }
 //#endregion
+//#region web/src/place.js
+var KEY$1 = "agent-swarm:places";
+var MOST = 60;
+var places = /* @__PURE__ */ new Map();
+var at = null;
+var asked = null;
+var halt = null;
+var viewTop = () => scrollY + (document.querySelector(".stage")?.getBoundingClientRect().top ?? 0);
+var alike = (href) => [...document.querySelectorAll(".stage a[href]")].filter((a) => a.getAttribute("href") === href && a.getClientRects().length);
+var settled = () => at !== null && history.state?.place === at;
+function record(what) {
+	const last = places.get(at);
+	places.delete(at);
+	places.set(at, {
+		y: 0,
+		past: 0,
+		...last,
+		hash: location.hash || "#/",
+		...what
+	});
+	if (places.size > MOST) places.delete(places.keys().next().value);
+}
+function note(a = null) {
+	if (halt || !settled()) return;
+	const href = a?.getAttribute("href");
+	record({
+		y: scrollY,
+		past: scrollY - viewTop(),
+		link: a && {
+			href,
+			n: alike(href).indexOf(a),
+			top: a.getBoundingClientRect().top
+		}
+	});
+}
+function startPlaces() {
+	history.scrollRestoration = "manual";
+	try {
+		places = new Map(JSON.parse(sessionStorage.getItem(KEY$1)));
+	} catch {}
+	const store = () => {
+		try {
+			sessionStorage.setItem(KEY$1, JSON.stringify([...places]));
+		} catch {}
+	};
+	addEventListener("scroll", () => note(), { passive: true });
+	document.addEventListener("click", (e) => {
+		const a = e.target.closest?.(".stage a[href^='#']");
+		if (a) note(a.closest(".msgs") ? null : a);
+	}, true);
+	addEventListener("pagehide", store);
+	document.addEventListener("visibilitychange", () => {
+		if (document.hidden) store();
+	});
+}
+/** Call when the page of a new address is drawn. True: its place is known, or
+* it is the same entry under another address; false: it is a new visit. */
+function arrive() {
+	const id = history.state?.place;
+	if (id !== void 0 && id === at) return true;
+	halt?.();
+	const place = id === void 0 ? asked : places.get(id);
+	asked = null;
+	at = id ?? `${Date.now()}-${Math.random()}`;
+	if (id === void 0) history.replaceState({
+		...history.state,
+		place: at
+	}, "");
+	if (place) {
+		places.set(at, place);
+		returnTo(place);
+	} else note();
+	return !!place;
+}
+/** useState for what makes a page longer ("show all"): Back finds it as it was. */
+function useKept(name, first) {
+	const [value, set] = d(() => {
+		const id = history.state?.place;
+		return (id === void 0 ? asked : places.get(id))?.kept?.[name] ?? first;
+	});
+	return [value, (next) => set((was) => {
+		const now = typeof next === "function" ? next(was) : next;
+		if (settled()) record({ kept: {
+			...places.get(at)?.kept,
+			[name]: now
+		} });
+		return now;
+	})];
+}
+/** The app's own way back to a page: to its latest place. */
+var backLink = (hash) => (e) => {
+	if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+	e.preventDefault();
+	goBackTo(hash);
+};
+function goBackTo(hash) {
+	asked = [...places.values()].filter((p) => p.hash === hash).pop() ?? null;
+	location.hash = hash;
+}
+var HANDS = [
+	"pointerdown",
+	"keydown",
+	"wheel",
+	"touchstart"
+];
+function returnTo({ y, past, link }) {
+	const go = () => {
+		const same = link ? alike(link.href) : [], a = same[link?.n] ?? same.at(-1);
+		const top = a ? scrollY + a.getBoundingClientRect().top - link.top : past > 0 ? viewTop() + past : y;
+		scrollTo({
+			top,
+			behavior: "instant"
+		});
+		if (!link && Math.abs(scrollY - top) < 2) halt?.();
+	};
+	const size = new ResizeObserver(go), timer = setTimeout(() => halt?.(), 5e3);
+	halt = () => {
+		halt = null;
+		size.disconnect();
+		clearTimeout(timer);
+		for (const type of HANDS) removeEventListener(type, stop, true);
+	};
+	const stop = () => halt?.();
+	for (const type of HANDS) addEventListener(type, stop, {
+		capture: true,
+		passive: true
+	});
+	size.observe(document.body);
+}
+//#endregion
 //#region web/src/board.js
 var BOARD_ROUTE = "#/board";
 var POLL_MS = 5e3;
@@ -14700,6 +14830,7 @@ function useBoard(teamId, postId) {
 	const [busy, setBusy] = d(false);
 	const [error, setError] = d("");
 	const readRef = A(null);
+	const [oldest, setOldest] = useKept("oldest", null);
 	h(() => {
 		if (teamId === null) return;
 		const controller = new AbortController();
@@ -14709,6 +14840,7 @@ function useBoard(teamId, postId) {
 		let reading = false;
 		let queued = false;
 		let timer;
+		let wanted = postId === null ? oldest : null;
 		const read = async (mode) => {
 			if (signal.aborted) return;
 			if (document.hidden) {
@@ -14744,12 +14876,14 @@ function useBoard(teamId, postId) {
 						has_older: older ? page.has_older : current.has_older,
 						has_newer: older ? current.has_newer : page.has_newer
 					} : page;
+					if (older && !signal.aborted) setOldest(current.posts[0]?.id ?? null);
 				}
 				if (!signal.aborted) {
 					setData(current);
 					setError("");
 				}
 			} catch (error) {
+				wanted = null;
 				if (!signal.aborted) setError(error.message);
 			} finally {
 				reading = false;
@@ -14758,7 +14892,11 @@ function useBoard(teamId, postId) {
 					if (queued) {
 						queued = false;
 						read("refresh");
-					} else timer = setTimeout(() => read("refresh"), POLL_MS);
+					} else if (wanted !== null && current?.has_older && current.posts[0].id > wanted) read("older");
+					else {
+						wanted = null;
+						timer = setTimeout(() => read("refresh"), POLL_MS);
+					}
 				}
 			}
 		};
@@ -14934,7 +15072,7 @@ function BoardView({ teamId, postId, view, teams, now, tasksView, onCreateTask }
       <a href=${boardHash(teamId)} aria-current=${forum ? null : "page"}>Tasks</a>
       <a href=${feed} aria-current=${forum ? "page" : null}>Forum <${UnreadBadge} count=${team.board_unread} /></a>
     </nav>`}
-    ${postId !== null && m$1`<a href=${feed}>Back to feed</a>`}
+    ${postId !== null && m$1`<a href=${feed} onClick=${backLink(feed)}>Back to feed</a>`}
     ${forum ? m$1`<${Forum} key=${postId ?? "feed"} teamId=${teamId} postId=${postId} team=${team} now=${now} onLoad=${setForumName} />` : tasksView}
   </section>`;
 }
@@ -16846,11 +16984,11 @@ function HistoryView({ state, refresh }) {
 	const [s, setS] = d(() => parseHash(location.hash));
 	const [showLines, setShowLines] = d(readLines);
 	const [showDesc, setShowDesc] = d(readDesc);
-	const [limit, setLimit] = d(HISTORY_PAGE_SIZE);
+	const [limit, setLimit] = useKept("tasks", HISTORY_PAGE_SIZE);
 	const [grouped, setGrouped] = d(readGroup);
 	const [opened, setOpened] = d(readOpened);
 	const [shut, setShut] = d(() => /* @__PURE__ */ new Set());
-	const [groupLimit, setGroupLimit] = d({});
+	const [groupLimit, setGroupLimit] = useKept("teamTasks", {});
 	const inputRef = A(null);
 	h(() => {
 		const onHash = () => {
@@ -16886,7 +17024,7 @@ function HistoryView({ state, refresh }) {
 		setLimit(HISTORY_PAGE_SIZE);
 		setGroupLimit({});
 		setShut(/* @__PURE__ */ new Set());
-		history.replaceState(null, "", historyHash(next));
+		history.replaceState(history.state, "", historyHash(next));
 	};
 	const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
 	const [allTasks, setAllTasks] = d([]);
@@ -17224,40 +17362,6 @@ function takePlace() {
 	} catch {
 		return null;
 	}
-}
-var viewTop = () => scrollY + document.querySelector(".stage").getBoundingClientRect().top;
-var scrolled = () => ({
-	y: scrollY,
-	past: scrollY - viewTop()
-});
-var HANDS = [
-	"pointerdown",
-	"keydown",
-	"wheel",
-	"touchstart"
-];
-function returnTo({ y, past }) {
-	if (!y) return;
-	const stop = () => {
-		size.disconnect();
-		clearTimeout(timer);
-		for (const type of HANDS) removeEventListener(type, stop, true);
-	};
-	const go = () => {
-		const top = past > 0 ? viewTop() + past : y;
-		scrollTo({
-			top,
-			behavior: "instant"
-		});
-		if (Math.abs(scrollY - top) < 2) stop();
-	};
-	const size = new ResizeObserver(go);
-	const timer = setTimeout(stop, 5e3);
-	for (const type of HANDS) addEventListener(type, stop, {
-		capture: true,
-		passive: true
-	});
-	size.observe(document.body);
 }
 //#endregion
 //#region web/src/terminal-fit.js
@@ -18052,8 +18156,9 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
   </li>`;
 }
 function Resolved({ rows, now, back }) {
+	const [open, setOpen] = useKept("closed", false);
 	if (!rows.length) return null;
-	return m$1`<details class="need-rest brief-closed">
+	return m$1`<details class="need-rest brief-closed" open=${open} onToggle=${(e) => setOpen(e.currentTarget.open)}>
     <summary>Closed by the brief · ${rows.length} in the last 7 days</summary>
     <ul>${rows.map((c) => m$1`<li key=${c.key}>
       <div>
@@ -18066,9 +18171,9 @@ function Resolved({ rows, now, back }) {
   </details>`;
 }
 function Rest({ rest, now, back }) {
-	const [all, setAll] = d(false);
+	const [all, setAll] = useKept("allChats", false), [open, setOpen] = useKept("chats", false);
 	if (!rest.length) return null;
-	return m$1`<details class="need-rest"><summary>${rest.length} more ${rest.length === 1 ? "chat ends" : "chats end"} with a message to you, without a question</summary>
+	return m$1`<details class="need-rest" open=${open} onToggle=${(e) => setOpen(e.currentTarget.open)}><summary>${rest.length} more ${rest.length === 1 ? "chat ends" : "chats end"} with a message to you, without a question</summary>
     <ul>${(all ? rest : rest.slice(0, SHOWN * 2)).map((c) => m$1`<li key=${c.key}>
       ${c.agent && m$1`<${Bee} node=${c.agent.node} flavor=${c.agent.flavor} working=${c.agent.activity?.status === "working"} error=${c.agent.activity?.error} />`}
       <a href=${agentHash(c.user, c.message.id)}><b>${c.user}</b> <span>${c.message.content.replace(/[\s*_\`#>|]+/g, " ").trim().slice(0, 200)}</span></a>
@@ -18079,7 +18184,7 @@ function Rest({ rest, now, back }) {
 }
 function Finished({ state, names }) {
 	const { since, clear } = useVisit(state.now);
-	const [all, setAll] = d(false);
+	const [all, setAll] = useKept("finished", false);
 	const done = finishedSince(state.tasks, since, state.now);
 	const live = state.recipients.filter((r) => r.pane_alive).map((r) => r.user_id);
 	return m$1`<section class="finished" aria-label="Finished tasks">
@@ -18138,7 +18243,7 @@ function Overview({ state, refresh, outbox, harness, onCreateTask, listInPage = 
 	_(() => {
 		order.current = cards.map((c) => c.key);
 	});
-	const [showAll, setShowAll] = d(false);
+	const [showAll, setShowAll] = useKept("cards", false);
 	const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || held.some((h) => h.key === c.key));
 	const [note, setNote] = d(null);
 	const move = (step, local) => async (card) => {
@@ -20597,12 +20702,12 @@ function session(recipient) {
 			let stored = null, over = false;
 			const opened = await openRecording((message, blob) => {
 				over = true;
-				if (blob) record({ into }, Promise.resolve({ blob }), stored?.id);
+				if (blob) record$1({ into }, Promise.resolve({ blob }), stored?.id);
 				else stored?.drop();
 				onFail(blob ? `${message} What was recorded goes into the message box.` : message);
 			}, signal, (piece) => stored?.piece(piece));
 			stored = startRecording(into);
-			const keep = () => record({ into }, opened.stop().then((blob) => blob ? { blob } : { error: "Nothing was recorded." }), stored.id);
+			const keep = () => record$1({ into }, opened.stop().then((blob) => blob ? { blob } : { error: "Nothing was recorded." }), stored.id);
 			return {
 				id: stored.id,
 				keep,
@@ -20613,7 +20718,7 @@ function session(recipient) {
 				}
 			};
 		},
-		send: (blob, id) => record({
+		send: (blob, id) => record$1({
 			recipient,
 			context: VOICE_CONTEXT,
 			seen_message_id: seenIn(recipient)
@@ -20845,7 +20950,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		const target = linked.current && el?.querySelector(`[data-message-id="${linked.current.id}"]`);
 		if (!target) return;
 		const at = target.getBoundingClientRect(), box = el.getBoundingClientRect();
-		el.scrollTop += at.top + at.height / 2 - box.top - box.height / 2;
+		el.scrollTop += at.height > el.clientHeight ? at.top - box.top - el.clientTop : at.top + at.height / 2 - box.top - box.height / 2;
 		Object.assign(linked.current, {
 			top: el.scrollTop,
 			height: el.scrollHeight
@@ -21004,7 +21109,7 @@ function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null
 		follower.current.unpin();
 		previousHistory.current = null;
 		target.scrollIntoView({
-			block: "center",
+			block: target.offsetHeight > el.clientHeight ? "start" : "center",
 			behavior: "instant"
 		});
 		if (!typing) target.focus({ preventScroll: true });
@@ -21400,9 +21505,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	const service = isServiceSender(user);
 	const readOnly = !!archived || service;
 	if (!r && !readOnly) return m$1`<div class="empty">No agent named "${user}".
-    <br /><br /><button class="mini" onClick=${() => {
-		location.hash = "#/";
-	}}>back to overview</button></div>`;
+    <br /><br /><button class="mini" onClick=${() => goBackTo("#/")}>back to overview</button></div>`;
 	const flavor = (r?.flavor || "generic").toLowerCase();
 	const status = r ? agentStatus(r) : "unknown";
 	const st = STATE[status] || STATE.unknown;
@@ -21452,9 +21555,7 @@ function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor
 	};
 	return m$1`<div class="agent-page">
     <div class="focus-top">
-      <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => {
-		location.hash = "#/";
-	}}>←<span class="focus-back-word"> back to overview</span></button>
+      <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => goBackTo("#/")}>←<span class="focus-back-word"> back to overview</span></button>
       ${newTask && m$1`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
         aria-label=${`Create task for ${user}`} title="New task (Alt+T)" onClick=${newTask}>+ task</button>`}
       ${crew && m$1`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
@@ -21554,7 +21655,7 @@ function useSupervisorShortcut(state, route) {
 		if (route !== "#/supervisor" || !loaded) return;
 		const id = supervisorTarget(stateRef.current);
 		if (id) requestFullTerminal(id);
-		history.replaceState(null, "", id ? agentHash(id) : "#/");
+		history.replaceState(history.state, "", id ? agentHash(id) : "#/");
 		dispatchEvent(new HashChangeEvent("hashchange"));
 	}, [route, loaded]);
 }
@@ -21733,7 +21834,7 @@ function App() {
 		};
 	}, []);
 	const closeRefTask = () => {
-		if (parseTaskComment(location.hash)) history.replaceState(null, "", taskHref(refTask.id));
+		if (parseTaskComment(location.hash)) history.replaceState(history.state, "", taskHref(refTask.id));
 		setRefTask(null);
 	};
 	h(() => {
@@ -21943,7 +22044,6 @@ function App() {
 	keepPlace(() => ({
 		harness,
 		conversation: conversation.current,
-		window: scrolled(),
 		roster: drawerRef.current?.querySelector(".roster")?.scrollTop ?? 0,
 		seen: {
 			...seen.current,
@@ -21953,7 +22053,6 @@ function App() {
 	const loaded = !!state;
 	_(() => {
 		if (!loaded || !before) return;
-		returnTo(before.window);
 		const roster = drawerRef.current?.querySelector(".roster");
 		if (roster) roster.scrollTop = before.roster;
 	}, [loaded]);
@@ -21966,20 +22065,17 @@ function App() {
 		onHistory,
 		boardKey
 	});
-	h(() => {
+	_(() => {
+		if (!loaded) return;
 		const before = previousView.current;
 		previousView.current = {
 			focusUser,
 			onHistory,
 			boardKey
 		};
+		if (arrive()) return;
 		if ((before.focusUser !== focusUser || before.onHistory !== onHistory || before.boardKey !== boardKey) && compact) document.querySelector(".stage")?.scrollIntoView({ block: "start" });
-	}, [
-		focusUser,
-		onHistory,
-		boardKey,
-		compact
-	]);
+	}, [route, loaded]);
 	const poll = (refresh = true) => {
 		const job = polling.current;
 		if (!job.active) return Promise.resolve();
@@ -22236,6 +22332,7 @@ function App() {
   </main></${PageState.Provider}></${BeeProvider}>`;
 }
 startTheme();
+startPlaces();
 openLinksInSafari();
 R(m$1`<${App} />`, document.getElementById("app"));
 //#endregion

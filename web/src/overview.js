@@ -13,6 +13,7 @@ import { historyHash } from "./history.js";
 import { IdleCompactPanel } from "./idle-compact.js";
 import { machineList, oldBuzz } from "./machines.js";
 import { taskHref } from "./markdown.js";
+import { useKept } from "./place.js";
 import { Prose } from "./prose.js";
 import { Bee, focusHash, plural, rel } from "./shared.js";
 import { readJSON, writeJSON } from "./storage.js";
@@ -126,8 +127,9 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
 }
 
 function Resolved({ rows, now, back }) {
+  const [open, setOpen] = useKept("closed", false);
   if (!rows.length) return null;
-  return html`<details class="need-rest brief-closed">
+  return html`<details class="need-rest brief-closed" open=${open} onToggle=${e => setOpen(e.currentTarget.open)}>
     <summary>Closed by the brief · ${rows.length} in the last 7 days</summary>
     <ul>${rows.map(c => html`<li key=${c.key}>
       <div>
@@ -143,9 +145,9 @@ function Resolved({ rows, now, back }) {
 }
 
 function Rest({ rest, now, back }) {
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useKept("allChats", false), [open, setOpen] = useKept("chats", false);
   if (!rest.length) return null;
-  return html`<details class="need-rest"><summary>${rest.length} more ${rest.length === 1 ? "chat ends" : "chats end"} with a message to you, without a question</summary>
+  return html`<details class="need-rest" open=${open} onToggle=${e => setOpen(e.currentTarget.open)}><summary>${rest.length} more ${rest.length === 1 ? "chat ends" : "chats end"} with a message to you, without a question</summary>
     <ul>${(all ? rest : rest.slice(0, SHOWN * 2)).map(c => html`<li key=${c.key}>
       ${c.agent && html`<${Bee} node=${c.agent.node} flavor=${c.agent.flavor} working=${c.agent.activity?.status === "working"} error=${c.agent.activity?.error} />`}
       <a href=${agentHash(c.user, c.message.id)}><b>${c.user}</b> <span>${c.message.content.replace(/[\s*_\`#>|]+/g, " ").trim().slice(0, 200)}</span></a>
@@ -157,7 +159,7 @@ function Rest({ rest, now, back }) {
 
 function Finished({ state, names }) {
   const { since, clear } = useVisit(state.now);
-  const [all, setAll] = useState(false);
+  const [all, setAll] = useKept("finished", false);
   const done = finishedSince(state.tasks, since, state.now);
   const live = state.recipients.filter(r => r.pane_alive).map(r => r.user_id);
   return html`<section class="finished" aria-label="Finished tasks">
@@ -212,7 +214,7 @@ export function Overview({ state, refresh, outbox, harness, onCreateTask, listIn
   const cards = busy ? inOldOrder(all, order.current) : all;
   useLayoutEffect(() => { order.current = cards.map(c => c.key); });
   // One in use shows wherever it stands.
-  const [showAll, setShowAll] = useState(false);
+  const [showAll, setShowAll] = useKept("cards", false);
   const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || held.some(h => h.key === c.key));
   const [note, setNote] = useState(null); // {key, text}: why the hub did not close or reopen it
   // A question of the list is closed on the hub, for every device.

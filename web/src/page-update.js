@@ -74,25 +74,3 @@ export function takePlace() {
     return kept?.hash === location.hash ? kept : null;
   } catch { return null; }
 }
-
-// How far the window is scrolled, and how far past the top of the view: what
-// stands above that (the update's line, the usage) can differ after the reload.
-const viewTop = () => scrollY + document.querySelector(".stage").getBoundingClientRect().top;
-export const scrolled = () => ({ y: scrollY, past: scrollY - viewTop() });
-
-// Put the window back there. The page grows as its parts load, so this goes
-// on for a moment, until it fits or the owner scrolls.
-const HANDS = ["pointerdown", "keydown", "wheel", "touchstart"];
-export function returnTo({ y, past }) {
-  if (!y) return;
-  const stop = () => { size.disconnect(); clearTimeout(timer); for (const type of HANDS) removeEventListener(type, stop, true); };
-  const go = () => {
-    const top = past > 0 ? viewTop() + past : y;
-    scrollTo({ top, behavior: "instant" });
-    if (Math.abs(scrollY - top) < 2) stop();
-  };
-  const size = new ResizeObserver(go);
-  const timer = setTimeout(stop, 5000);
-  for (const type of HANDS) addEventListener(type, stop, { capture: true, passive: true });
-  size.observe(document.body);
-}

@@ -43,7 +43,7 @@ export function useSupervisorShortcut(state, route) {
     if (route !== SUPERVISOR_ROUTE || !loaded) return;
     const id = supervisorTarget(stateRef.current);
     if (id) requestFullTerminal(id);
-    history.replaceState(null, "", id ? agentHash(id) : "#/");
+    history.replaceState(history.state, "", id ? agentHash(id) : "#/");
     dispatchEvent(new HashChangeEvent("hashchange"));
   }, [route, loaded]);
 }

@@ -23,7 +23,7 @@ export function messageParam(query) {
 // In-page search uses this for its next/previous matches; replacing the entry
 // keeps one address bar entry per conversation rather than one per match.
 export function showAgentMessage(user, messageId) {
-  history.replaceState(null, "", agentHash(user, messageId));
+  history.replaceState(history.state, "", agentHash(user, messageId));
   const event = typeof HashChangeEvent === "function" ? new HashChangeEvent("hashchange") : new Event("hashchange");
   dispatchEvent(event);
 }
