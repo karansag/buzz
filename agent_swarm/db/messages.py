@@ -102,6 +102,7 @@ def record_message(
     sender_session: str | None = None,
     notify: int = 0,
     asks: str | None = None,
+    replaces: int | None = None,
     owner_seen: int | None = None,
 ) -> int:
     """Store a message. `status` is one of MESSAGE_STATUSES. `lineage` is
@@ -159,7 +160,7 @@ def record_message(
     )
     message_index.add(conn, cur.lastrowid, content, context)
     if asks:
-        decisions.marked(conn, cur.lastrowid, sender, asks, now, notify=bool(notify))
+        decisions.marked(conn, cur.lastrowid, sender, asks, now, notify=bool(notify), replaces=replaces)
     return int(cur.lastrowid)
 
 
@@ -179,7 +180,7 @@ def record_service_message(conn: sqlite3.Connection, sender: str, content: str, 
 
 @_writes
 def record_notification(conn: sqlite3.Connection, sender: str, content: str,
-                        context: str | None = None, *, asks=None, client_id=None) -> int:
+                        context: str | None = None, *, asks=None, replaces=None, client_id=None) -> int:
     """Check limits and store together, including across hub connections."""
     now = time.time()
     day = now // 86400 * 86400
@@ -208,7 +209,7 @@ def record_notification(conn: sqlite3.Connection, sender: str, content: str,
     if waits:
         raise NotificationLimit(max(1, math.ceil(max(waits))))
     mid = record_message(conn, sender, "owner", context, content, "delivered", notify=1,
-                         client_id=client_id, asks=asks)
+                         client_id=client_id, asks=asks, replaces=replaces)
     return mid
 
 

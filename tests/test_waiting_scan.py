@@ -420,3 +420,16 @@ def test_agent_thread_is_not_proof_the_agent_wrote_it(c, context):
     else:
         assert response.status_code == 409
         assert read(c) == before
+
+
+def test_a_question_asked_again_is_not_answered_and_stays_closed(c):
+    mid = ask(c, None, content="Run again?")
+    assert submit(c, found=[found(mid)]).is_success
+    new = ask(c, "run again")
+    (old,) = [e for e in read(c)["items"] if e["message_id"] == mid]
+    assert (old["state"], old["closed_by"], old["reply_message_id"]) == ("not_needed", "vole", new)
+    batch = dict(run_id="two", expected_cursor=read(c)["cursor"])
+    for wrong in ({"still_open": [ref(old)]}, {"found": [found(mid, version=old["version"])]}, {"found": [found(mid, "other")]},
+                  {"answered": [ref(old, reply_message_id=new)]}, {"found": [found(new)]}):
+        assert not submit(c, **batch, **wrong).is_success
+    assert [e["message_id"] for e in items(c)] == [new]

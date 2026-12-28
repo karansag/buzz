@@ -36,7 +36,7 @@ export function useHeldCards(outbox) {
   const use = (card, { here: isHere, words, done }) => {
     if (isHere || words) setCards(list => {
       if (list.some(c => c.key === card.key)) return list;
-      const { agent, ...kept } = card; // the agent as it is now comes from the state
+      const { agent, earlier, ...kept } = card; // the agent as it is now comes from the state
       writeJSON(KEY, [...readJSON(KEY, []).filter(c => c.key !== card.key), kept]);
       return [...list, kept];
     });

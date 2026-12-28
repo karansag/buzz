@@ -633,11 +633,17 @@ def upload_attachment(path: str) -> str:
     return r.json()["name"]
 
 
+def _check_replaces(args) -> None:
+    if getattr(args, "replaces", None) is not None and not getattr(args, "asks", None):
+        raise HubError("--replaces needs --asks with the new question")
+
+
 def cmd_send(args: argparse.Namespace) -> int:
     attach = getattr(args, "attach", None) or []
     asks = getattr(args, "asks", None)
     if asks is not None and (args.to != "owner" or getattr(args, "as_service", None)):
         raise HubError("--asks requires an agent sending to the owner")
+    _check_replaces(args)
     if args.message is None and not attach and not asks:
         raise HubError("give --message, --attach, or both")
     if name := getattr(args, "as_service", None):
@@ -651,6 +657,8 @@ def cmd_send(args: argparse.Namespace) -> int:
                "content": args.message or ""}
     if asks is not None:
         payload["asks"] = asks
+        if args.replaces is not None:
+            payload["replaces"] = args.replaces
     if attach:
         payload["attachments"] = [upload_attachment(path) for path in attach]
     if getattr(args, "reply_to", None) is not None:
@@ -664,6 +672,7 @@ def cmd_notify(args: argparse.Namespace) -> int:
     asks = getattr(args, "asks", None)
     if asks is not None and getattr(args, "as_service", None):
         raise HubError("--asks requires an agent")
+    _check_replaces(args)
     if name := getattr(args, "as_service", None):
         if args.pane:
             raise HubError("service notifications do not accept --pane")
@@ -674,6 +683,8 @@ def cmd_notify(args: argparse.Namespace) -> int:
     payload = {**_identity_payload(who), "content": args.text, "context": args.context}
     if asks is not None:
         payload["asks"] = asks
+        if args.replaces is not None:
+            payload["replaces"] = args.replaces
     return _report(hub_request("POST", "/notify", json=payload, timeout=10))
 
 
@@ -1861,6 +1872,8 @@ def main(argv: list[str] | None = None) -> int:
     ntf.set_defaults(func=cmd_notify)
     for command in (snd, ntf):
         command.add_argument("--asks", help="one decision needed from the owner, not an offer")
+        command.add_argument("--replaces", type=int, metavar="ID",
+                             help="with --asks: your open question that this one asks again in other words")
     token = sub.add_parser("waiting-token", help="owner only, create or rotate the local brief credential")
     token.add_argument("--revoke", action="store_true")
     token.set_defaults(func=cmd_waiting_token)

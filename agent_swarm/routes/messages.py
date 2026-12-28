@@ -34,6 +34,7 @@ ATTACHMENTS_FIELD = dict(
 
 class SendReq(ActorFields):
     asks: str | None = None
+    replaces: int | None = None
     model_config = ConfigDict(extra="forbid")
 
     recipient: str = Field(min_length=1)
@@ -68,6 +69,7 @@ class OwnerCancelReq(BaseModel):
 
 class NotifyReq(ActorFields):
     asks: str | None = None
+    replaces: int | None = None
     model_config = ConfigDict(extra="forbid")
 
     content: str = Field(min_length=1, max_length=db.MAX_TEXT_LENGTH)
@@ -156,8 +158,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if not row or tuple(row) != (asks, notify):
             raise decisions.Conflict("client id already used with another question or send type")
 
-    def hints(sender, content, asks, mid):
-        lines = []
+    def hints(sender, content, asks, mid, replaces=None):
+        lines, more = [], {}
         if asks is not None and not hub.conn.execute(
                 "SELECT 1 FROM waiting_entries WHERE message_id=? AND origin IN ('agent','notify')", (mid,)).fetchone():
             try:
@@ -170,16 +172,26 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             lines.append("Use --asks for a decision you need, not a courtesy offer.")
         if not asks and content.rstrip().endswith("?"):
             lines.append('For a decision, add --asks "One question?" to send or notify.')
-        if hint := decisions.hint(hub.conn, sender):
+        gone = decisions.replaced(hub.conn, mid) if asks else {}
+        # The same short words can be another decision, and only the agent knows.
+        if equal := [f"{ident} (message {old})" if old else str(ident) for ident, old in gone.items() if ident != replaces]:
+            lines.append(f"This took the place of your question {', '.join(equal)}, which had the same text. "
+                         "If that was another decision, ask it again and name its subject.")
+        if replaces is not None and replaces not in gone:
+            lines.append(f"Question {replaces} was not replaced: that needs --asks and an open question of your own.")
+        if asks is not None and (others := decisions.others(hub.conn, sender, mid)):
+            more["other_open_questions"] = others
+            lines.append("You have other open questions. Close each one that is settled or that asks the same as this one.")
+        elif hint := decisions.hint(hub.conn, sender):
             lines.append(hint)
-        return {"hint": " ".join(lines)} if lines else {}
+        return {**({"hint": " ".join(lines)} if lines else {}), **more}
 
-    def _notify(sender: str, content: str, context: str | None, asks=None, client_id=None):
+    def _notify(sender: str, content: str, context: str | None, asks=None, client_id=None, replaces=None):
         if not content.strip() or "\0" in content:
             raise HTTPException(status_code=422, detail="notification text must be nonempty and contain no NUL characters")
         content = with_question(content, asks)
         try:
-            mid = db.record_notification(hub.conn, sender, content, context, asks=asks, client_id=client_id)
+            mid = db.record_notification(hub.conn, sender, content, context, asks=asks, client_id=client_id, replaces=replaces)
         except db.DuplicateMessage as dup:
             mid = dup.existing["id"]
             check_question(mid, asks, True)
@@ -194,8 +206,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                client_id: str | None = Header(None, alias="X-Buzz-Client-Id", min_length=1, max_length=100)):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
-        result = _notify(sender, req.content, req.context, req.asks, client_id)
-        return {**result, **hints(sender, req.content, req.asks, result["message_id"])}
+        result = _notify(sender, req.content, req.context, req.asks, client_id, req.replaces)
+        return {**result, **hints(sender, req.content, req.asks, result["message_id"], req.replaces)}
 
     @app.post("/service-senders/{name}/token")
     def register_service(name: str, req: ServiceRegistration, request: Request):
@@ -259,14 +271,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             try:
                 mid = db.record_message(
                     hub.conn, sender, OWNER, req.context, content, status="delivered",
-                    attachments=files, reply_to=req.reply_to, client_id=client_id, asks=req.asks,
+                    attachments=files, reply_to=req.reply_to, client_id=client_id, asks=req.asks, replaces=req.replaces,
                 )
             except db.DuplicateMessage as dup:
                 mid = dup.existing["id"]
                 check_question(mid, req.asks, False)
                 hub.require_same(dup.existing, OWNER, content, req.context, files, req.reply_to)
             return {"ok": True, "status": "delivered", "message_id": mid,
-                    "delivered_to_pane": None, "delivery_error": None, **hints(sender, content, req.asks, mid)}
+                    "delivered_to_pane": None, "delivery_error": None, **hints(sender, content, req.asks, mid, req.replaces)}
         recipient = db.get_recipient(hub.conn, target)
         try:
             if recipient is None:

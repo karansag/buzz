@@ -42,7 +42,7 @@ export function needs(state, aside = [], held = []) {
   const open = new Set();
   for (const w of waiting) {
     const card = { key: keyOf(w), kind: "question", why: w.why, id: w.id, version: w.version, question: w.question, maybeAnswered: !!w.maybe_answered, tasks: w.tasks, reason: w.reason,
-      user: w.user_id, agent: agents.get(w.user_id), at: w.message.ts, message: w.message, newest: newestOf(w.user_id, waiting) };
+      user: w.user_id, agent: agents.get(w.user_id), at: w.message.ts, message: w.message, newest: newestOf(w.user_id, waiting), under: heldBy.get(keyOf(w))?.under };
     // The hub keeps what the owner closed of the list; this browser the others.
     const aside = w.id ? !!w.closed : off.has(card.key) && w.why !== "last";
     if (heldBy.has(card.key) && (w.why === "last" || aside)) continue;
@@ -53,6 +53,29 @@ export function needs(state, aside = [], held = []) {
   kinds.question.unshift(...held.filter(h => !open.has(h.key)).map(h => ({ ...h, agent: agents.get(h.user), changed: newer(h, waiting) || "gone" })));
   const oldest = (a, b) => (a.at ?? 0) - (b.at ?? 0);
   return { cards: [...kinds.screen.sort(oldest), ...kinds.question, ...kinds.stuck.sort(oldest), ...kinds.error.sort(oldest)], rest };
+}
+
+/** The cards that show, each with `earlier`: its agent's other questions that
+ * may have an answer, newest first. They fold under the newest one that waits
+ * for sure, or the newest of all. `held`: a card in use stays where it was,
+ * in a fold (`under`) or out of it. `was`: while the owner is at a card, the
+ * place that every card had, by key. */
+export function folded(cards, held = [], was = new Map()) {
+  const inUse = new Set(held.map(h => h.key)), users = new Map(), top = new Set(cards);
+  for (const c of cards) if (c.kind === "question") users.set(c.user, [...(users.get(c.user) || []), c]);
+  const under = new Map();
+  for (const all of users.values()) {
+    const newest = [...all].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+    const folds = c => (was.has(c.key) ? was.get(c.key) : inUse.has(c.key) ? c.under : c.id && c.maybeAnswered);
+    const host = newest.find(c => !folds(c)) || newest[0];
+    for (const c of newest) {
+      if (c === host || !folds(c)) continue;
+      top.delete(c);
+      const over = newest.find(h => h.key === was.get(c.key) && !folds(h)) || host;
+      under.set(over, [...(under.get(over) || []), { ...c, under: over.key }]);
+    }
+  }
+  return cards.filter(c => top.has(c)).map(c => ({ ...c, under: null, earlier: under.get(c) || [] }));
 }
 
 // Away this long, and the next look at the overview is another visit.

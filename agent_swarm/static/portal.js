@@ -15730,7 +15730,7 @@ function useHeldCards(outbox) {
 	const use = (card, { here: isHere, words, done }) => {
 		if (isHere || words) setCards((list) => {
 			if (list.some((c) => c.key === card.key)) return list;
-			const { agent, ...kept } = card;
+			const { agent, earlier, ...kept } = card;
 			writeJSON(KEY, [...readJSON(KEY, []).filter((c) => c.key !== card.key), kept]);
 			return [...list, kept];
 		});
@@ -17969,7 +17969,8 @@ function needs(state, aside = [], held = []) {
 			agent: agents.get(w.user_id),
 			at: w.message.ts,
 			message: w.message,
-			newest: newestOf(w.user_id, waiting)
+			newest: newestOf(w.user_id, waiting),
+			under: heldBy.get(keyOf(w))?.under
 		};
 		const aside = w.id ? !!w.closed : off.has(card.key) && w.why !== "last";
 		if (heldBy.has(card.key) && (w.why === "last" || aside)) continue;
@@ -18004,6 +18005,35 @@ function needs(state, aside = [], held = []) {
 		],
 		rest
 	};
+}
+/** The cards that show, each with `earlier`: its agent's other questions that
+* may have an answer, newest first. They fold under the newest one that waits
+* for sure, or the newest of all. `held`: a card in use stays where it was,
+* in a fold (`under`) or out of it. `was`: while the owner is at a card, the
+* place that every card had, by key. */
+function folded(cards, held = [], was = /* @__PURE__ */ new Map()) {
+	const inUse = new Set(held.map((h) => h.key)), users = /* @__PURE__ */ new Map(), top = new Set(cards);
+	for (const c of cards) if (c.kind === "question") users.set(c.user, [...users.get(c.user) || [], c]);
+	const under = /* @__PURE__ */ new Map();
+	for (const all of users.values()) {
+		const newest = [...all].sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+		const folds = (c) => was.has(c.key) ? was.get(c.key) : inUse.has(c.key) ? c.under : c.id && c.maybeAnswered;
+		const host = newest.find((c) => !folds(c)) || newest[0];
+		for (const c of newest) {
+			if (c === host || !folds(c)) continue;
+			top.delete(c);
+			const over = newest.find((h) => h.key === was.get(c.key) && !folds(h)) || host;
+			under.set(over, [...under.get(over) || [], {
+				...c,
+				under: over.key
+			}]);
+		}
+	}
+	return cards.filter((c) => top.has(c)).map((c) => ({
+		...c,
+		under: null,
+		earlier: under.get(c) || []
+	}));
 }
 var DAY = 24 * 3600;
 /** The visit that a look at `now` belongs to: `since` is the end of the one
@@ -18101,7 +18131,11 @@ var behind = ({ question, message }) => {
 		files
 	};
 };
-function Need({ card, state, refresh, names, outbox, put, use, note }) {
+function Earlier({ card, open, toggle }) {
+	const n = card.earlier.length, before = card.earlier.every((c) => c.at <= card.at);
+	return m$1`<button type="button" class="need-link need-fold" aria-expanded=${open} onClick=${toggle}><span aria-hidden="true">${open ? "▾" : "▸"}</span> ${n} ${before ? "earlier" : "other"} ${n === 1 ? "question" : "questions"}, maybe answered</button>`;
+}
+function Need({ card, state, refresh, names, outbox, put, use, note, fold }) {
 	const { agent: r, user, kind } = card;
 	const [screen, setScreen] = d(false), [words, setWords] = d(false), [message, setMessage] = d(false);
 	const more = behind(card);
@@ -18109,7 +18143,7 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
 	const team = (state.teams || []).find((t) => t.id === r?.team_id);
 	const runs = kind === "stuck" ? card.stuck.running : true;
 	const sent = kind === "question" && outbox.find((i) => !i.into && i.recipient === user && (!i.reply_to || i.reply_to === card.message.id));
-	return m$1`<li class=${`need need-${kind}`}>
+	return m$1`<li class=${`need need-${kind} ${card.under ? "need-under" : ""}`}>
     <header>
       ${r && m$1`<${Bee} node=${r.node} flavor=${r.flavor} working=${r.activity?.status === "working"} error=${r.activity?.error} />`}
       <div><p><a class="need-name" href=${agentHash(user, card.message?.id)}>${user}</a> <span class="dim">${team?.name || "no team"}${r && !r.pane_alive ? " · stopped" : ""}${task ? ` · #${task.id} ${task.title}` : ""}</span></p>
@@ -18153,6 +18187,7 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
     </p>
     ${message && more && m$1`${more.words && m$1`<${MessageText} text=${card.message.content} names=${names} />`}<${AttachmentList} files=${more.files} />`}
     ${note && m$1`<p class="need-sent failed" role="alert">${note}</p>`}
+    ${card.earlier?.length > 0 && m$1`<${Earlier} card=${card} ...${fold} />`}
   </li>`;
 }
 function Resolved({ rows, now, back }) {
@@ -18238,13 +18273,16 @@ function Overview({ state, refresh, outbox, harness, onCreateTask, listInPage = 
 	const { aside, put, back } = useAside();
 	const { held, busy, use } = useHeldCards(outbox);
 	const { cards: all, rest } = needs(state, aside, held);
-	const order = A([]);
-	const cards = busy ? inOldOrder(all, order.current) : all;
+	const stood = A([]);
+	const cards = folded(busy ? inOldOrder(all, stood.current.map(([key]) => key)) : all, held, new Map(busy ? stood.current : []));
 	_(() => {
-		order.current = cards.map((c) => c.key);
+		stood.current = cards.flatMap((c) => [c, ...c.earlier]).map((c) => [c.key, c.under]);
 	});
+	const [unfolded, setUnfolded] = useKept("earlier", []);
+	const inUse = (c) => held.some((h) => h.key === c.key);
 	const [showAll, setShowAll] = useKept("cards", false);
-	const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || held.some((h) => h.key === c.key));
+	const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || inUse(c) || c.earlier.some(inUse));
+	const listed = shown.flatMap((c) => [c, ...c.earlier.filter((e) => unfolded.includes(c.user) || inUse(e))]);
 	const [note, setNote] = d(null);
 	const move = (step, local) => async (card) => {
 		if (!card.id) return local(card.key);
@@ -18265,12 +18303,16 @@ function Overview({ state, refresh, outbox, harness, onCreateTask, listInPage = 
     ${listInPage && m$1`<${AgentList}>${agentsPanel}</${AgentList}>`}
     <div class="overview-columns">
       <div>
-        <ul class="needs" ref=${needsList} tabindex="-1" aria-label="What waits for you">${shown.map((card) => m$1`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
-          put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text} />`)}</ul>
+        <ul class="needs" ref=${needsList} tabindex="-1" aria-label="What waits for you">${listed.map((card) => m$1`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
+          put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text}
+          fold=${{
+		open: unfolded.includes(card.user),
+		toggle: () => setUnfolded((list) => list.includes(card.user) ? list.filter((u) => u !== card.user) : [...list, card.user])
+	}} />`)}</ul>
         ${shown.length < cards.length && m$1`<button type="button" class="act need-all" onClick=${() => setShowAll(true)}>show all ${cards.length}</button>`}
         <${Resolved} rows=${rest.filter((c) => c.resolution)} now=${state.now} back=${move("reopen", back)} />
         <${Rest} rest=${rest.filter((c) => !c.resolution)} now=${state.now} back=${move("reopen", back)} />
-        ${note && !cards.some((c) => c.key === note.key) && m$1`<p class="need-sent failed" role="alert">${note.text}</p>`}
+        ${note && !listed.some((c) => c.key === note.key) && m$1`<p class="need-sent failed" role="alert">${note.text}</p>`}
         <${Finished} state=${state} names=${names} />
       </div>
       ${!listInPage && m$1`<${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />`}

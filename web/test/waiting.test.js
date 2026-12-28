@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { VISIT_GAP, finishedSince, needs, visitAt } from "../src/waiting.js";
+import { VISIT_GAP, finishedSince, folded, needs, visitAt } from "../src/waiting.js";
 
 const HOUR = 3600, now = 1e6;
 const agent = (user_id, activity = {}, pane_alive = true) => ({ user_id, pane_alive, activity: { status: "idle", since: now - 60, ...activity } });
@@ -74,4 +74,22 @@ test("a card in use keeps its message and its key, whatever the hub says meanwhi
   // The queen puts the same message on the list.
   const { cards } = needs(at([asked("a", 7, "asked", { id: 3, version: 5 })]), [], [held]);
   assert.deepEqual(cards.map(c => [c.key, c.id, c.version, c.changed]), [["w:7", 3, 5, null]]);
+});
+
+test("an agent's questions that may have an answer fold under its newest card", () => {
+  const q = (user, id, maybeAnswered, at = id) => ({ key: `w:${id}`, kind: "question", id, user, at, maybeAnswered });
+  const see = (cards, ...rest) => folded(cards, ...rest).map(c => [c.key, ...c.earlier.map(e => e.key)].join(" "));
+  assert.deepEqual(see([q("a", 3), q("b", 9), q("a", 1, true), q("a", 2, true)]), ["w:3 w:2 w:1", "w:9"]);
+  // Those that wait for sure are decisions of their own.
+  assert.deepEqual(see([q("a", 3), q("a", 1), q("a", 2, true)]), ["w:3 w:2", "w:1"]);
+  assert.deepEqual(see([q("a", 1, true), q("a", 2, true), q("b", 4, true)]), ["w:2 w:1", "w:4"]);
+  assert.deepEqual(see([{ key: "a:a", kind: "screen", user: "a", at: 9 }, q("a", 1, true)]), ["a:a", "w:1"]);
+  // One in use stays where it is: out of a fold, or in it.
+  const out = q("a", 1, true), within = { ...q("a", 1, true), under: "w:2" };
+  assert.deepEqual(see([q("a", 3), out, q("a", 2, true)], [out]), ["w:3 w:2", "w:1"]);
+  assert.deepEqual(see([q("a", 3), within], [within]), ["w:3 w:1"]);
+  assert.deepEqual(see([within], [within]), ["w:1"]);
+  // While the owner is at one, nothing folds and nothing changes its card.
+  const was = new Map([["w:2", null], ["w:1", "w:2"]]);
+  assert.deepEqual(see([q("a", 2, true), within, q("a", 3)], [within], was), ["w:2 w:1", "w:3"]);
 });

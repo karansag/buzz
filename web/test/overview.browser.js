@@ -492,7 +492,7 @@ for (const [what, next] of [['asks something else', ask('owl', 950, 'Shall I del
       await box.press('Enter');
       await card.waitFor({ state: 'detached' });
       assert.deepEqual(sent.map(s => [s.content, s.reply_to, s.seen_message_id]), [['Yes, do', 903, 903]]);
-      assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('agent-swarm:overview-answers'))), []);
+      await page.waitForFunction(() => localStorage.getItem('agent-swarm:overview-answers') === '[]'); // a moment after the card
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });
@@ -660,6 +660,100 @@ for (const width of [390, 1440]) test(`the brief's closed list links to the evid
     await question.waitFor();
     assert.deepEqual(calls, [{ version: 3 }]);
     assert.equal(await panel.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// One question asked three times in other words, and another decision of the same agent.
+const ago = (minutes, w) => ({ ...w, message: { ...w.message, ts: now - minutes * 60 } });
+const three = state => { state.waiting = [ago(1, listed('alpha-3', 34, 'Merge the seven pull requests?', 'All seven are green.')), ago(50, listed('alpha-3', 20, 'Delete run 5?', 'Run 5 has no use now.')),
+  ago(23, listed('alpha-3', 30, 'May I merge the seven?', 'Six are green.', { maybe_answered: true })), ago(11, listed('alpha-3', 32, 'Shall I also merge the fix requests?', 'The last one is green.', { maybe_answered: true })),
+  ago(5, listed('fox', 40, 'Which name?', 'Two names are free.', { maybe_answered: true })), ago(9, listed('fox', 39, 'Which color?', 'Two colors are free.', { maybe_answered: true }))]; };
+const asks = page => page.locator('.need-asked').allTextContents();
+
+for (const width of [390, 1440]) {
+  test(`questions that may have an answer fold under the agent's newest card, at ${width}px`, async () => {
+    const { page, errors, sent } = await open(width, { change: three });
+    try {
+      assert.deepEqual(await asks(page), ['Merge the seven pull requests?', 'Delete run 5?', 'Which name?']);
+      assert.match(await page.locator('.overview-top h2').innerText(), /^6 things wait for you/);
+      assert.equal(await page.locator('.need').count(), 6); // with a screen, a stuck agent and an error
+      const fold = page.getByRole('button', { name: '2 earlier questions, maybe answered' });
+      assert.equal(await page.getByRole('button', { name: '1 earlier question, maybe answered' }).count(), 1);
+      assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+      if (width === 390) assert.ok((await fold.boundingBox()).height >= 44);
+      await fold.click();
+      assert.deepEqual(await asks(page), ['Merge the seven pull requests?', 'Shall I also merge the fix requests?', 'May I merge the seven?', 'Delete run 5?', 'Which name?']);
+      assert.match(await page.locator('.overview-top h2').innerText(), /^6 things/);
+      // With all that a card has.
+      const old = page.locator('.need', { hasText: 'May I merge the seven?' });
+      await old.getByRole('button', { name: 'Show message' }).click();
+      await old.getByText('Six are green.').waitFor();
+      assert.match(await old.getByRole('link', { name: 'open chat' }).getAttribute('href'), /m=830$/);
+      assert.equal(await old.getByRole('button', { name: 'no answer needed' }).isEnabled(), true);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await old.getByRole('textbox').fill('Yes, all seven');
+      await old.getByRole('textbox').press('Enter');
+      while (!sent.length) await page.waitForTimeout(50);
+      assert.deepEqual(sent.map(s => [s.recipient, s.content, s.reply_to]), [['alpha-3', 'Yes, all seven', 830]]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
+  test(`words in a card are safe when it would fold, in a fold and after a reload, at ${width}px`, async () => {
+    const { page, errors, state, sent } = await open(width, { change: three });
+    const need = text => page.locator('.need', { hasText: text });
+    try {
+      // In the fold: a new question comes, and the box stays where it is, with the cursor.
+      await page.getByRole('button', { name: '2 earlier questions' }).click();
+      const box = need('May I merge the seven?').getByRole('textbox');
+      await box.click();
+      await page.keyboard.type('Yes, ');
+      const y = (await box.boundingBox()).y;
+      state.waiting = [ago(0, listed('alpha-3', 36, 'Close the old issue?', 'It is fixed.')), ...state.waiting];
+      state.waiting.find(w => w.id === 34).maybe_answered = true;
+      await need('Close the old issue?').waitFor();
+      await page.keyboard.type('all');
+      assert.equal(await box.inputValue(), 'Yes, all');
+      assert.ok(Math.abs((await box.boundingBox()).y - y) < 60);
+      // Later the others fold; the one with words shows, also in a closed fold and after a reload.
+      await page.evaluate(() => document.activeElement.blur());
+      await need('Merge the seven pull requests?').and(page.locator('.need-under')).waitFor();
+      await page.getByRole('button', { name: '3 earlier questions' }).click();
+      await page.reload();
+      await need('Close the old issue?').waitFor();
+      assert.deepEqual((await asks(page)).filter(t => t !== 'Which name?'), ['Close the old issue?', 'May I merge the seven?', 'Delete run 5?']);
+      assert.equal(await box.inputValue(), 'Yes, all');
+      await box.press('Enter');
+      while (!sent.length) await page.waitForTimeout(50);
+      assert.deepEqual(sent.map(s => [s.content, s.reply_to]), [['Yes, all', 830]]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+for (const width of [390, 1440]) for (const place of ['alone', 'in a fold']) for (const [how, text] of [['with the same text', 'mark the PRs ready'], ['in other words', 'Mark the PRs ready and merge them?']])
+  test(`"yes" in the box stays an answer to what the owner read when the question comes again ${how}, ${place}, at ${width}px`, async () => {
+  const old = listed('alpha-3', 30, 'Mark the PRs ready?', 'All are green.', { maybe_answered: place !== 'alone' });
+  const { page, errors, state, sent } = await open(width, { change: s => { s.waiting = [...(place === 'alone' ? [] : [ago(1, listed('alpha-3', 31, 'Delete run 5?', 'No use.'))]), ago(9, old)]; } });
+  const need = text => page.locator('.need', { hasText: text }), card = need('Mark the PRs ready?');
+  const next = page.locator('.need', { has: page.locator('.need-asked', { hasText: new RegExp(`^${text.replace('?', '\\?')}$`) }) });
+  try {
+    if (place !== 'alone') await page.getByRole('button', { name: '1 earlier question' }).click();
+    await card.getByRole('textbox').click();
+    await page.keyboard.type('yes');
+    state.waiting = [ago(0, listed('alpha-3', 34, text, 'And one more.')), ...state.waiting.filter(w => w.id !== 30)];
+    await next.waitFor();
+    // Two cards: the old one with "yes", and the new one with an empty box.
+    assert.equal(await page.locator('.need-asked', { hasText: /mark the PRs ready/i }).count(), 2);
+    assert.equal(await card.getByRole('textbox').inputValue(), 'yes');
+    assert.equal(await next.getByRole('textbox').inputValue(), '');
+    await card.locator('.need-changed').getByText('This box still answers the question above.').waitFor();
+    await card.getByRole('button', { name: 'Show message' }).click();
+    await card.getByText('All are green.').waitFor();
+    await card.getByRole('textbox').press('Enter');
+    while (!sent.length) await page.waitForTimeout(50);
+    assert.deepEqual(sent.map(s => [s.content, s.reply_to]), [['yes', 830]]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

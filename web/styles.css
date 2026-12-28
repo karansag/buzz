@@ -2090,6 +2090,8 @@ dialog.shortcuts h2::after { content: none; }
 .need { padding: 11px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent-dim); border-radius: 10px; background: var(--panel); overflow-wrap: anywhere; font-size: 13px; }
 .need-screen { border-left-color: var(--state-attention); }
 .need-stuck, .need-error { border-left-color: var(--alert); }
+.need-under { margin-left: 22px; border-left-color: var(--line); }
+.need .need-fold { display: block; margin-top: 4px; text-decoration: none; }
 .need header { display: flex; align-items: center; gap: 10px; }
 .need header > div { min-width: 0; line-height: 1.45; }
 .need p { margin: 0; }

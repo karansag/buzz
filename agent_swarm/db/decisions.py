@@ -133,8 +133,10 @@ def insert(
     links=(),
     reason=None,
     key="explicit",
+    room=True,
 ):
-    check_room(conn, agent, origin == "brief")
+    if room:
+        check_room(conn, agent, origin == "brief")
     cur = conn.execute(
         "INSERT INTO waiting_entries(source_agent,action_needed,origin,added_by,created_at,message_id,"
         "task_id,task_ids,reason,key) VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -154,20 +156,65 @@ def insert(
     return cur.lastrowid
 
 
-def marked(conn, mid, sender, question, ts, notify=False):
-    # A question is optional metadata. Losing it must not roll back the send.
+def same(text):
+    """A question without what does not make it another one: case, spaces, the end mark."""
+    words = " ".join(text.casefold().split())
+    return words.rstrip(" .!?…。！？") or words
+
+
+# A question that its agent asked again: closed, with the new message in the
+# reply slot. Only state='answered' says that the owner answered.
+AGAIN = "asked again in message "
+_AGAIN = f"o.state='not_needed' AND o.close_reason='{AGAIN}'||o.reply_message_id"
+
+
+def marked(conn, mid, sender, question, ts, notify=False, replaces=None):
+    """Put a sent question on the list, in the place of the agent's open ones
+    with the same text and of the one that it names."""
+    # A question is optional metadata. Losing it must not roll back the send,
+    # and an old one closes only when the new one is there.
+    conn.execute("SAVEPOINT question")
     try:
-        insert(
+        question = plain(question)
+        old = [r for r in conn.execute(
+            "SELECT * FROM waiting_entries WHERE source_agent=? AND state='open' ORDER BY id", (sender,))
+            if r["id"] == replaces or same(r["action_needed"]) == same(question)]
+        for row in old:
+            change(conn, row["id"], row["version"], "not_needed", sender, reason=f"{AGAIN}{mid}", reply=mid)
+        # A task's question stays one: with its link, and closed with the task.
+        task = next((r["task_id"] for r in old if r["task_id"]), None)
+        ident = insert(
             conn,
             agent=sender,
-            question=plain(question),
+            question=question,
             origin="notify" if notify else "agent",
             actor=sender,
             created=ts,
             mid=mid,
+            task=task,
+            room=not old,
         )
+        if links := sorted({t for r in old for t in json.loads(r["task_ids"])}):
+            conn.execute("UPDATE waiting_entries SET task_ids=? WHERE id=?", (json.dumps(links), ident))
     except (ValueError, sqlite3.IntegrityError):
-        pass
+        conn.execute("ROLLBACK TO question")
+    conn.execute("RELEASE question")
+
+
+def replaced(conn, mid):
+    """{id: message} of the closed entries that the question of message `mid` took the place of."""
+    return dict(conn.execute(
+        f"SELECT id, message_id FROM waiting_entries o WHERE reply_message_id=? AND {_AGAIN} ORDER BY id", (mid,)).fetchall())
+
+
+def _asked_again(conn, mid):
+    """The messages that asked the questions of this one again, also in steps."""
+    found = [mid]
+    for old in found:
+        found += [r[0] for r in conn.execute(
+            f"SELECT DISTINCT reply_message_id FROM waiting_entries o WHERE message_id=? AND {_AGAIN}", (old,))
+            if r[0] not in found]
+    return found[1:]
 
 
 def add(conn, agent, origin, actor, question, reason, created, mid, task, upgrade):
@@ -261,11 +308,14 @@ def delivered(conn, mid):
     target = msg["reply_to"]
     linked = target and conn.execute("SELECT 1 FROM waiting_entries WHERE message_id=?", (target,)).fetchone()
     direct = [r for r in rows if target and r["message_id"] == target]
+    # The owner answered what they read. If that was asked again meanwhile, the
+    # new question can mean something else: it stays open, and is only marked.
+    again = _asked_again(conn, target) if linked else []
     for row in rows:
         source_id = row["message_id"]
-        if linked and source_id != target:
+        if linked and source_id != target and source_id not in again:
             continue
-        if (source_id and source_id >= mid) or row["created_at"] > msg["ts"]:
+        if source_id not in again and ((source_id and source_id >= mid) or row["created_at"] > msg["ts"]):
             continue
         exact = len(direct) == 1 and target == source_id and target is not None
         only = (
@@ -300,6 +350,19 @@ def task_comment(conn, task):
         "AND EXISTS (SELECT 1 FROM json_each(task_ids) WHERE value=?)",
         (task,),
     )
+
+
+def others(conn, sender, mid):
+    """The agent's other open questions, after it sent the one of `mid`: how
+    to close each, and how to ask it again."""
+    new = conn.execute("SELECT id FROM waiting_entries WHERE message_id=? AND state='open'", (mid,)).fetchone()
+    reason = f"Settled, or the same as question {new[0]}" if new else "Settled"
+    return [{"id": r["id"], "question": r["action_needed"], "maybe_answered": bool(r["maybe_answered"]),
+             "close": f'buzz waiting close {r["id"]} --reason "{reason}"',
+             "ask_again": f'buzz send --to owner --replaces {r["id"]} --asks "..."'}
+            for r in conn.execute(
+                "SELECT * FROM waiting_entries WHERE source_agent=? AND state='open' "
+                "AND message_id IS NOT ? ORDER BY id", (sender, mid))]
 
 
 def hint(conn, sender):

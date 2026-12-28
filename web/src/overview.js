@@ -21,7 +21,7 @@ import { Screen, lasted } from "./stuck.js";
 import { TaskOpener } from "./task-details.js";
 import { taskHolder } from "./task-ping.js";
 import { UnblockPanel } from "./unblock.js";
-import { finishedSince, needs, visitAt } from "./waiting.js";
+import { finishedSince, folded, needs, visitAt } from "./waiting.js";
 
 const ASIDE_KEY = "agent-swarm:overview-aside", ASIDE_LIMIT = 300;
 const VISIT_KEY = "agent-swarm:overview-visit";
@@ -88,7 +88,13 @@ const behind = ({ question, message }) => {
   return what && { what, words, files };
 };
 
-function Need({ card, state, refresh, names, outbox, put, use, note }) {
+// The agent's questions that may have an answer, folded under this card.
+function Earlier({ card, open, toggle }) {
+  const n = card.earlier.length, before = card.earlier.every(c => c.at <= card.at);
+  return html`<button type="button" class="need-link need-fold" aria-expanded=${open} onClick=${toggle}><span aria-hidden="true">${open ? "▾" : "▸"}</span> ${n} ${before ? "earlier" : "other"} ${n === 1 ? "question" : "questions"}, maybe answered</button>`;
+}
+
+function Need({ card, state, refresh, names, outbox, put, use, note, fold }) {
   const { agent: r, user, kind } = card;
   const [screen, setScreen] = useState(false), [words, setWords] = useState(false), [message, setMessage] = useState(false);
   const more = behind(card);
@@ -96,7 +102,7 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
   const team = (state.teams || []).find(t => t.id === r?.team_id);
   const runs = kind === "stuck" ? card.stuck.running : true;
   const sent = kind === "question" && outbox.find(i => !i.into && i.recipient === user && (!i.reply_to || i.reply_to === card.message.id));
-  return html`<li class=${`need need-${kind}`}>
+  return html`<li class=${`need need-${kind} ${card.under ? "need-under" : ""}`}>
     <header>
       ${r && html`<${Bee} node=${r.node} flavor=${r.flavor} working=${r.activity?.status === "working"} error=${r.activity?.error} />`}
       <div><p><a class="need-name" href=${agentHash(user, card.message?.id)}>${user}</a> <span class="dim">${team?.name || "no team"}${r && !r.pane_alive ? " · stopped" : ""}${task ? ` · #${task.id} ${task.title}` : ""}</span></p>
@@ -123,6 +129,7 @@ function Need({ card, state, refresh, names, outbox, put, use, note }) {
     </p>
     ${message && more && html`${more.words && html`<${MessageText} text=${card.message.content} names=${names} />`}<${AttachmentList} files=${more.files} />`}
     ${note && html`<p class="need-sent failed" role="alert">${note}</p>`}
+    ${card.earlier?.length > 0 && html`<${Earlier} card=${card} ...${fold} />`}
   </li>`;
 }
 
@@ -210,12 +217,17 @@ export function Overview({ state, refresh, outbox, harness, onCreateTask, listIn
   const { aside, put, back } = useAside();
   const { held, busy, use } = useHeldCards(outbox);
   const { cards: all, rest } = needs(state, aside, held);
-  const order = useRef([]);
-  const cards = busy ? inOldOrder(all, order.current) : all;
-  useLayoutEffect(() => { order.current = cards.map(c => c.key); });
+  // [key, the card it is folded under]: how they stood. Nothing moves or folds while one is in use.
+  const stood = useRef([]);
+  const cards = folded(busy ? inOldOrder(all, stood.current.map(([key]) => key)) : all, held, new Map(busy ? stood.current : []));
+  useLayoutEffect(() => { stood.current = cards.flatMap(c => [c, ...c.earlier]).map(c => [c.key, c.under]); });
+  // The cards whose fold is open. One in use in it shows also when it is closed.
+  const [unfolded, setUnfolded] = useKept("earlier", []);
+  const inUse = c => held.some(h => h.key === c.key);
   // One in use shows wherever it stands.
   const [showAll, setShowAll] = useKept("cards", false);
-  const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || held.some(h => h.key === c.key));
+  const shown = showAll ? cards : cards.filter((c, i) => i < CARDS || inUse(c) || c.earlier.some(inUse));
+  const listed = shown.flatMap(c => [c, ...c.earlier.filter(e => unfolded.includes(c.user) || inUse(e))]);
   const [note, setNote] = useState(null); // {key, text}: why the hub did not close or reopen it
   // A question of the list is closed on the hub, for every device.
   const move = (step, local) => async card => {
@@ -235,12 +247,13 @@ export function Overview({ state, refresh, outbox, harness, onCreateTask, listIn
     ${listInPage && html`<${AgentList}>${agentsPanel}</${AgentList}>`}
     <div class="overview-columns">
       <div>
-        <ul class="needs" ref=${needsList} tabindex="-1" aria-label="What waits for you">${shown.map(card => html`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
-          put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text} />`)}</ul>
+        <ul class="needs" ref=${needsList} tabindex="-1" aria-label="What waits for you">${listed.map(card => html`<${Need} key=${card.key} card=${card} state=${state} refresh=${refresh} names=${names} outbox=${outbox}
+          put=${move("close", put)} use=${use} note=${note?.key === card.key && note.text}
+          fold=${{ open: unfolded.includes(card.user), toggle: () => setUnfolded(list => (list.includes(card.user) ? list.filter(u => u !== card.user) : [...list, card.user])) }} />`)}</ul>
         ${shown.length < cards.length && html`<button type="button" class="act need-all" onClick=${() => setShowAll(true)}>show all ${cards.length}</button>`}
         <${Resolved} rows=${rest.filter(c => c.resolution)} now=${state.now} back=${move("reopen", back)} />
         <${Rest} rest=${rest.filter(c => !c.resolution)} now=${state.now} back=${move("reopen", back)} />
-        ${note && !cards.some(c => c.key === note.key) && html`<p class="need-sent failed" role="alert">${note.text}</p>`}
+        ${note && !listed.some(c => c.key === note.key) && html`<p class="need-sent failed" role="alert">${note.text}</p>`}
         <${Finished} state=${state} names=${names} />
       </div>
       ${!listInPage && html`<${Combs} state=${state} cards=${cards} harness=${harness} onCreateTask=${onCreateTask} />`}
