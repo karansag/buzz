@@ -359,7 +359,7 @@
   @media (max-width: 1300px) { .roster-open header.top > :has(+ .right) { margin-right: 0; } }
   @media (max-width: 1000px) { header.top > :has(+ .right) { margin-right: 0; } }
   header.top .right { display: flex; align-items: center; gap: 16px; font-size: 12px; color: var(--text-dim); }
-  .beacon { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-working); box-shadow: 0 0 0 0 color-mix(in srgb, var(--dot-working) 60%, transparent); animation: beacon 2.4s infinite; vertical-align: 1px; margin-right: 6px; }
+  .beacon { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-working); vertical-align: 1px; margin-right: 6px; }
   header.top .reload {
     min-height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--accent-dim);
     background: none; color: var(--text); font: inherit; cursor: pointer;
@@ -372,8 +372,7 @@
   .thread.focused .update-note, .scope.full .update-note { flex: none; padding: 4px 12px; border-bottom: 1px solid var(--line); }
   @media (pointer: coarse) { .update-note .mini { min-height: 44px; min-width: 44px; } }
   header.top .reload:active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
-  .beacon.down { background: var(--dot-stopped); animation: none; }
-  @keyframes beacon { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dot-working) 50%, transparent); } 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  .beacon.down { background: var(--dot-stopped); }
 
   /* One row at any width: the agent's name gives way first. */
   nav.views { display: flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
@@ -441,11 +440,21 @@
   /* Five activity states. Unknown is a hollow ring so it stays distinct
      from idle beyond color alone. */
   .status.working { background: var(--dot-working); box-shadow: 0 0 6px color-mix(in srgb, var(--dot-working) 80%, transparent); }
-  .status.attention { background: var(--dot-attention); animation: statepulse 2.4s infinite; }
+  .status.attention { background: var(--dot-attention); }
   .status.idle { background: var(--dot-idle); }
   .status.stopped { background: var(--dot-stopped); }
   .status.unknown { background: transparent; box-shadow: inset 0 0 0 1px var(--dot-idle); }
-  @keyframes statepulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dot-attention) 50%, transparent); } 70% { box-shadow: 0 0 0 6px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+  /* A ring grows from the dot and fades. It is an element of its own that only
+     scales and fades: an animated shadow is painted again in every frame. */
+  @media (prefers-reduced-motion: no-preference) {
+    .beacon:not(.down), .status.attention { position: relative; }
+    .beacon:not(.down)::after, .status.attention::after {
+      content: ""; position: absolute; inset: 0; border-radius: 50%; background: inherit; pointer-events: none;
+      --ring: calc(19 / 7); animation: dot-ring 2.4s infinite;
+    }
+    .beacon:not(.down)::after { --ring: calc(22 / 8); }
+  }
+  @keyframes dot-ring { 0% { opacity: .5; transform: none; } 70% { opacity: 0; transform: scale(var(--ring)); } 100% { opacity: 0; transform: none; } }
   .attn { color: var(--state-attention); }
   .agent-error { color: var(--error); }
   .ctx-use.warn { color: var(--state-attention); }

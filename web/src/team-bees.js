@@ -257,7 +257,9 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
   const [reorderBusy, setReorderBusy] = useState(false);
   const teamRowsRef = useRef(new Map());
   const [collapsed, setCollapsed] = useState(() => new Set(readJSON(COLLAPSED_TEAMS_KEY, [])));
+  // An open <details> also reports itself when it is first drawn: no change.
   const toggle = (key, open) => setCollapsed(prev => {
+    if (open !== prev.has(key)) return prev;
     const next = new Set(prev);
     if (open) next.delete(key); else next.add(key);
     writeJSON(COLLAPSED_TEAMS_KEY, [...next]);

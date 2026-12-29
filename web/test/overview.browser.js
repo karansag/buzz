@@ -795,3 +795,49 @@ for (const width of [390, 1440]) for (const place of ['alone', 'in a fold']) for
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+// An animated shadow or colour is painted again in every frame, also in an idle page.
+for (const reducedMotion of ['no-preference', 'reduce']) {
+  test(`the pulsing dots ${reducedMotion === 'reduce' ? 'are still with reduced motion' : 'only scale and fade'}`, async () => {
+    const { page, errors } = await open(1440);
+    try {
+      await page.emulateMedia({ reducedMotion });
+      await page.locator('.status.attention').first().waitFor();
+      const endless = await page.evaluate(() => document.getAnimations()
+        .filter(a => a.effect.getTiming().iterations === Infinity && a.effect.target.matches('.beacon, .status'))
+        .map(a => Object.keys(Object.assign({}, ...a.effect.getKeyframes())).filter(k => !['offset', 'computedOffset', 'easing', 'composite'].includes(k)).sort().join()));
+      if (reducedMotion === 'reduce') assert.deepEqual(endless, []);
+      else {
+        assert.ok(endless.length >= 2, 'the header and an agent pulse');
+        assert.deepEqual([...new Set(endless)], ['opacity,transform']);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test('the team groups store what is folded only when that changes', async () => {
+  const { page, errors } = await open(1440);
+  try {
+    await page.addInitScript(() => {
+      const set = Storage.prototype.setItem;
+      window.folds = [];
+      Storage.prototype.setItem = function (key, value) {
+        if (key === 'agent-swarm:collapsed-teams') window.folds.push(value);
+        return set.call(this, key, value);
+      };
+    });
+    await page.reload();
+    const group = page.locator('.team-bees-group').first();
+    await group.waitFor();
+    await page.waitForTimeout(300);
+    assert.deepEqual(await page.evaluate(() => window.folds), [], 'nothing on the first drawing');
+    for (const count of [1, 2]) {
+      await group.locator('.team-bees-name').click();
+      await page.waitForFunction(n => window.folds.length === n, count);
+    }
+    assert.equal(await page.evaluate(() => window.folds[1]), '[]');
+    assert.ok(await group.evaluate(el => el.open));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
