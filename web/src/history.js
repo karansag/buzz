@@ -1,13 +1,14 @@
 import { ENTER_HINT, useTextForm } from "./text-form.js";
 import { AttachmentList } from "./attachments.js";
 import { html } from "htm/preact";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { Fragment } from "preact";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { Avatar, SUMMARY_SOURCE, focusHash, mergeLines, rel, retiredLabel } from "./shared.js";
 import { useTaskHistory, useTaskTexts } from "./task-history.js";
 import { patchTask } from "./api.js";
 import { useKeptLines } from "./kept-lines.js";
-import { TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
+import { TaskDetails, TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
 import { agentCounts } from "./agent-counts.js";
 import { AgentFilter } from "./agent-filter.js";
 import { TaskStatusActions } from "./task-status.js";
@@ -195,13 +196,14 @@ function TaskEdit({ task, refresh, done }) {
   </form>`;
 }
 
-function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel, inGroup }) {
+function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLabel, inGroup, retain, openDetails }) {
   const t = rec.src;
   // In a team, a done task is a short tile: its text is one click away in
   // the task popup. A search shows it whole, so a match in it stays visible.
   const compact = inGroup && t.status === "done" && !re;
   const f = rec.fields;
   const [editing, setEditing] = useState(false);
+  useLayoutEffect(() => editing ? retain() : undefined, [editing]);
   // Keep open editors and dialogs mounted while refreshing the text.
   // Disable opening a new one until the matching description is available.
   if (editing) {
@@ -221,7 +223,7 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
         : html`<span class="h-noagent">unassigned</span>`}
       <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
     </div>
-    <div class="h-title"><${TaskOpener} task=${t} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}
+    <div class="h-title"><${TaskOpener} task=${t} openDetails=${openDetails} fields=${f} re=${re} now=${now} agentLabel=${agentLabel}
       holder=${taskHolder(t, teams, liveIds)}>
       <span class="h-id">#${t.id}</span> ${hl(f.title, re)}</${TaskOpener}></div>
     ${!compact && html`<${Clipped} text=${f.description} re=${re} />
@@ -275,7 +277,7 @@ const OTHER = "other";
    `counts` and `working` cover all the team's tasks, whatever the filters;
    `active` (open or picked-up tasks), `done` (done tasks) and `lines`
    (status lines) are its shown records, each in the page's order. */
-export function teamGroups(records, shown, teams, recipients) {
+export function teamGroups(records, shown, teams, recipients, retained = new Map()) {
   const known = new Set((teams || []).map(t => t.id));
   const agentTeam = new Map((recipients || []).map(r => [r.user_id, r.team_id]));
   const keyOf = (r) => {
@@ -293,12 +295,15 @@ export function teamGroups(records, shown, teams, recipients) {
     if (r.status === "picked_up") g.working.push(r);
   }
   for (const r of shown) {
-    const g = byKey.get(keyOf(r));
-    (r.kind !== "task" ? g.lines : r.status === "done" ? g.done : g.active).push(r);
+    const place = retained.get(r.key) || r;
+    const g = byKey.get(keyOf(place));
+    if (retained.has(r.key)) g.retained = true;
+    (r.kind !== "task" ? g.lines : place.status === "done" ? g.done : g.active).push(r);
   }
   // Work in progress first, then what waits; the sort is stable, so each
   // part keeps the page's order.
-  for (const g of groups) g.active.sort((a, b) => (b.status === "picked_up") - (a.status === "picked_up"));
+  const working = r => (retained.get(r.key) || r).status === "picked_up";
+  for (const g of groups) g.active.sort((a, b) => working(b) - working(a));
   return groups;
 }
 
@@ -343,11 +348,13 @@ export function HistoryView({ state, refresh }) {
   const [shut, setShut] = useState(() => new Set());
   const [groupLimit, setGroupLimit] = useKept("teamTasks", {});
   const inputRef = useRef(null);
+  const [details, setDetails] = useState(null);
 
   // Follow real navigation (links, back button, a pasted URL).
   useEffect(() => {
     const onHash = () => {
       if (!location.hash.startsWith(HISTORY_ROUTE)) return;
+      setDetails(null);
       setS(parseHash(location.hash));
       setLimit(HISTORY_PAGE_SIZE);
       setGroupLimit({}); setShut(new Set());
@@ -437,10 +444,32 @@ export function HistoryView({ state, refresh }) {
   const liveIds = useMemo(() => (state.recipients || []).filter(r => r.pane_alive).map(r => r.user_id),
     [state.recipients]);
 
-  const shown = textHits
-    .filter(r => inStatus(r) && hasAgent(r))
-    .sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0)
-      || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
+  // A poll can remove a search hit even while its replacement note is
+  // loading. Keep the tile in its original section until closed. Only
+  // placement uses the old record, so the editor still sees conflicts.
+  const [editors, setEditors] = useState(new Map());
+  const retained = new Map(editors);
+  if (details) retained.set(details.key, details);
+  const retain = r => {
+    setEditors(prev => new Map(prev).set(r.key, r));
+    return () => setEditors(prev => {
+      const next = new Map(prev);
+      next.delete(r.key);
+      return next;
+    });
+  };
+  const shown = textHits.filter(r => inStatus(r) && hasAgent(r));
+  // Moving an open tile to the front can take focus from a textarea
+  // or make the browser drop a dialog from the modal layer.
+  for (const [key, place] of retained) {
+    const row = tasks.find(r => r.key === key)
+      || taskRecords(archive.rows.filter(t => t.id === place.id), state.teams)[0];
+    if (!row) continue;
+    rank.set(row, place.rank);
+    if (!shown.includes(row)) shown.push(row);
+  }
+  shown.sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0)
+    || (s.sort === "oldest" ? a.ts - b.ts : b.ts - a.ts));
   // Where the title matches end and the note matches begin.
   const deeper = showDesc || terms.some(t => t.kind === "ref") ? "notes or descriptions" : "notes";
 
@@ -449,11 +478,11 @@ export function HistoryView({ state, refresh }) {
   const byTeam = canGroup && grouped;
   const filtered = !!(s.q || s.status || s.agent);
   const groups = byTeam
-    ? teamGroups(tasks, shown, state.teams, state.recipients).filter(g => !filtered || g.active.length + g.done.length + g.lines.length > 0)
+    ? teamGroups(tasks, shown, state.teams, state.recipients, retained).filter(g => !filtered || g.active.length + g.done.length + g.lines.length > 0)
     : [];
   const isOpen = (key) => filtered ? !shut.has(key) : opened.has(key);
   const visible = byTeam
-    ? groups.filter(g => isOpen(g.key)).flatMap(g => g.done.slice(0, groupLimit[g.key + ":done"] || PART_FIRST))
+    ? groups.filter(g => isOpen(g.key) || g.retained).flatMap(g => g.done.slice(0, groupLimit[g.key + ":done"] || PART_FIRST))
     : shown.slice(0, limit);
   const texts = useTaskTexts(terms.length && !picked ? tasks : visible, archive);
   const loading = archive.loading || texts.loading || (withLines && !kept.lines && !kept.failed);
@@ -472,17 +501,21 @@ export function HistoryView({ state, refresh }) {
     // divider there.
     const firstNoteHit = byTeam ? -1 : list.findIndex(r => rank.get(r) === 1);
     return html`<div class="h-grid">
-      ${list.slice(0, max).map((r, i) => {
+      ${list.filter((r, i) => i < max || retained.has(r.key)).map((r, i) => {
         const Tile = TILE[r.kind];
-        return html`${i === firstNoteHit && html`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
-          <${Tile} key=${r.key} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
-          filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} inGroup=${byTeam} />`;
+        return html`<${Fragment} key=${r.key}>${i === firstNoteHit && html`<div class="h-tier" key="tier">${i === 0 ? "" : "also "}matched in ${deeper}</div>`}
+          <${Tile} retain=${() => retain({ ...r, rank: rank.get(r) })}
+          openDetails=${() => setDetails({ ...r, rank: rank.get(r) })} rec=${r} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds}
+          filterAgent=${filterAgent} refresh=${refresh} agentLabel=${agentLabel} inGroup=${byTeam} /></${Fragment}>`;
       })}
     </div>`;
   };
 
+  const detail = details && shown.find(r => r.key === details.key);
   const teamName = state.teams?.find(t => t.id === s.teamId)?.name || `Team #${s.teamId}`;
   return html`<div class="history">
+    ${detail && html`<${TaskDetails} task=${detail.src} fields=${detail.fields} re=${re} now=${state.now}
+      agentLabel=${agentLabel} holder=${taskHolder(detail.src, state.teams, liveIds)} close=${() => setDetails(null)} />`}
     <h2>${s.teamId === null ? "task history" : `${teamName} task history`} <span class="count">· ${shown.length} of ${tasks.length} tasks${withLines ? ` + ${lines.length} status lines` : ""}</span></h2>
     <div class="h-controls">
       <input ref=${inputRef} type="text" class="h-search" value=${s.q} autofocus
@@ -540,7 +573,7 @@ export function HistoryView({ state, refresh }) {
               <${TeamCard} group=${g} open=${open} toggle=${() => toggleTeam(g.key)} filtered=${filtered}
                 bodyId=${bodyId} re=${re} now=${state.now} teams=${state.teams} liveIds=${liveIds} agentLabel=${agentLabel} />
               <div id=${bodyId} class="h-team-body" hidden=${!open}>
-                ${open && (g.active.length + g.done.length + g.lines.length === 0
+                ${(open || g.retained) && (g.active.length + g.done.length + g.lines.length === 0
                   ? html`<div class="empty h-team-empty">No tasks.</div>`
                   : html`${g.active.length > 0 && tiles(g.active, g.active.length)}
                     ${part("done", "done", "done", g.done)}

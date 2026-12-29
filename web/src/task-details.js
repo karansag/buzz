@@ -53,7 +53,7 @@ export const PageState = createContext(null);
 
 const plainClick = e => e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
 
-function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, comment = null }) {
+export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, comment = null }) {
   const ref = useRef(null);
   const state = useContext(PageState);
   const agents = state?.recipients || [], teams = state?.teams || [];
@@ -105,11 +105,11 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, c
 // A button around the task's #id and title that opens its detail dialog.
 // Closing the dialog puts focus back on the button.
 // `holder` (taskHolder) lets the dialog's ping button know what the card knows.
-export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, holder, className = "", children }) {
+export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, holder, openDetails, className = "", children }) {
   const [open, setOpen] = useState(false);
   return html`<${Fragment}>
     <button type="button" class=${`task-open ${className}`} disabled=${task.needs_text} aria-haspopup="dialog" title=${`Open task #${task.id}`}
-      onClick=${e => { e.currentTarget.focus(); setOpen(true); }}><span class="task-open-label">${children}</span></button>
+      onClick=${e => { e.currentTarget.focus(); if (openDetails) openDetails(); else setOpen(true); }}><span class="task-open-label">${children}</span></button>
     ${open && html`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}
   </${Fragment}>`;

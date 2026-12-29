@@ -571,11 +571,11 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
       <${TaskThread} task=${e} thread=${W} now=${a} names=${U} agents=${M} teams=${F} target=${m} reply=${Y} />
     </div>
     <${TaskCommentForm} task=${e} thread=${W} teamName=${t.team} reply=${Y} />
-  </${Dialog}>`}function TaskOpener({task:e,teams:t,fields:i,re:a,now:o,agentLabel:c=plainLabel,holder:u,className:m=``,children:v}){let[k,M]=d(!1);return Z`<${S}>
-    <button type="button" class=${`task-open ${m}`} disabled=${e.needs_text} aria-haspopup="dialog" title=${`Open task #${e.id}`}
-      onClick=${e=>{e.currentTarget.focus(),M(!0)}}><span class="task-open-label">${v}</span></button>
-    ${k&&Z`<${TaskDetails} task=${e} fields=${i||taskFields(e,t)} re=${a}
-      now=${o??nowSeconds()} agentLabel=${c} holder=${u} close=${()=>M(!1)} />`}
+  </${Dialog}>`}function TaskOpener({task:e,teams:t,fields:i,re:a,now:o,agentLabel:c=plainLabel,holder:u,openDetails:m,className:v=``,children:k}){let[M,F]=d(!1);return Z`<${S}>
+    <button type="button" class=${`task-open ${v}`} disabled=${e.needs_text} aria-haspopup="dialog" title=${`Open task #${e.id}`}
+      onClick=${e=>{e.currentTarget.focus(),m?m():F(!0)}}><span class="task-open-label">${k}</span></button>
+    ${M&&Z`<${TaskDetails} task=${e} fields=${i||taskFields(e,t)} re=${a}
+      now=${o??nowSeconds()} agentLabel=${c} holder=${u} close=${()=>F(!1)} />`}
   </${S}>`}function TaskRefDialog({id:e,comment:t=null,state:i,close:a}){let o=(i.tasks||[]).find(t=>t.id===e),[c,u]=d(null);h(()=>{if(o)return;let t=!0;return api(`/tasks/${e}`).then(({ok:i,body:o})=>{t&&(i&&o?.task?u(o.task):(a(),location.hash=taskHref(e)))}),()=>{t=!1}},[e,!!o]);let m=o||c;if(!m)return null;let v=(i.recipients||[]).filter(e=>e.pane_alive).map(e=>e.user_id);return Z`<${TaskDetails} task=${m} fields=${taskFields(m,i.teams)} now=${i.now??nowSeconds()}
     agentLabel=${plainLabel} holder=${taskHolder(m,i.teams,v)} comment=${t} close=${a} />`}function agentCounts(e,t,i){let a=new Set(t.filter(e=>e.pane_alive).map(e=>e.user_id)),o=new Map([...e].filter(([e])=>a.has(e)||e===i));return i&&!o.has(i)&&o.set(i,0),[...o.entries()].sort((e,t)=>t[1]-e[1]||e[0].localeCompare(t[0]))}var fo=6,po=8,mo=300;function AgentFilter({agents:e,counts:t,total:i,selected:a,heading:o,teams:c,agentLabel:u,pick:m}){let[v,k]=d(!1),[M,F]=d(``),[U,W]=d(null),Y=A(null),ee=A(null),te=A(null),ne=A(null),re=A([]),ie=A(!1),ae=searchWords(M);if(v)for(let[t]of e)re.current.includes(t)||re.current.push(t);let oe=v?[...ae.length?[]:[[``,i]],...re.current.filter(e=>ae.every(t=>u(e).toLowerCase().includes(t))).map(e=>[e,t.get(e)||0])]:[],se=Math.max(0,oe.findIndex(([e])=>e===U)),ce=oe.length?`h-agent-row-${se}`:void 0,show=()=>{re.current=e.map(([e])=>e),F(``),W(a),k(!0)},close=()=>ee.current.close(),choose=e=>{close(),e!==a&&m(e)};_(()=>{if(!v)return;let fit=()=>{let e=Y.current.getBoundingClientRect(),t=window.visualViewport,[i,a]=[t.offsetTop+po,t.offsetLeft+po],[o,c]=[t.offsetTop+t.height-po,t.offsetLeft+t.width-po],u=Math.max(i,e.bottom+fo),m=Math.min(o,e.top-fo),v=o-u,k=m-i,M=ee.current.style,F=Math.min(340,c-a);M.width=`${F}px`,M.left=`${Math.max(a,Math.min(e.left,c-F))}px`,M.top=M.bottom=`auto`,v>=mo||v>=k&&v>=o-i-2*fo?(M.top=`${u}px`,M.maxHeight=`${Math.min(v,480)}px`):k>=mo?(M.bottom=`${document.documentElement.clientHeight-m}px`,M.maxHeight=`${Math.min(k,480)}px`):(M.top=`${i}px`,M.maxHeight=`${o-i}px`)};Y.current.focus(),ee.current.showModal(),fit(),(matchMedia(`(pointer: coarse)`).matches?ne:te).current.focus();let e=window.visualViewport;return e.addEventListener(`resize`,fit),e.addEventListener(`scroll`,fit),document.addEventListener(`scroll`,fit,!0),()=>{e.removeEventListener(`resize`,fit),e.removeEventListener(`scroll`,fit),document.removeEventListener(`scroll`,fit,!0)}},[v]),_(()=>{v&&document.getElementById(ce)?.scrollIntoView({block:`nearest`})},[v,U,M]);let onKey=e=>{if(e.stopPropagation(),e.isComposing)return;let t={ArrowDown:1,ArrowUp:-1}[e.key];e.key===`Escape`?(e.preventDefault(),close()):t&&oe.length?(e.preventDefault(),W(oe[(se+t+oe.length)%oe.length][0])):e.key===`Enter`&&oe.length&&(e.preventDefault(),choose(oe[se][0]))},le=a?u(a):`all`;return Z`<div class="h-agentfilter">
     <button type="button" ref=${Y} class=${`h-chip h-agentbutton ${a?`on`:``}`}
@@ -656,31 +656,31 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
     </div>
     ${W.note&&Z`<p class="text-form-status" role="status">${W.note}</p>`}
     ${F&&Z`<span class="task-action-error" role="alert">${F}</span>`}
-  </form>`}function TaskTile({rec:e,re:t,now:i,teams:a,liveIds:o,filterAgent:c,refresh:u,agentLabel:m,inGroup:v}){let k=e.src,M=v&&k.status===`done`&&!t,F=e.fields,[U,W]=d(!1);return U?Z`<article class=${`htile ${k.status}`}>
-      <div class="h-title"><span class="h-id">#${k.id}</span> editing</div>
-      <${TaskEdit} task=${k} refresh=${u} done=${()=>W(!1)} />
-    </article>`:Z`<article class=${`htile ${k.status}${M?` compact`:``}`}>
+  </form>`}function TaskTile({rec:e,re:t,now:i,teams:a,liveIds:o,filterAgent:c,refresh:u,agentLabel:m,inGroup:v,retain:k,openDetails:M}){let F=e.src,U=v&&F.status===`done`&&!t,W=e.fields,[Y,ee]=d(!1);return _(()=>Y?k():void 0,[Y]),Y?Z`<article class=${`htile ${F.status}`}>
+      <div class="h-title"><span class="h-id">#${F.id}</span> editing</div>
+      <${TaskEdit} task=${F} refresh=${u} done=${()=>ee(!1)} />
+    </article>`:Z`<article class=${`htile ${F.status}${U?` compact`:``}`}>
     <div class="h-who">
-      ${k.assignee?Z`<${Avatar} name=${k.assignee} size="tiny" />
-          <a class="agent-link h-agent" href=${focusHash(k.assignee)}
-            title=${`Open ${m(k.assignee)}`}>${hl(m(k.assignee),t)}</a><${Crown} teams=${a} user=${k.assignee} />
-          <button type="button" class="h-only" onClick=${()=>c(k.assignee)}
-            title=${`Show only ${k.assignee}'s tasks`} aria-label=${`Show only ${k.assignee}'s tasks`}>⌕</button>`:Z`<span class="h-noagent">unassigned</span>`}
-      <span class=${`pill ${k.status}`}>${k.status.replace(`_`,` `)}</span>
+      ${F.assignee?Z`<${Avatar} name=${F.assignee} size="tiny" />
+          <a class="agent-link h-agent" href=${focusHash(F.assignee)}
+            title=${`Open ${m(F.assignee)}`}>${hl(m(F.assignee),t)}</a><${Crown} teams=${a} user=${F.assignee} />
+          <button type="button" class="h-only" onClick=${()=>c(F.assignee)}
+            title=${`Show only ${F.assignee}'s tasks`} aria-label=${`Show only ${F.assignee}'s tasks`}>⌕</button>`:Z`<span class="h-noagent">unassigned</span>`}
+      <span class=${`pill ${F.status}`}>${F.status.replace(`_`,` `)}</span>
     </div>
-    <div class="h-title"><${TaskOpener} task=${k} fields=${F} re=${t} now=${i} agentLabel=${m}
-      holder=${taskHolder(k,a,o)}>
-      <span class="h-id">#${k.id}</span> ${hl(F.title,t)}</${TaskOpener}></div>
-    ${!M&&Z`<${Clipped} text=${F.description} re=${t} />
-    <${AttachmentList} files=${k.attachments} />
-    <${Clipped} label="how to verify" text=${F.note} re=${t} />`}
-    <${TaskMeta} task=${k} fields=${v?{...F,team:``}:F} re=${t} now=${i} />
+    <div class="h-title"><${TaskOpener} task=${F} openDetails=${M} fields=${W} re=${t} now=${i} agentLabel=${m}
+      holder=${taskHolder(F,a,o)}>
+      <span class="h-id">#${F.id}</span> ${hl(W.title,t)}</${TaskOpener}></div>
+    ${!U&&Z`<${Clipped} text=${W.description} re=${t} />
+    <${AttachmentList} files=${F.attachments} />
+    <${Clipped} label="how to verify" text=${W.note} re=${t} />`}
+    <${TaskMeta} task=${F} fields=${v?{...W,team:``}:W} re=${t} now=${i} />
     <div class="h-actions">
-      <button type="button" class="mini" disabled=${k.needs_text} onClick=${()=>W(!0)}
-        aria-label=${`Edit task #${k.id}`}>edit</button>
-      ${k.status!==`done`&&Z`<${TaskAssignButton} task=${k} teams=${a} agentIds=${o} refresh=${u} />`}
-      <${TaskStatusActions} task=${k} refresh=${u} />
-      <${TaskTrash} task=${k} refresh=${u} />
+      <button type="button" class="mini" disabled=${F.needs_text} onClick=${()=>ee(!0)}
+        aria-label=${`Edit task #${F.id}`}>edit</button>
+      ${F.status!==`done`&&Z`<${TaskAssignButton} task=${F} teams=${a} agentIds=${o} refresh=${u} />`}
+      <${TaskStatusActions} task=${F} refresh=${u} />
+      <${TaskTrash} task=${F} refresh=${u} />
     </div>
   </article>`}function StatusTile({rec:e,re:t,now:i,teams:a,filterAgent:o,agentLabel:c}){let u=e.src;return Z`<article class="htile status-line">
     <div class="h-who">
@@ -696,7 +696,7 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
       <span title=${fmtDate(u.ts)}>${fmtDate(u.ts)} · ${rel(u.ts,i)}</span>
       <span>${it[u.source]||u.source}</span>
     </div>
-  </article>`}var Oo={task:TaskTile,status:StatusTile},ko=50,Ao=5,jo=20,Mo=4,No=`other`;function teamGroups(e,t,i,a){let o=new Set((i||[]).map(e=>e.id)),c=new Map((a||[]).map(e=>[e.user_id,e.team_id])),keyOf=e=>{let t=e.kind===`task`?e.src.team_id:c.get(e.agents[0]);return o.has(t)?`team:${t}`:No},u=[...(i||[]).map(e=>({key:`team:${e.id}`,name:e.name,queen:e.queen||``})),{key:No,name:`Other`,queen:``}].map(e=>({...e,counts:{open:0,picked_up:0,done:0},working:[],active:[],done:[],lines:[]})),m=new Map(u.map(e=>[e.key,e]));for(let t of e){let e=m.get(keyOf(t));t.status in e.counts&&(e.counts[t.status]+=1),t.status===`picked_up`&&e.working.push(t)}for(let e of t){let t=m.get(keyOf(e));(e.kind===`task`?e.status===`done`?t.done:t.active:t.lines).push(e)}for(let e of u)e.active.sort((e,t)=>(t.status===`picked_up`)-(e.status===`picked_up`));return u}var Po=[[`picked_up`,`in progress`],[`open`,`open`],[`done`,`done`]];function TeamCard({group:e,open:t,toggle:i,filtered:a,bodyId:o,re:c,now:u,teams:m,liveIds:v,agentLabel:k}){let M=e.active.length+e.done.length+e.lines.length;return Z`<header class="h-team-head">
+  </article>`}var Oo={task:TaskTile,status:StatusTile},ko=50,Ao=5,jo=20,Mo=4,No=`other`;function teamGroups(e,t,i,a,o=new Map){let c=new Set((i||[]).map(e=>e.id)),u=new Map((a||[]).map(e=>[e.user_id,e.team_id])),keyOf=e=>{let t=e.kind===`task`?e.src.team_id:u.get(e.agents[0]);return c.has(t)?`team:${t}`:No},m=[...(i||[]).map(e=>({key:`team:${e.id}`,name:e.name,queen:e.queen||``})),{key:No,name:`Other`,queen:``}].map(e=>({...e,counts:{open:0,picked_up:0,done:0},working:[],active:[],done:[],lines:[]})),v=new Map(m.map(e=>[e.key,e]));for(let t of e){let e=v.get(keyOf(t));t.status in e.counts&&(e.counts[t.status]+=1),t.status===`picked_up`&&e.working.push(t)}for(let e of t){let t=o.get(e.key)||e,i=v.get(keyOf(t));o.has(e.key)&&(i.retained=!0),(e.kind===`task`?t.status===`done`?i.done:i.active:i.lines).push(e)}let working=e=>(o.get(e.key)||e).status===`picked_up`;for(let e of m)e.active.sort((e,t)=>working(t)-working(e));return m}var Po=[[`picked_up`,`in progress`],[`open`,`open`],[`done`,`done`]];function TeamCard({group:e,open:t,toggle:i,filtered:a,bodyId:o,re:c,now:u,teams:m,liveIds:v,agentLabel:k}){let M=e.active.length+e.done.length+e.lines.length;return Z`<header class="h-team-head">
     <button type="button" class="h-team-toggle" aria-expanded=${t} aria-controls=${o} onClick=${i}>
       <span class="h-caret" aria-hidden="true">${t?`▾`:`▸`}</span>
       <span class="h-team-name">${e.name}</span>
@@ -715,12 +715,15 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
           </li>`)}
       ${e.working.length>Mo&&Z`<li class="h-noagent">+${e.working.length-Mo} more in progress</li>`}
     </ul>`}
-  </header>`}function HistoryView({state:e,refresh:t}){let[i,a]=d(()=>parseHash(location.hash)),[o,c]=d(readLines),[u,m]=d(readDesc),[v,k]=useKept(`tasks`,ko),[M,F]=d(readGroup),[U,W]=d(readOpened),[Y,ee]=d(()=>new Set),[te,ne]=useKept(`teamTasks`,{}),re=A(null);h(()=>{let onHash=()=>{location.hash.startsWith(`#/tasks`)&&(a(parseHash(location.hash)),k(ko),ne({}),ee(new Set))},onKey=e=>{e.key===`/`&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!document.querySelector(`dialog[open]`)&&![`INPUT`,`SELECT`,`TEXTAREA`].includes(document.activeElement.tagName)&&(e.preventDefault(),re.current?.focus())};return addEventListener(`hashchange`,onHash),addEventListener(`keydown`,onKey),()=>{removeEventListener(`hashchange`,onHash),removeEventListener(`keydown`,onKey)}},[]);let update=e=>{let t={...i,...e};a(t),k(ko),ne({}),ee(new Set),history.replaceState(history.state,``,historyHash(t))},filterAgent=e=>update({agent:i.agent===e?``:e}),ie=useTaskHistory(e),ae=T(()=>taskRecords(ie.rows.filter(e=>i.teamId===null||e.team_id===i.teamId),e.teams),[ie.rows,e.teams,i.teamId]),oe=new Map((e.retired_agents||[]).map(e=>[e.archive_id,retiredLabel(e)])),agentLabel=e=>oe.get(e)||e,se=T(()=>[...e.recipients,...(e.retired_agents||[]).map(e=>({...e,user_id:e.archive_id}))],[e.recipients,e.retired_agents]),ce=se.map(e=>`${e.user_id}:${e.summary_total}:${e.summaries?.[0]?.ts}`).join(`,`),le=parseQuery(i.q),ue=markPattern(le),de=pickedTask(le,ae),fe=i.teamId===null&&!de&&!!(le.length||i.agent)&&!i.status,pe=useKeptLines(null,ce,fe,15e3),me=T(()=>statusRecords(se.map(e=>pe.lines?.[e.user_id]?{...e,summaries:mergeLines(e.summaries||[],pe.lines[e.user_id])}:e)),[se,pe.lines]),he=fe&&o,ge=de?[de]:he?ae.concat(me):ae,_e=new Map,ve=!le.length||de?ge:ge.filter(e=>{let t=rankRecord(e,le,{descriptions:u});return t!==null&&_e.set(e,t),t!==null}),ye=!de&&le.some(e=>e.kind===`text`),be=ye?ae.filter(e=>rankRecord(e,le,{descriptions:!0})!==null&&rankRecord(e,le)===null).length:0,inStatus=e=>!i.status||e.status===i.status,hasAgent=e=>!i.agent||e.agents.includes(i.agent),xe=fe?me.filter(e=>(!le.length||rankRecord(e,le)!==null)&&hasAgent(e)).length:0,Se={};for(let e of ve)hasAgent(e)&&(Se[``]=(Se[``]||0)+1,e.status&&(Se[e.status]=(Se[e.status]||0)+1));let Ce=new Map;for(let e of ve)if(inStatus(e))for(let t of e.agents)Ce.set(t,(Ce.get(t)||0)+1);let we=ve.filter(e=>inStatus(e)&&(le.length||e.kind===`task`)).length,Te=agentCounts(Ce,e.recipients,i.agent),Ee=T(()=>(e.recipients||[]).filter(e=>e.pane_alive).map(e=>e.user_id),[e.recipients]),De=ve.filter(e=>inStatus(e)&&hasAgent(e)).sort((e,t)=>(_e.get(e)||0)-(_e.get(t)||0)||(i.sort===`oldest`?e.ts-t.ts:t.ts-e.ts)),Oe=u||le.some(e=>e.kind===`ref`)?`notes or descriptions`:`notes`,ke=i.teamId===null,Ae=ke&&M,je=!!(i.q||i.status||i.agent),Me=Ae?teamGroups(ae,De,e.teams,e.recipients).filter(e=>!je||e.active.length+e.done.length+e.lines.length>0):[],isOpen=e=>je?!Y.has(e):U.has(e),Ne=Ae?Me.filter(e=>isOpen(e.key)).flatMap(e=>e.done.slice(0,te[e.key+`:done`]||Ao)):De.slice(0,v),Pe=useTaskTexts(le.length&&!de?ae:Ne,ie),Fe=ie.loading||Pe.loading||he&&!pe.lines&&!pe.failed,Ie=ie.failed||Pe.failed,toggleTeam=e=>{let flip=t=>{let i=new Set(t);return i.has(e)?i.delete(e):i.add(e),i};if(je){ee(flip(Y));return}let t=flip(U);writeJSON(To,[...t]),W(t)},resetPaging=()=>{k(ko),ne({})},tiles=(i,a)=>{let o=Ae?-1:i.findIndex(e=>_e.get(e)===1);return Z`<div class="h-grid">
-      ${i.slice(0,a).map((i,a)=>{let c=Oo[i.kind];return Z`${a===o&&Z`<div class="h-tier" key="tier">${a===0?``:`also `}matched in ${Oe}</div>`}
-          <${c} key=${i.key} rec=${i} re=${ue} now=${e.now} teams=${e.teams} liveIds=${Ee}
-          filterAgent=${filterAgent} refresh=${t} agentLabel=${agentLabel} inGroup=${Ae} />`})}
-    </div>`},Le=e.teams?.find(e=>e.id===i.teamId)?.name||`Team #${i.teamId}`;return Z`<div class="history">
-    <h2>${i.teamId===null?`task history`:`${Le} task history`} <span class="count">· ${De.length} of ${ae.length} tasks${he?` + ${me.length} status lines`:``}</span></h2>
+  </header>`}function HistoryView({state:e,refresh:t}){let[i,a]=d(()=>parseHash(location.hash)),[o,c]=d(readLines),[u,m]=d(readDesc),[v,k]=useKept(`tasks`,ko),[M,F]=d(readGroup),[U,W]=d(readOpened),[Y,ee]=d(()=>new Set),[te,ne]=useKept(`teamTasks`,{}),re=A(null),[ie,ae]=d(null);h(()=>{let onHash=()=>{location.hash.startsWith(`#/tasks`)&&(ae(null),a(parseHash(location.hash)),k(ko),ne({}),ee(new Set))},onKey=e=>{e.key===`/`&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!document.querySelector(`dialog[open]`)&&![`INPUT`,`SELECT`,`TEXTAREA`].includes(document.activeElement.tagName)&&(e.preventDefault(),re.current?.focus())};return addEventListener(`hashchange`,onHash),addEventListener(`keydown`,onKey),()=>{removeEventListener(`hashchange`,onHash),removeEventListener(`keydown`,onKey)}},[]);let update=e=>{let t={...i,...e};a(t),k(ko),ne({}),ee(new Set),history.replaceState(history.state,``,historyHash(t))},filterAgent=e=>update({agent:i.agent===e?``:e}),oe=useTaskHistory(e),se=T(()=>taskRecords(oe.rows.filter(e=>i.teamId===null||e.team_id===i.teamId),e.teams),[oe.rows,e.teams,i.teamId]),ce=new Map((e.retired_agents||[]).map(e=>[e.archive_id,retiredLabel(e)])),agentLabel=e=>ce.get(e)||e,le=T(()=>[...e.recipients,...(e.retired_agents||[]).map(e=>({...e,user_id:e.archive_id}))],[e.recipients,e.retired_agents]),ue=le.map(e=>`${e.user_id}:${e.summary_total}:${e.summaries?.[0]?.ts}`).join(`,`),de=parseQuery(i.q),fe=markPattern(de),pe=pickedTask(de,se),me=i.teamId===null&&!pe&&!!(de.length||i.agent)&&!i.status,he=useKeptLines(null,ue,me,15e3),ge=T(()=>statusRecords(le.map(e=>he.lines?.[e.user_id]?{...e,summaries:mergeLines(e.summaries||[],he.lines[e.user_id])}:e)),[le,he.lines]),_e=me&&o,ve=pe?[pe]:_e?se.concat(ge):se,ye=new Map,be=!de.length||pe?ve:ve.filter(e=>{let t=rankRecord(e,de,{descriptions:u});return t!==null&&ye.set(e,t),t!==null}),xe=!pe&&de.some(e=>e.kind===`text`),Se=xe?se.filter(e=>rankRecord(e,de,{descriptions:!0})!==null&&rankRecord(e,de)===null).length:0,inStatus=e=>!i.status||e.status===i.status,hasAgent=e=>!i.agent||e.agents.includes(i.agent),Ce=me?ge.filter(e=>(!de.length||rankRecord(e,de)!==null)&&hasAgent(e)).length:0,we={};for(let e of be)hasAgent(e)&&(we[``]=(we[``]||0)+1,e.status&&(we[e.status]=(we[e.status]||0)+1));let Te=new Map;for(let e of be)if(inStatus(e))for(let t of e.agents)Te.set(t,(Te.get(t)||0)+1);let Ee=be.filter(e=>inStatus(e)&&(de.length||e.kind===`task`)).length,De=agentCounts(Te,e.recipients,i.agent),Oe=T(()=>(e.recipients||[]).filter(e=>e.pane_alive).map(e=>e.user_id),[e.recipients]),[ke,Ae]=d(new Map),je=new Map(ke);ie&&je.set(ie.key,ie);let retain=e=>(Ae(t=>new Map(t).set(e.key,e)),()=>Ae(t=>{let i=new Map(t);return i.delete(e.key),i})),Me=be.filter(e=>inStatus(e)&&hasAgent(e));for(let[t,i]of je){let a=se.find(e=>e.key===t)||taskRecords(oe.rows.filter(e=>e.id===i.id),e.teams)[0];a&&(ye.set(a,i.rank),Me.includes(a)||Me.push(a))}Me.sort((e,t)=>(ye.get(e)||0)-(ye.get(t)||0)||(i.sort===`oldest`?e.ts-t.ts:t.ts-e.ts));let Ne=u||de.some(e=>e.kind===`ref`)?`notes or descriptions`:`notes`,Pe=i.teamId===null,Fe=Pe&&M,Ie=!!(i.q||i.status||i.agent),Le=Fe?teamGroups(se,Me,e.teams,e.recipients,je).filter(e=>!Ie||e.active.length+e.done.length+e.lines.length>0):[],isOpen=e=>Ie?!Y.has(e):U.has(e),Re=Fe?Le.filter(e=>isOpen(e.key)||e.retained).flatMap(e=>e.done.slice(0,te[e.key+`:done`]||Ao)):Me.slice(0,v),ze=useTaskTexts(de.length&&!pe?se:Re,oe),Be=oe.loading||ze.loading||_e&&!he.lines&&!he.failed,Ve=oe.failed||ze.failed,toggleTeam=e=>{let flip=t=>{let i=new Set(t);return i.has(e)?i.delete(e):i.add(e),i};if(Ie){ee(flip(Y));return}let t=flip(U);writeJSON(To,[...t]),W(t)},resetPaging=()=>{k(ko),ne({})},tiles=(i,a)=>{let o=Fe?-1:i.findIndex(e=>ye.get(e)===1);return Z`<div class="h-grid">
+      ${i.filter((e,t)=>t<a||je.has(e.key)).map((i,a)=>{let c=Oo[i.kind];return Z`<${S} key=${i.key}>${a===o&&Z`<div class="h-tier" key="tier">${a===0?``:`also `}matched in ${Ne}</div>`}
+          <${c} retain=${()=>retain({...i,rank:ye.get(i)})}
+          openDetails=${()=>ae({...i,rank:ye.get(i)})} rec=${i} re=${fe} now=${e.now} teams=${e.teams} liveIds=${Oe}
+          filterAgent=${filterAgent} refresh=${t} agentLabel=${agentLabel} inGroup=${Fe} /></${S}>`})}
+    </div>`},He=ie&&Me.find(e=>e.key===ie.key),Ue=e.teams?.find(e=>e.id===i.teamId)?.name||`Team #${i.teamId}`;return Z`<div class="history">
+    ${He&&Z`<${TaskDetails} task=${He.src} fields=${He.fields} re=${fe} now=${e.now}
+      agentLabel=${agentLabel} holder=${taskHolder(He.src,e.teams,Oe)} close=${()=>ae(null)} />`}
+    <h2>${i.teamId===null?`task history`:`${Ue} task history`} <span class="count">· ${Me.length} of ${se.length} tasks${_e?` + ${ge.length} status lines`:``}</span></h2>
     <div class="h-controls">
       <input ref=${re} type="text" class="h-search" value=${i.q} autofocus
         placeholder='search titles, agent, #id, PR number or link, "exact phrase"…  ( / to focus )'
@@ -731,45 +734,45 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
       <div class="h-chips" role="group" aria-label="Filter by status">
         ${Eo.map(([e,t])=>Z`<button type="button" key=${e}
           class=${`h-chip ${i.status===e?`on`:``}`} aria-pressed=${i.status===e}
-          onClick=${()=>update({status:e})}>${t} <span class="n">${Se[e]||0}</span></button>`)}
+          onClick=${()=>update({status:e})}>${t} <span class="n">${we[e]||0}</span></button>`)}
       </div>
-      <${AgentFilter} agents=${Te} counts=${Ce} total=${we} selected=${i.agent}
-        heading=${le.length?`who worked on this`:`tasks by agent`}
+      <${AgentFilter} agents=${De} counts=${Te} total=${Ee} selected=${i.agent}
+        heading=${de.length?`who worked on this`:`tasks by agent`}
         teams=${e.teams} agentLabel=${agentLabel} pick=${e=>update({agent:e})} />
-      ${fe&&Z`<button type="button" class=${`h-chip h-lines ${o?`on`:``}`} aria-pressed=${o}
+      ${me&&Z`<button type="button" class=${`h-chip h-lines ${o?`on`:``}`} aria-pressed=${o}
         title=${o?`Hide agents' status lines`:`Also search agents' status lines`}
-        onClick=${()=>{saveLines(!o),c(!o),resetPaging()}}>status lines <span class="n">${xe}</span></button>`}
-      ${ye&&Z`<button type="button" class=${`h-chip h-desc ${u?`on`:``}`} aria-pressed=${u}
+        onClick=${()=>{saveLines(!o),c(!o),resetPaging()}}>status lines <span class="n">${Ce}</span></button>`}
+      ${xe&&Z`<button type="button" class=${`h-chip h-desc ${u?`on`:``}`} aria-pressed=${u}
         title=${u?`Stop matching words in task descriptions`:`Also match words in task descriptions`}
-        onClick=${()=>{saveDesc(!u),m(!u),resetPaging()}}>descriptions <span class="n">${u?`−${be}`:`+${be}`}</span></button>`}
-      ${ke&&Z`<button type="button" class=${`h-chip h-group ${M?`on`:``}`} aria-pressed=${M}
+        onClick=${()=>{saveDesc(!u),m(!u),resetPaging()}}>descriptions <span class="n">${u?`−${Se}`:`+${Se}`}</span></button>`}
+      ${Pe&&Z`<button type="button" class=${`h-chip h-group ${M?`on`:``}`} aria-pressed=${M}
         title=${M?`Show one list of all tasks`:`Group the tasks under their teams`}
         onClick=${()=>{saveGroup(!M),F(!M),resetPaging()}}>group by team</button>`}
       <button type="button" class="mini h-sort" onClick=${()=>update({sort:i.sort===`oldest`?`newest`:`oldest`})}
         title="Flip the order (by creation time)">${i.sort===`oldest`?`oldest first ↑`:`newest first ↓`}</button>
-      ${je&&Z`<button type="button" class="mini" onClick=${()=>update({q:``,status:``,agent:``})}>clear filters</button>`}
+      ${Ie&&Z`<button type="button" class="mini" onClick=${()=>update({q:``,status:``,agent:``})}>clear filters</button>`}
     </div>
-    ${he&&pe.failed&&Z`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
-      <button type="button" class="h-more" onClick=${pe.retry}>try again</button></p>`}
-    ${Ie&&Z`<p role="status">Task history is incomplete.
-      <button type="button" class="h-more" onClick=${ie.retry}>try again</button></p>`}
-    ${Fe&&Z`<p role="status">${le.length?`Searching…`:`Loading task history…`}</p>`}
-    ${De.length===0?!Fe&&!Ie&&Z`<div class="empty">No tasks match${i.q?Z` "<b>${i.q}</b>"`:``}.</div>`:Ae?Z`<div class="h-teams">${Me.map(t=>{let i=isOpen(t.key),a=`h-team-${t.key.replace(`:`,`-`)}`,part=(e,i,a,o)=>{if(o.length===0)return null;let c=`${t.key}:${e}`,u=te[c]||Ao,m=o.length-u;return Z`<div class=${`h-team-part ${e}`} key=${e}>
+    ${_e&&he.failed&&Z`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
+      <button type="button" class="h-more" onClick=${he.retry}>try again</button></p>`}
+    ${Ve&&Z`<p role="status">Task history is incomplete.
+      <button type="button" class="h-more" onClick=${oe.retry}>try again</button></p>`}
+    ${Be&&Z`<p role="status">${de.length?`Searching…`:`Loading task history…`}</p>`}
+    ${Me.length===0?!Be&&!Ve&&Z`<div class="empty">No tasks match${i.q?Z` "<b>${i.q}</b>"`:``}.</div>`:Fe?Z`<div class="h-teams">${Le.map(t=>{let i=isOpen(t.key),a=`h-team-${t.key.replace(`:`,`-`)}`,part=(e,i,a,o)=>{if(o.length===0)return null;let c=`${t.key}:${e}`,u=te[c]||Ao,m=o.length-u;return Z`<div class=${`h-team-part ${e}`} key=${e}>
                 <div class="h-tier">${i} · ${o.length}</div>
                 ${tiles(o,u)}
                 ${m>0&&Z`<button type="button" class="mini h-more"
                   onClick=${()=>ne(e=>({...e,[c]:u+jo}))}>show ${Math.min(jo,m)} more ${a}${m>jo?` · ${m} not shown`:``}</button>`}
               </div>`};return Z`<section class=${`h-team${i?` open`:``}`} key=${t.key} data-team=${t.key} aria-label=${`${t.name} tasks`}>
-              <${TeamCard} group=${t} open=${i} toggle=${()=>toggleTeam(t.key)} filtered=${je}
-                bodyId=${a} re=${ue} now=${e.now} teams=${e.teams} liveIds=${Ee} agentLabel=${agentLabel} />
+              <${TeamCard} group=${t} open=${i} toggle=${()=>toggleTeam(t.key)} filtered=${Ie}
+                bodyId=${a} re=${fe} now=${e.now} teams=${e.teams} liveIds=${Oe} agentLabel=${agentLabel} />
               <div id=${a} class="h-team-body" hidden=${!i}>
-                ${i&&(t.active.length+t.done.length+t.lines.length===0?Z`<div class="empty h-team-empty">No tasks.</div>`:Z`${t.active.length>0&&tiles(t.active,t.active.length)}
+                ${(i||t.retained)&&(t.active.length+t.done.length+t.lines.length===0?Z`<div class="empty h-team-empty">No tasks.</div>`:Z`${t.active.length>0&&tiles(t.active,t.active.length)}
                     ${part(`done`,`done`,`done`,t.done)}
                     ${part(`lines`,`status lines`,`status lines`,t.lines)}`)}
               </div>
-            </section>`})}</div>`:tiles(De,v)}
-    ${!Ae&&De.length>v&&Z`<button type="button" class="mini h-more"
-      onClick=${()=>k(e=>e+ko)}>show more · ${De.length-v} remaining</button>`}
+            </section>`})}</div>`:tiles(Me,v)}
+    ${!Fe&&Me.length>v&&Z`<button type="button" class="mini h-more"
+      onClick=${()=>k(e=>e+ko)}>show more · ${Me.length-v} remaining</button>`}
   </div>`}var when=e=>new Date(e*1e3).toLocaleString([],{month:`short`,day:`numeric`,hour:`2-digit`,minute:`2-digit`});function IdleCompactPanel(){let[e,t]=d(!1),[i,a]=d(null),[o,c]=d(``),[u,m]=d(!1),[v,k]=d(null),endDraft=e=>k(t=>t?.key===e?null:t),M=A(0),F=A(!1);usePoll(async e=>{let t=M.current,i=await api(`/idle-compact`,{signal:e});e.aborted||M.current!==t||(i.ok?(a(i.body),c(``)):c(i.error||`The hub did not answer.`))},e?6e4:null,[e]);let change=async e=>{M.current++,F.current=!0,m(!0);let t=await api(`/idle-compact`,{method:`PUT`,json:e});M.current++,F.current=!1,m(!1),t.ok?(a(t.body),c(``)):c(t.status?`Not changed: ${t.error}`:`Change not confirmed. Reopen the panel to see the settings.`)},number=(e,t,a)=>Z`<label>${t}
     <input type="number" min=${a} value=${v?.key===e?v.text:i.settings[e]} disabled=${u}
       onInput=${t=>k({key:e,text:t.currentTarget.value})}

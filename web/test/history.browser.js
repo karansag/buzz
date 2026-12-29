@@ -541,3 +541,126 @@ test('the feed confirming a save after a lost response does not block the matchi
     assert.ok(await page.locator('.h-edit button[type=submit]').isEnabled());
   } finally { await page.close(); }
 });
+
+for (const grouped of [false, true]) {
+  test(`a note-only search keeps the draft through a missing and then nonmatching note (grouped=${grouped})`, async () => {
+    const { page } = await openPage(browser);
+    const state = historyState();
+    state.task_counts = { done: 23 };
+    await page.addInitScript(v => localStorage.setItem('agent-swarm.history.groupByTeam', v), grouped ? '1' : '0');
+    await mock(page, state);
+    let version = 1, resume;
+    const hold = new Promise(resolve => { resume = resolve; });
+    await page.route('**/tasks?compact=true', r => r.fulfill({ json: { tasks: [
+      { id: 27, title: 'Old row', updated_at: version, created_at: now - 9000, status: 'done', needs_text: true },
+    ] } }));
+    await page.route('**/tasks/text?*', async r => {
+      if (version === 2) await hold;
+      await r.fulfill({ json: { tasks: [
+        { id: 27, updated_at: version, description: 'original', note: version === 1 ? 'pelican' : 'gone' },
+      ] } });
+    });
+    try {
+      await page.goto(base + '#/tasks?q=pelican');
+      await page.getByRole('button', { name: 'Edit task #27' }).click();
+      const draft = page.locator('.h-edit textarea');
+      await draft.fill('my draft');
+      version++;
+      state.task_counts.done++;
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await page.getByText(/Waiting for the latest task text/).waitFor({ timeout: 5000 });
+      assert.equal(await draft.inputValue(), 'my draft');
+      resume();
+      await page.getByText(/Waiting for the latest task text/).waitFor({ state: 'detached' });
+      assert.equal(await draft.inputValue(), 'my draft');
+      await page.locator('.h-edit').getByText('cancel').click();
+      await page.getByText(/No tasks match/).waitFor();
+    } finally { resume(); await page.close(); }
+  });
+}
+
+test('a task window stays open when an update removes the search match and moves it to done', async () => {
+  const { page } = await openPage(browser);
+  const state = historyState();
+  await mock(page, state);
+  try {
+    await page.goto(base + '#/tasks?q=passing');
+    await page.locator('.htile .task-open').filter({ hasText: '#311' }).click();
+    const dialog = page.locator('dialog.task-details');
+    await dialog.waitFor();
+    state.tasks = state.tasks.map(t => t.id === 311 ? { ...t, title: 'Revised', status: 'done', updated_at: now } : t);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await dialog.getByText(/Revised/).first().waitFor({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.getByText(/No tasks match/).waitFor();
+  } finally { await page.close(); }
+});
+
+test('changing the search keeps a draft even when clearing the search collapses the team', async () => {
+  const { page } = await openPage(browser);
+  await mock(page, historyState());
+  try {
+    await page.goto(base + '#/tasks?q=passing');
+    await page.getByRole('button', { name: 'Edit task #311' }).click();
+    const draft = page.locator('.h-edit textarea');
+    await draft.fill('my draft');
+    await page.locator('.h-search').fill('unmatched');
+    assert.equal(await draft.inputValue(), 'my draft');
+    await page.locator('.h-search').fill('');
+    await draft.waitFor({ state: 'hidden' });
+    await page.locator('.h-search').fill('unmatched');
+    assert.equal(await draft.inputValue(), 'my draft');
+    await page.locator('.h-edit').getByText('cancel').click();
+    await page.getByText(/No tasks match/).waitFor();
+  } finally { await page.close(); }
+});
+
+for (const grouped of [false, true]) {
+  for (const editor of [false, true]) {
+    test(`a middle hit keeps ${editor ? 'keyboard focus' : 'a modal dialog'} through a rename and pickup (grouped=${grouped})`, async () => {
+      const { page } = await openPage(browser);
+      const state = historyState();
+      state.tasks = state.tasks.map(t => ({ ...t, status: 'open', title: 'Pelican ' + t.id }));
+      await page.addInitScript(v => localStorage.setItem('agent-swarm.history.groupByTeam', v), grouped ? '1' : '0');
+      await mock(page, state);
+      try {
+        await page.goto(base + '#/tasks?q=pelican');
+        const draft = page.locator('.h-edit textarea');
+        const dialog = page.locator('dialog.task-details');
+        if (editor) {
+          await page.getByRole('button', { name: 'Edit task #312' }).click();
+          await draft.fill('my draft');
+        } else {
+          await page.locator('.htile .task-open').filter({ hasText: '#312' }).click();
+          await dialog.waitFor();
+        }
+        state.tasks = state.tasks.map(t => t.id === 312
+          ? { ...t, title: 'Renamed', status: 'picked_up', assignee: 'stoat', updated_at: now } : t);
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+        if (editor) {
+          await page.getByText(/title or description changed/).waitFor();
+          await page.keyboard.type(' continues');
+          assert.equal(await draft.inputValue(), 'my draft continues');
+        } else {
+          await dialog.getByText(/Renamed/).first().waitFor();
+          assert.ok(await dialog.evaluate(d => d.matches(':modal')));
+        }
+      } finally { await page.close(); }
+    });
+  }
+}
+
+test('Back to a collapsed team closes the window and leaves the search box usable', async () => {
+  const { page } = await openPage(browser);
+  await mock(page, historyState());
+  try {
+    await page.goto(base + '#/tasks');
+    await page.locator('.h-search').waitFor();
+    await page.evaluate(() => { location.hash = '#/tasks?q=passing'; });
+    await page.locator('.htile .task-open').filter({ hasText: '#311' }).click();
+    await page.locator('dialog.task-details').waitFor();
+    await page.goBack();
+    await page.locator('dialog.task-details').waitFor({ state: 'detached' });
+    await page.locator('.h-search').click();
+  } finally { await page.close(); }
+});

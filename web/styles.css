@@ -1187,7 +1187,7 @@
   .h-team-working .task-open { flex: 1 1 auto; min-width: 0; text-align: left; }
   .h-team-working .task-open-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .h-working-who { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 11px; color: var(--text-dim); }
-  .h-team-body { margin-top: 12px; display: grid; gap: 12px; }
+  .h-team-body:not([hidden]) { margin-top: 12px; display: grid; gap: 12px; }
   .h-team-part { display: grid; gap: 10px; }
   .h-team-part .h-more { margin-top: 0; justify-self: start; }
   .h-team-empty { padding: 8px 0; }
