@@ -366,3 +366,69 @@ test('earlier updates catch up with lines that arrive later, and say so when the
     assert.deepEqual(errors.filter(e => !/500/.test(e)), []);
   } finally { await page.close(); }
 });
+
+test('quiet history skips the thread and activity elsewhere skips unchanged bubbles', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  state.history = [{ id: 42, sender: 'owner', recipient: 'stoat', content: 'A quiet row',
+    ts: state.now, status: 'delivered', attachments: [] }];
+  state.messages = [];
+  const full = hubState(state);
+  let change = false, started = false;
+  await page.route('**/api/state', route => {
+    if (!started) {
+      started = true;
+      return route.fulfill({ json: full });
+    }
+    if (!change) return route.fulfill({ status: 304 });
+    return route.fulfill({ json: { now: full.now, boot: full.boot,
+      stamps: { ...full.stamps, activity: 'activity-2' },
+      activity: { ...full.activity, ferret: { status: 'working' } } } });
+  });
+  await page.addInitScript(() => {
+    // Step both pollers ourselves. Counting reads catches redraws even
+    // when the resulting markup is identical and no DOM node changes.
+    const interval = window.setInterval;
+    window.ticks = [];
+    window.setInterval = (fn, ms, ...args) => {
+      if (ms === 2000) window.ticks.push(fn);
+      return interval(fn, ms === 2000 ? 1e8 : ms, ...args);
+    };
+    const json = Response.prototype.json;
+    window.reads = { id: 0, content: 0 };
+    window.responses = 0;
+    Response.prototype.json = async function () {
+      const body = await json.call(this);
+      if (this.url.includes('/api/agents/stoat/messages?')) {
+        for (const m of body.messages) for (const k of Object.keys(window.reads)) {
+          const value = m[k];
+          Object.defineProperty(m, k, { get() { window.reads[k]++; return value; } });
+        }
+        window.responses++;
+      }
+      return body;
+    };
+  });
+  const tick = async () => {
+    const stateReply = page.waitForResponse(r => r.url().endsWith('/api/state'));
+    const previous = await page.evaluate(() => {
+      window.reads = { id: 0, content: 0 };
+      window.ticks.forEach(fn => fn());
+      return window.responses;
+    });
+    await (await stateReply).finished();
+    await page.waitForFunction(n => window.responses > n, previous);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    return page.evaluate(() => window.reads);
+  };
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.getByText('A quiet row', { exact: true }).waitFor();
+    assert.ok(await page.evaluate(() => window.reads.content > 0));
+    assert.deepEqual(await tick(), { id: 0, content: 0 });
+    change = true;
+    const changed = await tick();
+    assert.ok(changed.id > 0);
+    assert.equal(changed.content, 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

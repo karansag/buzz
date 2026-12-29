@@ -4,7 +4,11 @@ import { usePoll } from "./use-poll.js";
 import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { addSpan, gapsOf, spanOf } from "./history-spans.js";
 
+// Limit the initial DOM and each prepend. Catch-up, explicit gap fills
+// and jumps keep their larger windows to avoid extra round trips.
+export const OWNER_PAGE = 60;
 const PAGE = 300;
+const HISTORY_PAGE = `limit=${PAGE}&owner_limit=${OWNER_PAGE}`;
 // One click on "load the missing messages" fills up to this many pages, so a
 // hole left by a jump cannot turn into an unbounded burst of requests.
 const FILL_PAGES = 10;
@@ -49,6 +53,13 @@ export function useAgentHistory(user, returnState = null) {
         spans = addSpan(spans, span.lo, span.hi);
         newest = Math.max(newest ?? 0, ...ids);
       } else if (newest === null) newest = 0;
+      // A quiet poll can clear an error or retry a failed gap count,
+      // but it must not rebuild the conversation every two seconds.
+      if (!ids.length && more === undefined) {
+        setHistory(prev => prev.error ? { ...prev, error: "" } : prev);
+        checkGaps();
+        return;
+      }
       setHistory(prev => ({
         ...prev, loaded: true, error: "",
         more: more === undefined ? prev.more : more,
@@ -65,10 +76,10 @@ export function useAgentHistory(user, returnState = null) {
     const counts = new Map();
     const showGap = (gap, count) => setHistory(prev => prev.gaps.some(g => g.after === gap.after && g.before === gap.before)
       ? prev : { ...prev, gaps: [...prev.gaps, { ...gap, count }].sort((a, b) => a.after - b.after) });
-    const pruneGaps = candidates => setHistory(prev => ({
-      ...prev,
-      gaps: prev.gaps.filter(gap => candidates.some(c => c.after === gap.after && c.before === gap.before)),
-    }));
+    const pruneGaps = candidates => setHistory(prev => {
+      const gaps = prev.gaps.filter(gap => candidates.some(c => c.after === gap.after && c.before === gap.before));
+      return gaps.length === prev.gaps.length ? prev : { ...prev, gaps };
+    });
     const verify = async (gap) => {
       const key = `${gap.after}:${gap.before}`;
       if (counts.has(key)) {
@@ -97,7 +108,7 @@ export function useAgentHistory(user, returnState = null) {
       polling = true;
       try {
         const initial = newest === null;
-        let page = await read(initial ? `limit=${PAGE}` : `after=${newest}&limit=${PAGE}`);
+        let page = await read(initial ? HISTORY_PAGE : `after=${newest}&limit=${PAGE}`);
         merge(page, initial ? page.has_more : undefined);
         // Catch up completely even when more than one page arrived between polls.
         while (active && !initial && page.has_more) {
@@ -116,7 +127,7 @@ export function useAgentHistory(user, returnState = null) {
       busy = true;
       setHistory(prev => ({ ...prev, busy: true }));
       try {
-        const page = await read(`before=${before}&limit=${PAGE}`);
+        const page = await read(`before=${before}&${HISTORY_PAGE}`);
         merge(page, page.has_more);
       }
       catch { fail("Could not load older messages. Try again."); }

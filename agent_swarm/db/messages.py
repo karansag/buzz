@@ -417,7 +417,7 @@ def search_agent_messages(conn: sqlite3.Connection, user: str, query: str,
 
 def agent_messages_page(conn: sqlite3.Connection, user: str, limit: int = 300,
                         before: int | None = None, after: int | None = None,
-                        around: int | None = None) -> dict:
+                        around: int | None = None, owner_limit: int | None = None) -> dict:
     """Page by immutable IDs so imports/timestamp ties cannot skip messages.
 
     `around` returns the window centred on one message id, for jumping to a
@@ -435,6 +435,23 @@ def agent_messages_page(conn: sqlite3.Connection, user: str, limit: int = 300,
         rows = _conversation_page(conn, user, ">", after, limit + 1)
     else:
         rows = _conversation_page(conn, user, "<", before if before is not None else _NO_ID_LIMIT, limit + 1)
+        if owner_limit is not None:
+            # Keep a continuous stretch of the same indexed page. Closed
+            # peer chats do not spend the visible chat's row budget.
+            owner_rows = 0
+            last_send = 0
+            end = limit
+            for position, row in enumerate(rows[:limit], 1):
+                if row["sender"] == "owner" or row["recipient"] == "owner":
+                    owner_rows += 1
+                    if owner_rows == owner_limit:
+                        end = position
+                # The newest page must still show held sends and the
+                # last owner message used for working dots and Send now.
+                if before is None and row["sender"] == "owner":
+                    if not last_send or row["status"] in ("held", "pending"):
+                        last_send = position
+            limit = max(end, last_send)
     return {"messages": _messages(conn, rows[:limit]), "has_more": len(rows) > limit}
 
 

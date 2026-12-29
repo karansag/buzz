@@ -136,7 +136,7 @@ test('pinned messages: pin from the menu, open from the strip, list on the chats
 for (const width of [390, 1500]) {
   test(`a chats search match opens at that message with older history loaded: ${width}`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
-    // A long conversation: the newest history page holds 300 messages, so the
+    // A long conversation: the newest history page holds 60 messages, so the
     // match near the start of it is nowhere near the end.
     const hit = { id: 1020, sender: 'stoat', recipient: 'owner', content: 'plover migration census needle', ts: state.now - 6800, status: 'delivered', attachments: [] };
     state.history = Array.from({ length: 700 }, (_, i) => {
@@ -176,7 +176,7 @@ for (const width of [390, 1500]) {
       // conversation with its middle quietly gone, and it can be fetched.
       const gap = page.locator('.msg-gap');
       await gap.waitFor();
-      assert.match(await gap.innerText(), /229 messages between #1170 and #1400 are not loaded/);
+      assert.match(await gap.innerText(), /469 messages between #1170 and #1640 are not loaded/);
       assert.equal(await page.locator('.history-gap').count(), 0, 'one marker, not two, when the hole is inside a thread');
       await gap.getByRole('button', { name: 'load them' }).click();
       await page.waitForFunction(() => !document.querySelector('.msg-gap'));

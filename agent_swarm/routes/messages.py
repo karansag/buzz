@@ -319,10 +319,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                        before: int | None = Query(None, ge=1),
                        after: int | None = Query(None, ge=0),
                        around: int | None = Query(None, ge=1),
+                       owner_limit: int | None = Query(None, ge=1, le=500),
                        _: None = Depends(hub.require_owner)):
         if sum(option is not None for option in (before, after, around)) > 1:
             raise HTTPException(status_code=422, detail="Use only one of before, after or around")
-        return read_json(db.agent_messages_page(hub.conn, user_id, limit, before, after, around))
+        return read_json(db.agent_messages_page(hub.conn, user_id, limit, before, after, around, owner_limit))
 
     @app.post("/api/messages/{message_id}/pin")
     def pin_message(message_id: int, req: PinReq, _: None = Depends(hub.require_owner)):

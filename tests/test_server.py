@@ -2879,3 +2879,48 @@ def test_agent_client_id_replays_the_same_send_only(client):
     for change in ({"content": "different"}, {"recipient": "owner"}):
         assert client.post("/send", json={**body, **change}, headers=headers).status_code == 422
     assert len(client._calls) == 1
+
+
+@pytest.mark.parametrize("peers", [0, 60, 300])
+def test_chat_page_counts_owner_rows_but_never_exceeds_the_full_window(client, tmp_path, peers):
+    with closing(db.connect(tmp_path / "db.sqlite")) as conn:
+        ids = [db.record_message(conn, "owner", "busy", None, str(i), "delivered") for i in range(120)]
+        ids += [db.record_message(conn, "busy", "peer", None, str(i), "delivered") for i in range(peers)]
+    url = "/api/agents/busy/messages"
+
+    def page(**params):
+        return client.get(url, params=params).json()
+
+    def numbers(p):
+        return [m["id"] for m in p["messages"]]
+
+    assert numbers(page()) == ids[:-301:-1]
+    first = page(owner_limit=60)
+    n = min(300, 60 + peers)
+    assert numbers(first) == ids[-n:][::-1]
+    assert first["has_more"]
+    second = page(owner_limit=60, before=ids[-n])
+    assert numbers(second) == ids[-n-60:-n][::-1]
+    assert second["has_more"] == (peers == 300)
+    # A forward page and a link (including a peer target) use the full window.
+    for params in ({"after": 0}, {"around": ids[-20]}):
+        assert page(owner_limit=5, **params) == page(**params)
+    assert ids[-20:-18] == numbers(page(owner_limit=5, around=ids[-20]))[-20:-18]
+
+
+@pytest.mark.parametrize("status", ["held", "pending", "delivered"])
+def test_chat_first_page_preserves_old_waiting_and_last_owner_send(client, tmp_path, status):
+    with closing(db.connect(tmp_path / "db.sqlite")) as conn:
+        ids = [db.record_message(conn, "busy", "owner", None, "older", "delivered")]
+        ids.append(db.record_message(conn, "owner", "busy", None, "order", status))
+        for i in range(69):
+            if i == 20 and status != "delivered":
+                ids.append(db.record_message(conn, "owner", "busy", None, "later", "delivered"))
+            else:
+                ids.append(db.record_message(conn, "busy", "owner", None, "update", "delivered"))
+    url = "/api/agents/busy/messages"
+    first = client.get(url, params={"owner_limit": 60}).json()
+    assert [m["id"] for m in first["messages"]] == ids[:0:-1]
+    assert first["has_more"]
+    older = client.get(url, params={"owner_limit": 60, "before": ids[-1] + 1}).json()
+    assert [m["id"] for m in older["messages"]] == ids[-60:][::-1]

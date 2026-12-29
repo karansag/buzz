@@ -363,33 +363,37 @@ for (const rosterOpen of [true, false]) {
 }
 test('detail history survives global feed eviction, pages older, and preserves scroll', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
-  const history = Array.from({ length: 340 }, (_, i) => ({ id: i + 10, sender: 'owner', recipient: 'stoat', ts: state.now - 1000 + i, content: `archived-message-${i + 10}`, status: 'delivered', attachments: [] }));
+  const history = Array.from({ length: 100 }, (_, i) => ({ id: i + 10, sender: 'owner', recipient: 'stoat', ts: state.now - 1000 + i, content: `archived-message-${i + 10}`, status: 'delivered', attachments: [] }));
   state.messages = [{ id: 999, sender: 'owner', recipient: 'ferret', ts: state.now, content: 'unrelated traffic', status: 'delivered', attachments: [] }];
+  const pages = [];
   await page.route('**/api/agents/stoat/messages?*', route => {
     const q = new URL(route.request().url()).searchParams;
     const before = Number(q.get('before') || Infinity), after = Number(q.get('after') || 0);
     const rows = history.filter(m => m.id < before && m.id > after).sort((a,b) => q.has('after') ? a.id-b.id : b.id-a.id);
-    return route.fulfill({json:{messages:rows.slice(0,300),has_more:rows.length > 300}});
+    const limit = Number(q.get('owner_limit') || q.get('limit'));
+    if (!after) pages.push(limit);
+    return route.fulfill({json:{messages:rows.slice(0,limit),has_more:rows.length > limit}});
   });
   try {
     await page.goto(base + '#/agent/stoat');
-    await page.getByText('archived-message-349', { exact: true }).waitFor();
+    await page.getByText('archived-message-109', { exact: true }).waitFor();
     assert.equal(await page.getByText(/Nothing yet/).count(), 0);
     const box = page.locator('.thread .msgs').first();
     const olderButton = page.locator('.thread .msgs .older-history');
     assert.equal(await olderButton.count(), 1);
     // Scrolling up near the top loads the older page by itself, in place.
-    const before = await box.evaluate(el => { el.scrollTop = 250; return { top:el.scrollTop, height:el.scrollHeight }; });
+    const before = await box.evaluate(el => { el.scrollTop = 400; return { top:el.scrollTop, height:el.scrollHeight }; });
     await page.getByText('archived-message-10', { exact: true }).waitFor({state:'attached'});
     const after = await box.evaluate(el => ({ top:el.scrollTop, height:el.scrollHeight }));
     assert.ok(Math.abs((after.top-before.top)-(after.height-before.height)) < 2,
       `the reader moved: ${JSON.stringify({ before, after })}`);
+    assert.deepEqual(pages, [60, 60]);
     assert.equal(await olderButton.count(), 0);
     history.push({ ...history[0], id: 350, ts: state.now, content: 'new scoped message' });
     await page.getByText('new scoped message', { exact: true }).waitFor({state:'attached'});
     await page.evaluate(() => { location.hash = '#/agent/ferret'; });
     await page.getByText('unrelated traffic', { exact: true }).waitFor();
-    assert.equal(await page.getByText('archived-message-349', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('archived-message-109', { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -763,3 +767,70 @@ for (const width of [390, 1280]) {
     } finally { await page.close(); }
   });
 }
+
+test('the feed cannot expand the first page, and catch-up crosses two full pages without a hole', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  const row = id => ({ id, sender: 'stoat', recipient: 'owner', content: 'Report ' + id,
+    ts: state.now - 1000 + id, status: 'delivered', attachments: [] });
+  state.history = Array.from({ length: 300 }, (_, i) => row(i + 1));
+  state.messages = state.history.slice();
+  const first = Promise.withResolvers();
+  await page.route('**/api/agents/stoat/messages?limit=*', async route => {
+    await first.promise;
+    return route.fallback();
+  });
+  const after = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/agents/stoat/messages' && url.searchParams.has('after'))
+      after.push(Number(url.searchParams.get('after')));
+  });
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const rows = page.locator('.msgs [data-message-id]');
+    await page.locator('[data-message-id="300"]').waitFor({ state: 'attached' });
+    assert.equal(await rows.count(), 60);
+    first.resolve();
+    await page.locator('.older-history').waitFor({ state: 'attached' });
+    assert.equal(await rows.count(), 60);
+    state.history.push(...Array.from({ length: 601 }, (_, i) => row(i + 301)));
+    await page.locator('[data-message-id="901"]').waitFor({ state: 'attached' });
+    assert.deepEqual([...new Set(after.filter(n => n < 901))], [300, 600, 900]);
+    assert.deepEqual(await rows.evaluateAll(els => els.map(el => Number(el.dataset.messageId))),
+      Array.from({ length: 661 }, (_, i) => i + 241));
+    assert.deepEqual(errors, []);
+  } finally { first.resolve(); await page.close(); }
+});
+
+for (const peers of [0, 70]) test(`opening a chat keeps held and queued sends with ${peers} newer peer messages`, async () => {
+  const { page, state, errors } = await setup(390, 844);
+  state.recipients.find(r => r.user_id === 'stoat').activity.queued = true;
+  state.messages = Array.from({ length: 100 }, (_, i) => ({
+    id: i + 1, sender: 'stoat', recipient: i >= 100 - peers ? 'ferret' : 'owner',
+    ts: state.now - 100 + i, status: 'delivered', attachments: [], content: 'Line ' + i,
+  }));
+  Object.assign(state.messages[29], { sender: 'owner', recipient: 'stoat', status: 'held' });
+  // The other messages predate the time this send was actually typed.
+  Object.assign(state.messages[30], { sender: 'owner', recipient: 'stoat', typed_at: state.now });
+  const first = Promise.withResolvers();
+  await page.route('**/api/agents/stoat/messages?limit=*', async route => {
+    await first.promise;
+    return route.fallback();
+  });
+  const check = async () => {
+    await page.getByText('1 held', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Send message 31 now' }).waitFor();
+    await page.locator('.msgs .typing').waitFor();
+    assert.equal(await page.locator('.msgs [data-message-id]').count(), peers ? 31 : 71);
+  };
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await check();
+    const history = page.waitForResponse(r => r.url().includes('/api/agents/stoat/messages?limit='));
+    first.resolve();
+    await (await history).finished();
+    if (!peers) await page.locator('.older-history').waitFor({ state: 'attached' });
+    await check();
+    assert.deepEqual(errors, []);
+  } finally { first.resolve(); await page.close(); }
+});

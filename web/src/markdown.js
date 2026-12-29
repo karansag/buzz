@@ -142,6 +142,8 @@ md.renderer.rules.link_open = (tokens, i, options, env, self) => {
 // (marin#13190, owner/repo#12, PR #12), message ids, hex colors, fenced code,
 // URLs and text already inside a link.
 let taskIds = new Set();
+// Cached chat rows must refresh when their rendered markup can change.
+export let markdownRevision = 0;
 
 // The ids that exist. Rendered output depends on them, so a new set drops
 // the cache.
@@ -149,6 +151,7 @@ export function setTaskIds(ids) {
   const next = new Set(ids);
   if (next.size === taskIds.size && [...next].every(id => taskIds.has(id))) return;
   taskIds = next;
+  markdownRevision++;
   cache.clear();
 }
 
@@ -347,6 +350,7 @@ export function renderMarkdown(text) {
 // KaTeX has arrived: messages rendered before it show their math as source.
 export function setMathLibrary(katex) {
   setKatex(katex);
+  markdownRevision++;
   cache.clear();
 }
 

@@ -1,6 +1,6 @@
 import { shortcut } from "./shortcuts.js";
 import { html } from 'htm/preact';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 
 import { showAgentMessage } from './agent-route.js';
 import { escapeRe } from './highlight.js';
@@ -90,9 +90,11 @@ export function useConversationSearch(user, returnState = null) {
         setResult(prev => ({...prev, busy: false, error: error.message}));
     }
   };
-  return {open, query, setQuery, input, show, close, ...result, move,
-    // The hub's parsed terms: operators such as from: or -word are not highlighted.
-    words: open ? (terms ?? query.trim().split(/\s+/).filter(Boolean)) : []};
+  // Keep the same list between searches so unchanged bubbles can be reused.
+  // The hub's parsed terms exclude operators such as from: or -word.
+  const words = useMemo(() => open ? (terms ?? query.trim().split(/\s+/).filter(Boolean)) : [],
+    [open, terms, query]);
+  return {open, query, setQuery, input, show, close, ...result, move, words};
 }
 
 export function ConversationSearchBar({search}) {

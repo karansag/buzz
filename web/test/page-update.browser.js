@@ -63,8 +63,10 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     try {
       // Older messages loaded, scrolled up to one of them; another agent has a new reply.
       await page.getByText('Message 420', { exact: true }).waitFor();
-      await box.evaluate(el => { el.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); el.scrollTop = 0; });
-      await page.getByText('Message 40', { exact: true }).waitFor({ state: 'attached' });
+      for (let id = 301; id > 0; id -= 60) {
+        await box.evaluate(el => { el.dispatchEvent(new WheelEvent('wheel', { bubbles: true })); el.scrollTop = 0; });
+        await page.locator(`[data-message-id="${id}"]`).waitFor({ state: 'attached' });
+      }
       await page.getByText('Message 100', { exact: true }).evaluate(el => el.scrollIntoView({ block: 'center' }));
       if (width > 500) await page.keyboard.press('Control+Shift+L');
       state.messages.push({ id: 900, sender: 'ferret', recipient: 'owner', content: 'new', ts: now, status: 'delivered', attachments: [] });

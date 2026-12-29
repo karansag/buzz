@@ -5,10 +5,11 @@ import { UpdateNote } from "./page-update.js";
 import { selectionText } from "./math-copy.js";
 import { selectedReplyQuote } from "./replies.js";
 import { ConversationSearchBar } from "./conversation-search.js";
+import { markdownRevision } from "./markdown.js";
 import { ChatMessage, isWaiting } from "./chat-message.js";
 import { html } from "htm/preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { platformModifier, plural, stamp, pairKey, disp, isServiceSender } from "./shared.js";
+import { useCallback, useMemo, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { platformModifier, plural, rel, stamp, pairKey, disp, isServiceSender } from "./shared.js";
 import { createBottomFollower } from "./scroll-follow.js";
 import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
@@ -73,6 +74,31 @@ export function awaitingReply(msgs, agent) {
   return !msgs.slice(i + 1).some(x => x.sender === agent && (since == null || typeof x.ts !== "number" || x.ts >= since));
 }
 
+// A row depends on its quote and its displayed age, not the entire
+// history or every tick of the hub clock.
+function ThreadRow({ m, now, original, right, pinned, fresh, words, openMenu, canReply,
+    setReplyTo, voice, voiceOwner, refresh, canSend, sendNote, setSendNote }) {
+  return useMemo(() => html`<${ChatMessage} historyId=${m.id} m=${m} now=${now} messages=${original ? [original] : []}
+    right=${right} pinned=${pinned} fresh=${fresh}
+    words=${words} onContextMenu=${e => openMenu(e, m)}>
+    ${m.outbox && html` <${OutboxControls} item=${m.outbox} />`}
+    ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
+    ${isWaiting(m) && typeof m.id === "number" && html` <${CancelHeld} m=${m} refresh=${refresh} />`}
+    ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
+      && html` <${MarkSeen} m=${m} refresh=${refresh} />`}
+    ${canSend && html` <${SendNow} m=${m} say=${(text, until) => setSendNote({ id: m.id, text, until })} />`}
+    ${canReply && html` <button type="button" class="msg-reply"
+      title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
+      <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
+        aria-label=${`More for message ${m.id}`} onClick=${e => openMenu(e, m)}>⋯</button>`}
+    ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
+    ${sendNote?.text && (canSend || sendNote.until !== "gone") && html`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
+  </${ChatMessage}>`, [
+    m, original, rel(m.ts, now), right, pinned, fresh, words, markdownRevision,
+    openMenu, canReply, setReplyTo, voice, voiceOwner, refresh, canSend, sendNote, setSendNote,
+  ]);
+}
+
 export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents = null, search = null, jumpTo = null, gaps = [], loadGap = null, older = null, pins = [], readOnly = false, returnState = null, caughtUp = true, newTask = null, working = false, queued = false }) {
   useLayoutEffect(() => { if (search?.open) setExpanded(true); }, [search?.open]);
   const boxRef = useRef(null);
@@ -107,13 +133,16 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const awaitedId = awaited ? msgs.findLast(m => m.sender === "owner" && m.recipient === recipient).id : null;
   const canSend = queued && awaited;
   useEffect(() => setSendNote(note => note?.until === (canSend ? "back" : "gone") ? null : note), [canSend]);
-  const openMenu = (e, m) => {
+  const currentRefresh = useRef(refresh);
+  currentRefresh.current = refresh;
+  const refreshRow = useCallback((...args) => currentRefresh.current(...args), []);
+  const openMenu = useCallback((e, m) => {
     if (e.shiftKey || !canReply(m)) return;
     e.preventDefault();
     e.stopPropagation(); // the click that opens it must not close it
     const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection(), selectionText);
     setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 160) });
-  };
+  }, [recipient]);
   // A layout effect, so the listeners go as soon as the menu closes: a late
   // cleanup would swallow the Escape that cancels the reply.
   useLayoutEffect(() => {
@@ -255,6 +284,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       if (msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)) gapAt.set(gap.before, gap);
     }
   }
+  const byId = new Map(msgs.map(m => [m.id, m]));
   const pinned = new Set(expanded ? pins.map(m => m.id) : []);
   // Put the reader back at the anchored place: the newest message when they
   // were following it, otherwise the same distance from the bottom.
@@ -414,8 +444,11 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   // the reader stays there: a page may hold no messages of this thread.
   const nearTop = useRef(false);
   const wantOlder = (el) => {
-    nearTop.current = el.scrollTop < OLDER_PX;
-    if (nearTop.current && older?.more && !older.busy) older.load();
+    // Give the next page a screen and a half to arrive. A short
+    // thread resting at the bottom must not fetch the entire archive.
+    nearTop.current = el.scrollHeight - el.clientHeight - el.scrollTop > 1
+      && el.scrollTop < Math.max(OLDER_PX, el.clientHeight * 1.5);
+    if (nearTop.current && older?.more && !older.busy && !older.error) older.load();
   };
   useEffect(() => {
     if (nearTop.current && boxRef.current && expanded) wantOlder(boxRef.current);
@@ -505,25 +538,14 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       style=${historyHeight === null ? null : { height: `${historyHeight}px` }}>
       ${older?.more && html`<button type="button" key="older" class="mini older-history" disabled=${older.busy} onClick=${older.load}>
         ${older.busy ? "loading older messages…" : "scroll up or click for older messages"}</button>`}
-      ${msgs.map(m => html`${gapAt.has(m.id) && html`<div key=${`gap-${m.id}`} class="msg-gap" role="note">
+      ${msgs.flatMap(m => html`${gapAt.has(m.id) && html`<div key=${`gap-${m.id}`} class="msg-gap" role="note">
         <span>${gapLabel(gapAt.get(m.id))}</span>
         ${loadGap && html`<button type="button" class="mini" onClick=${() => loadGap(gapAt.get(m.id))}>load them</button>`}</div>`}
-        <${ChatMessage} key=${m.id} historyId=${m.id} m=${m} now=${now} messages=${msgs}
-            right=${sentByViewer(m.sender, a, b, page)} pinned=${pinned.has(m.id)} fresh=${freshIds.has(m.id)}
-            words=${search?.words} onContextMenu=${e => openMenu(e, m)}>
-          ${m.outbox && html` <${OutboxControls} item=${m.outbox} />`}
-          ${m.sender === "owner" && !m.outbox && ["failed", "unknown"].includes(m.status) && html` <${Resend} m=${m} refresh=${refresh} />`}
-          ${isWaiting(m) && typeof m.id === "number" && html` <${CancelHeld} m=${m} refresh=${refresh} />`}
-          ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
-            && html` <${MarkSeen} m=${m} refresh=${refresh} />`}
-          ${canSend && m.id === awaitedId && html` <${SendNow} m=${m} say=${(text, until) => setSendNote({ id: m.id, text, until })} />`}
-          ${canReply(m) && html` <button type="button" class="msg-reply"
-            title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
-            <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
-              aria-label=${`More for message ${m.id}`} onClick=${e => openMenu(e, m)}>⋯</button>`}
-          ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
-          ${m.id === awaitedId && sendNote?.id === m.id && sendNote.text && (canSend || sendNote.until !== "gone") && html`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
-        </${ChatMessage}>`)}
+        <${ThreadRow} key=${m.id} m=${m} now=${now} original=${byId.get(m.reply_to)}
+          right=${sentByViewer(m.sender, a, b, page)} pinned=${pinned.has(m.id)} fresh=${freshIds.has(m.id)}
+          words=${search?.words} openMenu=${openMenu} canReply=${canReply(m)} setReplyTo=${setReplyTo}
+          voice=${voice} voiceOwner=${voiceOwner} refresh=${refreshRow} canSend=${canSend && m.id === awaitedId}
+          sendNote=${m.id === awaitedId && sendNote?.id === m.id ? sendNote : null} setSendNote=${setSendNote} />`)}
       ${typing && html`<div key="typing" class="msg typing" role="status" aria-label=${`${recipient} is working on a reply`}>
         <div class="bubble"><span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span></div>
         <div class="tag">${disp(recipient)} · working</div>

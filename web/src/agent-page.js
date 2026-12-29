@@ -3,7 +3,8 @@ import { oldBuzz } from "./machines.js";
 import { shortcut } from "./shortcuts.js";
 import { contextChip } from "./context.js";
 import { OwnerNote } from "./owner-note.js";
-import { useAgentHistory } from "./agent-history.js";
+import { isWaiting } from "./chat-message.js";
+import { OWNER_PAGE, useAgentHistory } from "./agent-history.js";
 import { useConversationSearch, ConversationSearchBar } from "./conversation-search.js";
 import { ModelLabel } from "./model-label.js";
 import { useKeptLines } from "./kept-lines.js";
@@ -114,13 +115,37 @@ function TeamStrip({ crew, user, unreadFor }) {
   </nav>`;
 }
 
+// Mirror the hub's owner_limit until the first page arrives. The feed
+// runs oldest first, followed by local sends outside the history budget.
+function firstPage(recent) {
+  let start = 0, ownerRows = 0, keepFrom = recent.length;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const m = recent[i];
+    if (m.outbox) continue;
+    if (m.sender === "owner" && (keepFrom === recent.length || isWaiting(m))) keepFrom = i;
+    if (m.sender === "owner" || m.recipient === "owner") {
+      if (++ownerRows === OWNER_PAGE) start = i;
+    }
+  }
+  return recent.slice(Math.min(start, keepFrom));
+}
+
 export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, onCreateTask }) {
   const history = useAgentHistory(user, returnState);
   const conversationSearch = useConversationSearch(user, returnState);
   const [showAgentChats, setShowAgentChats] = useState(false);
-  const messages = [...new Map([...history.messages.filter(m => !state.outboxHides?.(m)), ...state.messages]
-    .filter(m => m.sender === user || m.recipient === user).map(m => [m.id, m])).values()]
-    .sort((a, b) => a.ts - b.ts || a.id - b.id);
+  // The activity feed can have all 300 messages from this one agent.
+  // Use it for fresh status and new arrivals, without pulling older rows
+  // into a paged chat. A local send never belongs to the history limit.
+  const messages = useMemo(() => {
+    const rows = new Map(history.messages.filter(m => !state.outboxHides?.(m)).map(m => [m.id, m]));
+    const recent = state.messages.filter(m => m.sender === user || m.recipient === user);
+    const newest = history.messages.reduce((max, m) => Math.max(max, m.id), 0);
+    for (const m of history.loaded ? recent : firstPage(recent)) {
+      if (m.outbox || rows.has(m.id) || m.id > newest) rows.set(m.id, m);
+    }
+    return [...rows.values()].sort((a, b) => a.ts - b.ts || a.id - b.id);
+  }, [user, history.messages, history.loaded, state.messages, state.outboxHides]);
   // A link can ask for one message (#/agent/<handle>?m=<id>): the chats search
   // and other search UIs use it. If it is not in the loaded history yet, load
   // the page around it; `history.lookup` says whether it was found, absent
@@ -197,7 +222,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       search=${a === "owner" || b === "owner" ? conversationSearch : null}
       jumpTo=${msgs === jumpThread ? jumpId : null}
       gaps=${history.gaps} loadGap=${history.loadGap}
-      older=${{ more: history.more, busy: history.busy, load: history.loadOlder }}
+      older=${{ more: history.more, busy: history.busy, error: history.error, load: history.loadOlder }}
       pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
       returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
       newTask=${pairKey(a, b) === ownerThread ? newTask : null}

@@ -31,7 +31,16 @@ export function historyPage(state, user, params) {
     return { messages: rows.slice(0, limit), has_more: rows.length > limit };
   }
   const rows = mine.filter(m => m.id < before).sort((a, b) => b.id - a.id).slice(0, limit + 1);
-  return { messages: rows.slice(0, limit), has_more: rows.length > limit };
+  const cap = Number(params.get('owner_limit'));
+  const owners = rows.filter(m => m.sender === 'owner' || m.recipient === 'owner');
+  let end = cap && owners.length >= cap ? rows.indexOf(owners[cap - 1]) + 1 : limit;
+  if (!params.has('before')) {
+    const sends = rows.slice(0, limit).filter(m => m.sender === 'owner');
+    for (const m of sends) if (m === sends[0] || ['held', 'pending'].includes(m.status))
+      end = Math.max(end, rows.indexOf(m) + 1);
+  }
+  end = Math.min(end, limit);
+  return { messages: rows.slice(0, end), has_more: rows.length > end };
 }
 
 // What /api/chats returns: one row per owner conversation, newest first;
