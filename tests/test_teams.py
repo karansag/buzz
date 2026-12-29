@@ -527,7 +527,8 @@ def test_a_spawned_agent_reuses_a_retired_agents_name(client, monkeypatch):
     r = client.post("/agents/spawn", json={"flavor": "claude"})
     assert r.status_code == 200
     assert r.json()["user_id"] == c
-    assert not client.get(f"/api/agents/{c}/messages?limit=50").json().get("messages")
+    for scope in ("owner", "peers"):
+        assert not client.get(f"/api/agents/{c}/messages?scope={scope}&limit=50").json().get("messages")
 
 
 def test_task_title_and_description_can_be_edited(client):

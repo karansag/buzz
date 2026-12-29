@@ -8,7 +8,7 @@ import { addSpan, gapsOf, spanOf } from "./history-spans.js";
 // and jumps keep their larger windows to avoid extra round trips.
 export const OWNER_PAGE = 60;
 const PAGE = 300;
-const HISTORY_PAGE = `limit=${PAGE}&owner_limit=${OWNER_PAGE}`;
+
 // One click on "load the missing messages" fills up to this many pages, so a
 // hole left by a jump cannot turn into an unbounded burst of requests.
 const FILL_PAGES = 10;
@@ -19,7 +19,7 @@ const FILL_PAGES = 10;
 // touch the newest page, so the hook tracks which stretches of ids are loaded
 // and reports the holes as `gaps`, for the view to offer to fill, rather than
 // showing a conversation that is quietly missing its middle.
-export function useAgentHistory(user, returnState = null) {
+export function useAgentHistory(user, scope, returnState, enabled = true) {
   const [history, setHistory] = useState(() => returnState?.history ?? {
     messages: [], loaded: false, more: false, busy: false, error: "", gaps: [],
   });
@@ -37,7 +37,7 @@ export function useAgentHistory(user, returnState = null) {
     const abort = new AbortController();
 
     const read = async query => {
-      const { ok, body: page } = await api(`/api/agents/${encodeURIComponent(user)}/messages?${query}`, { signal: abort.signal });
+      const { ok, body: page } = await api(`/api/agents/${encodeURIComponent(user)}/messages?${query}&scope=${scope}`, { signal: abort.signal });
       if (!ok) throw Error("History unavailable");
       if (!Array.isArray(page?.messages) || typeof page.has_more !== "boolean") throw Error("Invalid history");
       return page;
@@ -62,6 +62,7 @@ export function useAgentHistory(user, returnState = null) {
       }
       setHistory(prev => ({
         ...prev, loaded: true, error: "",
+        hasPeers: page.has_peers ?? prev.hasPeers,
         more: more === undefined ? prev.more : more,
         messages: [...new Map([...prev.messages, ...page.messages].map(m => [m.id, m])).values()],
       }));
@@ -89,7 +90,7 @@ export function useAgentHistory(user, returnState = null) {
       }
       counts.set(key, 0);
       try {
-        const { ok, body } = await api(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}`, { signal: abort.signal });
+        const { ok, body } = await api(`/api/agents/${encodeURIComponent(user)}/messages/count?after=${gap.after}&before=${gap.before}&scope=${scope}`, { signal: abort.signal });
         if (!ok || !body) throw Error("count unavailable");
         const { count } = body;
         if (!active) return;
@@ -103,12 +104,13 @@ export function useAgentHistory(user, returnState = null) {
       for (const gap of candidates) verify(gap);
     };
 
+    const size = scope === "owner" ? OWNER_PAGE : PAGE;
     const poll = async () => {
       if (polling) return;
       polling = true;
       try {
         const initial = newest === null;
-        let page = await read(initial ? HISTORY_PAGE : `after=${newest}&limit=${PAGE}`);
+        let page = await read(initial ? `limit=${size}` : `after=${newest}&limit=${PAGE}`);
         merge(page, initial ? page.has_more : undefined);
         // Catch up completely even when more than one page arrived between polls.
         while (active && !initial && page.has_more) {
@@ -127,7 +129,7 @@ export function useAgentHistory(user, returnState = null) {
       busy = true;
       setHistory(prev => ({ ...prev, busy: true }));
       try {
-        const page = await read(`before=${before}&${HISTORY_PAGE}`);
+        const page = await read(`before=${before}&limit=${size}`);
         merge(page, page.has_more);
       }
       catch { fail("Could not load older messages. Try again."); }
@@ -144,6 +146,10 @@ export function useAgentHistory(user, returnState = null) {
       setHistory(prev => ({ ...prev, busy: true }));
       try {
         const page = await read(`around=${mid}&limit=${PAGE}`);
+        if (page.peer_target) {
+          setLookup({ id: mid, status: "peer" });
+          return;
+        }
         const found = page.messages.some(m => m.id === mid);
         const below = oldest();
         // A window that lands under everything loaded becomes the bottom edge,
@@ -187,10 +193,10 @@ export function useAgentHistory(user, returnState = null) {
       commands.current.poll = () => {};
       if (returnState) Object.assign(returnState, { spans, newest });
     };
-  }, [user]);
+  }, [user, scope]);
   // The effect above installs this run's poll; it runs now and every 2 s (10 s in low-bandwidth mode).
   const low = useLowBandwidth();
-  usePoll(() => commands.current.poll(), pollMs(low), [user]);
+  usePoll(() => commands.current.poll(), enabled ? pollMs(low) : null, [user, scope]);
   if (returnState) returnState.history = { ...history, busy: false };
   return {
     ...history,

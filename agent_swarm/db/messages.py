@@ -417,7 +417,7 @@ def search_agent_messages(conn: sqlite3.Connection, user: str, query: str,
 
 def agent_messages_page(conn: sqlite3.Connection, user: str, limit: int = 300,
                         before: int | None = None, after: int | None = None,
-                        around: int | None = None, owner_limit: int | None = None) -> dict:
+                        around: int | None = None, *, scope: str) -> dict:
     """Page by immutable IDs so imports/timestamp ties cannot skip messages.
 
     `around` returns the window centred on one message id, for jumping to a
@@ -426,33 +426,35 @@ def agent_messages_page(conn: sqlite3.Connection, user: str, limit: int = 300,
     below the returned window".
     """
     if around is not None:
+        if scope == "owner":
+            # A link only names a message. Tell the page to open peer
+            # history without mixing its ids into the owner's cursors.
+            target = conn.execute("SELECT sender, recipient FROM messages WHERE id=?", (around,)).fetchone()
+            if target and user in tuple(target) and "owner" not in tuple(target):
+                return {"messages": [], "has_more": False, "peer_target": True}
         half = max(1, limit // 2)
-        older = _conversation_page(conn, user, "<=", around, half + 1)
-        newer = _conversation_page(conn, user, ">", around, half)
+        older = _conversation_page(conn, user, "<=", around, half + 1, scope)
+        newer = _conversation_page(conn, user, ">", around, half, scope)
         rows = [*reversed(older[:half]), *newer]
         return {"messages": _messages(conn, rows), "has_more": len(older) > half}
+    result = {}
     if after is not None:
-        rows = _conversation_page(conn, user, ">", after, limit + 1)
+        rows = _conversation_page(conn, user, ">", after, limit + 1, scope)
     else:
-        rows = _conversation_page(conn, user, "<", before if before is not None else _NO_ID_LIMIT, limit + 1)
-        if owner_limit is not None:
-            # Keep a continuous stretch of the same indexed page. Closed
-            # peer chats do not spend the visible chat's row budget.
-            owner_rows = 0
-            last_send = 0
-            end = limit
-            for position, row in enumerate(rows[:limit], 1):
-                if row["sender"] == "owner" or row["recipient"] == "owner":
-                    owner_rows += 1
-                    if owner_rows == owner_limit:
-                        end = position
-                # The newest page must still show held sends and the
-                # last owner message used for working dots and Send now.
-                if before is None and row["sender"] == "owner":
-                    if not last_send or row["status"] in ("held", "pending"):
-                        last_send = position
-            limit = max(end, last_send)
-    return {"messages": _messages(conn, rows[:limit]), "has_more": len(rows) > limit}
+        opening = scope == "owner" and before is None
+        # Preserve the last send and any pending sends within the old
+        # 300-row lookback, now entirely in the owner's conversation.
+        depth = max(limit, 300) if opening else limit
+        rows = _conversation_page(conn, user, "<", before or _NO_ID_LIMIT, depth + 1, scope)
+        if opening:
+            result["has_peers"] = bool(_conversation_page(conn, user, "<", _NO_ID_LIMIT, 1, "peers"))
+            sent = False
+            for index, row in enumerate(rows[:depth], 1):
+                if row["sender"] == "owner":
+                    if not sent or row["status"] in ("held", "pending"):
+                        limit = max(limit, index)
+                    sent = True
+    return {**result, "messages": _messages(conn, rows[:limit]), "has_more": len(rows) > limit}
 
 
 _NO_ID_LIMIT = 2**63 - 1
@@ -465,34 +467,41 @@ _NO_ID_LIMIT = 2**63 - 1
 # sent itself.
 _CONVERSATION_PAGE = """
 SELECT * FROM (
-  SELECT * FROM (SELECT * FROM messages WHERE sender=:u AND id {op} :bound ORDER BY id {order} LIMIT :n)
+  SELECT * FROM (SELECT * FROM messages INDEXED BY idx_messages_sender_id
+                 WHERE sender=:u {sent} AND id {op} :bound ORDER BY id {order} LIMIT :n)
   UNION
-  SELECT * FROM (SELECT * FROM messages WHERE recipient=:u AND id {op} :bound ORDER BY id {order} LIMIT :n)
+  SELECT * FROM (SELECT * FROM messages INDEXED BY idx_messages_recipient_id
+                 WHERE recipient=:u {received} AND id {op} :bound ORDER BY id {order} LIMIT :n)
 ) ORDER BY id {order} LIMIT :n
 """
 
 
-def _conversation_page(conn: sqlite3.Connection, user: str, op: str, bound: int, limit: int) -> list:
+def _scope_filters(scope: str | None) -> dict[str, str]:
+    if scope is None:
+        return {"sent": "", "received": ""}
+    op = {"owner": "=", "peers": "!="}[scope]
+    return {"sent": f"AND recipient {op} 'owner'", "received": f"AND sender {op} 'owner'"}
+
+
+def _conversation_page(conn: sqlite3.Connection, user: str, op: str, bound: int, limit: int,
+                       scope: str | None = None) -> list:
     """Up to `limit` of `user`'s messages with `id <op> bound`, nearest the bound first."""
     order = "DESC" if op.startswith("<") else "ASC"
-    sql = _CONVERSATION_PAGE.format(op=op, order=order)
+    sql = _CONVERSATION_PAGE.format(op=op, order=order, **_scope_filters(scope))
     return conn.execute(sql, {"u": user, "bound": bound, "n": limit}).fetchall()
 
 
-def count_agent_messages_between(conn: sqlite3.Connection, user: str, after: int, before: int) -> int:
-    """How many messages in one conversation sit strictly between two ids.
-
-    Message ids are global, so a conversation's own ids are sparse: two loaded
-    pages with a distance between them may have nothing in the middle. This
-    count is what decides whether a jump to a far back message left a real hole.
-    """
-    row = conn.execute(
-        "SELECT COUNT(*) AS n FROM ("
-        "SELECT id FROM messages WHERE sender=? AND id > ? AND id < ? "
-        "UNION SELECT id FROM messages WHERE recipient=? AND id > ? AND id < ?)",
-        (user, after, before, user, after, before),
-    ).fetchone()
-    return int(row["n"])
+def count_agent_messages_between(conn: sqlite3.Connection, user: str, after: int, before: int,
+                                 scope: str) -> int:
+    """Count only holes in the history being paged. IDs are global."""
+    sql = """
+        SELECT COUNT(*) AS n FROM (
+          SELECT id FROM messages INDEXED BY idx_messages_sender_id
+          WHERE sender=:u {sent} AND id > :after AND id < :before
+          UNION SELECT id FROM messages INDEXED BY idx_messages_recipient_id
+          WHERE recipient=:u {received} AND id > :after AND id < :before)
+    """.format(**_scope_filters(scope))
+    return int(conn.execute(sql, {"u": user, "after": after, "before": before}).fetchone()["n"])
 
 
 def fetch_messages_after(

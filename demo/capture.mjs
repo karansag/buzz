@@ -107,8 +107,13 @@ async function mock(page, state) {
   await page.route('**/api/spawn-options**', r => r.fulfill({ json: { harnesses: {} } }));
   await page.route('**/messages?**', r => r.fulfill({ json: { messages: state.messages, has_more: false } }));
   await page.route('**/api/agents/*/messages?**', r => {
-    const user = new URL(r.request().url()).pathname.split('/')[3];
-    return r.fulfill({ json: { messages: state.messages.filter(m => [m.sender, m.recipient].includes(user)).reverse(), has_more: false } });
+    const { pathname, searchParams } = new URL(r.request().url());
+    const user = pathname.split('/')[3];
+    const owner = searchParams.get('scope') === 'owner';
+    const mine = state.messages.filter(m => [m.sender, m.recipient].includes(user));
+    const chat = m => m.sender === 'owner' || m.recipient === 'owner';
+    return r.fulfill({ json: { messages: mine.filter(m => chat(m) === owner).reverse(),
+      has_peers: mine.some(m => !chat(m)), has_more: false } });
   });
 }
 

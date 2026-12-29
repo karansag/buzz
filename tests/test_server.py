@@ -2493,50 +2493,54 @@ def test_agent_history_is_independent_and_pages_without_gaps(client, tmp_path):
         db.record_message(conn, "busy", "owner", None, "noise", "delivered")
     assert not any(m["recipient"] == "old-agent" for m in client.get("/api/state").json()["messages"])
     url = "/api/agents/old-agent/messages"
-    first = client.get(url, params={"limit": 3}).json()
+    for scope in (None, "both"):
+        params = {} if scope is None else {"scope": scope}
+        assert client.get(url, params=params).status_code == 422
+        assert client.get(f"{url}/count", params={**params, "after": 0, "before": 9}).status_code == 422
+    first = client.get(url, params={"scope": "owner", "limit": 3}).json()
     assert [m["id"] for m in first["messages"]] == ids[-3:][::-1]
     assert first["has_more"]
-    second = client.get(url, params={"limit": 3, "before": ids[-3]}).json()
+    second = client.get(url, params={"scope": "owner", "limit": 3, "before": ids[-3]}).json()
     assert [m["id"] for m in second["messages"]] == ids[1:4][::-1]
-    last = client.get(url, params={"limit": 3, "before": ids[1]}).json()
+    last = client.get(url, params={"scope": "owner", "limit": 3, "before": ids[1]}).json()
     assert [m["id"] for m in last["messages"]] == ids[:1]
     assert not last["has_more"]
-    newer = client.get(url, params={"limit": 3, "after": ids[0]}).json()
+    newer = client.get(url, params={"scope": "owner", "limit": 3, "after": ids[0]}).json()
     assert [m["id"] for m in newer["messages"]] == ids[1:4]
     assert newer["has_more"]
     # Opening at one message: the window is centred on it, oldest first, with
     # has_more still meaning "older history exists below the window".
     # Half the page lands at or before the id, half after it, so the target
     # sits near the middle with context on both sides.
-    middle = client.get(url, params={"around": ids[3], "limit": 4}).json()
+    middle = client.get(url, params={"scope": "owner", "around": ids[3], "limit": 4}).json()
     assert [m["id"] for m in middle["messages"]] == ids[2:6]
     assert middle["has_more"]
-    start = client.get(url, params={"around": ids[0], "limit": 4}).json()
+    start = client.get(url, params={"scope": "owner", "around": ids[0], "limit": 4}).json()
     assert [m["id"] for m in start["messages"]] == ids[:3]
     assert not start["has_more"]
-    end = client.get(url, params={"around": ids[-1], "limit": 4}).json()
+    end = client.get(url, params={"scope": "owner", "around": ids[-1], "limit": 4}).json()
     assert [m["id"] for m in end["messages"]] == ids[-2:]
     assert end["has_more"]
     # A message that is not in this conversation comes back without that id,
     # so the page can say so rather than silently landing somewhere else.
-    absent = client.get(url, params={"around": 999999, "limit": 4}).json()
+    absent = client.get(url, params={"scope": "owner", "around": 999999, "limit": 4}).json()
     assert absent["messages"] and not any(m["id"] == 999999 for m in absent["messages"])
     # Ids are global, so two loaded pages far apart may have nothing between
     # them: this count is what tells a jump apart from a real hole.
-    assert client.get(f"{url}/count", params={"after": ids[0], "before": ids[-1]}).json()["count"] == 5
-    assert client.get(f"{url}/count", params={"after": ids[-1], "before": ids[-1] + 1}).json()["count"] == 0
+    assert client.get(f"{url}/count", params={"scope": "owner", "after": ids[0], "before": ids[-1]}).json()["count"] == 5
+    assert client.get(f"{url}/count", params={"scope": "owner", "after": ids[-1], "before": ids[-1] + 1}).json()["count"] == 0
     noise = max(m["id"] for m in client.get("/messages?limit=1").json()["messages"])
-    assert client.get("/api/agents/busy/messages/count", params={"after": ids[-1], "before": noise + 1}).json()["count"] == 301
-    assert client.get(f"{url}/count", params={"after": 5, "before": 5}).status_code == 422
-    assert client.get(f"{url}/count", params={"after": 1}).status_code == 422
-    assert client.get(f"{url}/count", params={"after": ids[0], "before": ids[-1]},
+    assert client.get("/api/agents/busy/messages/count", params={"scope": "owner", "after": ids[-1], "before": noise + 1}).json()["count"] == 301
+    assert client.get(f"{url}/count", params={"scope": "owner", "after": 5, "before": 5}).status_code == 422
+    assert client.get(f"{url}/count", params={"scope": "owner", "after": 1}).status_code == 422
+    assert client.get(f"{url}/count", params={"scope": "owner", "after": ids[0], "before": ids[-1]},
                       headers={"X-Forwarded-For": "100.1.2.3"}).status_code == 401
-    assert client.get(url, params={"before": 1, "after": 2}).status_code == 422
-    assert client.get(url, params={"around": ids[3], "after": ids[0]}).status_code == 422
-    assert client.get(url, params={"around": 0}).status_code == 422
-    assert client.get(url, params={"around": ids[3]}, headers={"X-Forwarded-For": "100.1.2.3"}).status_code == 401
-    assert client.get(url, params={"limit": -1}).status_code == 422
-    assert client.get(url, params={"limit": 501}).status_code == 422
+    assert client.get(url, params={"scope": "owner", "before": 1, "after": 2}).status_code == 422
+    assert client.get(url, params={"scope": "owner", "around": ids[3], "after": ids[0]}).status_code == 422
+    assert client.get(url, params={"scope": "owner", "around": 0}).status_code == 422
+    assert client.get(url, params={"scope": "owner", "around": ids[3]}, headers={"X-Forwarded-For": "100.1.2.3"}).status_code == 401
+    assert client.get(url, params={"scope": "owner", "limit": -1}).status_code == 422
+    assert client.get(url, params={"scope": "owner", "limit": 501}).status_code == 422
     assert client.get(url, headers={"X-Forwarded-For": "100.1.2.3"}).status_code == 401
     conn.close()
 
@@ -2594,7 +2598,7 @@ def test_reply_links_preview_and_delivery_note(client):
     assert f'(in reply to message {original} from jax: "original text ' in c._calls[-1][1]
     assert f'buzz messages --id {original} shows all of it)' in c._calls[-1][1]
     assert c._calls[-1][1].endswith('my answer')
-    for path in ['/api/state','/api/agents/jax/messages?limit=1']:
+    for path in ['/api/state','/api/agents/jax/messages?scope=owner&limit=1']:
         messages = c.get(path).json()['messages']
         found = next(m for m in messages if m['id'] == reply['id'])
         assert found['reply_preview']['sender'] == 'jax'
@@ -2761,7 +2765,7 @@ def test_retire_live_agent_archives_history_and_releases_name(client, tmp_path):
     assert client.post("/register", json={**register, "agent_id": "old-session"}).status_code == 409
     assert client.post("/register", json={**register, "requested_user": archive}).status_code == 409
     assert client.post("/register", json={**register, "agent_id": "new-session"}).status_code == 200
-    assert client.get(f"/api/agents/{user}/messages").json()["messages"] == []
+    assert client.get(f"/api/agents/{user}/messages?scope=owner").json()["messages"] == []
     assert all(t["assignee"] != user for t in db.list_tasks(db_conn))
     assert user not in db.summaries_by_user(db_conn)
 
@@ -2881,31 +2885,32 @@ def test_agent_client_id_replays_the_same_send_only(client):
     assert len(client._calls) == 1
 
 
-@pytest.mark.parametrize("peers", [0, 60, 300])
-def test_chat_page_counts_owner_rows_but_never_exceeds_the_full_window(client, tmp_path, peers):
+@pytest.mark.parametrize(("owners", "peers"), [(475, 500), (14, 500), (34, 500), (58, 297), (262, 297)])
+def test_owner_and_peer_pages_are_independent(client, tmp_path, owners, peers):
     with closing(db.connect(tmp_path / "db.sqlite")) as conn:
-        ids = [db.record_message(conn, "owner", "busy", None, str(i), "delivered") for i in range(120)]
-        ids += [db.record_message(conn, "busy", "peer", None, str(i), "delivered") for i in range(peers)]
+        owner_ids = [db.record_message(conn, "owner", "busy", None, str(i), "delivered") for i in range(owners)]
+        peer_ids = [db.record_message(conn, "busy", "peer", None, str(i), "delivered") for i in range(peers)]
     url = "/api/agents/busy/messages"
 
-    def page(**params):
-        return client.get(url, params=params).json()
+    def page(scope, **params):
+        return client.get(url, params={"scope": scope, "limit": 60, **params}).json()
 
     def numbers(p):
         return [m["id"] for m in p["messages"]]
 
-    assert numbers(page()) == ids[:-301:-1]
-    first = page(owner_limit=60)
-    n = min(300, 60 + peers)
-    assert numbers(first) == ids[-n:][::-1]
-    assert first["has_more"]
-    second = page(owner_limit=60, before=ids[-n])
-    assert numbers(second) == ids[-n-60:-n][::-1]
-    assert second["has_more"] == (peers == 300)
-    # A forward page and a link (including a peer target) use the full window.
-    for params in ({"after": 0}, {"around": ids[-20]}):
-        assert page(owner_limit=5, **params) == page(**params)
-    assert ids[-20:-18] == numbers(page(owner_limit=5, around=ids[-20]))[-20:-18]
+    assert page("owner")["has_peers"]
+    assert page("owner", around=peer_ids[40])["peer_target"]
+    for scope, ids in (("owner", owner_ids), ("peers", peer_ids)):
+        first = page(scope)
+        assert numbers(first) == ids[-60:][::-1]
+        assert first["has_more"] == (len(ids) > 60)
+        second = page(scope, before=ids[-60:][0])
+        assert numbers(second) == ids[-120:-60][::-1]
+        assert second["has_more"] == (len(ids) > 120)
+        assert numbers(page(scope, after=0)) == ids[:60]
+        assert numbers(page(scope, around=ids[5])) == ids[:36]
+        gap = client.get(url + "/count", params={"after": 0, "before": peer_ids[-1]+1, "scope": scope})
+        assert gap.json()["count"] == len(ids)
 
 
 @pytest.mark.parametrize("status", ["held", "pending", "delivered"])
@@ -2919,8 +2924,8 @@ def test_chat_first_page_preserves_old_waiting_and_last_owner_send(client, tmp_p
             else:
                 ids.append(db.record_message(conn, "busy", "owner", None, "update", "delivered"))
     url = "/api/agents/busy/messages"
-    first = client.get(url, params={"owner_limit": 60}).json()
+    first = client.get(url, params={"scope": "owner", "limit": 60}).json()
     assert [m["id"] for m in first["messages"]] == ids[:0:-1]
     assert first["has_more"]
-    older = client.get(url, params={"owner_limit": 60, "before": ids[-1] + 1}).json()
+    older = client.get(url, params={"scope": "owner", "limit": 60, "before": ids[-1] + 1}).json()
     assert [m["id"] for m in older["messages"]] == ids[-60:][::-1]

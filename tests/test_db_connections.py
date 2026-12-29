@@ -109,16 +109,25 @@ def test_conversation_pages_match_the_or_query(tmp_path):
         recipient = sender if i % 37 == 0 else rng.choice([u for u in users if u != sender])
         db.record_message(conn, sender, recipient, None, f"m{i}", "delivered")
     rows = [dict(r) for r in conn.execute("SELECT id, sender, recipient FROM messages")]
-    for user in ["ann", "owner", "nobody"]:
-        for kwargs in [{}, {"before": 200}, {"before": 3}, {"after": 0}, {"after": 350},
-                       {"around": 1}, {"around": 200}, {"around": 400}]:
-            for limit in (1, 7, 300):
-                page = db.agent_messages_page(conn, user, limit, **kwargs)
-                assert ([m["id"] for m in page["messages"]], page["has_more"]) == \
-                    _reference_page(rows, user, limit, **kwargs), (user, kwargs, limit)
-        for after, before in [(0, 401), (50, 60), (100, 101)]:
-            expected = sum(1 for r in rows if user in (r["sender"], r["recipient"]) and after < r["id"] < before)
-            assert db.count_agent_messages_between(conn, user, after, before) == expected
+    for user in ["ann", "bob", "nobody"]:
+        # The general message listing still includes both kinds.
+        expected, _ = _reference_page(rows, user, 50)
+        assert [m["id"] for m in db.fetch_messages(conn, user)] == expected
+        for scope in ("owner", "peers"):
+            scoped = [r for r in rows if ("owner" in (r["sender"], r["recipient"])) == (scope == "owner")]
+            for kwargs in [{"before": 200}, {"before": 3}, {"after": 0}, {"after": 350},
+                           {"around": 1}, {"around": 200}, {"around": 400}]:
+                for limit in (1, 7, 300):
+                    page = db.agent_messages_page(conn, user, limit, scope=scope, **kwargs)
+                    if page.get("peer_target"):
+                        target = next(r for r in rows if r["id"] == kwargs["around"])
+                        assert scope == "owner" and user in target.values() and "owner" not in target.values()
+                        continue
+                    assert ([m["id"] for m in page["messages"]], page["has_more"]) == \
+                        _reference_page(scoped, user, limit, **kwargs), (user, kwargs, limit)
+            for after, before in [(0, 401), (50, 60), (100, 101)]:
+                expected = sum(1 for r in scoped if user in (r["sender"], r["recipient"]) and after < r["id"] < before)
+                assert db.count_agent_messages_between(conn, user, after, before, scope) == expected
     conn.close()
 
 
@@ -135,7 +144,7 @@ def test_hot_queries_use_their_indexes_even_after_analyze(tmp_path):
         return " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql, params))
 
     assert "idx_messages_ts" in plan("SELECT * FROM messages ORDER BY ts DESC LIMIT 300")
-    page = plan(db._CONVERSATION_PAGE.format(op="<", order="DESC"), {"u": "agent-3", "bound": 1500, "n": 5})
+    page = plan(db._CONVERSATION_PAGE.format(op="<", order="DESC", sent="", received=""), {"u": "agent-3", "bound": 1500, "n": 5})
     assert "idx_messages_sender_id" in page and "idx_messages_recipient_id" in page
     pins = plan("SELECT m.*, p.pinned_at FROM pins p CROSS JOIN messages m ON m.id = p.message_id")
     assert pins.startswith("SCAN p")

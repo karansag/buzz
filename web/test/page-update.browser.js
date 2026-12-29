@@ -270,3 +270,38 @@ test('a dictation, a walkie-talkie recording and an upload are asked about; a se
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+test('a history request rejected after a hub update leaves the chat and draft usable', async () => {
+  const { page, hub, line, land, errors } = await open({
+    hash: '#/agent/stoat',
+    change(state) {
+      state.history = [{ id: 41, sender: 'stoat', recipient: 'owner', ts: state.now,
+        content: 'Already loaded', status: 'delivered', attachments: [] }];
+      state.messages = [];
+    },
+  });
+  try {
+    const row = page.getByText('Already loaded', { exact: true });
+    const box = page.getByRole('textbox', { name: 'Message stoat as owner' });
+    await row.waitFor();
+    await box.fill('Send after the update');
+    // The old page has no scope. Reproduce the new hub's 422 here.
+    await page.route('**/api/agents/stoat/messages?*', r => r.fulfill({ status: 422, json: { detail: 'scope required' } }));
+    const sent = [];
+    await page.route('**/owner/send', r => {
+      sent.push(r.request().postDataJSON().content);
+      return r.fulfill({ json: { ok: true, status: 'delivered', message_id: 42 } });
+    });
+    await land();
+    await page.getByText('Could not load conversation history. Retrying…', { exact: true }).waitFor();
+    assert.match(await line.innerText(), /reload/i);
+    assert.equal(await box.inputValue(), 'Send after the update');
+    await row.waitFor();
+    await page.locator('.thread .composer button[type=submit]').click();
+    await page.clock.runFor(500);
+    await page.waitForFunction(() => !document.querySelector('.thread textarea').value);
+    assert.deepEqual(sent, ['Send after the update']);
+    assert.equal(hub.loads, 1);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

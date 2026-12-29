@@ -15,7 +15,7 @@ def test_notification_route_identity_history_and_cooldown(client):
     m = next(m for m in messages if m['id'] == mid)
     assert (m['sender'], m['recipient'], m['notify'], m['context']) == (user, 'owner', 1, 'test job')
     assert any(m['id'] == mid and m['notify'] for m in client.get('/api/state').json()['messages'])
-    assert any(m['id'] == mid and m['notify'] for m in client.get(f'/api/agents/{user}/messages').json()['messages'])
+    assert any(m['id'] == mid and m['notify'] for m in client.get(f'/api/agents/{user}/messages?scope=owner').json()['messages'])
     assert not client._calls
     response = client.post('/notify', json=payload)
     assert response.status_code == 429

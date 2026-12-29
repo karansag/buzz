@@ -370,7 +370,7 @@ test('detail history survives global feed eviction, pages older, and preserves s
     const q = new URL(route.request().url()).searchParams;
     const before = Number(q.get('before') || Infinity), after = Number(q.get('after') || 0);
     const rows = history.filter(m => m.id < before && m.id > after).sort((a,b) => q.has('after') ? a.id-b.id : b.id-a.id);
-    const limit = Number(q.get('owner_limit') || q.get('limit'));
+    const limit = Number(q.get('limit'));
     if (!after) pages.push(limit);
     return route.fulfill({json:{messages:rows.slice(0,limit),has_more:rows.length > limit}});
   });

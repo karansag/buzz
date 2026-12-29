@@ -115,50 +115,64 @@ function TeamStrip({ crew, user, unreadFor }) {
   </nav>`;
 }
 
-// Mirror the hub's owner_limit until the first page arrives. The feed
-// runs oldest first, followed by local sends outside the history budget.
-function firstPage(recent) {
-  let start = 0, ownerRows = 0, keepFrom = recent.length;
-  for (let i = recent.length - 1; i >= 0; i--) {
-    const m = recent[i];
-    if (m.outbox) continue;
-    if (m.sender === "owner" && (keepFrom === recent.length || isWaiting(m))) keepFrom = i;
-    if (m.sender === "owner" || m.recipient === "owner") {
-      if (++ownerRows === OWNER_PAGE) start = i;
-    }
-  }
-  return recent.slice(Math.min(start, keepFrom));
-}
-
-export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, onCreateTask }) {
-  const history = useAgentHistory(user, returnState);
-  const conversationSearch = useConversationSearch(user, returnState);
-  const [showAgentChats, setShowAgentChats] = useState(false);
-  // The activity feed can have all 300 messages from this one agent.
-  // Use it for fresh status and new arrivals, without pulling older rows
-  // into a paged chat. A local send never belongs to the history limit.
-  const messages = useMemo(() => {
-    const rows = new Map(history.messages.filter(m => !state.outboxHides?.(m)).map(m => [m.id, m]));
-    const recent = state.messages.filter(m => m.sender === user || m.recipient === user);
+// The feed updates status and adds arrivals between history polls. Keep
+// local sends even when the hub has not seen them. Before the first page
+// arrives, show at most a page of owner chat plus outstanding sends.
+function useRows(history, recent, hides, previewLimit) {
+  return useMemo(() => {
+    const rows = new Map(history.messages.filter(m => !hides?.(m)).map(m => [m.id, m]));
     const newest = history.messages.reduce((max, m) => Math.max(max, m.id), 0);
-    for (const m of history.loaded ? recent : firstPage(recent)) {
+    let start = 0;
+    if (!history.loaded && recent.length > previewLimit) {
+      const end = recent.findIndex(m => m.outbox);
+      start = (end < 0 ? recent.length : end) - previewLimit;
+      const lastSend = recent.findLastIndex(m => m.sender === "owner" && !m.outbox);
+      const held = recent.findIndex(isWaiting);
+      if (lastSend >= 0) start = Math.min(start, lastSend);
+      if (held >= 0) start = Math.min(start, held);
+    }
+    for (const m of recent.slice(Math.max(0, start))) {
       if (m.outbox || rows.has(m.id) || m.id > newest) rows.set(m.id, m);
     }
     return [...rows.values()].sort((a, b) => a.ts - b.ts || a.id - b.id);
-  }, [user, history.messages, history.loaded, state.messages, state.outboxHides]);
-  // A link can ask for one message (#/agent/<handle>?m=<id>): the chats search
-  // and other search UIs use it. If it is not in the loaded history yet, load
-  // the page around it; `history.lookup` says whether it was found, absent
-  // from this conversation, or failed, so this never retries in a loop.
-  const jumpId = messageId && messages.some(m => m.id === messageId) ? messageId : null;
-  const look = history.lookup;
+  }, [history.messages, history.loaded, recent, hides, previewLimit]);
+}
+
+export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, onCreateTask }) {
+  const [showAgentChats, setShowAgentChats] = useState(!!returnState?.showPeers);
+  if (returnState) returnState.showPeers = showAgentChats;
+  const history = useAgentHistory(user, "owner", returnState && (returnState.owner ??= {}));
+  const peers = useAgentHistory(user, "peers", returnState && (returnState.peers ??= {}), showAgentChats);
+  const conversationSearch = useConversationSearch(user, returnState);
+  const feed = useMemo(() => {
+    const owner = [], others = [];
+    for (const m of state.messages) {
+      if (m.sender !== user && m.recipient !== user) continue;
+      (m.sender === "owner" || m.recipient === "owner" ? owner : others).push(m);
+    }
+    return { owner, others };
+  }, [user, state.messages]);
+  // The first peer message can arrive after the first history page, then
+  // leave the feed before anyone opens the section. Remember it across Back.
+  const seenPeer = useRef(!!returnState?.seenPeer);
+  if (feed.others.length) {
+    seenPeer.current = true;
+    if (returnState) returnState.seenPeer = true;
+  }
+  const ownerRows = useRows(history, feed.owner, state.outboxHides, OWNER_PAGE);
+  const peerRows = useRows(peers, feed.others, state.outboxHides, Infinity);
+  // A deep link need not say which history it belongs to. A peer target
+  // outside the feed is identified by the hub on the first around lookup.
+  const peerLink = messageId && (peerRows.some(m => m.id === messageId)
+    || (history.lookup.id === messageId && history.lookup.status === "peer"));
+  const target = peerLink ? peers : history;
+  const jumpId = messageId && (peerLink ? peerRows : ownerRows).some(m => m.id === messageId) ? messageId : null;
+  const look = target.lookup;
+  useEffect(() => { if (peerLink) setShowAgentChats(true); }, [messageId, peerLink]);
   useEffect(() => {
-    if (!messageId || jumpId || !history.loaded) return;
-    if (look.id === messageId && look.status !== "failed") return;
-    history.loadAround(messageId);
-    // history.loadAround is a fresh closure each render; the lookup guard above
-    // is what stops a second request, so it is not a dependency.
-  }, [messageId, jumpId, history.loaded, look.id, look.status]);
+    if (!messageId || jumpId || !target.loaded || target.busy || look.id === messageId) return;
+    target.loadAround(messageId);
+  }, [messageId, jumpId, target.loaded, target.busy, look.id, peerLink]);
   const crew = useMemo(() => teammates(state.recipients, state.teams, user), [state.recipients, state.teams, user]);
   const [terminal, setTerminal] = useState(false);
   const terminalButton = useRef(null);
@@ -191,42 +205,36 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const agentIds = state.recipients.filter(x => x.pane_alive).map(x => x.user_id);
   const taskIds = archived || agentIds.includes(user) ? agentIds : agentIds.concat(user);
   const groups = new Map();
-  for (const m of messages) {
+  for (const m of peerRows) {
     if (m.sender !== user && m.recipient !== user) continue;
     const k = pairKey(m.sender, m.recipient);
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(m);
   }
-  const ownerThread = pairKey("owner", user);
-  const hasOwnerThread = groups.has(ownerThread);
-  const peerThreads = [...groups.entries()]
-    .filter(([key]) => key !== ownerThread)
-    .map(([, msgs]) => msgs)
+  const hasOwnerThread = ownerRows.length > 0;
+  const peerThreads = [...groups.values()]
     .sort((a, b) => b.at(-1).ts - a.at(-1).ts || b.at(-1).id - a.at(-1).id);
-  const threads = hasOwnerThread ? [groups.get(ownerThread), ...peerThreads] : peerThreads;
-  // The thread that holds the message the link asked for, if it is loaded: only
-  // that thread scrolls there, and a peer thread is revealed to show it.
-  const jumpThread = jumpId && threads.find(msgs => msgs.some(m => m.id === jumpId));
-  // A hole whose two edges are in one thread is marked inside that thread; the
-  // notice above the conversations covers the holes that are not.
-  const looseGaps = history.gaps.filter(gap => !threads.some(msgs =>
+  const hasPeers = history.hasPeers || seenPeer.current || peerThreads.length > 0 || peerLink;
+  const looseGaps = peers.gaps.filter(gap => !peerThreads.some(msgs =>
     msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)));
-  const jumpIsPeer = !!jumpThread && pairKey(jumpThread[0].sender, jumpThread[0].recipient) !== ownerThread;
-  useEffect(() => { if (jumpIsPeer) setShowAgentChats(true); }, [jumpIsPeer]);
   const peerChatsId = `agent-chats-${encodeURIComponent(user)}`;
   const newTask = readOnly ? null : () => onCreateTask({ user });
   const renderThread = msgs => {
+    const owner = msgs === ownerRows;
+    const source = owner ? history : peers;
     const [a, b] = pairKey(msgs[0].sender, msgs[0].recipient).split(" ");
-    return html`<${Thread} key=${pairKey(a, b)} a=${a} b=${b} msgs=${msgs} page=${user} agents=${registered}
+    const key = pairKey(a, b);
+    const saved = owner ? returnState : returnState && (returnState.peers[key] ??= {});
+    return html`<${Thread} key=${key} a=${a} b=${b} msgs=${msgs} page=${user} agents=${registered}
       freshIds=${freshIds} now=${state.now} refresh=${refresh}
-      search=${a === "owner" || b === "owner" ? conversationSearch : null}
-      jumpTo=${msgs === jumpThread ? jumpId : null}
-      gaps=${history.gaps} loadGap=${history.loadGap}
-      older=${{ more: history.more, busy: history.busy, error: history.error, load: history.loadOlder }}
+      search=${owner ? conversationSearch : null}
+      jumpTo=${jumpId && msgs.some(m => m.id === jumpId) ? jumpId : null}
+      gaps=${source.gaps} loadGap=${source.loadGap}
+      older=${{ more: source.more, busy: source.busy, error: source.error, load: source.loadOlder }}
       pins=${pinsOf(state.pins, a, b)} readOnly=${readOnly}
-      returnState=${pairKey(a, b) === ownerThread ? returnState : null} caughtUp=${history.caughtUp}
-      newTask=${pairKey(a, b) === ownerThread ? newTask : null}
-      working=${pairKey(a, b) === ownerThread && status === "working"} queued=${!!r?.activity?.queued} />`;
+      returnState=${saved} caughtUp=${source.caughtUp}
+      newTask=${owner ? newTask : null}
+      working=${owner && status === "working"} queued=${!!r?.activity?.queued} />`;
   };
   return html`<div class="agent-page">
     <div class="focus-top">
@@ -274,16 +282,10 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       Message #${messageId} is not part of this conversation.</p>`}
     ${messageId && look.id === messageId && look.status === "failed" && html`<p role="status">
       Could not load message #${messageId}.
-      <button type="button" class="mini" onClick=${() => history.loadAround(messageId)}>try again</button></p>`}
-    ${looseGaps.map(gap => html`<p class="history-gap" role="status">
-      ${`${gapLabel(gap)}.`}
-      <button type="button" class="mini" disabled=${history.busy} onClick=${() => history.loadGap(gap)}>
-        ${history.busy ? "loading…" : "load the missing messages"}</button></p>`)}
-    ${!hasOwnerThread && history.more && html`<button type="button" class="mini" disabled=${history.busy} onClick=${history.loadOlder}>
-      ${history.busy ? "loading older messages…" : "load older messages"}</button>`}
-    ${hasOwnerThread ? renderThread(groups.get(ownerThread)) : html`<div class="thread">
+      <button type="button" class="mini" onClick=${() => target.loadAround(messageId)}>try again</button></p>`}
+    ${hasOwnerThread ? renderThread(ownerRows) : html`<div class="thread">
       <${ConversationSearchBar} search=${conversationSearch} />
-      ${threads.length > 0
+      ${hasPeers
         ? html`<div class="bar">${disp("owner")} <span class="swap">⇄</span> ${user}</div>`
         : history.loaded && html`<div class="empty">No conversation history.</div>`}
       ${!readOnly && walkieAvailable(voice) && html`<div class="lone-walkie">
@@ -291,12 +293,22 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       ${!readOnly && walkieMode && walkieAvailable(voice) && html`<${WalkiePanel} key=${user} recipient=${user} />`}
       ${!readOnly && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus=${!walkieMode}
         hidden=${walkieMode && walkieAvailable(voice)} />`}</div>`}
-    ${peerThreads.length > 0 && html`<button type="button" class="mini agent-chats-toggle"
+    ${hasPeers && html`<button type="button" class="mini agent-chats-toggle"
       aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
       aria-expanded=${showAgentChats} aria-controls=${peerChatsId}
       onClick=${() => setShowAgentChats(v => !v)}>${showAgentChats ? "hide agent chats" : "show agent chats"}
-      <span class="count"> · ${peerThreads.length}</span></button>
-      <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && peerThreads.map(renderThread)}</div>`}
+      ${peerThreads.length > 0 && html`<span class="count"> · ${peerThreads.length}${!peers.loaded || peers.more ? "+" : ""}</span>`}</button>
+      <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && html`
+        ${peers.error && html`<p role="status">${peers.error}</p>`}
+        ${!peers.loaded && !peers.error && html`<p role="status">Loading agent chats…</p>`}
+        ${looseGaps.map(gap => html`<p class="history-gap" role="status">
+          ${`${gapLabel(gap)}.`}
+          <button type="button" class="mini" disabled=${peers.busy} onClick=${() => peers.loadGap(gap)}>
+            ${peers.busy ? "loading…" : "load the missing messages"}</button></p>`)}
+        ${peerThreads.map(renderThread)}
+        ${peers.more && html`<button type="button" class="mini" disabled=${peers.busy} onClick=${peers.loadOlder}>
+          Load older agent chats</button>`}
+      `}</div>`}
     ${!service && html`<h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
       ${queened.length > 0 && html`<span class="count team-scope">· whole team</span>`}
       ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}</h2>

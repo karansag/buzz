@@ -185,18 +185,18 @@ for (const width of [390, 1500]) {
     } finally { await page.close(); }
   });
 }
-test('a hole whose edges sit in different conversations is reported above them', async () => {
+test('a peer link opens agent chats and a hole between different peer conversations is reported above them', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   // The newest page is agent-to-agent talk and the window around the match is
-  // the owner thread, so neither thread holds both edges of the hole.
-  const hit = { id: 1020, sender: 'stoat', recipient: 'owner', content: 'plover migration census needle', ts: state.now - 6800, status: 'delivered', attachments: [] };
+  // a different peer thread, so neither thread holds both edges of the hole.
+  const hit = { id: 1020, sender: 'stoat', recipient: 'ferret', content: 'plover migration census needle', ts: state.now - 6800, status: 'delivered', attachments: [] };
   state.history = Array.from({ length: 700 }, (_, i) => {
     const id = 1000 + i;
     if (id === hit.id) return hit;
     const peer = id >= 1400;
     return {
-      id, sender: peer ? (id % 2 ? 'stoat' : 'numbat-claude-opus-karansmbp') : (id % 2 ? 'owner' : 'stoat'),
-      recipient: peer ? (id % 2 ? 'numbat-claude-opus-karansmbp' : 'stoat') : (id % 2 ? 'stoat' : 'owner'),
+      id, sender: peer ? (id % 2 ? 'stoat' : 'numbat-claude-opus-karansmbp') : (id % 2 ? 'ferret' : 'stoat'),
+      recipient: peer ? (id % 2 ? 'numbat-claude-opus-karansmbp' : 'stoat') : (id % 2 ? 'stoat' : 'ferret'),
       content: `message ${id}`, ts: state.now - 7000 + i, status: 'delivered', attachments: [],
     };
   });

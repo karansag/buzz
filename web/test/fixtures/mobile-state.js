@@ -14,33 +14,38 @@ export function fixture() { return {
 // it, and centred on the id with `around`. A test that needs a long
 // conversation puts it in state.history; /api/state keeps state.messages, as
 // the real activity feed only holds recent traffic.
+const ownerChat = m => m.sender === 'owner' || m.recipient === 'owner';
+const inScope = (m, scope) => !scope || ownerChat(m) === (scope === 'owner');
 export function historyPage(state, user, params) {
   const limit = Math.max(1, Math.min(500, Number(params.get('limit') || 300)));
-  const mine = (state.history || state.messages).filter(m => m.sender === user || m.recipient === user);
+  const all = (state.history || state.messages).filter(m => m.sender === user || m.recipient === user);
+  const scope = params.get('scope');
+  const mine = all.filter(m => inScope(m, scope));
   const around = Number(params.get('around') || 0);
   const before = Number(params.get('before') || Infinity);
   const after = Number(params.get('after') || 0);
   if (around) {
+    if (scope === 'owner' && all.some(m => m.id === around && !ownerChat(m)))
+      return { messages: [], has_more: false, peer_target: true };
     const half = Math.max(1, Math.floor(limit / 2));
     const older = mine.filter(m => m.id <= around).sort((a, b) => b.id - a.id).slice(0, half + 1);
     const newer = mine.filter(m => m.id > around).sort((a, b) => a.id - b.id).slice(0, half);
     return { messages: [...older.slice(0, half).reverse(), ...newer], has_more: older.length > half };
   }
-  if (after) {
+  if (params.has('after')) {
     const rows = mine.filter(m => m.id > after).sort((a, b) => a.id - b.id).slice(0, limit + 1);
     return { messages: rows.slice(0, limit), has_more: rows.length > limit };
   }
-  const rows = mine.filter(m => m.id < before).sort((a, b) => b.id - a.id).slice(0, limit + 1);
-  const cap = Number(params.get('owner_limit'));
-  const owners = rows.filter(m => m.sender === 'owner' || m.recipient === 'owner');
-  let end = cap && owners.length >= cap ? rows.indexOf(owners[cap - 1]) + 1 : limit;
-  if (!params.has('before')) {
-    const sends = rows.slice(0, limit).filter(m => m.sender === 'owner');
+  const rows = mine.filter(m => m.id < before).sort((a, b) => b.id - a.id);
+  let end = limit;
+  const opening = scope === 'owner' && !params.has('before');
+  if (opening) {
+    const sends = rows.slice(0, 300).filter(m => m.sender === 'owner');
     for (const m of sends) if (m === sends[0] || ['held', 'pending'].includes(m.status))
       end = Math.max(end, rows.indexOf(m) + 1);
   }
-  end = Math.min(end, limit);
-  return { messages: rows.slice(0, end), has_more: rows.length > end };
+  return { messages: rows.slice(0, end), has_more: rows.length > end,
+    has_peers: opening ? all.some(m => !ownerChat(m)) : undefined };
 }
 
 // What /api/chats returns: one row per owner conversation, newest first;
@@ -97,7 +102,7 @@ export async function mock(page,state=fixture()) {
    const after = Number(url.searchParams.get('after'));
    const before = Number(url.searchParams.get('before'));
    const mine = (state.history || state.messages).filter(m => m.sender === user || m.recipient === user);
-   return r.fulfill({json: {count: mine.filter(m => m.id > after && m.id < before).length}});
+   return r.fulfill({json: {count: mine.filter(m => inScope(m, url.searchParams.get("scope")) && m.id > after && m.id < before).length}});
  });
  // Task threads: state.comments[taskId] holds each one. A post from the page
  // is the owner's, and goes to the agents of its kind (`to`).

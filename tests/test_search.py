@@ -29,7 +29,7 @@ def test_endpoint_searches_all_owner_history_not_loaded_pages(client, tmp_path):
     db.record_message(conn, 'someone-else', user, None, 'needle inbound peer', 'delivered')
     db.record_message(conn, 'someone-else', 'owner', None, 'needle another owner conversation', 'delivered')
     conn.close()
-    initial = client.get(f'/api/agents/{user}/messages').json()['messages']
+    initial = client.get(f'/api/agents/{user}/messages?scope=owner').json()['messages']
     assert old not in [m['id'] for m in initial]
     result = client.get(f'/api/agents/{user}/messages/search', params={'q': 'Needle', 'limit': 1}).json()
     assert result['total'] == 2

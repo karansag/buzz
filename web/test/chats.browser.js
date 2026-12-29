@@ -274,3 +274,92 @@ test('only a new message from an agent to the owner marks its chat unread', asyn
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+
+for (const [total, newer] of [[475, 500], [14, 500], [34, 500], [58, 297], [262, 297]]) {
+  test(`owner history opens independently with ${total} owner and ${newer} newer peer messages`, async () => {
+    const { page, state, errors } = await setup(390, 844);
+    state.history = Array.from({ length: total + newer }, (_, i) => ({
+      id: i + 1, sender: 'stoat', recipient: i < total ? 'owner' : 'ferret',
+      content: 'Report ' + (i + 1), status: 'delivered', ts: now - total - newer + i, attachments: [],
+    }));
+    // Even the latest peer conversation has disappeared from the feed.
+    state.messages = [];
+    const requests = [];
+    page.on('request', r => {
+      const url = new URL(r.url());
+      if (url.pathname === '/api/agents/stoat/messages') requests.push(url.searchParams);
+    });
+    try {
+      await page.goto(base + '#/agent/stoat');
+      const rows = page.locator('.msgs [data-message-id]');
+      await page.locator(`[data-message-id="${total}"]`).waitFor();
+      const ids = () => rows.evaluateAll(els => els.map(el => Number(el.dataset.messageId)));
+      const expected = state.history.slice(Math.max(0, total - 60), total).map(m => m.id);
+      assert.deepEqual(await ids(), expected);
+      assert.deepEqual(requests.filter(q => !q.has('after')).map(q => q.get('scope')), ['owner']);
+      const draft = page.getByRole('textbox', { name: 'Message stoat as owner' });
+      await draft.fill('keep this');
+      await page.getByRole('button', { name: 'Show agent chats' }).click();
+      await page.locator('#agent-chats-stoat .thread-toggle').waitFor();
+      assert.deepEqual(requests.filter(q => !q.has('after')).map(q => q.get('scope')), ['owner', 'peers']);
+      assert.deepEqual(await ids(), expected);
+      assert.equal(await draft.inputValue(), 'keep this');
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test('paging peers does not move the owner cursor, and Back restores both conversations', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  state.messages = [];
+  state.history = Array.from({ length: 420 }, (_, i) => ({
+    id: i + 1, sender: 'stoat', recipient: i < 100 ? 'owner' : 'ferret',
+    content: 'Report ' + (i + 1), status: 'delivered', ts: now - 420 + i, attachments: [],
+  }));
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await page.getByRole('button', { name: 'Show agent chats' }).click();
+    await page.getByRole('button', { name: 'Load older agent chats' }).click();
+    const peers = page.locator('#agent-chats-stoat');
+    await peers.locator('.thread-toggle').click();
+    await page.locator('[data-message-id="101"]').waitFor({ state: 'attached' });
+    const owner = page.locator('.thread .msgs').first();
+    assert.equal(await owner.locator('[data-message-id]').count(), 60);
+    await owner.locator('.older-history').evaluate(el => el.click());
+    await page.locator('[data-message-id="1"]').waitFor({ state: 'attached' });
+    await page.evaluate(() => { location.hash = '#/tasks'; });
+    await page.locator('.h-search').waitFor();
+    await page.goBack();
+    await peers.locator('[data-message-id="101"]').waitFor({ state: 'attached' });
+    assert.equal(await owner.locator('[data-message-id]').count(), 100);
+    assert.equal(await peers.locator('[data-message-id]').count(), 320);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('the first peer chat stays reachable after leaving the feed and going Back', async () => {
+  const { page, state, errors } = await setup(390, 844);
+  const message = (id, recipient) => ({ id, sender: 'stoat', recipient,
+    content: 'Report ' + id, status: 'delivered', ts: now + id, attachments: [] });
+  state.history = state.messages = [message(101, 'owner')];
+  try {
+    await page.goto(base + '#/agent/stoat');
+    const show = page.getByRole('button', { name: 'Show agent chats' });
+    await page.locator('[data-message-id="101"]').waitFor();
+    assert.equal(await show.count(), 0);
+    state.history.push(message(102, 'ferret'));
+    await show.locator('.count').waitFor();
+    state.history.push(message(103, 'owner'));
+    state.messages = state.history.slice(-1);
+    await page.locator('[data-message-id="103"]').waitFor();
+    await show.locator('.count').waitFor({ state: 'detached' });
+    assert.equal(await show.count(), 1);
+    await page.evaluate(() => { location.hash = '#/tasks'; });
+    await page.locator('.h-search').waitFor();
+    await page.goBack();
+    await show.click();
+    await page.locator('#agent-chats-stoat .thread-toggle').click();
+    await page.locator('[data-message-id="102"]').waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});

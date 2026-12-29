@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
@@ -319,11 +320,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                        before: int | None = Query(None, ge=1),
                        after: int | None = Query(None, ge=0),
                        around: int | None = Query(None, ge=1),
-                       owner_limit: int | None = Query(None, ge=1, le=500),
+                       scope: Literal["owner", "peers"] = Query(...),
                        _: None = Depends(hub.require_owner)):
         if sum(option is not None for option in (before, after, around)) > 1:
             raise HTTPException(status_code=422, detail="Use only one of before, after or around")
-        return read_json(db.agent_messages_page(hub.conn, user_id, limit, before, after, around, owner_limit))
+        return read_json(db.agent_messages_page(hub.conn, user_id, limit, before, after, around, scope=scope))
 
     @app.post("/api/messages/{message_id}/pin")
     def pin_message(message_id: int, req: PinReq, _: None = Depends(hub.require_owner)):
@@ -365,10 +366,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     @app.get("/api/agents/{user_id}/messages/count")
     def agent_messages_count(user_id: str, after: int = Query(..., ge=0), before: int = Query(..., ge=1),
+                             scope: Literal["owner", "peers"] = Query(...),
                              _: None = Depends(hub.require_owner)):
         if before <= after:
             raise HTTPException(status_code=422, detail="before must be greater than after")
-        return {"count": db.count_agent_messages_between(hub.conn, user_id, after, before)}
+        return {"count": db.count_agent_messages_between(hub.conn, user_id, after, before, scope)}
 
     @app.get("/api/agents/{user_id}/messages/search")
     def search_agent_messages(user_id: str, q: str = Query("", max_length=1000),
