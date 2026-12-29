@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Path, Request
+from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from pydantic import ConfigDict, Field
 
 from .. import attachments, db
@@ -15,6 +15,7 @@ from ..hub import OWNER, ActorFields, Hub, NOTE_GUIDANCE, read_json, snippet
 # A task id in a path, bounded to SQLite's integer range: a larger one is a
 # 422, not an overflow inside the query.
 TaskId = Annotated[int, Path(ge=1, le=2**63 - 1)]
+CommentId = Annotated[int | None, Query(ge=1, le=2**63 - 1)]
 
 
 class TaskCreateReq(ActorFields):
@@ -188,11 +189,22 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             )
 
     @app.get("/tasks/{task_id}/comments")
-    def task_comments(task_id: TaskId):
-        readers = db.comment_readers(hub.conn, task_id)
-        if readers is None:
+    def task_comments(
+        task_id: TaskId,
+        limit: Annotated[int | None, Query(ge=0, le=200)] = None,
+        before: CommentId = None,
+        after: CommentId = None,
+        around: CommentId = None,
+        seen: CommentId = None,
+    ):
+        """The whole thread (the CLI), or with `limit` one part of it (the page)."""
+        places = [p for p in (before, after, around) if p is not None]
+        if len(places) > 1 or (places and limit is None):
+            raise HTTPException(status_code=422, detail={"error": "give one of before, after and around, with a limit"})
+        thread = db.task_thread(hub.conn, task_id, limit, before=before, after=after, around=around, seen=seen)
+        if thread is None:
             raise HTTPException(status_code=404, detail={"error": "unknown task"})
-        return read_json({"comments": db.task_comments(hub.conn, task_id), "readers": readers})
+        return read_json(thread)
 
     @app.post("/tasks/{task_id}/comments", status_code=201)
     def task_comment(task_id: TaskId, req: TaskCommentReq, request: Request):

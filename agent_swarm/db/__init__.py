@@ -75,7 +75,7 @@ from .tasks import (  # noqa: F401
     get_task,
     list_tasks,
     task_comment,
-    task_comments,
+    task_thread,
     comment_readers,
     CommentMismatch,
     NoSuchComment,

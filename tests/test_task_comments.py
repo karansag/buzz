@@ -322,7 +322,7 @@ def test_an_older_database_gets_the_new_columns(tmp_path):
     conn.commit()
     conn.close()
     conn = db.connect(path)
-    [old] = db.task_comments(conn, task["id"])
+    [old] = db.task_thread(conn, task["id"])["comments"]
     assert old["body"] == "old" and old["readers"] is None and old["reply_to"] is None
     assert db.add_task_comment(conn, task["id"], "owner", "re", reply_to=old["id"])["reply_to"] == old["id"]
     assert db.add_task_comment(conn, task["id"], "owner", "new", client_id="x")["readers"] == []
@@ -342,7 +342,7 @@ def test_kind_is_stored_for_later_uses(tmp_path):
     ping = db.add_task_comment(conn, task["id"], "owner", "any news?", kind="ping")
     assert ping["kind"] == "ping"
     assert db.add_task_comment(conn, 999, "owner", "x") is None
-    assert [c["kind"] for c in db.task_comments(conn, task["id"])] == ["ping"]
+    assert [c["kind"] for c in db.task_thread(conn, task["id"])["comments"]] == ["ping"]
 
 
 def test_comment_attachments_are_kept_from_cleanup(tmp_path):
@@ -428,9 +428,9 @@ def test_rename_and_retire_carry_comment_authors(client):
     _comment(client, task["id"], "mine", tmux_pane="0:0.0")
     conn = client.app.state.hub.conn
     db.rename_recipient(conn, a, "renamed")
-    assert [c["author"] for c in db.task_comments(conn, task["id"])] == ["renamed"]
+    assert [c["author"] for c in db.task_thread(conn, task["id"])["comments"]] == ["renamed"]
     archive = db.retire_recipient(conn, db.get_recipient(conn, "renamed"))["archive_id"]
-    assert [c["author"] for c in db.task_comments(conn, task["id"])] == [archive]
+    assert [c["author"] for c in db.task_thread(conn, task["id"])["comments"]] == [archive]
 
 
 def test_add_comment_returns_who_the_thread_reaches(tmp_path):
@@ -670,3 +670,98 @@ def test_task_routes_refuse_ids_past_sqlite_integers(client):
     assert client.patch(f"/tasks/{huge}", json={"status": "open"}).status_code == 422
     assert client.delete(f"/tasks/{huge}").status_code == 422
     assert client.post(f"/tasks/{huge}/ping", json={}).status_code == 422
+
+
+def _thread(client, n=12):
+    """A task with n comments by its agent, except the fifth and the last, which are the owner's."""
+    a = register(client, "0:0.0")
+    task = _task(client, assignee=a)
+    other = _task(client)
+    ids = []
+    for i in range(1, n + 1):
+        who = {} if i in (5, n) else {"tmux_pane": "0:0.0"}
+        ids.append(_comment(client, task["id"], f"no {i}", **who).json()["comment"]["id"])
+        _comment(client, other["id"], "between")  # ids are shared by all tasks
+
+    def get(**params):
+        r = client.get(f"/tasks/{task['id']}/comments", params=params)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    def part(**params):
+        got = get(**params)
+        return [ids.index(c["id"]) + 1 for c in got["comments"]], got["before"], got["after"]
+
+    return ids, get, part, other["id"]
+
+
+def test_a_part_of_a_thread_and_how_much_is_on_each_side(client):
+    ids, get, part, _ = _thread(client)
+    assert part() == (list(range(1, 13)), 0, 0)
+    assert part(limit=5) == ([8, 9, 10, 11, 12], 7, 0)
+    assert part(limit=50) == (list(range(1, 13)), 0, 0)
+    assert part(limit=5, before=ids[7]) == ([3, 4, 5, 6, 7], 2, 5)
+    assert part(limit=5, before=ids[2]) == ([1, 2], 0, 10)
+    assert part(limit=5, before=ids[0]) == ([], 0, 12)
+    assert part(limit=5, after=ids[3]) == ([5, 6, 7, 8, 9], 4, 3)
+    assert part(limit=5, after=ids[11]) == ([], 12, 0)
+    assert part(limit=0, after=ids[3]) == ([], 4, 8)
+    assert get(limit=2)["newest"]["id"] == get(limit=2, before=ids[4])["newest"]["id"] == ids[11]
+
+
+def test_a_part_around_a_comment(client):
+    ids, _, part, other = _thread(client)
+    assert part(limit=4, around=ids[5]) == ([4, 5, 6, 7], 3, 5)
+    assert part(limit=4, around=ids[0]) == ([1, 2, 3, 4], 0, 8)
+    assert part(limit=1, around=ids[2]) == ([3], 2, 9)
+    newest = ([9, 10, 11, 12], 8, 0)
+    assert part(limit=4, around=ids[8]) == newest, "the newest part has it"
+    assert part(limit=4, around=ids[0] + 1) == newest, "a comment of another task"
+    assert part(limit=4, around=99999) == newest
+
+
+def test_a_part_has_the_quoted_originals_that_are_outside_it(client):
+    ids, get, _, _ = _thread(client)
+    url = get(limit=1)["comments"][0]["task_id"]
+    long = client.post(f"/tasks/{url}/comments", json={"body": "x" * 5000}).json()["comment"]["id"]
+    for to in (ids[1], long, ids[1]):
+        assert client.post(f"/tasks/{url}/comments", json={"body": "yes", "reply_to": to}).status_code == 201
+    quoted = {q["id"]: q for q in get(limit=3)["quoted"]}
+    assert set(quoted) == {ids[1], long}
+    assert quoted[ids[1]]["body"] == "no 2" and set(quoted[long]) == {"id", "author", "body"}
+    assert len(quoted[long]["body"]) == 300
+    assert [q["id"] for q in get(limit=4)["quoted"]] == [ids[1]], "the long one is in the part itself"
+
+
+def test_the_first_new_comment_is_found_outside_the_part_and_is_never_the_owners(client):
+    ids, get, _, _ = _thread(client)
+    assert get(limit=2)["first_new"] is None, "a first look has none"
+    assert get(limit=2, seen=ids[1])["first_new"] == ids[2]
+    assert get(limit=2, seen=ids[3])["first_new"] == ids[5], "the fifth is the owner's"
+    assert get(limit=2, seen=ids[10])["first_new"] is None
+
+
+def test_a_parts_ping_and_empty_thread(client):
+    ids, get, _, other = _thread(client)
+    assert get(limit=2)["last_ping_at"] is None
+    task_id = get(limit=1)["comments"][0]["task_id"]
+    client.patch(f"/tasks/{task_id}", json={"status": "picked_up"})
+    pinged = client.post(f"/tasks/{task_id}/ping", json={})
+    assert pinged.status_code == 201, pinged.text
+    _comment(client, task_id, "after it", tmux_pane="0:0.0")
+    assert get(limit=1)["last_ping_at"] == pinged.json()["comment"]["created_at"]
+    bare = client.get(f"/tasks/{_task(client)['id']}/comments", params={"limit": 5, "seen": 3}).json()
+    assert (bare["comments"], bare["before"], bare["after"], bare["newest"], bare["first_new"]) == ([], 0, 0, None, None)
+
+
+@pytest.mark.parametrize("query", ["limit=-1", "limit=201", "before=5", "limit=5&before=5&after=2", "limit=5&around=0", "limit=5&after=99999999999999999999"])
+def test_a_part_that_cannot_be_asked_for(client, query):
+    task = _task(client)
+    assert client.get(f"/tasks/{task['id']}/comments?{query}").status_code == 422
+
+
+def test_the_cli_asks_for_the_whole_thread(fake_hub, capsys):
+    fake_hub.handler = lambda method, path, kwargs: (200, {"comments": []})
+    assert buzz.cmd_task_comments(argparse.Namespace(id=7)) == 0
+    [(method, path, kwargs)] = fake_hub.calls
+    assert (method, path) == ("GET", "/tasks/7/comments") and not kwargs.get("params")

@@ -7,7 +7,7 @@ import sqlite3
 import time
 
 from .. import message_index, names
-from .connection import _writes
+from .connection import _reads, _writes
 from .teams import _init_board_read
 
 
@@ -33,22 +33,10 @@ def _hub_state(conn: sqlite3.Connection) -> dict:
     }
 
 
+@_reads
 def hub_state(conn: sqlite3.Connection) -> dict:
-    """The same snapshot, for a dry run, which writes nothing.
-
-    Its queries run in one read transaction, so they all see the same
-    commit. Each thread has its own connection (see Connections), so WAL
-    keeps that transaction apart from other threads' writes, and it needs
-    no write lock. Inside a transaction this thread already has open, it
-    reads within that one.
-    """
-    if conn.in_transaction:
-        return _hub_state(conn)
-    conn.execute("BEGIN")
-    try:
-        return _hub_state(conn)
-    finally:
-        conn.rollback()
+    """The same snapshot, for a dry run, which writes nothing."""
+    return _hub_state(conn)
 
 
 class AlreadyImported(Exception):

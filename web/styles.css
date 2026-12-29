@@ -1667,16 +1667,18 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
   background: var(--bg-2); color: var(--text-dim); font-size: 12px;
 }
 .thread-bar .mini { margin-left: auto; }
+.thread-bar .task-thread-error { flex-basis: 100%; margin: 0; }
+.thread-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
 .task-thread-list { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 .comment-group { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; }
 .comment-group.mine { grid-template-columns: minmax(0, 1fr); }
 .comment-face { display: flex; justify-content: center; align-items: flex-start; }
-.comment-stack { display: grid; gap: 6px; min-width: 0; }
+.comment-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; }
 .task-comment-head { display: flex; align-items: baseline; gap: 8px; font-size: 12px; color: var(--text-dim); }
 .mine .task-comment-head { justify-content: flex-end; }
 .task-comment-author { font-size: 13px; font-weight: 700; color: color-mix(in srgb, var(--hue, var(--accent)) 32%, var(--text)); text-decoration: none; }
 a.task-comment-author:hover { text-decoration: underline; }
-.task-comment.msg { max-width: none; min-width: 0; outline: none; scroll-margin: 48px 0 14px; }
+.task-comment.msg { max-width: 100%; min-width: 0; outline: none; scroll-margin: 48px 0 14px; }
 .mine .task-comment.msg { max-width: 88%; justify-self: end; }
 .comment-group:not(.mine) .bubble { border-left: 3px solid color-mix(in srgb, var(--hue, var(--line)) 70%, var(--line)); }
 .task-comment.newest .bubble { box-shadow: 0 0 0 1px var(--accent-dim); }
@@ -1713,6 +1715,7 @@ a.task-comment-author:hover { text-decoration: underline; }
 @media (pointer: coarse) {
   .task-comment.msg { scroll-margin-top: 72px; } /* the bar is higher here */
   .cut-more { min-height: 44px; padding: 0 6px; }
+  .thread-more .mini { min-height: 44px; }
   .comment-to select { min-height: 44px; font-size: 16px; }
   .task-details-header .mini { min-height: 44px; }
 }

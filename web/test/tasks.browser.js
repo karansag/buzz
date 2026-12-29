@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
-import { names, now } from './fixtures/mobile-state.js';
+import { names, now, threadPart } from './fixtures/mobile-state.js';
 import { openMocked, fit, settled, sidebar, teamBoard } from './fixtures/page.js';
 
 let browser, base;
@@ -387,8 +387,8 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
   state.comments = { 73: [] };
   let gets = 0, mode = 'lost';
   // Registered after the fixture's route, so it answers first.
-  await page.route('**/tasks/73/comments', async route => {
-    if (route.request().method() === 'GET') { gets += 1; return route.fulfill({ json: { comments: state.comments[73], readers: { assignee: ['stoat'], thread: ['stoat'], team: ['stoat'], nobody: [] } } }); }
+  await page.route(/\/tasks\/73\/comments(\?|$)/, async route => {
+    if (route.request().method() === 'GET') { gets += 1; return route.fulfill({ json: threadPart(state.comments[73], new URL(route.request().url()).searchParams, { assignee: ['stoat'], thread: ['stoat'], team: ['stoat'], nobody: [] }) }); }
     const comment = { id: 50, task_id: 73, author: 'owner', created_at: Date.now() / 1000, attachments: [], kind: 'comment',
       ...route.request().postDataJSON() };
     if (mode === 'lost') {

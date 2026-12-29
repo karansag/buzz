@@ -63,17 +63,25 @@ export function rel(ts, now) {
   if (d < 86400) return `${Math.round(d / 3600)}h ago`;
   return `${Math.round(d / 86400)}d ago`;
 }
+// Making a formatter takes most of a millisecond, using one almost nothing, so
+// each is kept. toLocaleString makes a new one at every call.
+const formats = new Map();
+export function formatDate(ts, options, locale = undefined) {
+  if (!Number.isFinite(ts)) return ""; // format() throws
+  // A formatter keeps the time zone it was made in; the device may move.
+  const key = `${locale} ${new Date().getTimezoneOffset()} ${JSON.stringify(options)}`;
+  if (!formats.has(key)) formats.set(key, new Intl.DateTimeFormat(locale, options));
+  return formats.get(key).format(ts * 1000);
+}
 // A short timestamp: the time alone for today, the day and time for earlier
 // this year, and the year as well before that. `full` is for a tooltip.
-export function stamp(ts, now = Date.now() / 1000, locale = []) {
-  const at = new Date(ts * 1000);
-  const today = new Date(now * 1000);
-  const time = { hour: "2-digit", minute: "2-digit" };
-  const full = at.toLocaleString(locale, { year: "numeric", month: "short", day: "numeric", ...time });
-  if (at.toDateString() === today.toDateString()) return { short: at.toLocaleTimeString(locale, time), full };
-  const day = at.getFullYear() === today.getFullYear()
-    ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" };
-  return { short: at.toLocaleString(locale, { ...day, ...time }), full };
+export function stamp(ts, now = Date.now() / 1000, locale = undefined) {
+  const at = new Date(ts * 1000), today = new Date(now * 1000);
+  const time = { hour: "2-digit", minute: "2-digit" }, day = { month: "short", day: "numeric" };
+  const full = formatDate(ts, { year: "numeric", ...day, ...time }, locale);
+  const short = at.toDateString() === today.toDateString() ? formatDate(ts, time, locale)
+    : at.getFullYear() === today.getFullYear() ? formatDate(ts, { ...day, ...time }, locale) : full;
+  return { short, full };
 }
 // Where a status line came from: the agent said it, or its harness put it in
 // the tmux pane title.

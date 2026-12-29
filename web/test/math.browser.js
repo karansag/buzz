@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch } from "./fixtures/browser.js";
+import { threadPart } from "./fixtures/mobile-state.js";
 import { openMocked } from "./fixtures/page.js";
 
 let browser, base;
@@ -179,7 +180,7 @@ test("a search marks a formula as a whole and leaves its layout alone", async ()
 test("task comments render math too", async () => {
   const { page, state } = await openMocked(browser, 390, 840);
   const comment = { id: 5, task_id: 73, author: "stoat", kind: "comment", body: "Bound: $O(n^2)$", created_at: state.now, attachments: [] };
-  await page.route("**/tasks/73/comments", r => r.fulfill({ json: { comments: [comment] } }));
+  await page.route("**/tasks/73/comments?*", r => r.fulfill({ json: threadPart([comment], new URL(r.request().url()).searchParams) }));
   try {
     await page.goto(base + "#/tasks");
     await page.getByText("Make the dashboard mobile friendly").first().click();

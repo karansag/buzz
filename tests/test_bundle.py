@@ -573,7 +573,7 @@ def test_threads_round_trip_from_export_to_import(tmp_path, live):
     assert thread[1]["body"].startswith("done soon") and "1 attachment(s) not migrated" in thread[1]["body"]
     assert thread[1]["attachments"] == []
     # Times come across as they were.
-    source = db.task_comments(db.connect(path), task["id"])
+    source = db.task_thread(db.connect(path), task["id"])["comments"]
     assert [c["created_at"] for c in thread] == [c["created_at"] for c in source]
 
 

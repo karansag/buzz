@@ -10,14 +10,12 @@ import { boardHash } from "./board.js";
 import { Crown } from "./queen.js";
 import { Prose } from "./prose.js";
 import { Dialog } from "./dialogs.js";
-import { focusHash, plural, rel } from "./shared.js";
+import { focusHash, formatDate, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
 import { AgentFace, TaskCommentForm, TaskThread, isAgent, useReply, useTaskThread } from "./task-thread.js";
 import { TaskPing, taskHolder } from "./task-ping.js";
 
-export const fmtDate = (ts) => new Date(ts * 1000).toLocaleString([], {
-  month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-});
+export const fmtDate = (ts) => formatDate(ts, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 // The text a task shows, with its team named. History searches these fields.
 export function taskFields(t, teams) {
@@ -61,7 +59,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, c
   const agents = state?.recipients || [], teams = state?.teams || [];
   const names = agents.map(a => a.user_id).filter(isAgent);
   const members = teams.find(x => x.id === t.team_id)?.members || [];
-  const thread = useTaskThread(t, `${names} / ${members}`);
+  const thread = useTaskThread(t, `${names} / ${members}`, comment);
   const reply = useReply();
   // A link to another page of the dashboard leaves the window; a task link
   // opens its own (main.js).
@@ -88,7 +86,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, c
             ? html`<span title=${`last updated ${fmtDate(t.updated_at)}`}>closed ${fmtDate(t.updated_at)} · ${rel(t.updated_at, now)}</span>`
             : html`<span title=${fmtDate(t.updated_at)}>updated ${rel(t.updated_at, now)}</span>`}
           <${TaskPing} task=${t} holder=${holder} onPinged=${() => thread.load()}
-            knownPingAt=${Math.max(0, ...(thread.comments || []).filter(c => c.kind === "ping").map(c => c.created_at))} />
+            knownPingAt=${thread.lastPing} />
         </div>
         ${f.worktree && html`<div class="h-wt" title="Worktree">${hl(f.worktree, re)}</div>`}
       </div>

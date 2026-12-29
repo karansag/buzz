@@ -14,13 +14,10 @@ test("a thread's rows: days, groups by one author within minutes, pings", () => 
     ["Yesterday", "vole 1", "Today", "vole 2,3", "vole 4", "owner 5", "ping 6", "owner 7"]);
 });
 
-test("the new line stands before the first comment by another that the owner has not seen", () => {
-  const thread = [c(1, "vole", 0), c(2, "vole", 1), c(3, "owner", 2), c(4, "vole", 3)];
-  const at = seen => shape(threadRows(thread, seen, noon));
-  assert.deepEqual(at(1), ["Today", "vole 1", "new", "vole 2", "owner 3", "vole 4"], "it splits a group");
-  assert.deepEqual(at(2), ["Today", "vole 1,2", "owner 3", "new", "vole 4"], "the owner's own is not new");
-  assert.ok(!at(4).includes("new"));
-  assert.ok(!at(undefined).includes("new"), "a first look has no line");
+test("the new line stands before the first new comment, also in the middle of a group", () => {
+  const thread = [c(1, "vole", 0), c(2, "vole", 1), c(3, "owner", 2)];
+  assert.deepEqual(shape(threadRows(thread, 2, noon)), ["Today", "vole 1", "new", "vole 2", "owner 3"]);
+  assert.deepEqual(shape(threadRows(thread, 9, noon)), ["Today", "vole 1,2", "owner 3"], "it is in another part of the thread");
 });
 
 test("day names", () => {

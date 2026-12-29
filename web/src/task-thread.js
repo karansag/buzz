@@ -1,5 +1,7 @@
 // A task's thread in the task window: the comments as a conversation, oldest
 // first, and the owner's box under them with a choice of who gets a comment.
+// The window has one unbroken part of the thread: the newest comments, or
+// those around one that a link or a quote leads to.
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
@@ -17,6 +19,11 @@ import { useTextForm } from "./text-form.js";
 const GROUP_SECONDS = 10 * 60;
 // A comment longer than this many lines is cut, if that hides at least a few.
 const CUT_LINES = 15, CUT_SLACK = 3;
+// How many comments one request brings.
+const PAGE = 30;
+// A request without an answer in this time is given up, or it would hold up
+// those after it; and how long until news that did not come is asked for again.
+const ANSWER_MS = 10_000, AGAIN_MS = 3000;
 
 // The newest comment the owner has had on screen, per task, on this device.
 const SEEN_KEY = "agent-swarm:task-comments-seen", SEEN_LIMIT = 400;
@@ -37,14 +44,14 @@ export function dayLabel(ts, now) {
 }
 
 // The thread as rows: { day }, { fresh } (the "new" line), { ping } and
-// { author, comments }, a group under one head. `seen` is the newest comment
-// the owner knew when the window opened; undefined on a first look.
-export function threadRows(comments, seen, now) {
+// { author, comments }, a group under one head. `firstNew` is the comment that
+// the "new" line stands before.
+export function threadRows(comments, firstNew, now) {
   const rows = [];
-  let day = null, last = null, marked = seen === undefined;
+  let day = null, last = null;
   for (const c of comments) {
     if (dayOf(c.created_at) !== day) { day = dayOf(c.created_at); rows.push({ day: dayLabel(c.created_at, now) }); last = null; }
-    if (!marked && c.id > seen && c.author !== "owner") { marked = true; rows.push({ fresh: true }); last = null; }
+    if (c.id === firstNew) { rows.push({ fresh: true }); last = null; }
     if (c.kind === "ping") { rows.push({ ping: c }); last = null; continue; }
     if (last && last.author === c.author && c.created_at - last.comments.at(-1).created_at < GROUP_SECONDS) last.comments.push(c);
     else rows.push(last = { author: c.author, comments: [c] });
@@ -67,8 +74,10 @@ function Cut({ whole, children }) {
   const [kept, setOpen] = useState(whole), open = kept || whole;
   useEffect(() => { if (whole) setOpen(true); }, [whole]);
   const [long, setLong] = useState(false);
+  // Measured until it is cut and not again: with many comments, a look at each
+  // one after it is cut makes the browser lay out the whole thread every time.
   useLayoutEffect(() => {
-    if (open) return;
+    if (open || long) return;
     const line = parseFloat(getComputedStyle(box.current).lineHeight);
     setLong(box.current.scrollHeight > line * (CUT_LINES + CUT_SLACK));
   });
@@ -104,10 +113,10 @@ export function useReply() {
 const nameOf = c => (c.author === "owner" ? "you" : c.author);
 const asReply = (c, quote = "") => ({ id: c.id, author: c.author, sender: nameOf(c), content: c.body, quote });
 
-// The start of the comment this one replies to. The thread is loaded whole,
-// so an original that is not in it is gone.
-function Original({ id, comments, show }) {
-  const original = comments.find(c => c.id === id);
+// The start of the comment this one replies to. The hub sends it along when
+// the original is in another part of the thread; without it, it is gone.
+function Original({ id, thread, show }) {
+  const original = thread.comments.find(c => c.id === id) || thread.quoted.find(c => c.id === id);
   return html`<div class="reply-reference">
     <${ReplyQuote} sender=${original ? nameOf(original) : `comment ${id}`} disabled=${!original} onClick=${() => show(id)}
       text=${original ? replySnippet({ content: original.body }) : "The original comment is no longer here."} aria-label=${original ? `Show original comment ${id}` : null} />
@@ -131,7 +140,7 @@ function Group({ row, task, thread, newest, target, shown, show, names, agents, 
           onAnimationEnd=${endFlash} onContextMenu=${e => openMenu(e, c)}
           class=${`task-comment msg ${mine ? "right from-owner" : ""} ${c.id === newest ? "newest" : ""} ${c.id === target ? "is-target" : ""}`}>
         <div class="bubble">
-          ${c.reply_to && html`<${Original} id=${c.reply_to} comments=${thread} show=${show} />`}
+          ${c.reply_to && html`<${Original} id=${c.reply_to} thread=${thread} show=${show} />`}
           <${Cut} whole=${c.id === newest || c.id === target || c.id === shown}><${Prose} text=${c.body} names=${names} /></${Cut}></div>
         <${AttachmentList} files=${c.attachments} />
         <div class="comment-foot">
@@ -184,69 +193,167 @@ export function deliveryText(deliveries) {
   ].filter(Boolean).join(" ");
 }
 
-// Loads the thread when the window opens, and again when the board's poll
-// reports a newer comment, another assignee or team, or other agents
-// (`people`), so that the box names the agents the hub would.
-export function useTaskThread(t, people) {
+// Loads the newest part of the thread, or the part around `target`, when the
+// window opens. It asks for what came after that when the board's poll reports a
+// newer comment, another assignee or team, or other agents (`people`), so
+// that the box names the agents the hub would.
+//
+// `before` and `after` are how many comments there are on each side of the
+// loaded ones. More of them come with more("before") and more("after");
+// open(id) and open() go to another part of the thread.
+export function useTaskThread(t, people, target = null) {
+  const [seen] = useState(() => readSeen(t.id));
   const [thread, setThread] = useState(null);
   const [error, setError] = useState("");
-  const load = async (signal) => {
-    const { ok, body, error: err } = await api(`/tasks/${t.id}/comments`, { signal, cache: "no-store" });
-    if (signal?.aborted) return;
-    if (ok && Array.isArray(body?.comments)) { setThread(body); setError(""); }
-    else setError(err || "could not load the thread");
-  };
-  useEffect(() => {
-    const controller = new AbortController();
-    load(controller.signal);
-    return () => controller.abort();
-  }, [t.id, t.last_comment_at, t.assignee, t.team_id, people]);
-  return { comments: thread?.comments ?? null, readers: thread?.readers ?? null, error, load };
+  const [busy, setBusy] = useState(false);
+  const now = useRef(null); // the thread as the last answer left it
+  const ended = useRef(null);
+  ended.current ??= new AbortController();
+  const { signal } = ended.current;
+
+  const retry = useRef(0); // the one timer for the next load after a failed one
+  // One request at a time, so that each starts from what the one before it left.
+  const line = useRef(Promise.resolve());
+  const ask = make => (line.current = line.current.then(async () => {
+    if (signal.aborted) return;
+    const { place, join, again } = make(now.current?.comments.length ? now.current : null);
+    const query = new URLSearchParams({ limit: PAGE, ...(seen && { seen }), ...place });
+    const wait = new AbortController(), stop = () => wait.abort(), timer = setTimeout(stop, ANSWER_MS);
+    signal.addEventListener("abort", stop);
+    const { ok, status, body, error: err } = await api(`/tasks/${t.id}/comments?${query}`, { signal: wait.signal, cache: "no-store" });
+    clearTimeout(timer);
+    signal.removeEventListener("abort", stop);
+    if (signal.aborted) return;
+    if (again) clearTimeout(retry.current); // only a load knows whether there is news
+    if (ok && Array.isArray(body?.comments)) {
+      setThread(now.current = join ? join(now.current, body) : body);
+      return setError("");
+    }
+    setError(err || "could not load the thread");
+    if (again && (!status || status >= 500)) retry.current = setTimeout(load, AGAIN_MS);
+  }));
+
+  // Earlier comments say nothing of the end of the thread: all that is known
+  // of it stays as it was, until a load brings the newest comment itself.
+  const earlier = (had, got) => ({ ...had, comments: [...got.comments, ...had.comments], quoted: [...had.quoted, ...got.quoted], before: got.before });
+  const later = (had, got) => ({ ...got, comments: [...had.comments, ...got.comments], quoted: [...had.quoted, ...got.quoted], before: had.before });
+  const around = id => ({ place: id ? { around: id } : {} });
+
+  const waiting = useRef(null); // a load that has not started yet serves every caller
+  const load = () => (waiting.current ??= ask(had => {
+    waiting.current = null;
+    if (!had) return { ...around(target), again: true };
+    // Away from the end of the thread, only the numbers can change.
+    return { place: { after: had.comments.at(-1).id, ...(had.after && { limit: 0 }) }, join: later, again: true };
+  }));
+  const pressed = async make => { setBusy(true); await ask(make); setBusy(false); };
+  const more = side => pressed(had => (side === "before" ? { place: { before: had.comments[0].id }, join: earlier }
+    : { place: { after: had.comments.at(-1).id }, join: later }));
+  const open = id => pressed(() => around(id));
+
+  useEffect(() => { load(); }, [t.last_comment_at, t.assignee, t.team_id, people]);
+  useEffect(() => () => ended.current.abort(), []);
+  return { comments: null, readers: null, lastPing: thread?.last_ping_at ?? 0, ...thread, error, busy, load, more, open };
 }
 
-export function TaskThread({ task: t, thread: { comments, error }, now, names, agents, teams, target = null, reply }) {
-  const [seen] = useState(() => readSeen(t.id));
+// The part of the window that scrolls: all of it when it is low (styles.css).
+const scroller = el => {
+  const body = el.closest(".task-details-body");
+  return getComputedStyle(body).overflowY === "visible" ? body.closest("dialog") : body;
+};
+
+// Runs `move` before the page is painted, and after long comments are cut: the
+// render that cuts them is waiting when a layout effect runs.
+const onceCut = move => queueMicrotask(move);
+
+// Keeps the comments where they are on the screen when earlier ones come in
+// above them. `find` gives a comment's element.
+function useReadingPlace(comments, find) {
+  const last = useRef(null), first = comments?.[0].id;
+  let held = null;
+  if (last.current && first !== last.current && comments?.some(c => c.id === last.current)) {
+    held = { id: last.current, top: find(last.current).getBoundingClientRect().top };
+  }
+  useLayoutEffect(() => {
+    last.current = first;
+    if (held) onceCut(() => {
+      const el = find(held.id);
+      if (el) scroller(el).scrollTop += el.getBoundingClientRect().top - held.top;
+    });
+  }, [first]);
+}
+
+// A group's key is its first comment when it was first drawn, so that it is
+// not drawn again when an earlier comment joins it.
+function useGroupKeys() {
+  const keys = useRef(new Map()).current;
+  return ({ comments }) => {
+    const key = comments.map(c => keys.get(c.id)).find(Boolean) ?? comments[0].id;
+    for (const c of comments) keys.set(c.id, key);
+    return key;
+  };
+}
+
+export function TaskThread({ task: t, thread, now, names, agents, teams, target = null, reply }) {
+  const { error, busy, before, after, newest, first_new: firstNew } = thread;
+  const comments = thread.comments?.length ? thread.comments : null;
   const list = useRef(null);
-  const newest = comments?.at(-1);
-  useEffect(() => { if (newest) writeSeen(t.id, newest.id); }, [newest?.id]);
-  // A link to one comment opens the window there.
-  useEffect(() => {
-    if (!comments || !target) return;
-    const el = list.current?.querySelector(`[data-comment-id="${target}"]`);
-    el?.scrollIntoView({ block: "center" });
-    el?.focus({ preventScroll: true });
-  }, [!!comments, target]);
-  const jump = () => {
-    const el = list.current.querySelector(`[data-comment-id="${newest.id}"]`);
-    el.scrollIntoView({ block: el.offsetHeight > el.closest(".task-details-body").clientHeight * .7 ? "start" : "end" });
+  const find = id => list.current?.querySelector(`[data-comment-id="${id}"]`);
+  // The owner has the end of the thread, so the next look has nothing new.
+  useEffect(() => { if (newest && !after) writeSeen(t.id, newest.id); }, [newest?.id, after]);
+  useReadingPlace(comments, find);
+  const keyOf = useGroupKeys();
+
+  // Where to go: a link opens the window at its comment, a press on a quote
+  // leads to the original, and the bar to the newest. It happens once the
+  // comment is there; a new object each time, so that a second press works too.
+  const [going, setGoing] = useState(target && { id: target, how: "link" });
+  const gone = useRef(null);
+  useLayoutEffect(() => {
+    if (!going || gone.current === going || !find(going.id)) return;
+    gone.current = going;
+    onceCut(() => {
+      const el = find(going.id);
+      if (el) go(el, going.how);
+    });
+  }, [going, comments]);
+  const go = (el, how) => {
+    const room = scroller(el).clientHeight * .7;
+    if (how === "quote") return showOriginal(el, room);
+    el.scrollIntoView({ block: how === "link" ? "center" : el.offsetHeight > room ? "start" : "end" });
     el.focus({ preventScroll: true });
   };
-  // A press on a quote. The original is shown whole first, so that all of it
-  // is there; a new object each time, so that a second press works too.
-  const [shown, setShown] = useState(null);
-  useLayoutEffect(() => {
-    const el = shown && list.current?.querySelector(`[data-comment-id="${shown.id}"]`);
-    if (el) showOriginal(el, el.closest(".task-details-body").clientHeight * .7);
-  }, [shown]);
+  const show = id => { setGoing({ id, how: "quote" }); if (!find(id)) thread.open(id); };
+  const jump = () => { setGoing({ id: newest.id, how: "newest" }); if (after) thread.open(); };
+
   const [menu, setMenu] = useMessageMenu();
   // Shift + right-click keeps the browser's own menu.
   const openMenu = (e, c) => { if (!e.shiftKey) setMenu({ c, ...menuAt(e, ".cut > .md") }); };
-  const group = { task: t, thread: comments, newest: newest?.id, target, shown: shown?.id, show: id => setShown({ id }), names, agents, teams, now, reply, openMenu };
+  // The original is shown whole, so that all of it is there.
+  const shown = going?.how === "quote" ? going.id : null;
+  const group = { task: t, thread, newest: newest?.id, target, shown, show, names, agents, teams, now, reply, openMenu };
+  const total = comments && before + comments.length + after;
   return html`<section class="task-thread">
     <div class="thread-bar">
       <h3>Thread</h3>
-      ${newest && html`<span>${plural(comments.length, "comment")} · <span class="wide-only">latest </span>${rel(newest.created_at, now)}</span>
-        ${comments.length > 1 && html`<button type="button" class="mini" aria-label="Jump to the latest comment" onClick=${jump}><span class="wide-only">jump to </span>latest ↓</button>`}`}
+      ${comments && html`<span>${plural(total, "comment")} · <span class="wide-only">latest </span>${rel(newest.created_at, now)}</span>
+        ${total > 1 && html`<button type="button" class="mini" aria-label="Jump to the latest comment" onClick=${jump}><span class="wide-only">jump to </span>latest ↓</button>`}`}
+      ${error && html`<p class="task-thread-error" role="alert">${error}</p>`}
     </div>
-    ${error && html`<p class="task-thread-error" role="alert">${error}</p>`}
-    ${comments === null && !error && html`<p class="task-thread-empty">Loading…</p>`}
-    ${comments?.length === 0 && html`<p class="task-thread-empty">No comments yet.</p>`}
-    ${newest && html`<ol class="task-thread-list" ref=${list}>
-      ${threadRows(comments, seen, now).map(row => (row.day ? html`<li key=${`day ${row.day}`} class="thread-day"><span>${row.day}</span></li>`
-        : row.fresh ? html`<li key="new" class="thread-day thread-new"><span>new</span></li>`
-        : row.ping ? html`<li key=${row.ping.id} data-comment-id=${row.ping.id} tabindex="-1" class="task-comment ping" onAnimationEnd=${endFlash}><span class="task-comment-kind">ping</span> you asked for an update · ${rel(row.ping.created_at, now)}</li>`
-        : html`<${Group} key=${row.comments[0].id} row=${row} ...${group} />`))}
-    </ol>`}
+    ${!thread.comments && !error && html`<p class="task-thread-empty">Loading…</p>`}
+    ${thread.comments && !comments && html`<p class="task-thread-empty">No comments yet.</p>`}
+    ${comments && html`
+      ${before > 0 && html`<div class="thread-more">
+        <button type="button" class="mini" disabled=${busy} onClick=${() => thread.more("before")}>show earlier comments (${before})</button>
+        ${firstNew && firstNew < comments[0].id && html`<button type="button" class="mini" disabled=${busy} onClick=${() => show(firstNew)}>go to the first new one</button>`}
+      </div>`}
+      <ol class="task-thread-list" ref=${list}>
+        ${threadRows(comments, firstNew, now).map(row => (row.day ? html`<li key=${`day ${row.day}`} class="thread-day"><span>${row.day}</span></li>`
+          : row.fresh ? html`<li key="new" class="thread-day thread-new"><span>new</span></li>`
+          : row.ping ? html`<li key=${row.ping.id} data-comment-id=${row.ping.id} tabindex="-1" class="task-comment ping" onAnimationEnd=${endFlash}><span class="task-comment-kind">ping</span> you asked for an update · ${rel(row.ping.created_at, now)}</li>`
+          : html`<${Group} key=${keyOf(row)} row=${row} ...${group} />`))}
+      </ol>
+      ${after > 0 && html`<div class="thread-more"><button type="button" class="mini" disabled=${busy} onClick=${() => thread.more("after")}>show later comments (${after})</button></div>`}`}
     ${menu && html`<${MessageMenu} menu=${menu} close=${() => setMenu(null)} text=${menu.c.body} disabled=${reply.locked}
       onReply=${quote => reply.set(asReply(menu.c, quote))} />`}
   </section>`;
@@ -273,14 +380,14 @@ export function TaskCommentForm({ task: t, thread, teamName, reply }) {
       if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
       else {
         setStatus("Unknown whether it was posted; draft kept. Posting the same text again adds and sends nothing twice.");
-        await thread.load();
+        thread.load();
       }
       return false;
     }
     attempt.current = null;
     setDraft(""); setKind(null); reply.set(null); // back to the assignee, so nobody is woken by mistake
     setStatus(deliveryText(res.body.deliveries));
-    await thread.load();
+    thread.load(); // not awaited: a slow answer must not keep the box locked
   };
   const text = useTextForm({ place: `comment:${t.id}`,
     fields: [{ value: draft, set: setDraft, what: "the comment" }],

@@ -212,8 +212,7 @@ for (const how of ['slow', 'failed']) {
     let release; const held = new Promise(done => { release = done; });
     try {
       await win.getByRole('button', { name: 'close' }).click();
-      await page.route('**/tasks/73/comments', async r => {
-        if (r.request().method() !== 'GET') return r.fallback();
+      await page.route('**/tasks/73/comments?*', async r => {
         if (how === 'failed') return r.fulfill({ status: 500, json: { detail: 'database is locked' } });
         await held; return r.fallback();
       });

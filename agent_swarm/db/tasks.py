@@ -7,7 +7,7 @@ import sqlite3
 import time
 
 from . import decisions
-from .connection import _UNSET, _writes
+from .connection import _UNSET, _reads, _writes
 
 
 TASK_STATUSES = ("open", "picked_up", "done")
@@ -394,11 +394,83 @@ def add_task_ping(
     return _insert_comment(conn, task_id, author, body, None, "ping", [reader])
 
 
-def task_comments(conn: sqlite3.Connection, task_id: int) -> list[dict]:
-    """A task's thread, oldest first."""
-    return [_comment(r) for r in conn.execute(
-        "SELECT * FROM task_comments WHERE task_id=? ORDER BY id", (task_id,)
-    )]
+# As much of a quoted comment as the quote can show.
+QUOTED_LENGTH = 300
+
+
+@_reads
+def task_thread(
+    conn: sqlite3.Connection,
+    task_id: int,
+    limit: int | None = None,
+    *,
+    before: int | None = None,
+    after: int | None = None,
+    around: int | None = None,
+    seen: int | None = None,
+) -> dict | None:
+    """A task's thread, or a part of it, oldest first. None with no such task.
+
+    With no `limit` it is the whole thread. With one it is the newest
+    `limit` comments, those just `before` or just `after` a comment id, or
+    those `around` a comment. That is the newest part again when the comment
+    is in it, or is not in this thread. With a limit of 0 there are only the
+    counts.
+
+    `before` and `after` in the answer count the comments on each side of the
+    part, `newest` is the thread's last comment, `quoted` has the start of each
+    comment that is answered in the part but not in it, and `first_new` is the
+    first one after `seen` that is not the owner's.
+    """
+    readers = comment_readers(conn, task_id)
+    if readers is None:
+        return None
+
+    def read(where: str = "", *args, order: str = "", limit: int | None = None) -> list[dict]:
+        return [_comment(r) for r in conn.execute(
+            f"SELECT * FROM task_comments WHERE task_id=? {where} ORDER BY id {order} LIMIT ?",
+            (task_id, *args, -1 if limit is None else limit))]
+
+    def count(where: str, *args) -> int:
+        return conn.execute(f"SELECT COUNT(*) FROM task_comments WHERE task_id=? {where}", (task_id, *args)).fetchone()[0]
+
+    if limit is not None and around is not None:
+        known = conn.execute("SELECT 1 FROM task_comments WHERE id=? AND task_id=?", (around, task_id)).fetchone()
+        if known and count("AND id>=?", around) > limit:
+            earlier = read("AND id<?", around, order="DESC", limit=limit // 2)
+            after = earlier[-1]["id"] - 1 if earlier else around - 1
+    if after is not None:
+        part = read("AND id>?", after, limit=limit)
+    elif limit is None:
+        part = read()
+    else:
+        part = read("AND id<?" if before is not None else "", *([before] if before is not None else []),
+                    order="DESC", limit=limit)[::-1]
+    # An empty part lies where it was asked for.
+    if part:
+        sides = count("AND id<?", part[0]["id"]), count("AND id>?", part[-1]["id"])
+    elif after is not None:
+        sides = count("AND id<=?", after), count("AND id>?", after)
+    else:
+        sides = (count("AND id<?", before), count("AND id>=?", before)) if before is not None else (count(""), 0)
+    answered = {c["reply_to"] for c in part if c["reply_to"]} - {c["id"] for c in part}
+    newest = conn.execute(
+        "SELECT id, created_at FROM task_comments WHERE task_id=? ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+    first_new = seen is not None and conn.execute(
+        "SELECT id FROM task_comments WHERE task_id=? AND id>? AND author<>'owner' ORDER BY id LIMIT 1",
+        (task_id, seen)).fetchone()
+    return {
+        "comments": part,
+        "before": sides[0],
+        "after": sides[1],
+        "newest": dict(newest) if newest else None,
+        "first_new": first_new["id"] if first_new else None,
+        "quoted": [dict(r) for r in conn.execute(
+            f"SELECT id, author, substr(body, 1, {QUOTED_LENGTH}) AS body FROM task_comments "
+            f"WHERE task_id=? AND id IN ({','.join('?' * len(answered))})", (task_id, *answered))] if answered else [],
+        "last_ping_at": _thread_target(conn, task_id)["last_ping_at"],
+        "readers": readers,
+    }
 
 
 def task_comment(conn: sqlite3.Connection, comment_id: int) -> dict | None:

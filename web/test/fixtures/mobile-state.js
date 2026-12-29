@@ -85,6 +85,23 @@ function readersOf(state, id) {
     thread: [...new Set([...first, ...(state.comments[id] || []).map(c => c.author).filter(known)])] };
 }
 
+// What the hub answers for a task's thread (task_thread in db/tasks.py).
+export function threadPart(thread, params, readers = null) {
+  const num = name => (params.has(name) ? Number(params.get(name)) : null);
+  const limit = num('limit') ?? Infinity, seen = num('seen'), around = thread.findIndex(c => c.id === num('around'));
+  let from = Math.max(0, thread.length - limit), to = thread.length;
+  const above = id => { const i = thread.findIndex(c => c.id > id); return i < 0 ? thread.length : i; };
+  if (num('before') !== null) { to = above(num('before') - 1); from = Math.max(0, to - limit); }
+  if (num('after') !== null) from = above(num('after'));
+  if (around >= 0 && around < from) from = Math.max(0, around - Math.floor(limit / 2));
+  to = Math.min(to, from + limit);
+  const comments = thread.slice(from, to), has = id => comments.some(c => c.id === id);
+  return { comments, before: from, after: thread.length - to, newest: thread.at(-1) ?? null,
+    first_new: seen === null ? null : thread.find(c => c.id > seen && c.author !== 'owner')?.id ?? null,
+    quoted: thread.filter(c => !has(c.id) && comments.some(x => x.reply_to === c.id)).map(({ id, author, body }) => ({ id, author, body: body.slice(0, 300) })),
+    last_ping_at: Math.max(0, ...thread.filter(c => c.kind === 'ping').map(c => c.created_at)) || null, readers };
+}
+
 export async function mock(page,state=fixture()) {
  await page.route('**/api/chats?*', r => r.fulfill({json: {chats: ownerChats(state, new URL(r.request().url()).searchParams)}}));
  await page.route('**/api/state',r=>r.fulfill({json:state}));
@@ -107,10 +124,10 @@ export async function mock(page,state=fixture()) {
  // Task threads: state.comments[taskId] holds each one. A post from the page
  // is the owner's, and goes to the agents of its kind (`to`).
  state.comments ||= {};
- await page.route('**/tasks/*/comments', r => {
-   const id = Number(new URL(r.request().url()).pathname.split('/')[2]);
+ await page.route(/\/tasks\/\d+\/comments(\?|$)/, r => {
+   const url = new URL(r.request().url()), id = Number(url.pathname.split('/')[2]);
    const thread = state.comments[id] ||= [];
-   if (r.request().method() === 'GET') return r.fulfill({json: {comments: thread, readers: readersOf(state, id)}});
+   if (r.request().method() === 'GET') return r.fulfill({json: threadPart(thread, url.searchParams, readersOf(state, id))});
    const {to, client_id, ...post} = r.request().postDataJSON();
    const kinds = readersOf(state, id), author = thread.find(c => c.id === post.reply_to)?.author;
    const readers = to === 'author' ? (kinds.thread.includes(author) ? [author] : kinds.assignee) : kinds[to];

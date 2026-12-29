@@ -618,7 +618,7 @@ def test_disconnected_sender_is_refused_before_any_write_and_rechecked_on_return
         assert r.json()["detail"]["code"] == "node_disconnected"
         assert r.json()["detail"]["error"] == "macbook is not connected at the moment"
     assert not conn.execute("SELECT 1 FROM messages").fetchone()
-    assert db.list_tasks(conn) == [task] and not db.task_comments(conn, task["id"])
+    assert db.list_tasks(conn) == [task] and not db.task_thread(conn, task["id"])["comments"]
     wrong = {**send, "node": "elsewhere"}
     assert remote.post("/send", json=wrong).status_code == 403
     assert owner.post("/send", json=wrong).status_code == 422

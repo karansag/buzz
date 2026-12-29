@@ -49,6 +49,23 @@ def _writes(func):
     return locked
 
 
+def _reads(func):
+    """Run a function's queries in one read transaction, so that they all see
+    the same commit. Each thread has its own connection (see Connections), so
+    WAL keeps it apart from other threads' writes, and it needs no lock.
+    Inside a transaction this thread already has open, it reads within that."""
+    @wraps(func)
+    def together(conn, *args, **kwargs):
+        if conn.in_transaction:
+            return func(conn, *args, **kwargs)
+        conn.execute("BEGIN")
+        try:
+            return func(conn, *args, **kwargs)
+        finally:
+            conn.rollback()
+    return together
+
+
 def _open(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
