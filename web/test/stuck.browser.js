@@ -52,6 +52,22 @@ test('stuck agents: the last lines of the screen, and one key without Enter', as
   await page.close();
 });
 
+test('stuck agents: with low data the screen is one snapshot, and one more after a key', async () => {
+  const { page } = await open([agent('tapir')]);
+  await page.evaluate(() => localStorage.setItem('agent-swarm:low-bandwidth', '1'));
+  await page.reload();
+  const peeks = [];
+  page.on('request', r => { if (new URL(r.url()).pathname === '/api/peek/tapir') peeks.push(r.url()); });
+  await page.getByRole('button', { name: "Show tapir's screen" }).click();
+  await page.waitForFunction(() => document.querySelector('.stuck-screen pre')?.textContent.includes('Skip'));
+  await page.waitForTimeout(2500);
+  assert.equal(peeks.length, 1, 'no polling');
+  const again = page.waitForRequest('**/api/peek/tapir');
+  await page.locator('.stuck-screen').getByRole('button', { name: '0', exact: true }).click();
+  await again;
+  await page.close();
+});
+
 test("stuck agents: open on the agent's own page; the terminal button fills the window", async () => {
   const { page } = await open([agent('tapir'), agent('ferret')], '#/agent/tapir');
   await page.locator('.stuck-screen').waitFor();

@@ -721,9 +721,10 @@ test('a held message shows why it waits, a held count, and can be cancelled; a w
     { id: 301, sender: 'owner', recipient: 'stoat', content: 'waiting for the agent', ts: state.now + 1, status: 'held',
       held_reason: 'held: pane too small to see the input box (5 rows); enlarge it', attachments: [] });
   const posts = [];
+  let refuse = false;
   await page.route('**/api/messages/*/*', async route => {
     posts.push(new URL(route.request().url()).pathname);
-    await route.fulfill({ json: { ok: true } });
+    await route.fulfill(refuse ? { status: 409, json: { detail: { error: 'typed already' } } } : { json: { ok: true } });
   });
   try {
     await page.goto(base + '#/agent/stoat');
@@ -734,6 +735,11 @@ test('a held message shows why it waits, a held count, and can be cancelled; a w
     await page.waitForFunction(() => true);
     for (let i = 0; i < 50 && posts.length < 2; i++) await page.waitForTimeout(50);
     assert.deepEqual(posts.sort(), ['/api/messages/300/seen', '/api/messages/301/cancel']);
+    refuse = true;
+    await page.getByRole('button', { name: 'Cancel message 301' }).click();
+    await page.getByText('not cancelled: typed already').waitFor();
+    await page.getByRole('button', { name: 'Mark message 300 seen' }).click();
+    await page.getByText('not marked: typed already').waitFor();
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

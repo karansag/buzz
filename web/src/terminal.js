@@ -3,11 +3,10 @@
 import { shortcut } from "./shortcuts.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { PEEK_MS, platformModifier } from "./shared.js";
+import { platformModifier } from "./shared.js";
 import { api, controlRequest } from "./api.js";
-import { usePoll } from "./use-poll.js";
 import { UpdateNote } from "./page-update.js";
-import { useLowBandwidth } from "./low-bandwidth.js";
+import { usePeek } from "./peek.js";
 import { onFullTerminal, takeFullTerminal } from "./full-terminal.js";
 import { fitFont, fitRows } from "./terminal-fit.js";
 import { parseAnsi, runStyle, trimAnsiEnd } from "./ansi.js";
@@ -130,29 +129,10 @@ export function Scope({ user, open, setOpen, button }) {
     document.documentElement.classList.toggle("terminal-full", full);
     return () => document.documentElement.classList.remove("terminal-full");
   }, [full]);
-  const [data, setData] = useState(null);
+  const { data, low, refresh, sent } = usePeek(user, open);
   const preRef = useRef(null);
   const pinned = useRef(true);
-  useEffect(() => {
-    setData(null);
-    pinned.current = true;
-  }, [user, open]);
-  // Low-bandwidth mode takes one snapshot when it opens, then one per tap
-  // on refresh or per line sent, instead of a capture every 2 s.
-  const low = useLowBandwidth();
-  const [snapshot, setSnapshot] = useState(0);
-  const capture = async signal => {
-    const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
-    if (!signal.aborted && body) setData(body);
-  };
-  usePoll(capture, open && !low ? PEEK_MS : null, [user]);
-  useEffect(() => {
-    if (!open || !low) return;
-    const controller = new AbortController();
-    capture(controller.signal);
-    return () => controller.abort();
-  }, [user, open, low, snapshot]);
-  const refresh = () => setSnapshot(n => n + 1);
+  useEffect(() => { pinned.current = true; }, [user, open]);
   useFit(preRef, pinned, { user, open, full, data });
   useEffect(() => {
     if (!data || !reveal.current) return;
@@ -187,7 +167,7 @@ export function Scope({ user, open, setOpen, button }) {
       : html`<pre ref=${preRef} onScroll=${onScroll}><span class="rows">${data
           ? terminalRuns(data.text)
           : "capturing pane…"}</span></pre>`}
-    <${TerminalInput} user=${user} onSent=${() => { if (low) setTimeout(refresh, 400); }} />
+    <${TerminalInput} user=${user} onSent=${sent} />
   </details>`;
 }
 

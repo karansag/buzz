@@ -2146,6 +2146,9 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
 .finished-mark { flex: none; color: var(--ok); }
 .finished-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .finished details[open] .finished-title { white-space: normal; overflow-wrap: anywhere; }
+/* A long name is shortened, so the title keeps most of the row. */
+.finished-by { display: flex; min-width: 0; max-width: 42%; white-space: pre; }
+.finished-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .finished details > :not(summary) { margin-left: 20px; }
 .finished .prose { padding: 4px 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 

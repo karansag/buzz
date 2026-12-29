@@ -51,23 +51,28 @@ export function Resend({ m, refresh }) {
     title="Send again as a new message">${busy ? "sending…" : sent ? "sent" : m.status === "failed" ? "retry" : "send again"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
 }
 
-// Withdraw a message the hub has not typed yet. If the hub is typing it now,
-// the answer comes once that has ended: cancelled, or too late.
-export function CancelHeld({ m, refresh }) {
+// A small button that asks the hub one thing about a message and says so when
+// that failed. `failed` starts the hub's reason, `unsure` stands for no answer.
+function AskHub({ m, refresh, what, failed, unsure, wait = false, busyWord, ...rest }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
-  const cancel = async () => {
+  const ask = async () => {
     if (busy) return;
     setBusy(true);
     setNote("");
-    const result = await controlRequest(`/api/messages/${m.id}/cancel`);
-    if (!result.ok) setNote(result.error ? `not cancelled: ${result.error}` : "cancel not confirmed");
+    const result = await controlRequest(`/api/messages/${m.id}/${what}`);
+    if (!result.ok) setNote(result.error ? `${failed}: ${result.error}` : unsure);
     setBusy(false);
     refresh();
   };
-  return html`<button type="button" class="resend" disabled=${busy || !!m.cancel_wanted} onClick=${cancel}
-    aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed">${busy || m.cancel_wanted ? "cancelling…" : "cancel"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
+  return html`<button type="button" class="resend" ...${rest} disabled=${busy || wait} onClick=${ask}>${busy || wait ? busyWord : what}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
 }
+
+// Withdraw a message the hub has not typed yet. If the hub is typing it now,
+// the answer comes once that has ended: cancelled, or too late.
+export const CancelHeld = ({ m, refresh }) => html`<${AskHub} m=${m} refresh=${refresh} what="cancel" wait=${!!m.cancel_wanted}
+  failed="not cancelled" unsure="cancel not confirmed" busyWord="cancelling…"
+  aria-label=${`Cancel message ${m.id}`} title="Cancel this message: it is never typed" />`;
 
 // Make a busy agent take its queued messages at once, with its harness's own
 // key. Shown while the hub's last look at its screen has a queued message. The
@@ -111,22 +116,10 @@ export function SendNow({ m, say }) {
 
 // A typed message a restart or switch waits for until it shows in the
 // agent's transcript: the owner may say it reached the agent, or does not matter.
-export function MarkSeen({ m, refresh }) {
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState("");
-  const seen = async () => {
-    if (busy) return;
-    setBusy(true);
-    setNote("");
-    const result = await controlRequest(`/api/messages/${m.id}/seen`);
-    if (!result.ok) setNote(result.error ? `not marked: ${result.error}` : "not confirmed");
-    setBusy(false);
-    refresh();
-  };
-  return html`<button type="button" class="resend" disabled=${busy} onClick=${seen}
-    aria-label=${`Mark message ${m.id} seen`}
-    title="The agent has this message (or it does not matter): a restart or switch no longer waits for it in the transcript">${busy ? "marking…" : "seen"}</button>${note && html` <span class="ctx" role="status">${note}</span>`}`;
-}
+export const MarkSeen = ({ m, refresh }) => html`<${AskHub} m=${m} refresh=${refresh} what="seen"
+  failed="not marked" unsure="not confirmed" busyWord="marking…"
+  aria-label=${`Mark message ${m.id} seen`}
+  title="The agent has this message (or it does not matter): a restart or switch no longer waits for it in the transcript" />`;
 
 // A draft changed outside its composer (an outbox message edited back).
 const draftEvents = new EventTarget();
@@ -371,7 +364,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
           }
           else if (e.key === "Escape" && picked) { e.stopPropagation(); cancelReply(); }
         }}
-        placeholder=${answers ? `Answer ${recipient}…` : compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
+        placeholder=${answers ? "Answer…" : compact ? "Message…" : `Message ${recipient}…`} aria-label=${`Message ${recipient} as owner`} />
       ${!hidden && micButton}
       ${compact && submit}
     </div>

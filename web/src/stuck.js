@@ -3,37 +3,22 @@
 // opens to the bottom of the agent's screen, with the terminal's own input.
 import { html } from "htm/preact";
 import { useEffect, useState } from "preact/hooks";
-import { api } from "./api.js";
 import { requestFullTerminal } from "./full-terminal.js";
-import { useLowBandwidth } from "./low-bandwidth.js";
-import { PEEK_MS, focusHash } from "./shared.js";
+import { usePeek } from "./peek.js";
+import { focusHash } from "./shared.js";
 import { TerminalInput, terminalRuns } from "./terminal.js";
 import { trimAnsiEnd } from "./ansi.js";
-import { usePoll } from "./use-poll.js";
 
 const LINES = 12;
 export const lasted = minutes => minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
 
 export function Screen({ user }) {
-  const [data, setData] = useState(null);
-  const [asked, setAsked] = useState(0);
-  const low = useLowBandwidth();
-  const look = async signal => {
-    const { body } = await api(`/api/peek/${encodeURIComponent(user)}`, { signal });
-    if (!signal.aborted && body) setData(body);
-  };
-  usePoll(look, low ? null : PEEK_MS, [user]);
-  useEffect(() => {
-    if (!low) return;
-    const controller = new AbortController();
-    look(controller.signal);
-    return () => controller.abort();
-  }, [low, asked]);
+  const { data, sent } = usePeek(user);
   const text = data?.text && trimAnsiEnd(data.text).split("\n").slice(-LINES).join("\n");
   return html`<div class="stuck-screen">
     ${data?.error ? html`<p class="err">could not capture pane: ${data.error}</p>`
       : html`<pre aria-label=${`The last lines of ${user}'s screen`}>${data ? terminalRuns(text || "") : "capturing pane…"}</pre>`}
-    <${TerminalInput} user=${user} onSent=${() => setTimeout(() => setAsked(n => n + 1), 400)} />
+    <${TerminalInput} user=${user} onSent=${sent} />
   </div>`;
 }
 

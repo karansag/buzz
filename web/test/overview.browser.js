@@ -267,6 +267,44 @@ for (const anchoring of [true, false]) test(`the card in hand keeps its place an
   } finally { await page.close(); }
 });
 
+test('at 390px a long name leaves a finished task most of its row', async () => {
+  const name = 'retired-20261229-smew-claude-opus-karanslinux';
+  const { page, errors } = await open(390, { change: state => {
+    for (const t of state.tasks) if (t.status === 'done') t.assignee = name;
+  } });
+  try {
+    const row = page.locator('.finished summary').first();
+    await row.waitFor();
+    const [all, title] = [await row.boundingBox(), await row.locator('.finished-title').boundingBox()];
+    assert.ok(title.width > all.width / 2, `${title.width} of ${all.width}px`);
+    assert.match(await row.innerText(), / ago$/);
+    const age = await row.locator('.finished-by').evaluate(el => {
+      const range = document.createRange(); range.selectNodeContents(el.lastChild);
+      return { end: range.getBoundingClientRect().right, room: el.getBoundingClientRect().right };
+    });
+    assert.ok(age.end <= age.room + 1, 'the time is not cut');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('at 390px the hint in an empty answer box is one line', async () => {
+  const { page, errors } = await open(390);
+  try {
+    const boxes = page.locator('.need .composer textarea');
+    await boxes.first().waitFor();
+    for (const box of await boxes.all()) {
+      const m = await box.evaluate(el => {
+        const style = getComputedStyle(el), g = document.createElement('canvas').getContext('2d');
+        g.font = style.font;
+        return { hint: g.measureText(el.placeholder).width, room: el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) };
+      });
+      assert.ok(m.hint <= m.room, `${m.hint} in ${m.room}px`);
+    }
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('finished: since the last visit, with the note; "seen" starts the list again', async () => {
   const { page, errors } = await open();
   try {

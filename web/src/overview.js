@@ -173,7 +173,7 @@ function Finished({ state, names }) {
     <h2>finished <span class="count">${done.all ? `since your last visit, ${rel(done.from, state.now)}` : "in the last 24 hours"} · ${done.tasks.length}</span>
       ${done.tasks.length > 0 && html`<button type="button" class="need-link" title="Start the list again from now" onClick=${clear}>seen</button>`}</h2>
     ${done.tasks.slice(0, all ? undefined : SHOWN).map(t => html`<details key=${t.id}>
-      <summary><span class="finished-mark" aria-hidden="true">✓</span><span class="finished-title">${t.title}</span><span class="dim">${t.assignee ? `${t.assignee} · ` : ""}${rel(t.updated_at, state.now)}</span></summary>
+      <summary><span class="finished-mark" aria-hidden="true">✓</span><span class="finished-title">${t.title}</span><span class="finished-by dim" title=${t.assignee}>${t.assignee && html`<span class="finished-who">${t.assignee}</span> · `}${rel(t.updated_at, state.now)}</span></summary>
       <div class="prose">${t.note && html`<${Prose} text=${t.note} names=${names} />`}</div>
       <${TaskOpener} task=${t} teams=${state.teams} holder=${taskHolder(t, state.teams, live)}>open #${t.id}</${TaskOpener}>
     </details>`)}
