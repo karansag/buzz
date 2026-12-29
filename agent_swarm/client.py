@@ -1116,6 +1116,8 @@ def cmd_task_comment(args: argparse.Namespace) -> int:
         )
         return 2
     payload = {"body": args.message, **fields}
+    if args.reply_to is not None:
+        payload["reply_to"] = args.reply_to
     return _report(hub_request("POST", f"/tasks/{args.id}/comments", json=payload))
 
 
@@ -1127,7 +1129,8 @@ def cmd_task_comments(args: argparse.Namespace) -> int:
     for c in comments:
         when = datetime.fromtimestamp(c["created_at"]).strftime("%Y-%m-%d %H:%M")
         kind = "" if c["kind"] == "comment" else f" ({c['kind']})"
-        print(f"--- {c['author']}{kind} · {when}")
+        reply = f", reply to {c['reply_to']}" if c.get("reply_to") else ""
+        print(f"--- {c['author']}{kind} · {when} · comment {c['id']}{reply}")
         print(c["body"])
         for name in c["attachments"]:
             print(f"[attachment: {name}]")
@@ -1958,6 +1961,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     tcom.add_argument("id", type=int)
     tcom.add_argument("--message", required=True, help="the comment, as Markdown")
+    tcom.add_argument("--reply-to", type=int, metavar="COMMENT_ID",
+                      help="the comment this one answers; buzz task-comments N shows the ids")
     tcom.set_defaults(func=cmd_task_comment)
 
     tcoms = sub.add_parser("task-comments", help="read a task's thread, oldest first")

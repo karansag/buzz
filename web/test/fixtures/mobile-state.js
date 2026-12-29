@@ -107,7 +107,8 @@ export async function mock(page,state=fixture()) {
    const thread = state.comments[id] ||= [];
    if (r.request().method() === 'GET') return r.fulfill({json: {comments: thread, readers: readersOf(state, id)}});
    const {to, client_id, ...post} = r.request().postDataJSON();
-   const readers = readersOf(state, id)[to];
+   const kinds = readersOf(state, id), author = thread.find(c => c.id === post.reply_to)?.author;
+   const readers = to === 'author' ? (kinds.thread.includes(author) ? [author] : kinds.assignee) : kinds[to];
    const comment = {id: 9000 + thread.length, task_id: id, author: 'owner', created_at: Date.now() / 1000,
      attachments: [], kind: 'comment', readers, ...post};
    thread.push(comment);

@@ -10,7 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Request
 from pydantic import ConfigDict, Field
 
 from .. import attachments, db
-from ..hub import OWNER, ActorFields, Hub, NOTE_GUIDANCE, read_json
+from ..hub import OWNER, ActorFields, Hub, NOTE_GUIDANCE, read_json, snippet
 
 # A task id in a path, bounded to SQLite's integer range: a larger one is a
 # 422, not an overflow inside the query.
@@ -61,13 +61,17 @@ class TaskCommentReq(ActorFields):
     body: str = Field(min_length=1, max_length=MAX_COMMENT_LENGTH)
     attachments: list[str] = Field(default_factory=list, max_length=attachments.MAX_PER_MESSAGE)
     # The owner's alone: an agent's comment goes to nobody.
-    to: Literal["assignee", "thread", "team", "nobody"] | None = Field(
+    to: Literal["assignee", "thread", "team", "nobody", "author"] | None = Field(
         default=None,
-        description="Owner only: which agents get the comment. The hub works out who they are.",
+        description="Owner only: which agents get the comment. The hub works out who they are. "
+        "'author' wrote the comment in reply_to, and is the default for a reply.",
     )
     client_id: str | None = Field(
         default=None, min_length=1, max_length=60,
         description="Owner only: the page's own id for the comment, so a repeat adds and sends nothing twice.",
+    )
+    reply_to: int | None = Field(
+        default=None, ge=1, le=2**63 - 1, description="The comment of the same task that this one answers.",
     )
 
 
@@ -75,18 +79,21 @@ class TaskCommentReq(ActorFields):
 COMMENT_DELIVERIES = 8
 
 
-def comment_message(task_id: int, body: str, readers: list[str]) -> str:
+def comment_message(task_id: int, body: str, readers: list[str], original: dict | None = None) -> str:
     """The message an owner comment becomes in the assignee's pane.
 
     It quotes the comment and asks for the answer on the thread, so the
     exchange stays with the task rather than in chat. The task's title is
     left out: an agent can edit it, and this message is signed by the owner.
     With several readers it names them, so each knows who else was asked.
+    A reply names its `original` comment and how that starts, on one line.
     """
     to = f" (to {', '.join(readers)})" if len(readers) > 1 else ""
+    reply = (f', in reply to comment {original["id"]} by {original["author"]}: "{snippet(original["body"], 200)}" '
+             f"(buzz task-comments {task_id} shows all of it).\n\nThe owner says:" if original else ":")
     quoted = "\n".join(f"> {line}" if line else ">" for line in body.splitlines())
     return (
-        f"The owner commented on task #{task_id}{to}:\n\n{quoted}\n\n"
+        f"The owner commented on task #{task_id}{to}{reply}\n\n{quoted}\n\n"
         f"Reply on the task thread, not in chat: buzz task-comment {task_id} --message \"...\""
     )
 
@@ -200,14 +207,20 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         # the dashboard, so an agent answering on the thread starts no loop.
         if actor != OWNER and (req.to or req.client_id):
             raise HTTPException(status_code=403, detail={"error": "only the owner chooses who gets a comment"})
-        to = (req.to or "assignee") if actor == OWNER else "nobody"
+        if req.to == "author" and req.reply_to is None:
+            raise HTTPException(status_code=422, detail={"error": "'author' needs reply_to"})
+        to = (req.to or ("author" if req.reply_to else "assignee")) if actor == OWNER else "nobody"
         try:
-            comment = db.add_task_comment(hub.conn, task_id, actor, body, req.attachments, to=to, client_id=req.client_id)
+            comment = db.add_task_comment(hub.conn, task_id, actor, body, req.attachments, to=to,
+                                          client_id=req.client_id, reply_to=req.reply_to)
         except db.CommentMismatch as exc:
             raise HTTPException(status_code=409, detail={"error": "that client_id belongs to another comment"}) from exc
+        except db.NoSuchComment as exc:
+            raise HTTPException(status_code=422, detail={"error": f"task #{task_id} has no comment {exc}"}) from exc
         if comment is None:
             raise HTTPException(status_code=404, detail={"error": "unknown task"})
         readers = comment["readers"]
+        original = db.task_comment(hub.conn, comment["reply_to"]) if comment["reply_to"] else None
 
         def deliver(reader: str) -> dict:
             # The message itself asks for the answer on the thread, so the usual
@@ -215,7 +228,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             # makes a repeated post report the message each agent already has.
             try:
                 delivery = hub.deliver_as(
-                    OWNER, reader, comment_message(task_id, body, readers), f"task #{task_id}", req.attachments,
+                    OWNER, reader, comment_message(task_id, body, readers, original), f"task #{task_id}", req.attachments,
                     client_id=f"task-comment:{comment['id']}:{reader}", owner_reply_reminder=False,
                 )
             except HTTPException as exc:

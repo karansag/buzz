@@ -192,7 +192,9 @@ CREATE TABLE IF NOT EXISTS task_comments (
     -- The agents an owner's comment went to, a JSON list; NULL on older rows.
     readers     TEXT,
     -- The page's own id for a post, so a repeat adds nothing.
-    client_id   TEXT
+    client_id   TEXT,
+    -- The comment of the same task this one answers.
+    reply_to    INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id, id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_task_comments_client
@@ -454,6 +456,7 @@ ADDED_COLUMNS = (
     ("launches", "first", "TEXT"),
     ("task_comments", "readers", "TEXT"),
     ("task_comments", "client_id", "TEXT"),
+    ("task_comments", "reply_to", "INTEGER"),
     ("nodes", "code", "TEXT"),
     ("pane_sightings", "settled", "INTEGER NOT NULL DEFAULT 0"),
 )

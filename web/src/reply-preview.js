@@ -1,5 +1,6 @@
 import { html } from "htm/preact";
 import { useState } from "preact/hooks";
+import { ReplyQuote, showOriginal } from "./message-reply.js";
 import { replySnippet } from "./replies.js";
 import { api } from "./api.js";
 import { renderMarkdown } from "./markdown.js";
@@ -20,11 +21,7 @@ export function ReplyPreview({ message, messages }) {
     const thread = quote.closest("dialog") ? null : quote.closest(".thread, .agent-talk-thread");
     const target = thread?.querySelector(`[data-message-id="${id}"]`);
     if (target) {
-      target.scrollIntoView({ block: target.offsetHeight > (target.closest(".msgs")?.clientHeight ?? innerHeight) ? "start" : "center", behavior: "instant" });
-      target.focus({ preventScroll: true });
-      target.classList.remove("reply-highlight");
-      void target.offsetWidth;
-      target.classList.add("reply-highlight");
+      showOriginal(target, target.closest(".msgs")?.clientHeight ?? innerHeight);
       return;
     }
     if (original) { setShow(value => !value); return; }
@@ -38,11 +35,9 @@ export function ReplyPreview({ message, messages }) {
     setBusy(false);
   };
   return html`<div class="reply-reference">
-    <button type="button" class="reply-quote" onClick=${open} disabled=${busy}
-      aria-label=${`Show original message ${id}`} aria-expanded=${show}>
-      <strong>${preview?.sender || `message #${id}`}</strong>
-      <span>${busy ? "loading original…" : preview ? replySnippet(preview) : "show original message"}</span>
-    </button>
+    <${ReplyQuote} sender=${preview?.sender || `message #${id}`} onClick=${open} disabled=${busy}
+      text=${busy ? "loading original…" : preview ? replySnippet(preview) : "show original message"}
+      aria-label=${`Show original message ${id}`} aria-expanded=${show} />
     ${show && original && html`<div class="reply-original" tabindex="0">
       <strong>${original.sender} · message #${id}</strong>
       <div class="md" dangerouslySetInnerHTML=${{__html: renderMarkdown(shellNewlines(original.content))}} />

@@ -1,4 +1,5 @@
 // The owner's message composer, and resend of a failed message from the history.
+import { ReplyingTo } from "./message-reply.js";
 import { replySnippet } from "./replies.js";
 import { confirmDialog } from "./dialogs.js";
 import { html } from "htm/preact";
@@ -344,10 +345,7 @@ export function MessageComposer({ recipient, refresh, autoFocus = false, focused
   const optionsId = `compose-options-${encodeURIComponent(recipient)}`;
   return html`<form class=${`composer ${compact ? "compact-composer" : ""} ${optionsOpen ? "options-open" : ""} ${dragging ? "dragging" : ""}`} hidden=${hidden} onSubmit=${send} onKeyDown=${heldEnter}
     onFocusIn=${() => setHere(true)} onInput=${() => setHere(true)} onFocusOut=${e => { if (!e.currentTarget.contains(e.relatedTarget)) setHere(false); }} ...${attachments.dropProps}>
-    ${picked && html`<div class="compose-reply">
-      <span>Replying to <b>${reply.sender}</b>: ${reply.quote ? `“${reply.quote}”` : replySnippet(reply)}</span>
-      <button type="button" class="mini" aria-label="Cancel reply" onClick=${cancelReply}>×</button>
-    </div>`}
+    ${picked && html`<${ReplyingTo} reply=${reply} cancel=${cancelReply} />`}
     <div class="compose-row">
       ${compact ? html`<button type="button" class="compose-options-toggle" aria-label="Message options"
         aria-expanded=${optionsOpen} aria-controls=${optionsId}

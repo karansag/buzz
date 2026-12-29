@@ -57,6 +57,16 @@ test("who a comment can go to: the default is the assignee, and never a thread o
   assert.deepEqual(shown(null), ["assignee: the assignee"]);
 });
 
+test("a reply goes to the comment's author first, and to the assignee when that is no agent here", () => {
+  const shown = (readers, author) => choices(readers, { team: "Buzz", author }).map(o => `${o.kind}: ${o.label}`);
+  const readers = { assignee: ["a"], thread: ["a", "b"], team: ["a", "b", "c"] };
+  assert.deepEqual(shown(readers, "b"), ["author: b", "assignee: a · has the task", "thread: this thread · 2", "team: team Buzz · 3", "nobody: nobody"]);
+  assert.deepEqual(shown(readers, "a"), ["author: a", "thread: this thread · 2", "team: team Buzz · 3", "nobody: nobody"]);
+  for (const author of ["owner", "backup.service", "gone", undefined]) assert.equal(shown(readers, author)[0], "assignee: a", author);
+  assert.deepEqual(shown({ assignee: [], thread: ["b"], team: ["b"] }, "b"), ["author: b", "nobody: nobody"]);
+  assert.deepEqual(shown({ assignee: ["a"], thread: ["a", "b"], team: ["a"] }, "b"), ["author: b", "assignee: a · has the task", "thread: this thread · 2", "nobody: nobody"]);
+});
+
 test("a comment's link", () => {
   assert.deepEqual(parseTaskComment(taskCommentHref(73, 9)), { id: 73, comment: 9 });
   for (const other of ["", "#/tasks?q=%2373", "#/tasks?q=%2373&comment=x", "#/agent/vole"]) assert.equal(parseTaskComment(other), null);

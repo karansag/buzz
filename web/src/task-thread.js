@@ -4,6 +4,8 @@ import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { AttachmentList } from "./attachments.js";
+import { MessageMenu, ReplyButtons, ReplyQuote, ReplyingTo, endFlash, menuAt, showOriginal, useMessageMenu } from "./message-reply.js";
+import { replySnippet } from "./replies.js";
 import { Prose } from "./prose.js";
 import { Avatar, Bee, focusHash, hue, isServiceSender, newClientId, plural, rel, stamp } from "./shared.js";
 import { Crown } from "./queen.js";
@@ -62,7 +64,8 @@ export function AgentFace({ name, agents }) {
 function Cut({ whole, children }) {
   const box = useRef(null);
   // What was shown whole stays whole, also when a newer comment arrives.
-  const [open, setOpen] = useState(whole);
+  const [kept, setOpen] = useState(whole), open = kept || whole;
+  useEffect(() => { if (whole) setOpen(true); }, [whole]);
   const [long, setLong] = useState(false);
   useLayoutEffect(() => {
     if (open) return;
@@ -89,9 +92,31 @@ function CommentTime({ task, comment: c, now, age = false }) {
     ${stamp(c.created_at, c.created_at).short}${age && ` · ${rel(c.created_at, now)}`}</a><span class="link-said" role="status">${said}</span>`;
 }
 
+// The comment the owner replies to, from the press on it until the post. Held
+// by the window: the thread picks it and the box shows it. While the box is
+// `locked`, a comment is on its way and its target stays.
+export function useReply() {
+  const [to, set] = useState(null);
+  const [locked, lock] = useState(false);
+  return { to, set, locked, lock };
+}
+
+const nameOf = c => (c.author === "owner" ? "you" : c.author);
+const asReply = (c, quote = "") => ({ id: c.id, author: c.author, sender: nameOf(c), content: c.body, quote });
+
+// The start of the comment this one replies to. The thread is loaded whole,
+// so an original that is not in it is gone.
+function Original({ id, comments, show }) {
+  const original = comments.find(c => c.id === id);
+  return html`<div class="reply-reference">
+    <${ReplyQuote} sender=${original ? nameOf(original) : `comment ${id}`} disabled=${!original} onClick=${() => show(id)}
+      text=${original ? replySnippet({ content: original.body }) : "The original comment is no longer here."} aria-label=${original ? `Show original comment ${id}` : null} />
+  </div>`;
+}
+
 const Latest = () => html`<span class="newest-mark">latest</span>`;
 
-function Group({ row, task, newest, target, names, agents, teams, now }) {
+function Group({ row, task, thread, newest, target, shown, show, names, agents, teams, now, reply, openMenu }) {
   const { author, comments } = row, mine = author === "owner", [first] = comments;
   return html`<li class=${`comment-group ${mine ? "mine" : ""}`} style=${isAgent(author) ? nameStyle(author) : null}>
     ${!mine && html`<div class="comment-face" aria-hidden="true"><${AgentFace} name=${author} agents=${agents} /></div>`}
@@ -103,13 +128,18 @@ function Group({ row, task, newest, target, names, agents, teams, now }) {
         ${first.id === newest && html`<${Latest} />`}
       </div>
       ${comments.map(c => html`<div key=${c.id} data-comment-id=${c.id} tabindex="-1"
+          onAnimationEnd=${endFlash} onContextMenu=${e => openMenu(e, c)}
           class=${`task-comment msg ${mine ? "right from-owner" : ""} ${c.id === newest ? "newest" : ""} ${c.id === target ? "is-target" : ""}`}>
-        <div class="bubble"><${Cut} whole=${c.id === newest || c.id === target}><${Prose} text=${c.body} names=${names} /></${Cut}></div>
+        <div class="bubble">
+          ${c.reply_to && html`<${Original} id=${c.reply_to} comments=${thread} show=${show} />`}
+          <${Cut} whole=${c.id === newest || c.id === target || c.id === shown}><${Prose} text=${c.body} names=${names} /></${Cut}></div>
         <${AttachmentList} files=${c.attachments} />
-        ${(c !== first || c.readers?.length > 0) && html`<div class="comment-foot">
+        <div class="comment-foot">
           ${c.readers?.length > 0 && html`<span class="comment-readers">to ${c.readers.join(", ")}</span>`}
           ${c !== first && html`<${CommentTime} task=${task} comment=${c} now=${now} />${c.id === newest && html`<${Latest} />`}`}
-        </div>`}
+          <span class="comment-reply"><${ReplyButtons} id=${c.id} what="comment" more="Reply or copy" disabled=${reply.locked}
+            onReply=${() => reply.set(asReply(c))} onMore=${e => openMenu(e, c)} /></span>
+        </div>
       </div>`)}
     </div>
   </li>`;
@@ -119,14 +149,20 @@ function Group({ row, task, newest, target, names, agents, teams, now }) {
 // assignee, who may be nobody: a thread or a team gets a comment only when the
 // owner picks it. The hub works out the agents (`readers`, by kind; null until
 // they are loaded). A kind that adds nobody to the assignee is left out.
-export function choices(readers, { assignee, team }) {
+// A reply goes to the `author` of its comment instead, if that is an agent
+// that is still here: only those are in readers.thread.
+export function choices(readers, { assignee, team, author = null }) {
   if (!readers) return [{ kind: "assignee", label: assignee || "the assignee", names: [assignee || "the assignee"] }];
   const first = readers.assignee;
+  const writer = author && readers.thread.includes(author) ? author : null;
+  const more = names => names.length > first.length && !(names.length === 1 && names[0] === writer);
   return [
-    { kind: "assignee", label: first[0] || "nobody", names: first },
-    readers.thread.length > first.length && { kind: "thread", label: `this thread · ${readers.thread.length}`, names: readers.thread },
-    readers.team.length > first.length && { kind: "team", label: `team ${team || ""} · ${readers.team.length}`, names: readers.team },
-    first.length && { kind: "nobody", label: "nobody", names: [] },
+    writer && { kind: "author", label: writer, names: [writer] },
+    !writer ? { kind: "assignee", label: first[0] || "nobody", names: first }
+      : first.length && first[0] !== writer && { kind: "assignee", label: `${first[0]} · has the task`, names: first },
+    more(readers.thread) && { kind: "thread", label: `this thread · ${readers.thread.length}`, names: readers.thread },
+    more(readers.team) && { kind: "team", label: `team ${team || ""} · ${readers.team.length}`, names: readers.team },
+    (writer || first.length) && { kind: "nobody", label: "nobody", names: [] },
   ].filter(Boolean);
 }
 
@@ -168,7 +204,7 @@ export function useTaskThread(t, people) {
   return { comments: thread?.comments ?? null, readers: thread?.readers ?? null, error, load };
 }
 
-export function TaskThread({ task: t, thread: { comments, error }, now, names, agents, teams, target = null }) {
+export function TaskThread({ task: t, thread: { comments, error }, now, names, agents, teams, target = null, reply }) {
   const [seen] = useState(() => readSeen(t.id));
   const list = useRef(null);
   const newest = comments?.at(-1);
@@ -185,7 +221,17 @@ export function TaskThread({ task: t, thread: { comments, error }, now, names, a
     el.scrollIntoView({ block: el.offsetHeight > el.closest(".task-details-body").clientHeight * .7 ? "start" : "end" });
     el.focus({ preventScroll: true });
   };
-  const group = { task: t, newest: newest?.id, target, names, agents, teams, now };
+  // A press on a quote. The original is shown whole first, so that all of it
+  // is there; a new object each time, so that a second press works too.
+  const [shown, setShown] = useState(null);
+  useLayoutEffect(() => {
+    const el = shown && list.current?.querySelector(`[data-comment-id="${shown.id}"]`);
+    if (el) showOriginal(el, el.closest(".task-details-body").clientHeight * .7);
+  }, [shown]);
+  const [menu, setMenu] = useMessageMenu();
+  // Shift + right-click keeps the browser's own menu.
+  const openMenu = (e, c) => { if (!e.shiftKey) setMenu({ c, ...menuAt(e, ".cut > .md") }); };
+  const group = { task: t, thread: comments, newest: newest?.id, target, shown: shown?.id, show: id => setShown({ id }), names, agents, teams, now, reply, openMenu };
   return html`<section class="task-thread">
     <div class="thread-bar">
       <h3>Thread</h3>
@@ -198,24 +244,27 @@ export function TaskThread({ task: t, thread: { comments, error }, now, names, a
     ${newest && html`<ol class="task-thread-list" ref=${list}>
       ${threadRows(comments, seen, now).map(row => (row.day ? html`<li key=${`day ${row.day}`} class="thread-day"><span>${row.day}</span></li>`
         : row.fresh ? html`<li key="new" class="thread-day thread-new"><span>new</span></li>`
-        : row.ping ? html`<li key=${row.ping.id} data-comment-id=${row.ping.id} tabindex="-1" class="task-comment ping"><span class="task-comment-kind">ping</span> you asked for an update · ${rel(row.ping.created_at, now)}</li>`
+        : row.ping ? html`<li key=${row.ping.id} data-comment-id=${row.ping.id} tabindex="-1" class="task-comment ping" onAnimationEnd=${endFlash}><span class="task-comment-kind">ping</span> you asked for an update · ${rel(row.ping.created_at, now)}</li>`
         : html`<${Group} key=${row.comments[0].id} row=${row} ...${group} />`))}
     </ol>`}
+    ${menu && html`<${MessageMenu} menu=${menu} close=${() => setMenu(null)} text=${menu.c.body} disabled=${reply.locked}
+      onReply=${quote => reply.set(asReply(menu.c, quote))} />`}
   </section>`;
 }
 
 // The owner's box, at the bottom of the window.
-export function TaskCommentForm({ task: t, thread, teamName }) {
+export function TaskCommentForm({ task: t, thread, teamName, reply }) {
   const [draft, setDraft] = useState("");
   const [status, setStatus] = useState("");
-  const [kind, setKind] = useState(null); // null: the default, the assignee
-  const options = choices(thread.readers, { assignee: t.assignee, team: teamName });
+  const [kind, setKind] = useState(null); // null: the default, the assignee or the author replied to
+  const options = choices(thread.readers, { assignee: t.assignee, team: teamName, author: reply.to?.author });
   const to = options.find(o => o.kind === kind) || options[0];
   // The same post has the same id, so a repeat after a lost answer adds and sends nothing twice.
   const attempt = useRef(null);
   const post = async () => {
     setStatus("Posting…");
-    const body = { body: draft.trim(), to: to.kind };
+    const quoted = reply.to?.quote ? `> ${reply.to.quote}\n\n` : "";
+    const body = { body: quoted + draft.trim(), to: to.kind, ...(reply.to && { reply_to: reply.to.id }) };
     const key = JSON.stringify(body);
     if (attempt.current?.key !== key) attempt.current = { key, id: newClientId() };
     const res = await api(`/tasks/${t.id}/comments`, { json: { ...body, client_id: attempt.current.id } });
@@ -229,7 +278,7 @@ export function TaskCommentForm({ task: t, thread, teamName }) {
       return false;
     }
     attempt.current = null;
-    setDraft(""); setKind(null); // back to the assignee, so nobody is woken by mistake
+    setDraft(""); setKind(null); reply.set(null); // back to the assignee, so nobody is woken by mistake
     setStatus(deliveryText(res.body.deliveries));
     await thread.load();
   };
@@ -238,11 +287,28 @@ export function TaskCommentForm({ task: t, thread, teamName }) {
     ready: live => !!draft.trim() || live === 0, submit: post,
     waiting: "Transcribing, then posting…", failed: "Not posted; draft kept.",
   });
+  useEffect(() => reply.lock(text.locked), [text.locked]);
+  const field = text.field(0);
+  // Another comment to reply to, or none: the choice starts again.
+  const picked = useRef(reply.to);
+  useLayoutEffect(() => {
+    if (picked.current === reply.to) return;
+    picked.current = reply.to;
+    setKind(null);
+    if (reply.to) field.ref.current?.focus({ preventScroll: true });
+  }, [reply.to]);
+  const onKeyDown = e => {
+    if (e.key !== "Escape" || !reply.to || text.locked) return field.onKeyDown(e);
+    // Esc cancels the reply first; the next one closes the window.
+    e.preventDefault(); e.stopPropagation();
+    reply.set(null);
+  };
   const who = to.names.length > 1 ? ` to ${to.names.length} agents` : to.names.length ? ` to ${to.names[0]}` : "";
   return html`<form class="text-form task-thread-form" ...${text.props}>
+    ${reply.to && html`<${ReplyingTo} reply=${reply.to} disabled=${text.locked} cancel=${() => { reply.set(null); field.ref.current?.focus({ preventScroll: true }); }} />`}
     <div class="text-field">
       <textarea aria-label=${`Comment on task #${t.id}`} rows="2" title="Shift + Enter for a new line"
-        placeholder=${`Comment${who} · Enter to post`} ...${text.field(0)} />
+        placeholder=${`${reply.to ? "Reply" : "Comment"}${who} · Enter to post`} ...${field} onKeyDown=${onKeyDown} />
       ${text.mic(0)}
     </div>
     ${text.recordings()}

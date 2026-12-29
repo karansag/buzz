@@ -65,6 +65,12 @@ def json_bytes(value) -> bytes:
     return JSONResponse(jsonable_encoder(value)).body
 
 
+def snippet(text: str, limit: int) -> str:
+    """The start of a message on one line, to say which one is meant."""
+    line = " ".join(text.split()) or "(files)"
+    return line[:limit] + ("…" if len(line) > limit else "")
+
+
 def read_json(value: dict) -> Response:
     return Response(json_bytes(value), media_type="application/json")
 
@@ -331,7 +337,7 @@ def protocol_brief(
         "\n"
         "Each task has a thread. Post progress, findings and questions there "
         "with `buzz task-comment N --message \"...\"`, and read it with `buzz "
-        "task-comments N`. The owner's comments on your task reach you tagged "
+        "task-comments N` (`--reply-to ID` answers one comment). The owner's comments on your task reach you tagged "
         "'task #N'; answer them on the thread, not in chat.\n"
         "\n"
         f"{STATUS_GUIDANCE}\n"
@@ -1951,9 +1957,7 @@ class Hub:
         user_id, sender = recipient["user_id"], row["sender"]
         reply_note = ""
         if row.get("reply_to") and (original := db.get_message(self.conn, row["reply_to"])):
-            snippet = " ".join(original["content"].split()) or "(files)"
-            snippet = snippet[:60] + ("…" if len(snippet) > 60 else "")
-            reply_note = (f'(in reply to message {original["id"]} from {original["sender"]}: "{snippet}"; '
+            reply_note = (f'(in reply to message {original["id"]} from {original["sender"]}: "{snippet(original["content"], 60)}"; '
                           f'buzz messages --id {original["id"]} shows all of it)\n\n')
         reminder = row.get("reminder") != 0 and sender == OWNER and db.owner_reply_reminder_due(
             self.conn, user_id, since=recipient["registered_at"],

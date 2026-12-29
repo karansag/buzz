@@ -2,8 +2,7 @@
 // pins, and history loading.
 import { ariaKeys, shortcut } from "./shortcuts.js";
 import { UpdateNote } from "./page-update.js";
-import { selectionText } from "./math-copy.js";
-import { selectedReplyQuote } from "./replies.js";
+import { MessageMenu, ReplyButtons, copyText, menuAt, useMessageMenu } from "./message-reply.js";
 import { ConversationSearchBar } from "./conversation-search.js";
 import { markdownRevision } from "./markdown.js";
 import { ChatMessage, isWaiting } from "./chat-message.js";
@@ -16,7 +15,7 @@ import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { CancelHeld, MarkSeen, SendNow, Resend, MessageComposer, editIntoDraft } from "./composer.js";
 import { neverSent, retry as retryOutbox, withdraw } from "./outbox.js";
-import { confirmDialog, showNotice } from "./dialogs.js";
+import { confirmDialog } from "./dialogs.js";
 import { RecordingButtons } from "./recording-controls.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
 import { showing } from "./seen.js";
@@ -87,10 +86,7 @@ function ThreadRow({ m, now, original, right, pinned, fresh, words, openMenu, ca
     ${typeof m.id === "number" && !!m.history_wait && !m.in_history && ["delivered", "unknown"].includes(m.status)
       && html` <${MarkSeen} m=${m} refresh=${refresh} />`}
     ${canSend && html` <${SendNow} m=${m} say=${(text, until) => setSendNote({ id: m.id, text, until })} />`}
-    ${canReply && html` <button type="button" class="msg-reply"
-      title="Reply to this message" aria-label=${`Reply to message ${m.id}`} onClick=${() => setReplyTo(m)}>↩<span class="msg-reply-label"> reply</span></button>
-      <button type="button" class="msg-reply msg-more" aria-haspopup="menu" title="Copy or pin"
-        aria-label=${`More for message ${m.id}`} onClick=${e => openMenu(e, m)}>⋯</button>`}
+    ${canReply && html` <${ReplyButtons} id=${m.id} more="Copy or pin" onReply=${() => setReplyTo(m)} onMore=${e => openMenu(e, m)} />`}
     ${m.sender !== "owner" && typeof m.id === "number" && html`<${SpeakButton} m=${m} status=${voice} owner=${voiceOwner} />`}
     ${sendNote?.text && (canSend || sendNote.until !== "gone") && html`<div class="ctx send-note" role="status">${sendNote.text}</div>`}
   </${ChatMessage}>`, [
@@ -115,7 +111,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   // each message, or right-click
   // (Shift + right-click keeps the browser's own menu).
   const [replyTo, setReplyTo] = useState(null);
-  const [menu, setMenu] = useState(null);
+  const [menu, setMenu] = useMessageMenu();
   const [openPin, setOpenPin] = useState(null);
   const [sendNote, setSendNote] = useState(null); // {id, text, until}: why "send now" pressed nothing
   const canReply = (m) => !!recipient && !m.pending && typeof m.id === "number";
@@ -138,26 +134,8 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   const refreshRow = useCallback((...args) => currentRefresh.current(...args), []);
   const openMenu = useCallback((e, m) => {
     if (e.shiftKey || !canReply(m)) return;
-    e.preventDefault();
-    e.stopPropagation(); // the click that opens it must not close it
-    const quote = selectedReplyQuote(e.currentTarget.closest(".msg").querySelector(".bubble > .md"), window.getSelection(), selectionText);
-    setMenu({ m, quote, x: Math.min(e.clientX, innerWidth - 160), y: Math.min(e.clientY, innerHeight - 160) });
+    setMenu({ m, ...menuAt(e, ".bubble > .md") });
   }, [recipient]);
-  // A layout effect, so the listeners go as soon as the menu closes: a late
-  // cleanup would swallow the Escape that cancels the reply.
-  useLayoutEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
-    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } };
-    addEventListener("click", close);
-    addEventListener("scroll", close, true);
-    addEventListener("keydown", onKey, true);
-    return () => {
-      removeEventListener("click", close);
-      removeEventListener("scroll", close, true);
-      removeEventListener("keydown", onKey, true);
-    };
-  }, [menu]);
   // In a thread between two agents, the one whose page this is not: a link
   // in the header goes to that agent's page to message them.
   const other = recipient || a === b ? null : page === a ? b : page === b ? a : null;
@@ -553,13 +531,10 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       ${recipient && html`<div class="jump-dock">${awayFrom !== null && html`<button type="button" class="jump-bottom" onClick=${jumpToBottom}
         title="Scroll to the newest message">↓ jump to bottom${newSinceAway > 0 ? html` <span class="jump-new">· ${newSinceAway} new</span>` : ""}</button>`}</div>`}
     </div>`}
-    ${menu && html`<div class="msg-menu" role="menu" style=${{ left: `${menu.x}px`, top: `${menu.y}px` }}
-        onClick=${e => e.stopPropagation()}>
-      <button type="button" role="menuitem" autofocus onClick=${() => { setReplyTo({ ...menu.m, quote: menu.quote }); setMenu(null); }}>↩ reply</button>
-      <button type="button" role="menuitem" onClick=${async () => { setMenu(null); if (!await copyText(menu.m.content || "")) showNotice("Could not copy the text."); }}>copy text</button>
+    ${menu && html`<${MessageMenu} menu=${menu} close=${() => setMenu(null)} text=${menu.m.content || ""} onReply=${quote => setReplyTo({ ...menu.m, quote })}>
       <button type="button" role="menuitem" onClick=${() => { setPinned(menu.m.id, !pinned.has(menu.m.id), refresh); setMenu(null); }}>
         ${pinned.has(menu.m.id) ? "unpin" : "📌 pin"}</button>
-    </div>`}
+    </${MessageMenu}>`}
     ${openPin && html`<${PinDialog} m=${pins.find(p => p.id === openPin.id) || openPin} now=${now} refresh=${refresh}
       messages=${msgs} right=${sentByViewer(openPin.sender, a, b, page)}
       close=${() => setOpenPin(null)} inChat=${m => { location.hash = pinHref(m); }} />`}
@@ -577,11 +552,6 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       replyTo=${replyTo} clearReply=${() => setReplyTo(null)} hidden=${walkieOn} />`}
     </div>
   </div>`;
-}
-
-// Whether the text is on the clipboard now. A page without https has none.
-async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
 }
 
 // What the owner can do with a message still in the outbox. Nothing but

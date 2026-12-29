@@ -511,11 +511,42 @@ def test_task_threads_arrive_with_their_authors_mapped():
     ([{"author": "otter", "body": "x", "created_at": "noon"}], "comment time"),
     ([{"author": "otter", "body": "x", "attachments": True}], "attachment count"),
     ([{"author": "otter", "body": "x", "kind": 3}], "comment kind"),
+    ([{"author": "otter", "body": "x", "id": [1]}], "comment's id"),
+    ([{"author": "otter", "body": "x", "reply_to": True}], "comment's reply_to"),
 ])
 def test_a_malformed_thread_is_refused(comments, error):
     data = make(tasks=[{"id": 1, "title": "first", "comments": comments}])
     with pytest.raises(bundle.Invalid, match=error):
         bundle.plan(data, "laptop", hub_view())
+
+
+def test_replies_point_at_the_same_comment_after_an_import(tmp_path, live):
+    path = tmp_path / "source.sqlite"
+    conn = db.connect(path)
+    db.register(conn, "otter", "%1", agent_id="conv-otter", flavor="claude", node="mac")
+    tasks = [db.create_task(conn, title)["id"] for title in ("one", "two")]
+    # The comments of both tasks take turns, so ids and places differ.
+    first = [db.add_task_comment(conn, t, "otter", f"asked {t}")["id"] for t in tasks]
+    lost = db.add_task_comment(conn, tasks[0], "stranger", "who am I?")["id"]
+    for t, original in zip(tasks, first):
+        db.add_task_comment(conn, t, "owner", f"yes {t}", reply_to=original)
+    db.add_task_comment(conn, tasks[0], "owner", "no idea", reply_to=lost)
+    conn.close()
+    app, owner, _ = live
+    owner.post("/tasks", json={"title": "here before"})
+    for n in range(3):  # ids of this hub's own
+        owner.post("/tasks/1/comments", json={"body": f"note {n}"})
+    r = owner.post("/import", json={"node": "macbook", "bundle": bundle.read(bundle.open_readonly(path))})
+    assert r.status_code == 200, r.text
+    here = {t["title"]: t["id"] for t in owner.get("/tasks").json()["tasks"]}
+    for title, old in zip(("one", "two"), tasks):
+        thread = owner.get(f"/tasks/{here[title]}/comments").json()["comments"]
+        by_id = {c["id"]: c["body"] for c in thread}
+        reply = next(c for c in thread if c["body"] == f"yes {old}")
+        assert by_id[reply["reply_to"]] == f"asked {old}" and reply["reply_to"] not in first
+    # An original that stayed behind leaves a word instead of a link to nothing.
+    orphan = owner.get(f"/tasks/{here['one']}/comments").json()["comments"][-1]
+    assert orphan["reply_to"] is None and orphan["body"] == "no idea\n\n[in reply to a comment that was not migrated]"
 
 
 def test_threads_round_trip_from_export_to_import(tmp_path, live):

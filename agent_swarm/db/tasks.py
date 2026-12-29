@@ -262,11 +262,15 @@ def _comment(row: sqlite3.Row) -> dict:
 
 
 # Who an owner's comment can go to, by kind (see comment_readers).
-READER_KINDS = ("assignee", "thread", "team", "nobody")
+READER_KINDS = ("assignee", "thread", "team", "nobody", "author")
 
 
 class CommentMismatch(Exception):
     """A client id seen before, with another comment."""
+
+
+class NoSuchComment(Exception):
+    """A reply to a comment that this task does not have."""
 
 
 @_writes
@@ -279,6 +283,7 @@ def add_task_comment(
     kind: str = "comment",
     to: str = "nobody",
     client_id: str | None = None,
+    reply_to: int | None = None,
 ) -> dict | None:
     """Add a post to a task's thread. None when there is no such task.
 
@@ -287,6 +292,8 @@ def add_task_comment(
     the post to someone else, and are stored with it as `readers`. A post
     whose `client_id` is known returns the stored one, with the readers it had
     then; raises CommentMismatch when that one is a different comment.
+    `reply_to` is a comment of the same task, else NoSuchComment; "author" is
+    the agent that wrote it, or the assignee when no such agent is registered.
     """
     conn.execute("BEGIN IMMEDIATE")
     if client_id:
@@ -294,20 +301,28 @@ def add_task_comment(
             "SELECT * FROM task_comments WHERE author=? AND client_id=?", (author, client_id)).fetchone()
         if row is not None:
             earlier = _comment(row)
-            if (earlier["task_id"], earlier["body"], earlier["attachments"]) != (task_id, body, attachments or []):
+            if (earlier["task_id"], earlier["body"], earlier["attachments"], earlier["reply_to"]) != (
+                    task_id, body, attachments or [], reply_to):
                 raise CommentMismatch(client_id)
             return earlier
     readers = comment_readers(conn, task_id)
     if readers is None:
         return None
+    original = reply_to and conn.execute(
+        "SELECT author FROM task_comments WHERE id=? AND task_id=?", (reply_to, task_id)).fetchone()
+    if reply_to and original is None:
+        raise NoSuchComment(reply_to)
+    # The thread's agents are its registered authors.
+    readers["author"] = ([original["author"]] if original and original["author"] in readers["thread"]
+                         else readers["assignee"])
     if author == "owner" and kind == "comment":
         decisions.task_comment(conn, task_id)
-    return _insert_comment(conn, task_id, author, body, attachments, kind, readers[to], client_id)
+    return _insert_comment(conn, task_id, author, body, attachments, kind, readers[to], client_id, reply_to)
 
 
 def comment_readers(conn: sqlite3.Connection, task_id: int) -> dict[str, list[str]] | None:
     """The agents each of READER_KINDS stands for on this task, the one its
-    thread reaches first. None with no such task."""
+    thread reaches first; "author" is left to the reply. None with no such task."""
     task = _thread_target(conn, task_id)
     if task is None:
         return None
@@ -339,11 +354,11 @@ def _thread_target(conn: sqlite3.Connection, task_id: int) -> sqlite3.Row | None
     ).fetchone()
 
 
-def _insert_comment(conn, task_id, author, body, attachments, kind, readers, client_id=None) -> dict:
+def _insert_comment(conn, task_id, author, body, attachments, kind, readers, client_id=None, reply_to=None) -> dict:
     cur = conn.execute(
-        "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind, readers, client_id) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (task_id, author, body, time.time(), json.dumps(attachments or []), kind, json.dumps(readers), client_id),
+        "INSERT INTO task_comments(task_id, author, body, created_at, attachments, kind, readers, client_id, reply_to) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        (task_id, author, body, time.time(), json.dumps(attachments or []), kind, json.dumps(readers), client_id, reply_to),
     )
     return _comment(conn.execute("SELECT * FROM task_comments WHERE id=?", (cur.lastrowid,)).fetchone())
 
@@ -384,3 +399,8 @@ def task_comments(conn: sqlite3.Connection, task_id: int) -> list[dict]:
     return [_comment(r) for r in conn.execute(
         "SELECT * FROM task_comments WHERE task_id=? ORDER BY id", (task_id,)
     )]
+
+
+def task_comment(conn: sqlite3.Connection, comment_id: int) -> dict | None:
+    row = conn.execute("SELECT * FROM task_comments WHERE id=?", (comment_id,)).fetchone()
+    return _comment(row) if row else None

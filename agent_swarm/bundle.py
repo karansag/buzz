@@ -129,6 +129,7 @@ def read(conn: sqlite3.Connection, with_messages: bool = False, source: str | No
                         "author": row["author"], "body": row["body"],
                         "created_at": row["created_at"], "kind": row["kind"],
                         "attachments": _attachment_count(row["attachments"]),
+                        "id": row["id"], "reply_to": row["reply_to"] if "reply_to" in row.keys() else None,
                     })
             fields = ("title", "description", "assignee", "status", "worktree",
                       "worktree_node", "note", "created_at", "updated_at")
@@ -276,6 +277,9 @@ def validate(bundle: dict) -> None:
             _text(comment.get("kind"), f"a comment kind on task {title!r}")
             _number(comment.get("created_at"), f"a comment time on task {title!r}")
             _count(comment.get("attachments"), f"a comment on task {title!r}")
+            for field in ("id", "reply_to"):
+                value = comment.get(field)
+                _require(value is None or type(value) is int, f"a comment's {field} on task {title!r} is a whole number")
         deps = raw.get("depends_on", []) or []
         _require(isinstance(deps, list), f"task {title!r} depends_on must be a list")
         for dep in deps:
@@ -492,7 +496,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
             )
         # A thread comes across with each author mapped like a message's
         # sender; a post whose author did not come across is left behind.
-        comments = []
+        comments, places = [], {}
         for c in raw.get("comments", []) or []:
             author = resolve(c["author"], f"a comment on task {title!r}")
             if author is None:
@@ -500,8 +504,14 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
             body = c["body"]
             if c.get("attachments"):
                 body += f"\n\n[{c['attachments']} attachment(s) not migrated]"
+            # Ids change, so a reply names its original by its place in the thread.
+            reply_to = c.get("reply_to")
+            if reply_to is not None and reply_to not in places:
+                body += "\n\n[in reply to a comment that was not migrated]"
             comments.append({"author": author, "body": body, "kind": c.get("kind") or "comment",
-                             "created_at": c.get("created_at") or time.time()})
+                             "created_at": c.get("created_at") or time.time(), "reply_to": places.get(reply_to)})
+            if c.get("id") is not None:
+                places[c["id"]] = len(comments) - 1
         # A path belongs to the machine that holds it, which the source may
         # already have recorded; otherwise it is the machine being imported.
         where = raw.get("worktree_node") or (node if raw.get("worktree") else None)

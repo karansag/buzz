@@ -12,7 +12,7 @@ import { Prose } from "./prose.js";
 import { Dialog } from "./dialogs.js";
 import { focusHash, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
-import { AgentFace, TaskCommentForm, TaskThread, isAgent, useTaskThread } from "./task-thread.js";
+import { AgentFace, TaskCommentForm, TaskThread, isAgent, useReply, useTaskThread } from "./task-thread.js";
 import { TaskPing, taskHolder } from "./task-ping.js";
 
 export const fmtDate = (ts) => new Date(ts * 1000).toLocaleString([], {
@@ -62,6 +62,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, c
   const names = agents.map(a => a.user_id).filter(isAgent);
   const members = teams.find(x => x.id === t.team_id)?.members || [];
   const thread = useTaskThread(t, `${names} / ${members}`);
+  const reply = useReply();
   // A link to another page of the dashboard leaves the window; a task link
   // opens its own (main.js).
   const leave = e => {
@@ -97,9 +98,9 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, c
         <h3>How to verify</h3>
         <div class="task-details-text prose"><${Prose} text=${f.note} names=${names} re=${re} /></div>
       </section>`}
-      <${TaskThread} task=${t} thread=${thread} now=${now} names=${names} agents=${agents} teams=${teams} target=${comment} />
+      <${TaskThread} task=${t} thread=${thread} now=${now} names=${names} agents=${agents} teams=${teams} target=${comment} reply=${reply} />
     </div>
-    <${TaskCommentForm} task=${t} thread=${thread} teamName=${f.team} />
+    <${TaskCommentForm} task=${t} thread=${thread} teamName=${f.team} reply=${reply} />
   </${Dialog}>`;
 }
 
