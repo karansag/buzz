@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, file, image } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit } from './fixtures/page.js';
+import { openMocked, answer, fit, inSight } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -465,7 +465,7 @@ test('reply to one agent message by button or right-click', async () => {
     assert.equal(sent[1].content, 'following up');
     assert.equal(sent[1].reply_to, 1);
 
-    await page.locator('[data-message-id="2"]').click({ button: 'right' });
+    await (await inSight(page.locator('[data-message-id="2"]'))).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '↩ reply' }).click();
     await page.locator('.compose-reply').waitFor();
     await box.press('Escape');
@@ -486,7 +486,7 @@ for (const [label, passage, quote] of [
       await page.goto(base + '#/agent/stoat');
       await page.getByRole('button', {name: 'Focus conversation', exact: true}).first().click();
       const highlight = page.locator('.thread.focused [data-message-id="420"] .md strong');
-      await highlight.scrollIntoViewIfNeeded();
+      await inSight(highlight);
       const point = await highlight.evaluate(el => {
         const range = document.createRange();
         range.selectNodeContents(el);

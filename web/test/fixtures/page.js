@@ -19,6 +19,14 @@ export async function answer(page, button = 'OK') {
   await answered.waitForElementState('hidden');
   return message;
 }
+// Brings something into view before a press that opens a message's menu. A
+// scroll closes that menu, and the browser reports a scroll only in a later
+// frame: a press at once can have its menu closed by the scroll before it.
+export async function inSight(locator) {
+  await locator.scrollIntoViewIfNeeded();
+  await locator.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  return locator;
+}
 // The agents panel: open on a desktop, one tap away on a phone, in the page on
 // a phone's overview. It is returned only when it has slid in. Just before the slide starts, a chip
 // holds still outside the window, and Playwright takes it for settled.

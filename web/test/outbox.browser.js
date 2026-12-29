@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openPage } from "./fixtures/browser.js";
 import { mock } from "./fixtures/mobile-state.js";
-import { answer } from "./fixtures/page.js";
+import { answer, inSight } from "./fixtures/page.js";
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -447,14 +447,14 @@ test("on a phone each message has a button for the menu with copy and pin", asyn
   try {
     await page.goto(base + "#/agent/stoat");
     const more = page.getByRole("button", { name: "More for message 650" });
-    await more.tap();
+    await (await inSight(more)).tap();
     const menu = page.getByRole("menu");
     for (const item of await menu.getByRole("menuitem").all()) assert.ok((await item.boundingBox()).height >= 43.5);
     const box = await menu.boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= 390 && box.y + box.height <= 800);
     await menu.getByRole("menuitem", { name: "copy text" }).tap();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "keep this");
-    await more.tap();
+    await (await inSight(more)).tap();
     await menu.getByRole("menuitem", { name: "pin" }).tap();
     await until(() => pins.length === 1, "the pin");
     assert.deepEqual(pins, [true]);

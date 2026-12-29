@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch, openPage } from './fixtures/browser.js';
 import { fixture, mock } from './fixtures/mobile-state.js';
+import { inSight } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -40,7 +41,7 @@ async function open({ width = 1280, height = 900, reducedMotion = 'reduce', chan
   const press = async el => (phone ? el.tap() : el.click());
   return { page, errors, state, win, comment, posts, press, opener, to: win.getByLabel('Who gets this comment'),
     reply: id => press(win.getByRole('button', { name: `Reply to comment ${id}`, exact: true })),
-    more: id => press(win.getByRole('button', { name: `More for comment ${id}`, exact: true })),
+    more: async id => press(await inSight(win.getByRole('button', { name: `More for comment ${id}`, exact: true }))),
     target: win.locator('.compose-reply'), menu: win.getByRole('menu'), said: win.locator('.text-form-status'),
     box: win.getByRole('textbox', { name: 'Comment on task #73' }),
     quote: id => comment(id).locator('.reply-quote'),
@@ -123,7 +124,7 @@ test('Esc closes the menu, then the reply, then the window', async () => {
   const { page, errors, win, comment, reply, target, menu, box } = await open();
   try {
     await reply(3);
-    await comment(2).locator('.bubble').click({ button: 'right' });
+    await (await inSight(comment(2).locator('.bubble'))).click({ button: 'right' });
     await menu.waitFor();
     await page.keyboard.press('Escape');
     assert.deepEqual([await menu.count(), await target.count(), await win.count()], [0, 1, 1]);
@@ -139,7 +140,7 @@ test('Esc closes the menu, then the reply, then the window', async () => {
 test('the menu replies with the selected words, and copies the comment', async () => {
   const { page, errors, comment, posts, target, menu, box, said } = await open();
   try {
-    await comment(3).scrollIntoViewIfNeeded();
+    await inSight(comment(3));
     await comment(3).locator('.md').evaluate(el => {
       const text = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode(), range = document.createRange();
       const at = text.data.indexOf('the big run');
@@ -153,7 +154,7 @@ test('the menu replies with the selected words, and copies the comment', async (
     await box.fill('not this one'); await box.press('Enter');
     await said.filter({ hasText: /^Posted and sent to ferret\.$/ }).waitFor();
     assert.equal(posts[0].body, '> the big run\n\nnot this one');
-    await comment(2).locator('.bubble').click({ button: 'right' });
+    await (await inSight(comment(2).locator('.bubble'))).click({ button: 'right' });
     await menu.getByRole('menuitem', { name: 'copy text' }).click();
     assert.deepEqual(await page.evaluate(() => window.__copied), ['I have the mini run ready.']);
     assert.equal(await menu.count(), 0);
