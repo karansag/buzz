@@ -82,8 +82,8 @@ def create_app(
     # Tests reach the hub's state (activity registry, nodes, monitor tick) here.
     app.state.hub = hub
     app.add_middleware(SnapshotScopeMiddleware)
-    # The page bundle (~590 KB) and a changed /api/state (~600 KB) shrink to
-    # about 170 KB each. Level 6 is as small as 9 here, for about 2/3 the CPU.
+    # The page bundle (~520 KB) shrinks to about 190 KB and a full /api/state
+    # to about 130 KB. Level 6 is as small as 9 here, for about 2/3 the CPU.
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
     logins = owner_logins()

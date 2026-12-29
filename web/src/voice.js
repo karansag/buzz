@@ -101,9 +101,6 @@ export function useSpeech() {
   return s;
 }
 
-// Testing hook: how many blob URLs the cache holds.
-export const cachedUrls = () => cache.size;
-
 function remember(key, url) {
   const old = cache.get(key);
   cache.delete(key);

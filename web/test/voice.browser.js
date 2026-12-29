@@ -935,7 +935,7 @@ test("walkie: a long press selects nothing and opens no menu", async () => {
     assert.deepEqual(blocked, [true, true]);
     // Chrome drops -webkit-touch-callout when parsing, so check the sheet's text.
     const css = await page.evaluate(async () => (await fetch([...document.styleSheets].find(s => s.href?.includes("portal")).href)).text());
-    assert.match(css, /\.walkie-talk \{[^}]*-webkit-touch-callout: none/);
+    assert.match(css, /\.walkie-talk\s*\{[^}]*-webkit-touch-callout:\s*none/);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

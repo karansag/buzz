@@ -168,6 +168,6 @@ test("KaTeX is a bundle that imports nothing from the page's own", () => {
   const read = name => readFileSync(new URL(`../../agent_swarm/static/${name}`, import.meta.url), "utf8");
   assert.doesNotMatch(read("katex.js"), /^import\b|\bimport\s*\(|from "\.\//m);
   assert.doesNotMatch(read("portal.js"), /KaTeX parse error/);
-  assert.match(read("portal.js"), /import\("\.\/katex\.js"\)/);
+  assert.match(read("portal.js"), /import\([`"]\.\/katex\.js[`"]\)/);
   assert.doesNotMatch(read("katex.css"), /https?:|\.ttf|\.woff\)/);
 });

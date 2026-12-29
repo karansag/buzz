@@ -1,0 +1,3 @@
+# Built and minified (npm run build): a diff would be a few very long lines.
+agent_swarm/static/*.js -diff
+agent_swarm/static/*.css -diff

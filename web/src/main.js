@@ -14,7 +14,7 @@ import { startTheme } from "./theme.js";
 import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
 import { openLinksInSafari } from "./safari-links.js";
-import { platformModifier, stamp, focusHash, harnessStyle } from "./shared.js";
+import { platformModifier, focusHash, harnessStyle } from "./shared.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { Overview } from "./overview.js";
 import { TabView } from "./tabs.js";

@@ -27,11 +27,13 @@ export default defineConfig({
     target: "es2022",
     outDir: resolve(import.meta.dirname, "agent_swarm"),
     emptyOutDir: false,
-    minify: false,
+    minify: true,
     assetsInlineLimit: file => (file.endsWith(".woff2") ? false : undefined),
     rollupOptions: {
       input: resolve(root, "portal.html"),
       output: {
+        // Function names stay, so the stack of an error on the page can be read.
+        minify: { compress: { keepNames: { function: true, class: true } }, mangle: { keepNames: true } },
         entryFileNames: "static/portal.js",
         // KaTeX, loaded by the first message that has math.
         chunkFileNames: "static/[name].js",

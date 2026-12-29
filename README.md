@@ -330,6 +330,13 @@ npm run test:browser         # desktop, tablet, and phone browser tests
 ```
 
 - Dashboard source lives in `web/` (Preact + HTM + Vite). Commit rebuilt `agent_swarm/portal.html` and `agent_swarm/static/` assets so running the hub requires only Python.
+- The built files are minified, with function names kept, and `git diff` does not show them. To find the source of `portal.js:LINE:COLUMN` in an error, check out the commit that the page runs, build it with a source map outside the repository, and look the place up:
+
+  ```bash
+  npm ci
+  npx vite build --sourcemap --outDir /tmp/buzz-map
+  node -p 'new (require("module").SourceMap)(JSON.parse(fs.readFileSync("/tmp/buzz-map/static/portal.js.map"))).findOrigin(LINE, COLUMN)'
+  ```
 - Verify live changes against a scratch server (`AGENT_SWARM_DB=./scratch.sqlite AGENT_SWARM_PORT=8799 buzz-server`), never against your production hub on port 8765.
 - After a big Claude Code update, run `uv run python tests/manual/claude_copy_jobs.py FOLDER` by hand. It checks with the real Claude that a scheduled job does not start again in the copy that Buzz makes when an agent comes back.
 - Keep commit messages plain, with no AI attribution footers.
