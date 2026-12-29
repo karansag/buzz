@@ -308,8 +308,23 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True, "comment": comment, "delivery": delivery}
 
     @app.get("/tasks")
-    def tasks_list():
-        return read_json({"tasks": db.list_tasks(hub.conn)})
+    def tasks_list(compact: bool = False):
+        tasks = db.list_tasks(hub.conn)
+        if compact:
+            for t in tasks:
+                if t["status"] == "done":
+                    description = t.pop("description", None)
+                    note = t.pop("note", None)
+                    if description or note:
+                        t["needs_text"] = True
+        return read_json({"tasks": tasks})
+
+    @app.get("/tasks/text")
+    def tasks_text(ids: str = Query(..., max_length=6000, pattern=r"^[0-9]+(,[0-9]+)*$")):
+        values = ids.split(",")
+        if len(values) > 300 or any(len(v) > 19 or not 1 <= int(v) <= 2**63 - 1 for v in values):
+            raise HTTPException(status_code=422, detail="Expected up to 300 task ids")
+        return read_json({"tasks": db.task_texts(hub.conn, [int(v) for v in values])})
 
     # Every task id, for the dashboard to link "#N" only when task N exists.
     # GET /tasks has the same ids but weighs megabytes.

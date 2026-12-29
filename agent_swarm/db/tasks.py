@@ -104,6 +104,25 @@ def list_tasks(conn: sqlite3.Connection) -> list[dict]:
     return _tasks_where(conn, "1", ())
 
 
+def task_texts(conn: sqlite3.Connection, ids: list[int]) -> list[dict]:
+    """Only the fields left out of compact task history."""
+    params = ",".join("?" for _ in ids)
+    return [dict(r) for r in conn.execute(
+        f"SELECT id, updated_at, description, note FROM tasks WHERE id IN ({params})", ids
+    )]
+
+
+def board_tasks(conn: sqlite3.Connection, team_id: int, limit: int) -> tuple[list[dict], int]:
+    """The board shows every unfinished task and only the most recently closed ones."""
+    done = conn.execute(
+        "SELECT COUNT(*) FROM tasks WHERE team_id=? AND status='done'", (team_id,)
+    ).fetchone()[0]
+    rows = _tasks_where(conn, """team_id=? AND (status!='done' OR id IN (
+        SELECT id FROM tasks WHERE team_id=? AND status='done'
+        ORDER BY updated_at DESC, id DESC LIMIT ?))""", (team_id, team_id, limit))
+    return rows, done
+
+
 def current_tasks(conn: sqlite3.Connection, done_since: float, min_done: int) -> list[dict]:
     """Every unfinished task, plus the done ones a live view still needs.
 

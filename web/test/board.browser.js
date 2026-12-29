@@ -30,7 +30,7 @@ async function setup(width) {
   let lost = false, nextId = 20, cursor = 1;
   const byClientId = new Map();
   await mock(page, state);
-  await page.route("**/teams/*/tasks", route => {
+  await page.route("**/teams/*/tasks?done_limit=10", route => {
     const id = Number(new URL(route.request().url()).pathname.split("/")[2]);
     const tasks = state.tasks.filter(task => task.team_id === id);
     return route.fulfill({ json: { tasks } });
@@ -280,8 +280,8 @@ test("team tasks use the saved team, include older done work, and link to scoped
     Object.assign(mine, patch);
     return route.fulfill({ json: { task: mine } });
   });
-  await page.route("**/teams/1/tasks", route => route.fulfill({ json: { tasks: [mine, other, unrelated] } }));
-  await page.route(/^https?:\/\/[^/]+\/tasks$/, route => route.fulfill({ json: { tasks: [...state.tasks, other] } }));
+  await page.route("**/teams/1/tasks?done_limit=10", route => route.fulfill({ json: { tasks: [mine, other, unrelated] } }));
+  await page.route(/^https?:\/\/[^/]+\/tasks\?compact=true$/, route => route.fulfill({ json: { tasks: [...state.tasks, other] } }));
   try {
     await page.goto(base + "#/board?team=1");
     const board = page.locator(".team-board .board");
@@ -302,5 +302,30 @@ test("team tasks use the saved team, include older done work, and link to scoped
     await page.getByRole("heading", { name: /^agent-swarm task history/ }).waitFor();
     await page.getByText(other.title, { exact: false }).waitFor();
     assert.equal(await page.getByText(unrelated.title, { exact: false }).count(), 0);
+  } finally { await page.close(); }
+});
+
+test("team board uses the full done count and ignores changes to unrelated tasks", async () => {
+  const { page, state, errors } = await setup(1280);
+  const [mine, other, done] = state.tasks;
+  mine.team_id = done.team_id = 1;
+  other.team_id = 2;
+  state.task_counts = { open: 1, picked_up: 1, done: 123 };
+  let loads = 0;
+  await page.route("**/teams/1/tasks?done_limit=10", route => {
+    loads++;
+    return route.fulfill({ json: { tasks: [mine, done], done_count: 123 } });
+  });
+  try {
+    await page.goto(base + "#/board?team=1");
+    await page.getByRole("link", { name: "all 123 done tasks →" }).waitFor();
+    assert.equal(await page.locator(".col.done .colhead .n").textContent(), "123");
+    other.title = "changed elsewhere";
+    await page.waitForResponse(r => r.url().endsWith("/api/state"));
+    await page.waitForResponse(r => r.url().endsWith("/api/state"));
+    mine.title = "new team title";
+    await page.locator(".tcard").getByText(mine.title).waitFor({ timeout: 15000 });
+    assert.equal(loads, 2);
+    assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

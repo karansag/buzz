@@ -108,7 +108,7 @@ function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, c
 export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLabel, holder, className = "", children }) {
   const [open, setOpen] = useState(false);
   return html`<${Fragment}>
-    <button type="button" class=${`task-open ${className}`} aria-haspopup="dialog" title=${`Open task #${task.id}`}
+    <button type="button" class=${`task-open ${className}`} disabled=${task.needs_text} aria-haspopup="dialog" title=${`Open task #${task.id}`}
       onClick=${e => { e.currentTarget.focus(); setOpen(true); }}><span class="task-open-label">${children}</span></button>
     ${open && html`<${TaskDetails} task=${task} fields=${fields || taskFields(task, teams)} re=${re}
       now=${now ?? nowSeconds()} agentLabel=${agentLabel} holder=${holder} close=${() => setOpen(false)} />`}

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch, openPage } from './fixtures/browser.js';
-import { fixture, mock } from './fixtures/mobile-state.js';
+import { fixture, mock, now } from './fixtures/mobile-state.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -267,5 +267,277 @@ test('a failed fetch of older status lines says so and can be tried again', asyn
     await page.waitForFunction(() => document.querySelectorAll('.htile.status-line').length === 2);
     assert.equal(await notice.count(), 0);
     assert.deepEqual(errors.filter(e => !/500/.test(e)), []);
+  } finally { await page.close(); }
+});
+
+test('equal counts keep compact history, and old search text is loaded once across polls', async () => {
+  const { page, errors } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  const state = historyState();
+  state.task_counts = { open: 2, done: 302, picked_up: 1 };
+  const older = Array.from({ length: 301 }, (_, i) => ({
+    id: i + 1, title: 'Archived job ' + i, status: 'done', needs_text: true,
+    updated_at: now - 3000, created_at: now - 4000, attachments: [],
+  }));
+  const calls = [], ids = [];
+  await mock(page, state);
+  page.on('request', r => {
+    const u = new URL(r.url());
+    if (u.pathname === '/tasks') calls.push(u.search);
+  });
+  await page.route('**/tasks?compact=true', r => r.fulfill({ json: { tasks: older } }));
+  await page.route('**/tasks/text?*', r => {
+    const batch = new URL(r.request().url()).searchParams.get('ids').split(',').map(Number);
+    ids.push(...batch);
+    return r.fulfill({ json: { tasks: batch.map(id => ({ id, updated_at: now - 3000,
+      note: id === 1 ? 'pelican verified' : '', description: id === 301 ? 'penguin details' : '' })) } });
+  });
+  try {
+    await page.goto(base + '#/tasks');
+    await page.locator('.history h2').filter({ hasText: '305 tasks' }).waitFor();
+    assert.deepEqual(ids, []);
+    const search = page.locator('.h-search');
+    await search.fill('pelican');
+    await page.getByText('pelican verified').waitFor();
+    await search.fill('penguin');
+    await page.locator('.h-desc').click();
+    await page.getByText('penguin details').waitFor();
+    // A fresh snapshot with equal counts must not fetch either list again.
+    state.tasks[0].title = 'another penguin';
+    await page.getByText('another penguin', { exact: false }).first().waitFor();
+    await search.fill('#301');
+    await page.locator('.htile .task-open').click();
+    await page.locator('dialog.task-details').getByText('penguin details').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Edit task #301' }).click();
+    assert.equal(await page.locator('.h-edit textarea').inputValue(), 'penguin details');
+    assert.deepEqual(calls, ['?compact=true']);
+    assert.deepEqual(ids.sort((a, b) => a - b), older.map(t => t.id));
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('an old task cannot be edited with stale or missing text, and retry reads the list again', async () => {
+  const { page, errors } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  await mock(page, historyState());
+  let version = 1;
+  await page.route('**/tasks?compact=true', r => r.fulfill({ json: { tasks: [
+    { id: 27, title: 'Older task', status: 'done', created_at: now, updated_at: version, needs_text: true },
+  ] } }));
+  await page.route('**/tasks/text?*', r => r.fulfill({ json: { tasks: [
+    { id: 27, description: 'new description', note: 'new note', updated_at: 2 },
+  ] } }));
+  try {
+    await page.goto(base + '#/tasks?q=%2327');
+    const retry = page.getByRole('button', { name: 'try again' });
+    await retry.waitFor();
+    const edit = page.getByRole('button', { name: 'Edit task #27' });
+    assert.ok(await edit.isDisabled());
+    assert.ok(await page.locator('.htile .task-open').isDisabled());
+    version = 2;
+    await retry.click();
+    await edit.click();
+    assert.equal(await page.locator('.h-edit textarea').inputValue(), 'new description');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+// Real state deltas omit unchanged counts. Age a done task out of the
+// recent window without making the page read the compact list again.
+async function agingHistory(startInFeed) {
+  const { page, errors } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
+  const state = historyState();
+  await mock(page, state);
+  const task = state.tasks.find(t => t.id === 312);
+  const others = state.tasks.filter(t => t !== task);
+  const { description, ...row } = task;
+  let current = startInFeed ? task : null, changes = 0, lists = 0;
+  const stamps = { tasks: '0', task_counts: 'same' };
+  await page.route('**/api/state', r => {
+    const tasks = current ? [...others, current] : others;
+    const body = { ...state, tasks, boot: '12345678', stamps };
+    if (!r.request().headers()['x-state-have']) body.task_counts = { done: 1, picked_up: 1, open: 2 };
+    return r.fulfill({ json: body });
+  });
+  await page.route('**/tasks?compact=true', r => {
+    lists++;
+    return r.fulfill({ json: { tasks: [...others, { ...row, needs_text: true }] } });
+  });
+  await page.route('**/tasks/text?*', r => r.fulfill({ json: { tasks: [
+    { id: task.id, updated_at: task.updated_at, description, note: null },
+  ] } }));
+  await page.goto(base + '#/tasks');
+  await page.getByText(description).waitFor();
+  async function update(next) {
+    current = next;
+    stamps.tasks = String(++changes);
+    others[0].title = 'Poll ' + changes;
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('.htile').filter({ hasText: others[0].title }).waitFor();
+    assert.equal(lists, 1);
+  }
+  return { page, errors, task, update };
+}
+
+for (const editor of [true, false]) {
+  test(`aging out of current tasks preserves the ${editor ? 'edit draft' : 'open window'}`, async () => {
+    const { page, errors, update } = await agingHistory(true);
+    try {
+      if (editor) {
+        await page.getByRole('button', { name: 'Edit task #312' }).click();
+        await page.locator('.h-edit textarea').fill('unsaved words');
+      } else {
+        await page.locator('.task-open').filter({ hasText: '#312' }).click();
+        await page.locator('dialog.task-details').waitFor();
+      }
+      await update(null);
+      if (editor) assert.equal(await page.locator('.h-edit textarea').inputValue(), 'unsaved words');
+      else assert.equal(await page.locator('dialog.task-details').count(), 1);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
+test('an edited task keeps its newest text when it leaves the current tasks', async () => {
+  const { page, errors, update, task } = await agingHistory(false);
+  try {
+    await update({ ...task, updated_at: now, description: 'Edited yesterday' });
+    await page.getByText('Edited yesterday').waitFor();
+    await update(null);
+    await page.getByRole('button', { name: 'Edit task #312' }).click();
+    assert.equal(await page.locator('.h-edit textarea').inputValue(), 'Edited yesterday');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('one missing row leaves other note matches searchable', async () => {
+  const { page } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  await mock(page, historyState());
+  await page.route('**/tasks?compact=true', r => r.fulfill({ json: { tasks: [5, 6].map(id => ({
+    id, status: 'done', title: 'Old ' + id, created_at: now, updated_at: now, needs_text: true,
+  })) } }));
+  await page.route('**/tasks/text?*', r => r.fulfill({ json: { tasks: [
+    { id: 5, updated_at: now, description: '', note: 'pelican verified' },
+  ] } }));
+  try {
+    await page.goto(base + '#/tasks?q=pelican');
+    await page.getByRole('button', { name: 'try again' }).waitFor();
+    assert.deepEqual(await shownIds(page), ['#5']);
+  } finally { await page.close(); }
+});
+
+test('waiting for older status lines does not claim there are no matches', async () => {
+  const { page } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  const state = historyState();
+  await mock(page, state);
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.statusLines', '1'));
+  let release;
+  const gate = new Promise(r => { release = r; });
+  await page.route('**/api/summaries', async r => {
+    await gate;
+    await r.fulfill({ json: { summaries: { [state.recipients[0].user_id]: [
+      { text: 'pelican progress', ts: now - 1000, source: 'agent' },
+    ] } } });
+  });
+  try {
+    await page.goto(base + '#/tasks?q=pelican');
+    await page.getByText('Searching…').waitFor();
+    assert.equal(await page.getByText(/No tasks match/).count(), 0);
+    release();
+    await page.getByText('pelican progress').waitFor();
+  } finally { release(); await page.close(); }
+});
+
+test('a new status after the first search keeps the previous matches visible without Searching', async () => {
+  const { page } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  const state = historyState();
+  await mock(page, state);
+  const who = state.recipients[0];
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.statusLines', '1'));
+  await page.route('**/api/summaries', r => r.fulfill({ json: { summaries: {
+    [who.user_id]: [{ text: 'pelican yesterday', ts: now - 1000, source: 'agent' }],
+  } } }));
+  try {
+    await page.goto(base + '#/tasks?q=pelican');
+    const prior = page.getByText('pelican yesterday');
+    await prior.waitFor();
+    who.summaries.unshift({ text: 'pelican today', ts: now + 1, source: 'agent' });
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('.history').getByText('pelican today').waitFor();
+    assert.equal(await prior.count(), 1);
+    assert.equal(await page.getByText('Searching…').count(), 0);
+  } finally { await page.close(); }
+});
+
+for (const mode of ['editor', 'dialog', 'editor after failed fetch']) {
+  test(`a newer archive revision keeps an open ${mode} mounted`, async () => {
+    const editor = mode !== 'dialog';
+    const { page } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+    const state = historyState();
+    state.task_counts = { done: 23 };
+    await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
+    await mock(page, state);
+    let version = 1, writes = 0;
+    await page.route('**/tasks/27', r => { writes++; return r.fulfill({ json: {} }); });
+    await page.route('**/tasks?compact=true', r => r.fulfill({ json: { tasks: [
+      { id: 27, title: 'Old row', updated_at: version, created_at: now - 9000, status: 'done', needs_text: true },
+    ] } }));
+    await page.route('**/tasks/text?*', r => r.fulfill({ json: { tasks: version === 2 && mode.includes('failed') ? [] : [
+      { id: 27, updated_at: version, description: 'description ' + version, note: 'tested' },
+    ] } }));
+    try {
+      await page.goto(base + '#/tasks');
+      await page.locator('.htile').getByText('description 1').waitFor();
+      if (editor) {
+        await page.getByRole('button', { name: 'Edit task #27' }).click();
+        await page.locator('.h-edit textarea').fill('my draft');
+      } else {
+        await page.locator('.task-open').filter({ hasText: '#27' }).click();
+        await page.locator('dialog.task-details').waitFor();
+      }
+      // Another edit came and went while the tab was away. The count
+      // change now refreshes the archive, but no full row is in the feed.
+      version++;
+      state.task_counts.done++;
+      const response = page.waitForResponse(r => r.url().includes('/tasks/text?'));
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+      await response;
+      await page.getByText('Loading task history…').waitFor({ state: 'detached' });
+      if (editor) {
+        const draft = page.locator('.h-edit textarea');
+        if (mode.includes('failed')) await page.getByRole('button', { name: 'try again' }).waitFor();
+        else await page.getByText(/title or description changed/).waitFor();
+        assert.equal(await draft.inputValue(), 'my draft');
+        assert.ok(await draft.isEditable());
+        assert.ok(await page.locator('.h-edit button[type=submit]').isDisabled());
+        await draft.press('Enter');
+        assert.equal(writes, 0);
+      } else await page.locator('dialog.task-details').getByText('description 2').waitFor();
+    } finally { await page.close(); }
+  });
+}
+
+test('the feed confirming a save after a lost response does not block the matching draft', async () => {
+  const { page } = await openPage(browser, { viewport: { width: 1100, height: 900 } });
+  const state = historyState();
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
+  await mock(page, state);
+  await page.route('**/tasks/311', r => {
+    state.tasks = state.tasks.map(t => t.id === 311 ? { ...t, description: 'mine', updated_at: now }
+      : t.id === 310 ? { ...t, title: 'Feed refreshed' } : t);
+    return r.abort();
+  });
+  try {
+    await page.goto(base + '#/tasks');
+    await page.getByRole('button', { name: 'Edit task #311' }).click();
+    const draft = page.locator('.h-edit textarea');
+    await draft.fill('mine');
+    await draft.press('Enter');
+    await page.getByText(/not confirmed/).waitFor();
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await page.locator('.htile').getByText(/Feed refreshed/).waitFor();
+    assert.equal(await draft.inputValue(), 'mine');
+    assert.equal(await page.getByText(/title or description changed/).count(), 0);
+    assert.ok(await page.locator('.h-edit button[type=submit]').isEnabled());
   } finally { await page.close(); }
 });

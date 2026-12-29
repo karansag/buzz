@@ -52,7 +52,7 @@ async function open(name, { width = 1280, theme, note } = {}) {
   await mock(page, state);
   await page.route(/\/voice$/, r => r.fulfill({ json: { voices: ['eve'], default_voice: 'eve', max_text: 5000, max_audio_bytes: 10485760, stt: true, tts: true } }));
   await page.route('**/voice/transcribe', async r => { control.spoken++; const words = await control.words(); await r.fulfill(typeof words === 'string' ? { json: { text: words } } : words).catch(() => {}); });
-  await page.route(/\/tasks$/, r => r.fulfill({ json: { tasks: state.tasks } }));
+  await page.route(/\/tasks\?compact=true$/, r => r.fulfill({ json: { tasks: state.tasks } }));
   await page.route(/\/teams\/1\/board(\/7)?(\?.*)?$/, r => r.fulfill({ json: r.request().url().includes('/board/7') ? { post, replies: [] }
     : { team_id: 1, name: 'agent-swarm', archived: false, posts: [post], has_older: false, has_newer: false, unread: 0 } }));
   await page.route(path, async r => {

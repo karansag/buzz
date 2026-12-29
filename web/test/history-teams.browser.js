@@ -35,7 +35,7 @@ function teamState() {
 async function openTeams(viewport = { width: 1440, height: 900 }, state = teamState()) {
   const { page, errors } = await openPage(browser, { viewport, hasTouch: viewport.width < 500, isMobile: viewport.width < 500 });
   await mock(page, state);
-  await page.route(/\/tasks$/, route => route.fulfill({ json: { tasks: state.tasks } }));
+  await page.route(/\/tasks\?compact=true$/, route => route.fulfill({ json: { tasks: state.tasks } }));
   await page.goto(base + '#/tasks');
   await page.waitForSelector('.h-team');
   return { page, errors, state };

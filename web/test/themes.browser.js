@@ -30,7 +30,7 @@ async function open(theme, hash = '#/', { width = 1280, low = false, setup, stat
   state.messages[0].content = MESSAGE;
   await mock(page, state);
   await setup?.(page);
-  await page.route(/\/tasks$/, r => r.fulfill({ json: { tasks: state.tasks } }));
+  await page.route(/\/tasks\?compact=true$/, r => r.fulfill({ json: { tasks: state.tasks } }));
   await page.goto(base + hash);
   await page.locator('.settings-button').waitFor();
   await page.waitForFunction(() => !document.querySelector('.stage > .empty')?.textContent.includes('connecting'));

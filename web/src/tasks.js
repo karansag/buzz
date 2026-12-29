@@ -160,7 +160,7 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose, 
   </${Dialog}>`;
 }
 
-function TeamBoard({ state, refresh, tasks, teamId }) {
+function TeamBoard({ state, refresh, tasks, teamId, doneCount }) {
   const agentIds = state.recipients.filter(r => r.pane_alive).map(r => r.user_id);
   const teams = state.teams || [];
   const byId = new Map(state.tasks.map(t => [t.id, t]));
@@ -175,11 +175,12 @@ function TeamBoard({ state, refresh, tasks, teamId }) {
         const all = tasks.filter(t => t.status === status);
         // Done keeps growing forever; the board shows only the latest few and
         // the history view holds the rest.
+        const count = status === "done" ? doneCount ?? all.length : all.length;
         const items = status === "done"
           ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD)
           : all;
         return html`<div key=${status} class=${`col ${status}`}>
-          <div class="colhead">${label}<span class="n">${all.length}</span></div>
+          <div class="colhead">${label}<span class="n">${count}</span></div>
           <div class="cards">
             ${items.length === 0
               ? html`<div class="colempty">none</div>`
@@ -189,7 +190,7 @@ function TeamBoard({ state, refresh, tasks, teamId }) {
                   refresh=${refresh} />`)}
           </div>
           ${status === "done" && all.length > 0 && html`<a class="col-more" href=${historyHash({ status: "done", teamId })}
-            title="Search this team's done tasks">${all.length > items.length ? `all ${all.length} done tasks →` : "search done tasks →"}</a>`}
+            title="Search this team's done tasks">${count > items.length ? `all ${count} done tasks →` : "search done tasks →"}</a>`}
         </div>`;
       })}
     </div>
@@ -197,26 +198,27 @@ function TeamBoard({ state, refresh, tasks, teamId }) {
 }
 
 export function TeamTasks({ teamId, state, refresh }) {
-  const [tasks, setTasks] = useState(null);
+  const [board, setBoard] = useState(null);
+  const changes = JSON.stringify([state.task_counts, state.tasks.filter(t => t.team_id === teamId)]);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    api(`/teams/${teamId}/tasks`, { signal, cache: "no-store" }).then(({ ok, body }) => {
+    api(`/teams/${teamId}/tasks?done_limit=${DONE_ON_BOARD}`, { signal, cache: "no-store" }).then(({ ok, body }) => {
       if (signal.aborted) return;
       const valid = ok && Array.isArray(body?.tasks);
-      if (valid) setTasks(body.tasks.filter(t => t.team_id === teamId));
+      if (valid) setBoard({ tasks: body.tasks.filter(t => t.team_id === teamId), doneCount: body.done_count });
       setError(!valid);
     });
     return () => controller.abort();
-  }, [teamId, state.tasks, state.task_counts, retry]);
+  }, [teamId, state.boot, changes, retry]);
 
   return html`<${Fragment}>
     ${error && html`<div class="board-error" role="alert">Could not load team tasks.
       <button type="button" class="mini" onClick=${() => setRetry(n => n + 1)}>retry</button>
     </div>`}
-    ${tasks ? html`<${TeamBoard} state=${state} refresh=${refresh} tasks=${tasks} teamId=${teamId} />`
+    ${board ? html`<${TeamBoard} state=${state} refresh=${refresh} tasks=${board.tasks} doneCount=${board.doneCount} teamId=${teamId} />`
       : !error && html`<p class="board-status" role="status">Loading team tasks…</p>`}
   </${Fragment}>`;
 }

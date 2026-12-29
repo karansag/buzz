@@ -169,7 +169,7 @@ test('task history searches done tasks the polled state leaves out', async () =>
   const {page,state,errors} = await setup(1440,900,false);
   state.task_counts = {open:1, picked_up:1, done:2};
   const old = {id:12,title:'Archived spreadsheet cleanup',status:'done',assignee:'ferret',created_at:now-90000,updated_at:now-86000,note:'done long ago',depends_on:[],attachments:[]};
-  await page.route('**/tasks', route => route.fulfill({json:{tasks:[...state.tasks, old]}}));
+  await page.route('**/tasks?compact=true', route => route.fulfill({json:{tasks:[...state.tasks, old]}}));
   await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   try {
     await page.goto(base+'#/tasks');
@@ -202,8 +202,8 @@ test('on a phone, every task list opens the task detail and links to the agent',
   const { page, state, errors } = await setup(390, 844);
   const task = state.tasks.find(t => t.id === 73);
   task.team_id = 1;
-  await page.route(/^https?:\/\/[^/]+\/tasks$/, route => route.fulfill({ json: { tasks: state.tasks } }));
-  await page.route('**/teams/1/tasks', route => route.fulfill({ json: { tasks: [task] } }));
+  await page.route(/^https?:\/\/[^/]+\/tasks\?compact=true$/, route => route.fulfill({ json: { tasks: state.tasks } }));
+  await page.route('**/teams/1/tasks?done_limit=10', route => route.fulfill({ json: { tasks: [task] } }));
   // Open #73 from the list, check the dialog, and close it with Escape.
   const openDetail = async (list) => {
     const opener = list.getByRole('button', { name: new RegExp(task.title) }).first();

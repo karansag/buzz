@@ -22,7 +22,7 @@ async function open(hash, { width = 390, change = () => {}, late = 0 } = {}) {
   change(state);
   await mock(page, state);
   const slow = json => async route => { if (late) await new Promise(r => setTimeout(r, late)); return route.fulfill({ json }).catch(() => {}); };
-  await page.route(/^https?:\/\/[^/]+\/tasks$/, slow({ tasks }));
+  await page.route(/^https?:\/\/[^/]+\/tasks\?compact=true$/, slow({ tasks }));
   await page.route(/\/teams\/\d+\/board(\?.*)?$/, slow({ team_id: 1, name: 'alpha', archived: false, posts: [...posts].reverse(), has_older: false, has_newer: false, unread: 0 }));
   await page.route(/\/teams\/\d+\/board\/\d+$/, slow({ post: { ...posts[0], team_id: 1, body: 'The whole post.' }, replies: [] }));
   await page.goto(base + hash);

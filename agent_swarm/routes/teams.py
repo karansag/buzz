@@ -139,11 +139,14 @@ def _supervisor_prompt(user_id: str, objective: str, peers: list[dict]) -> str:
 
 def register_routes(app: FastAPI, hub: Hub) -> None:
     @app.get("/teams/{team_ref}/tasks")
-    def team_tasks(team_ref: str):
+    def team_tasks(team_ref: str, done_limit: int | None = Query(None, ge=1, le=100)):
         """The team's work: the tasks filed to the team, whoever now holds them."""
         team = hub.find_team(team_ref)
-        tasks = team_view.team_tasks(team, db.list_tasks(hub.conn))
-        return {"team": {"id": team["id"], "name": team["name"], "queen": team["queen"]}, "tasks": tasks}
+        info = {"id": team["id"], "name": team["name"], "queen": team["queen"]}
+        if done_limit is not None:
+            tasks, done = db.board_tasks(hub.conn, team["id"], done_limit)
+            return read_json({"team": info, "tasks": tasks, "done_count": done})
+        return {"team": info, "tasks": team_view.team_tasks(team, db.list_tasks(hub.conn))}
 
     def _board_summary_for(request, caller, team_id):
         try:

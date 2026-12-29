@@ -4,7 +4,8 @@ import { html } from "htm/preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 
 import { Avatar, SUMMARY_SOURCE, focusHash, mergeLines, rel, retiredLabel } from "./shared.js";
-import { api, patchTask } from "./api.js";
+import { useTaskHistory, useTaskTexts } from "./task-history.js";
+import { patchTask } from "./api.js";
 import { useKeptLines } from "./kept-lines.js";
 import { TaskMeta, TaskOpener, fmtDate, taskFields } from "./task-details.js";
 import { agentCounts } from "./agent-counts.js";
@@ -150,8 +151,12 @@ function Clipped({ label, text, re }) {
 }
 
 function TaskEdit({ task, refresh, done }) {
+  const original = useRef(task).current;
+  const changed = original.title !== task.title || (original.description || "") !== (task.description || "");
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description || "");
+  const saved = task.title === title && (task.description || "") === description;
+  const blocked = task.needs_text || (changed && !saved);
   const [error, setError] = useState("");
   const save = async () => {
     setError("");
@@ -163,7 +168,7 @@ function TaskEdit({ task, refresh, done }) {
   const text = useTextForm({ place: `task-edit:${task.id}`,
     fields: [{ value: title, set: setTitle, what: "the title", oneLine: true },
       { value: description, set: setDescription, what: "the description" }],
-    ready: live => !!title.trim() || live === 0, submit: save,
+    ready: live => !blocked && (!!title.trim() || live === 0), submit: save,
     waiting: "Transcribing, then saving…", failed: "Not saved; your changes are kept here.",
   });
   return html`<form class="text-form h-edit" ...${text.props}>
@@ -177,7 +182,11 @@ function TaskEdit({ task, refresh, done }) {
     </div>
     ${text.recordings()}
     <div class="text-form-actions">
-      <span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>
+      ${blocked
+        ? html`<span role="alert">${task.needs_text
+          ? "Waiting for the latest task text. You can still copy your draft."
+          : "The title or description changed. Copy your draft, then cancel and reopen to review the latest text."}</span>`
+        : html`<span class="text-form-hint">Enter to save · ${ENTER_HINT}</span>`}
       <button type="button" class="mini" disabled=${text.locked} onClick=${() => { text.drop(); done(); }}>cancel</button>
       <button type="submit" class="mini" disabled=${!text.canSubmit}>${text.busy ? "saving…" : text.pending ? "transcribing…" : "save"}</button>
     </div>
@@ -193,6 +202,8 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
   const compact = inGroup && t.status === "done" && !re;
   const f = rec.fields;
   const [editing, setEditing] = useState(false);
+  // Keep open editors and dialogs mounted while refreshing the text.
+  // Disable opening a new one until the matching description is available.
   if (editing) {
     return html`<article class=${`htile ${t.status}`}>
       <div class="h-title"><span class="h-id">#${t.id}</span> editing</div>
@@ -218,7 +229,7 @@ function TaskTile({ rec, re, now, teams, liveIds, filterAgent, refresh, agentLab
     <${Clipped} label="how to verify" text=${f.note} re=${re} />`}
     <${TaskMeta} task=${t} fields=${inGroup ? { ...f, team: "" } : f} re=${re} now=${now} />
     <div class="h-actions">
-      <button type="button" class="mini" onClick=${() => setEditing(true)}
+      <button type="button" class="mini" disabled=${t.needs_text} onClick=${() => setEditing(true)}
         aria-label=${`Edit task #${t.id}`}>edit</button>
       ${t.status !== "done" && html`<${TaskAssignButton} task=${t} teams=${teams} agentIds=${liveIds} refresh=${refresh} />`}
       <${TaskStatusActions} task=${t} refresh=${refresh} />
@@ -364,21 +375,9 @@ export function HistoryView({ state, refresh }) {
   };
   const filterAgent = (a) => update({ agent: s.agent === a ? "" : a });
 
-  // The polled state holds only current tasks; history searches all of them.
-  // Fetch the full list again when the counts change (a task added, closed
-  // or deleted); the polled copy of a task is the fresher one.
-  const [allTasks, setAllTasks] = useState([]);
-  useEffect(() => {
-    let live = true;
-    api("/tasks").then(({ ok, body }) => { if (live && ok && body) setAllTasks(body.tasks); });
-    return () => { live = false; };
-  }, [state.task_counts]);
-  const tasks = useMemo(() => {
-    const byId = new Map(allTasks.map(t => [t.id, t]));
-    for (const t of state.tasks) byId.set(t.id, t);
-    const scoped = [...byId.values()].filter(t => s.teamId === null || t.team_id === s.teamId);
-    return taskRecords(scoped.sort((a, b) => b.id - a.id), state.teams);
-  }, [allTasks, state.tasks, state.teams, s.teamId]);
+  const archive = useTaskHistory(state);
+  const tasks = useMemo(() => taskRecords(archive.rows.filter(t => s.teamId === null || t.team_id === s.teamId), state.teams),
+    [archive.rows, state.teams, s.teamId]);
   const archives = new Map((state.retired_agents || []).map(r => [r.archive_id, retiredLabel(r)]));
   const agentLabel = (id) => archives.get(id) || id;
   // The poll carries each agent's newest few status lines; search them all.
@@ -389,15 +388,15 @@ export function HistoryView({ state, refresh }) {
     ...(state.retired_agents || []).map(r => ({ ...r, user_id: r.archive_id })),
   ], [state.recipients, state.retired_agents]);
   const linesKey = speakers.map(r => `${r.user_id}:${r.summary_total}:${r.summaries?.[0]?.ts}`).join(",");
-  const kept = useKeptLines(null, linesKey, true, 15000);
-  const lines = useMemo(() => statusRecords(speakers.map(r => kept.lines?.[r.user_id]
-    ? { ...r, summaries: mergeLines(r.summaries || [], kept.lines[r.user_id]) } : r)),
-  [speakers, kept.lines]);
   const terms = parseQuery(s.q);
   const re = markPattern(terms);
   const picked = pickedTask(terms, tasks);
   // Lines can appear only while searching or filtering by agent, and never under a status chip.
   const linesPossible = s.teamId === null && !picked && !!(terms.length || s.agent) && !s.status;
+  const kept = useKeptLines(null, linesKey, linesPossible, 15000);
+  const lines = useMemo(() => statusRecords(speakers.map(r => kept.lines?.[r.user_id]
+    ? { ...r, summaries: mergeLines(r.summaries || [], kept.lines[r.user_id]) } : r)),
+  [speakers, kept.lines]);
   const withLines = linesPossible && showLines;
   const records = picked ? [picked] : withLines ? tasks.concat(lines) : tasks;
   // Each hit carries its rank: 0 matched by title, 1 needed the note or description.
@@ -453,6 +452,12 @@ export function HistoryView({ state, refresh }) {
     ? teamGroups(tasks, shown, state.teams, state.recipients).filter(g => !filtered || g.active.length + g.done.length + g.lines.length > 0)
     : [];
   const isOpen = (key) => filtered ? !shut.has(key) : opened.has(key);
+  const visible = byTeam
+    ? groups.filter(g => isOpen(g.key)).flatMap(g => g.done.slice(0, groupLimit[g.key + ":done"] || PART_FIRST))
+    : shown.slice(0, limit);
+  const texts = useTaskTexts(terms.length && !picked ? tasks : visible, archive);
+  const loading = archive.loading || texts.loading || (withLines && !kept.lines && !kept.failed);
+  const failed = archive.failed || texts.failed;
   const toggleTeam = (key) => {
     const flip = (set) => { const next = new Set(set); if (next.has(key)) next.delete(key); else next.add(key); return next; };
     if (filtered) { setShut(flip(shut)); return; }
@@ -509,8 +514,11 @@ export function HistoryView({ state, refresh }) {
     </div>
     ${withLines && kept.failed && html`<p class="h-lines-failed" role="status">Could not load older status lines; only each agent's newest ones are searched.
       <button type="button" class="h-more" onClick=${kept.retry}>try again</button></p>`}
+    ${failed && html`<p role="status">Task history is incomplete.
+      <button type="button" class="h-more" onClick=${archive.retry}>try again</button></p>`}
+    ${loading && html`<p role="status">${terms.length ? "Searching…" : "Loading task history…"}</p>`}
     ${shown.length === 0
-      ? html`<div class="empty">No tasks match${s.q ? html` "<b>${s.q}</b>"` : ""}.</div>`
+      ? !loading && !failed && html`<div class="empty">No tasks match${s.q ? html` "<b>${s.q}</b>"` : ""}.</div>`
       : byTeam
         ? html`<div class="h-teams">${groups.map(g => {
             const open = isOpen(g.key);

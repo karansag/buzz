@@ -34,7 +34,7 @@ async function open({ hash = '#/tasks', width = 1280, height = 800, shown = true
   let polls = 0;
   await mock(page, state);
   await page.route('**/api/state', r => { polls += 1; return r.fulfill({ json: state }); });
-  await page.route(/\/tasks$/, r => r.fulfill({ json: { tasks: state.tasks } }));
+  await page.route(/\/tasks\?compact=true$/, r => r.fulfill({ json: { tasks: state.tasks } }));
   await page.goto(base + hash);
   await page.waitForSelector('.h-agentbutton');
   const button = page.locator('.h-agentbutton'), dialog = page.locator('.h-agentlist'), field = dialog.getByRole('combobox');
