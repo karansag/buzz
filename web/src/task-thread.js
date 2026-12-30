@@ -155,20 +155,25 @@ function Group({ row, task, thread, newest, target, shown, show, names, agents, 
 }
 
 // Who a comment can go to. The first is the default and always means the
-// assignee, who may be nobody: a thread or a team gets a comment only when the
-// owner picks it. The hub works out the agents (`readers`, by kind; null until
+// assignee, who may be nobody: the queen, a thread or a team gets a comment only
+// when the owner picks it. The hub works out the agents (`readers`, by kind; null until
 // they are loaded). A kind that adds nobody to the assignee is left out.
 // A reply goes to the `author` of its comment instead, if that is an agent
-// that is still here: only those are in readers.thread.
+// that is still here: only those are in readers.thread. The pair is always the
+// assignee and the queen.
 export function choices(readers, { assignee, team, author = null }) {
   if (!readers) return [{ kind: "assignee", label: assignee || "the assignee", names: [assignee || "the assignee"] }];
   const first = readers.assignee;
   const writer = author && readers.thread.includes(author) ? author : null;
+  // Nobody extra when the queen has the task, or gets it because nobody has it.
+  const queen = readers.queen?.find(name => name !== first[0]);
   const more = names => names.length > first.length && !(names.length === 1 && names[0] === writer);
   return [
     writer && { kind: "author", label: writer, names: [writer] },
     !writer ? { kind: "assignee", label: first[0] || "nobody", names: first }
       : first.length && first[0] !== writer && { kind: "assignee", label: `${first[0]} · has the task`, names: first },
+    queen && queen !== writer && { kind: "queen", label: `♛ ${queen} · queen`, names: [queen] },
+    queen && first.length && { kind: "assignee_queen", label: `${first[0]} + ♛ ${queen}`, names: readers.assignee_queen },
     more(readers.thread) && { kind: "thread", label: `this thread · ${readers.thread.length}`, names: readers.thread },
     more(readers.team) && { kind: "team", label: `team ${team || ""} · ${readers.team.length}`, names: readers.team },
     (writer || first.length) && { kind: "nobody", label: "nobody", names: [] },

@@ -64,6 +64,21 @@ test("a reply goes to the comment's author first, and to the assignee when that 
   assert.deepEqual(shown({ assignee: ["a"], thread: ["a", "b"], team: ["a"] }, "b"), ["author: b", "assignee: a · has the task", "thread: this thread · 2", "nobody: nobody"]);
 });
 
+test("the queen, alone and with the assignee, when that is someone else", () => {
+  const shown = (readers, author) => choices({ thread: ["a", "b", "q"], team: ["a"], ...readers }, { team: "Buzz", author }).map(o => `${o.kind}: ${o.label}`);
+  const readers = { assignee: ["a"], queen: ["q"], assignee_queen: ["a", "q"] };
+  const [alone, both, thread] = ["queen: ♛ q · queen", "assignee_queen: a + ♛ q", "thread: this thread · 3"];
+  assert.deepEqual(shown(readers), ["assignee: a", alone, both, thread, "nobody: nobody"]);
+  assert.deepEqual(choices({ ...readers, thread: ["a"], team: ["a"] }, {}).map(o => o.names), [["a"], ["q"], ["a", "q"], []]);
+  // The first choice is the queen already: the task is the queen's, or nobody's.
+  assert.deepEqual(shown({ assignee: ["q"], queen: ["q"], assignee_queen: ["q"] }), ["assignee: q", thread, "nobody: nobody"]);
+  assert.deepEqual(shown({ assignee: ["a"], queen: [], assignee_queen: ["a"] }), ["assignee: a", thread, "nobody: nobody"]);
+  // Replies: to the holder, to someone else, to the queen.
+  assert.deepEqual(shown(readers, "a"), ["author: a", alone, both, thread, "nobody: nobody"]);
+  assert.deepEqual(shown(readers, "b"), ["author: b", "assignee: a · has the task", alone, both, thread, "nobody: nobody"]);
+  assert.deepEqual(shown(readers, "q"), ["author: q", "assignee: a · has the task", both, thread, "nobody: nobody"]);
+});
+
 test("a comment's link", () => {
   assert.deepEqual(parseTaskComment(taskCommentHref(73, 9)), { id: 73, comment: 9 });
   for (const other of ["", "#/tasks?q=%2373", "#/tasks?q=%2373&comment=x", "#/agent/vole"]) assert.equal(parseTaskComment(other), null);

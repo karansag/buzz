@@ -81,7 +81,9 @@ function readersOf(state, id) {
   const task = (state.tasks || []).find(t => t.id === id), team = (state.teams || []).find(t => t.id === task?.team_id);
   const reader = task?.assignee || team?.queen, first = reader ? [reader] : [];
   const known = name => state.recipients.some(r => r.user_id === name);
-  return { assignee: first, nobody: [], team: [...new Set([...first, ...(team?.members || [])])],
+  const home = task?.team_id ?? state.recipients.find(r => r.user_id === task?.assignee)?.team_id;
+  const queen = (state.teams || []).filter(t => t.id === home).map(t => t.queen).filter(known);
+  return { assignee: first, queen, assignee_queen: [...new Set([...first, ...queen])], nobody: [], team: [...new Set([...first, ...(team?.members || [])])],
     thread: [...new Set([...first, ...(state.comments[id] || []).map(c => c.author).filter(known)])] };
 }
 

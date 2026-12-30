@@ -281,7 +281,7 @@ def _comment(row: sqlite3.Row) -> dict:
 
 
 # Who an owner's comment can go to, by kind (see comment_readers).
-READER_KINDS = ("assignee", "thread", "team", "nobody", "author")
+READER_KINDS = ("assignee", "queen", "assignee_queen", "thread", "team", "nobody", "author")
 
 
 class CommentMismatch(Exception):
@@ -341,7 +341,9 @@ def add_task_comment(
 
 def comment_readers(conn: sqlite3.Connection, task_id: int) -> dict[str, list[str]] | None:
     """The agents each of READER_KINDS stands for on this task, the one its
-    thread reaches first; "author" is left to the reply. None with no such task."""
+    thread reaches first; "author" is left to the reply. None with no such task.
+    The queen is the one of the task's team, or of the assignee's team when the
+    task has none."""
     task = _thread_target(conn, task_id)
     if task is None:
         return None
@@ -351,8 +353,14 @@ def comment_readers(conn: sqlite3.Connection, task_id: int) -> dict[str, list[st
         # Only agents that are registered now: a retired one is under its archive name.
         return [r[0] for r in conn.execute(sql, args) if r[0] not in first]
 
+    queen = [r[0] for r in conn.execute(
+        "SELECT q.user_id FROM tasks t LEFT JOIN recipients a ON a.user_id = t.assignee "
+        "JOIN teams tm ON tm.id = COALESCE(t.team_id, a.team_id) "
+        "JOIN recipients q ON q.user_id = tm.queen AND NOT q.reserved WHERE t.id=?", (task_id,))]
     return {
         "assignee": first,
+        "queen": queen,
+        "assignee_queen": first + [q for q in queen if q not in first],
         "thread": first + registered(
             "SELECT c.author FROM task_comments c JOIN recipients r ON r.user_id = c.author AND NOT r.reserved "
             "WHERE c.task_id=? GROUP BY c.author ORDER BY MIN(c.id)", task_id),

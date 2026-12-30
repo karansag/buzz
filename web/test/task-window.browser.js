@@ -167,6 +167,38 @@ test('who gets a comment: the kind goes to the hub, the button says how many, an
   } finally { await page.close(); }
 });
 
+for (const [width, height] of [[1280, 900], [390, 844]]) {
+  test(`${width} px: the queen can get a comment, alone or with the agent that has the task`, async () => {
+    const { page, errors, state, task, win, to, box, post, posts, said } = await open({ width, height, change: state => { state.teams[0].queen = 'ferret'; } });
+    try {
+      assert.deepEqual(await to.locator('option').allInnerTexts(),
+        ['stoat', '♛ ferret · queen', 'stoat + ♛ ferret', 'this thread · 2', 'team agent-swarm · 3', 'nobody']);
+      for (const [kind, label, hint, message] of [['queen', 'post', 'Comment to ferret · Enter to post', /^Posted and sent to ferret\.$/],
+        ['assignee_queen', 'post to 2', 'Comment to 2 agents · Enter to post', /^Posted and sent to stoat, ferret\.$/]]) {
+        await to.selectOption(kind);
+        assert.equal(await post.innerText(), label);
+        assert.equal(await box.getAttribute('placeholder'), hint);
+        const wide = await win.evaluate(el => [el, el.querySelector('.task-thread-form')].map(x => x.scrollWidth - x.clientWidth));
+        assert.deepEqual(wide, [0, 0]);
+        await box.fill(`for ${kind}`);
+        await box.press('Enter');
+        await said.filter({ hasText: message }).waitFor();
+        assert.equal(await to.inputValue(), 'assignee', 'back to the assignee');
+        assert.equal(posts.at(-1).to, kind);
+      }
+      assert.deepEqual(await win.locator('.comment-readers').allInnerTexts(), ['to ferret', 'to stoat, ferret']);
+      // The queen takes the task over: the first choice is the queen.
+      await to.selectOption('assignee_queen');
+      task.assignee = 'ferret';
+      state.version = 'taken';
+      await to.locator('option', { hasText: /^ferret$/ }).waitFor({ state: 'attached' });
+      assert.deepEqual(await to.locator('option').allInnerTexts(), ['ferret', 'this thread · 2', 'team agent-swarm · 4', 'nobody']);
+      assert.equal(await to.inputValue(), 'assignee');
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}
+
 test('a repeat after a lost answer has the same id; another text or kind has a new one', async () => {
   const { page, errors, to, box, posts, said } = await open();
   await page.route('**/tasks/73/comments', r => (r.request().method() === 'POST' ? r.abort('connectionreset') : r.fallback()));

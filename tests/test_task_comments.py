@@ -148,7 +148,7 @@ def test_the_owner_chooses_who_gets_a_comment_and_the_hub_works_out_who_that_is(
     assert readers["thread"] == [a, b, d]
     assert readers["team"][0] == a and sorted(readers["team"]) == sorted([a, b, c])
     texts = {}
-    for to in ("assignee", "thread", "team", "nobody"):
+    for to in ("assignee", "queen", "assignee_queen", "thread", "team", "nobody"):
         before = len(client._calls)
         assert _sent(client, task["id"], f"to {to}", to) == readers[to]
         assert len(client._calls) - before == len(readers[to])
@@ -158,6 +158,94 @@ def test_the_owner_chooses_who_gets_a_comment_and_the_hub_works_out_who_that_is(
     # Each reader sees who else was asked; a single one is not told.
     assert all(f"commented on task #{task['id']} (to {a}, {b}, {d}):" in text for text in texts["thread"])
     assert all(f"commented on task #{task['id']}:" in text for text in texts["assignee"])
+
+
+def _kinds(client, task_id):
+    readers = client.get(f"/tasks/{task_id}/comments").json()["readers"]
+    return readers["assignee"], readers["queen"], readers["assignee_queen"]
+
+
+def test_the_owner_can_ask_the_queen_alone_or_with_the_assignee(client, panes):
+    a, q, other = (register(client, f"0:0.{i}") for i in range(3))
+    task = _team_task(client, [a, q], a)
+    team = task["team_id"]
+    assert _kinds(client, task["id"]) == ([a], [], [a])
+    client.patch(f"/teams/{team}", json={"queen": q})
+    assert _kinds(client, task["id"]) == ([a], [q], [a, q])
+
+    before = len(client._calls)
+    assert _sent(client, task["id"], "for the queen", "queen") == [q]
+    [(pane, text, *_)] = client._calls[before:]
+    assert pane == "0:0.1"
+    assert f"commented on task #{task['id']}, to you as queen ({a} has the task and did not get this):" in text
+    before = len(client._calls)
+    assert _sent(client, task["id"], "for both", "assignee_queen") == [a, q]
+    sent = client._calls[before:]
+    assert sorted(pane for pane, *_ in sent) == ["0:0.0", "0:0.1"]
+    assert all(f"commented on task #{task['id']} (to {a}, {q}):" in text for _, text, *_ in sent)
+    # In a reply to someone else, too, the pair is the assignee and the queen.
+    asked = _said(client, task["id"], "a thought", "0:0.2")
+    assert _sent(client, task["id"], "for both", "assignee_queen", reply_to=asked) == [a, q]
+
+    # The task's own team counts before the assignee's; without one, the assignee's does.
+    elsewhere = client.post("/teams", json={"name": "elsewhere"}).json()
+    elsewhere = elsewhere.get("team") or elsewhere
+    client.post(f"/agents/{other}/team", json={"team_id": elsewhere["id"]})
+    client.patch(f"/teams/{elsewhere['id']}", json={"queen": other})
+    conn = client.app.state.hub.conn
+
+    def write(sql, *args):
+        conn.execute(sql, args)
+        conn.commit()
+
+    write("UPDATE tasks SET team_id=? WHERE id=?", elsewhere["id"], task["id"])
+    assert _kinds(client, task["id"]) == ([a], [other], [a, other])
+    write("UPDATE tasks SET team_id=NULL WHERE id=?", task["id"])
+    assert _kinds(client, task["id"]) == ([a], [q], [a, q])
+
+    # Each gets it once when the queen has the task, or gets it because nobody has it.
+    for assignee in (q, None):
+        write("UPDATE tasks SET team_id=?, assignee=? WHERE id=?", team, assignee, task["id"])
+        assert _kinds(client, task["id"]) == ([q], [q], [q])
+    # A queen that is gone counts as none; the assignee still gets what was for both.
+    write("UPDATE tasks SET assignee=? WHERE id=?", a, task["id"])
+    write("UPDATE teams SET queen='gone' WHERE id=?", team)
+    assert _kinds(client, task["id"]) == ([a], [], [a])
+    assert _sent(client, task["id"], "for both", "assignee_queen") == [a]
+
+
+def test_the_queen_alone_is_told_when_the_agent_with_the_task_did_not_get_the_comment(client, panes):
+    a, q, b = (register(client, f"0:0.{i}") for i in range(3))
+    task = _team_task(client, [a, q, b], a)
+    client.patch(f"/teams/{task['team_id']}", json={"queen": q})
+    url, note = f"/tasks/{task['id']}/comments", f", to you as queen ({a} has the task and did not get this)"
+
+    def texts(to, **more):
+        before = len(client._calls)
+        _sent(client, task["id"], f"to {to}", to, **more)
+        return [text for _, text, *_ in client._calls[before:]]
+
+    # A reply to the queen's own comment goes to the queen alone too.
+    asked = _said(client, task["id"], "Shall I?", "0:0.1")
+    [text] = texts("author", reply_to=asked)
+    assert f"commented on task #{task['id']}{note}, in reply to comment {asked} by {q}:" in text
+    from_b = _said(client, task["id"], "Me?", "0:0.2")
+    for others in (texts("assignee"), texts("assignee_queen"), texts("team"), texts("author", reply_to=from_b)):
+        assert others and not any("as queen" in text for text in others)
+
+    # A repeat after the task changed hands is still the same message.
+    post = {"body": "once", "to": "queen", "client_id": "press-1"}
+    first = client.post(url, json=post).json()
+    client.patch(f"/tasks/{task['id']}", json={"assignee": b})
+    before = len(client._calls)
+    assert client.post(url, json=post).json() == first and first["deliveries"][0]["ok"] is True
+    assert len(client._calls) == before
+
+    # Nobody is left out when the queen has the task, or nobody has it.
+    for assignee in (q, None):
+        assert client.patch(f"/tasks/{task['id']}", json={"assignee": assignee}).status_code == 200
+        [text] = texts("queen")
+        assert f"commented on task #{task['id']}:" in text
 
 
 def test_a_comment_leaves_out_retired_agents_and_the_owner(client, panes):

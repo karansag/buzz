@@ -62,9 +62,10 @@ class TaskCommentReq(ActorFields):
     body: str = Field(min_length=1, max_length=MAX_COMMENT_LENGTH)
     attachments: list[str] = Field(default_factory=list, max_length=attachments.MAX_PER_MESSAGE)
     # The owner's alone: an agent's comment goes to nobody.
-    to: Literal["assignee", "thread", "team", "nobody", "author"] | None = Field(
+    to: Literal["assignee", "queen", "assignee_queen", "thread", "team", "nobody", "author"] | None = Field(
         default=None,
         description="Owner only: which agents get the comment. The hub works out who they are. "
+        "'queen' leads the task's team, or the assignee's team when the task has none. "
         "'author' wrote the comment in reply_to, and is the default for a reply.",
     )
     client_id: str | None = Field(
@@ -80,16 +81,21 @@ class TaskCommentReq(ActorFields):
 COMMENT_DELIVERIES = 8
 
 
-def comment_message(task_id: int, body: str, readers: list[str], original: dict | None = None) -> str:
+def comment_message(task_id: int, body: str, readers: list[str], original: dict | None = None,
+                    left_out: str | None = None) -> str:
     """The message an owner comment becomes in the assignee's pane.
 
     It quotes the comment and asks for the answer on the thread, so the
     exchange stays with the task rather than in chat. The task's title is
     left out: an agent can edit it, and this message is signed by the owner.
     With several readers it names them, so each knows who else was asked.
+    `left_out` has the task while only the queen gets the comment: the queen is
+    told, or it would think that agent knows.
     A reply names its `original` comment and how that starts, on one line.
     """
     to = f" (to {', '.join(readers)})" if len(readers) > 1 else ""
+    if left_out:
+        to = f", to you as queen ({left_out} has the task and did not get this)"
     reply = (f', in reply to comment {original["id"]} by {original["author"]}: "{snippet(original["body"], 200)}" '
              f"(buzz task-comments {task_id} shows all of it).\n\nThe owner says:" if original else ":")
     quoted = "\n".join(f"> {line}" if line else ">" for line in body.splitlines())
@@ -234,14 +240,21 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         readers = comment["readers"]
         original = db.task_comment(hub.conn, comment["reply_to"]) if comment["reply_to"] else None
 
+        kinds = db.comment_readers(hub.conn, task_id)
+        left_out = next((a for a in kinds["assignee"] if a not in readers), None) if kinds and readers == kinds["queen"] else None
+
         def deliver(reader: str) -> dict:
             # The message itself asks for the answer on the thread, so the usual
             # "reply with buzz send --to owner" reminder is left off. The id
-            # makes a repeated post report the message each agent already has.
+            # makes a repeated post report the message each agent already has,
+            # with the text it had: the task may have changed hands since.
+            client_id = f"task-comment:{comment['id']}:{reader}"
+            sent = db.message_by_client_id(hub.conn, OWNER, client_id)
+            text = sent["content"] if sent else comment_message(task_id, body, readers, original, left_out)
             try:
                 delivery = hub.deliver_as(
-                    OWNER, reader, comment_message(task_id, body, readers, original), f"task #{task_id}", req.attachments,
-                    client_id=f"task-comment:{comment['id']}:{reader}", owner_reply_reminder=False,
+                    OWNER, reader, text, f"task #{task_id}", req.attachments,
+                    client_id=client_id, owner_reply_reminder=False,
                 )
             except HTTPException as exc:
                 delivery = {"ok": False, "status": "failed", "delivery_error": exc.detail}
