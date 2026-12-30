@@ -160,6 +160,8 @@ for (const mac of [false, true]) {
       assert.deepEqual(await dialog(page).locator('h3').allTextContents(), SHORTCUTS.map(group => group.title));
       assert.equal(await dialog(page).locator('dt').count(), ROWS.length);
       const row = text => dialog(page).locator('dl > div').filter({ hasText: text }).locator('kbd').allTextContents();
+      assert.deepEqual(await row('Show or hide the terminal'), [mac ? '⌘⇧T' : 'Ctrl+Shift+T']);
+      assert.equal(await dialog(page).getByText(/may reopen a closed tab/).count(), 1);
       assert.deepEqual(await row('Find a team'), [mac ? '⌘⇧K' : 'Ctrl+Shift+K']);
       assert.deepEqual(await row('Previous or next agent'), mac ? ['⌥[', '⌥]'] : ['Alt+[', 'Alt+]']);
       assert.deepEqual(await row('The view at that place'), mac ? ['⌘1', '⌘9'] : ['Ctrl+1', 'Ctrl+9']);
@@ -177,7 +179,7 @@ for (const mac of [false, true]) {
 test('no shortcut is written on the page itself', async () => {
   const { page } = await open();
   try {
-    await page.keyboard.press('Control+Shift+KeyY');
+    await page.keyboard.press('Control+Shift+KeyT');
     await page.locator('.scope[open]').waitFor();
     for (const at of ['#/agent/stoat', '#/', '#/chats', '#/tasks']) {
       await page.evaluate(h => { location.hash = h; }, at);
@@ -228,7 +230,7 @@ test('no key changes the page behind an open window', async () => {
     await page.keyboard.press('Control+/');
     await dialog(page).waitFor();
     for (const key of ['Alt+KeyH', 'Alt+KeyT', 'Alt+BracketRight', 'Alt+BracketLeft', 'Control+Shift+BracketRight',
-      'Control+KeyB', 'Control+Shift+KeyL', 'Control+Shift+KeyY', 'Control+Shift+KeyS', 'Control+KeyF', 'Control+Digit1', 'Control+Digit3']) {
+      'Control+KeyB', 'Control+Shift+KeyL', 'Control+Shift+KeyT', 'Control+Shift+KeyS', 'Control+KeyF', 'Control+Digit1', 'Control+Digit3']) {
       await page.keyboard.press(key);
       assert.deepEqual(await page.evaluate(() => [location.hash, document.querySelectorAll('dialog[open]').length,
         !!document.querySelector('.thread.focused, .scope[open], .conversation-search'),
@@ -248,7 +250,7 @@ test('"?" is a character in a field, and does nothing in a terminal or over a di
     await box(page).focus();
     await page.keyboard.press('?');
     assert.equal(await box(page).inputValue(), '?');
-    await page.keyboard.press('Control+Shift+KeyY');
+    await page.keyboard.press('Control+Shift+KeyT');
     await page.locator('.scope summary').focus();
     await page.keyboard.press('?');
     await page.getByRole('button', { name: /^settings/ }).click();

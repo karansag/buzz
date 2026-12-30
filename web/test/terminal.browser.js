@@ -112,7 +112,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     try {
       await page.goto(base + "#/agent/stoat");
       await page.locator(".agent-controls").getByRole("button", { name: "terminal", exact: true }).waitFor();
-      await page.keyboard.press("Control+Shift+Y");
+      await page.keyboard.press("Control+Shift+T");
       await page.locator(".scope pre", { hasText: "Checked the sample" }).waitFor();
       await page.waitForFunction(() => {
         const box = document.querySelector(".scope").getBoundingClientRect();

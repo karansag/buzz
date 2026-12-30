@@ -93,7 +93,7 @@ for (const [platform, modifier] of [['MacIntel', 'Meta'], ['Linux x86_64', 'Cont
       // The bar's button does the same, and closing the terminal leaves full.
       await page.locator('.scope .scope-full').click();
       await page.locator('.scope.full').waitFor();
-      await page.keyboard.press(`${modifier}+Shift+y`);
+      await page.keyboard.press(`${modifier}+Shift+t`);
       await page.waitForFunction(() => !document.querySelector('.scope').open && !document.querySelector('.scope.full'));
 
       // From another agent's page it moves to the supervisor's.

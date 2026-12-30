@@ -107,7 +107,7 @@ export function Scope({ user, open, setOpen, button }) {
         showFull(false);
         return;
       }
-      if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyY" || e.isComposing
+      if (!platformModifier(e) || !e.shiftKey || e.altKey || e.code !== "KeyT" || e.isComposing
           || e.defaultPrevented || document.querySelector("dialog[open], .thread.focused")) return;
       e.preventDefault();
       e.stopImmediatePropagation();

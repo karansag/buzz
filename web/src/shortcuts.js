@@ -28,7 +28,7 @@ export const SHORTCUTS = [
   { title: "Agent and chat", rows: [
     { id: "teammates", keys: ["Alt+[", "Alt+]"], text: "Previous or next agent of the team" },
     { id: "focus", keys: ["Mod+Shift+L"], text: "Conversation in the whole window" },
-    { id: "terminal", keys: ["Mod+Shift+Y"], text: "Show or hide the terminal" },
+    { id: "terminal", keys: ["Mod+Shift+T"], text: "Show or hide the terminal", note: "Works in the Buzz app. A browser tab may reopen a closed tab instead." },
     { id: "search", keys: ["Mod+F"], text: "Search the conversation" },
     { id: "older", keys: ["Enter"], text: "Older match", note: "in the search" },
     { id: "newer", keys: ["Shift+Enter"], text: "Newer match", note: "in the search" },

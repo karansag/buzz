@@ -177,7 +177,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
       await reach(page.locator('.thread.focused .update-note'), 'focus mode');
       await page.keyboard.press('Escape');
       await page.locator('.thread.focused').waitFor({ state: 'detached' });
-      await page.keyboard.press('Control+Shift+Y');
+      await page.keyboard.press('Control+Shift+T');
       await page.getByRole('button', { name: 'Fill the window with the terminal' }).click();
       await reach(page.locator('.scope.full .update-note'), 'full terminal');
       assert.equal(hub.loads, 1);

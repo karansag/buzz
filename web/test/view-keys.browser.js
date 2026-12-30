@@ -88,7 +88,7 @@ test('while typing: the draft stays, and a terminal line is not sent', async () 
     await page.keyboard.press('Control+Digit3'); await hash(page, '#/chats');
     await page.keyboard.press('Control+Digit2'); await hash(page, '#/agent/stoat');
     assert.equal(await box.inputValue(), 'half a message');
-    await page.keyboard.press('Control+Shift+KeyY');
+    await page.keyboard.press('Control+Shift+KeyT');
     const line = page.locator('.terminal-input input');
     await line.fill('/model');
     posts.length = 0;
