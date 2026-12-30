@@ -156,7 +156,8 @@ test("board, history, and agent page send the same task assignment patches", asy
     // The menu is made on demand: one of every agent in each tile is slow.
     assert.equal(await page.locator(".htile select").count(), 0);
     await page.locator(".htile").getByRole("button", { name: "Assign task #74" }).click();
-    assert.equal(await tile.evaluate(el => el === document.activeElement), true);
+    // The menu takes focus in an effect after it mounts.
+    await tile.and(page.locator(":focus")).waitFor();
     await tile.selectOption("stoat");
     await assigned(tile, "stoat");
     await tile.selectOption("t:1");
