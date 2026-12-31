@@ -1531,6 +1531,8 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .compose-image img { max-width: 120px; height: 64px; object-fit: contain; }
   .thread-head > .bar { flex-wrap: wrap; overflow-wrap: anywhere; font-size: 16px; }
   .thread-head > .bar .n { white-space: nowrap; }
+}
+@media (max-width: 1000px), (pointer: coarse) { /* ALONE_LAYOUT in use-media.js */
   .thread.focused {
     inset: 0; bottom: auto;
     height: var(--part-height, 100dvh); box-sizing: border-box; box-shadow: none;
@@ -1555,6 +1557,8 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .thread.focused .thread-focus-toggle { font-size: 18px; }
   .thread.focused .msgs { min-height: 0; padding: 10px 8px; }
   .thread.focused .msg .bubble { padding: .5em .65em; }
+}
+@media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) {
   .msgs { grid-template-columns: minmax(0, 1fr); padding: 12px; }
   .msg { min-width: 0; max-width: 100%; }
   .msg .tag { overflow-wrap: anywhere; }

@@ -1,15 +1,15 @@
 // A part of the page that fills the window: a chat in full screen, the shell.
-// On a phone it is then the only thing on the page (html.whole-window in
+// On a phone or tablet it is then the only thing on the page (html.whole-window in
 // styles.css), not a layer over it: an iPhone goes on scrolling what is under a
 // layer, and can cut the layer itself off where its keyboard was.
 import { useLayoutEffect, useRef } from "preact/hooks";
-import { COMPACT_LAYOUT } from "./use-media.js";
+import { ALONE_LAYOUT } from "./use-media.js";
 
 const KEYBOARD = 40; // what is missing from the window by less is no keyboard
 // An iPhone can report the keyboard late, or not at all: look again after these.
 const LATER = [100, 350, 1000];
 const root = document.documentElement;
-const alone = () => matchMedia(COMPACT_LAYOUT).matches;
+const alone = () => matchMedia(ALONE_LAYOUT).matches;
 
 /** `ref`: an element that the styles let fill the window while `on`. It gets
  * --part-height only while a text field in it has the cursor and the keyboard
@@ -47,9 +47,6 @@ export function useWholeWindow(ref, on = true) {
       const keyboard = typing && Math.max(innerHeight, root.clientHeight) - seen > KEYBOARD;
       if (keyboard) el.style.setProperty("--part-height", `${view.height}px`);
       else el.style.removeProperty("--part-height");
-      // A layer over the page (a large touch screen) is not pushed with it.
-      if (keyboard && !alone()) el.style.setProperty("--part-top", `${view.offsetTop}px`);
-      else el.style.removeProperty("--part-top");
       // Not while the cursor is in a dialog over this: there the phone moved the
       // page to that field. Nor when it is zoomed: then the reader moved it.
       if (alone() && (typing || !text) && !(view?.scale > 1) && (scrollY > 0 || view?.offsetTop > 0)) scrollTo(0, 0);
@@ -69,7 +66,6 @@ export function useWholeWindow(ref, on = true) {
       root.classList.remove("whole-window");
       timers.forEach(clearTimeout);
       for (const [target, type, act] of events) target?.removeEventListener(type, act);
-      el.style.removeProperty("--part-top");
       el.style.removeProperty("--part-height");
     };
   }, [on]);

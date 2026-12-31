@@ -170,7 +170,7 @@ export const editIntoDraft = async item => {
 // its own draft (draftKey) and says when it is in use: onUse({here, words}).
 export function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, answers = null, replyTo = null, clearReply = () => {}, hidden = false }) {
   const narrow = useMedia(COMPACT_LAYOUT), touch = useMedia("(pointer: coarse)");
-  const compact = !!answers || (narrow && (focused || touch));
+  const compact = !!answers || (focused ? narrow || touch : narrow && touch);
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [text, setText] = useState("");
   const [images, setImages] = useState([]);

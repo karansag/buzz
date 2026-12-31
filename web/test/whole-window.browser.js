@@ -27,6 +27,7 @@ async function open({ width = 393, height = HIGH, touch = true, shell = false } 
     const height = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
     Object.defineProperty(visualViewport, 'height', { get: () => seen.height ?? height.call(visualViewport) });
     Object.defineProperty(visualViewport, 'offsetTop', { get: () => seen.offsetTop });
+    Object.defineProperty(visualViewport, 'pageTop', { get: () => Math.max(seen.offsetTop, scrollY) });
     // `push`: what iOS adds to scrollY. The page put back to 0 ends both, unless they are `stuck`.
     const y = Object.getOwnPropertyDescriptor(window, 'scrollY').get, to = window.scrollTo;
     Object.defineProperty(window, 'scrollY', { get: () => seen.push || y.call(window) });
@@ -132,7 +133,7 @@ for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.f
 // iOS pushes the page up for the keyboard and says so in one number, in the
 // other or in both. Each time: the head at the top, the text box on the keyboard.
 for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.focused .composer', false], ['shell', '.shell', '.shell form', true]])
-  for (const [width, height, keys] of [[393, 852, 338], [834, 1194, 340], [1194, 834, 420]])
+  for (const [width, height, keys] of [[393, 852, 338], [834, 1194, 340], [1194, 834, 420], [1366, 1024, 450]])
     test(`${name}: the keyboard's push moves it nowhere, at ${width}x${height}`, async () => {
       const { page, errors } = await open({ width, height, shell });
       const over = async why => {
@@ -146,7 +147,8 @@ for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.f
       };
       try {
         if (!shell) await enter(page);
-        for (const [why, pushed] of [['only offsetTop', { offsetTop: keys }], ['only scrollY', { push: keys }], ['both', { offsetTop: keys, push: keys }]]) {
+        // First the owner's iPad (#1363): one push, in every number.
+        for (const [why, pushed] of [['both', { offsetTop: keys, push: keys }], ['only offsetTop', { offsetTop: keys }], ['only scrollY', { push: keys }]]) {
           for (const stuck of [false, true]) {
             await page.locator(field).locator('textarea').tap();
             await page.evaluate(next => { back = 0; report(next); }, { height: height - keys, stuck, ...pushed });
