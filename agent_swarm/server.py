@@ -80,7 +80,8 @@ def foreign_website(request: Request, proxied: bool) -> str | None:
         site, _, rest = origins[0].partition("://")
         if len(origins) > 1 or site not in _PORTS or _authority(rest, site) != host:
             return "another website sent this request"
-    elif request.method not in ("GET", "HEAD", "OPTIONS") and (
+    # Reading a board with mark=1 moves the read mark.
+    elif (request.method not in ("GET", "HEAD", "OPTIONS") or "mark" in request.query_params) and (
             request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none")):
         return "another website sent this request"
     return None
@@ -129,7 +130,6 @@ def create_app(
 
     logins = owner_logins()
 
-    @app.middleware("http")
     async def _authenticate(request: Request, call_next):
         """Attach a Principal, or refuse.
 
@@ -218,6 +218,15 @@ def create_app(
                 status_code=403,
             )
         return await call_next(request)
+
+    @app.middleware("http")
+    async def _guard(request: Request, call_next):
+        """Check who asks, and let no other website show the answer in a frame:
+        it could lead the owner's click onto a button. The hub's own tabs are
+        frames of its own page."""
+        response = await _authenticate(request, call_next)
+        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        return response
 
     from .routes import agents, dashboard, messages, nodes, tasks, teams, usage, voice, waiting
 
