@@ -153,6 +153,9 @@ import Testing
         fake.on("/api/state") { _ in waiting }
         await hub.refresh()
         #expect(hub.questions.map(\.id) == ["q11", "m24"] && hub.questions.map(\.canClose) == [true, false])
+        var missingVersion = hub.questions[0]
+        missingVersion.version = nil
+        #expect(!missingVersion.canClose)
         #expect(hub.questions[0].text == "Red or blue?" && hub.questions[0].message.sender == "stoat" && hub.questions[0].taskIDs == [4])
         #expect(hub.chats[0].questions == 1)
 

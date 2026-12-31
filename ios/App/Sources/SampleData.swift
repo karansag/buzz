@@ -5,7 +5,7 @@
     /// Synthetic field observations shared by previews and simulator screenshots.
     enum SampleData {
         static let screen = """
-            Preparing field notes
+            \u{1B}[30mPreparing field notes\u{1B}[0m
             ├── dawn.csv      124 rows
             └── dusk.csv       96 rows
 
@@ -35,7 +35,7 @@
                 "The chart now has a row for each meadow. I’m checking the dusk counts.",
                 date: .now.addingTimeInterval(-240)),
         ]
-        static let snapshot = Snapshot(
+        private static let starting = Snapshot(
             agents: [
                 Agent(id: "Dewdrop", teamID: 101, harness: "claude", activity: .init(.needsAttention)),
                 Agent(
@@ -67,5 +67,77 @@
                 Question(agent: "Dewdrop", text: question, message: messages[3], taskIDs: [42], listed: 7)
             ]
         )
+
+        static let snapshot: Snapshot = {
+            var data = starting
+            let teams = [
+                (
+                    "Field notes",
+                    ["Dewdrop", "Seedling", "Rainfall", "North-meadow-station", "Bluebell", "Bramble"]
+                ),
+                (
+                    "Illustrations",
+                    ["Daybreak", "Wisp", "Fresco", "Sketchbook", "Wildflower-illustrations", "Marigold"]
+                ),
+                ("Publishing", ["Pollen", "Binder", "Indigo", "Cotton", "Brushwork", "Typesetter"]),
+                (
+                    "Weather and seasonal observations from the upper valley",
+                    ["Sleet", "Cumulus", "Mizzle", "Sunbeam", "Almanac", "Windrose"]
+                ),
+                (
+                    "Paths",
+                    [
+                        "Trailhead", "Riverbend", "Prairie", "North-ridge-observation-station", "Footbridge",
+                        "Campfire",
+                    ]
+                ),
+                ("Gardens", ["Sapling", "Watering-can", "Mulch", "Greenhouse", "Lupine"]),
+                ("Archive", ["Folios", "Bookplate", "Postmark", "Catalog", "Press"]),
+            ]
+            let lines = [
+                question, "Checked the rain gauge. All clear.", "The last storm missed the west slope.",
+                "This morning’s temperature reading is higher than yesterday’s before sunrise.",
+                "I counted 124 visits at dawn.", "Check the wind readings too.",
+                "The cover sketch is ready.", "Working on the wildflower index",
+                "Let’s use the smaller caption.", "Page eight is ready for proofing.",
+                "The missing petals are back on the cover.", "Which plate goes first?",
+            ]
+            let ages = [2, 4, 9, 21, 29, 34, 1, 6, 12, 25, 34, 38]
+            data.teams = []
+            data.agents = []
+            for (index, group) in teams.enumerated() {
+                let (title, names) = group
+                data.teams.append(Team(id: 101 + index, name: title, queen: names[0], members: names))
+                for name in names {
+                    let i = data.agents.count
+                    let active: Agent.Status =
+                        [0, 11, 21].contains(i)
+                        ? .needsAttention : ([1, 3, 7].contains(i % 12) ? .working : .idle)
+                    data.agents.append(
+                        Agent(
+                            id: name, teamID: 101 + index,
+                            harness: ["claude", "codex", "pi", "claude", "codex", "agy"][i % 6],
+                            model: i == 0 ? "Opus" : nil, machine: "studio", activity: .init(active)))
+                    if i == 0 || i == 6 { continue }
+                    let mine = i == 5 || i == 8
+                    let text =
+                        i < lines.count
+                        ? lines[i]
+                        : (i == 21 ? "Which path needs a sign?" : "The field guide now includes entry \(i).")
+                    let ago = i < ages.count ? ages[i] : i * 18
+                    let message = Message(
+                        id: 36 + i, from: mine ? Message.owner : name, to: mine ? name : Message.owner,
+                        text, date: .now.addingTimeInterval(-60 * Double(ago)))
+                    data.messages.append(message)
+                    if active == .needsAttention {
+                        data.questions.append(
+                            Question(
+                                agent: name, text: text, message: message,
+                                taskIDs: [41], listed: 7 + i))
+                    }
+                }
+            }
+            return data
+        }()
     }
 #endif

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct TasksView: View {
     let hub: Hub
+    @Environment(\.buzz) private var palette
+    @State private var searching = false
     @State private var includeDone = false
     @State private var search = ""
 
@@ -25,8 +27,6 @@ struct TasksView: View {
                     || task.assignee?.localizedCaseInsensitiveContains(search) == true)
         }
         List {
-            Toggle("Include finished tasks", isOn: $includeDone)
-                .accessibilityIdentifier("sample-tasks")
             if loading { ProgressView("Loading finished tasks…") }
             if includeDone, let problem {
                 Notice(message: problem) { Task { await loadArchive() } }
@@ -42,10 +42,26 @@ struct TasksView: View {
                 NavigationLink(value: Route.thread(task.id)) {
                     TaskRow(task: task)
                 }
+                .accessibilityIdentifier("task-\(task.id)")
+                .buzzRow(palette)
             }
         }
+        .listStyle(.plain)
         .navigationTitle("Tasks")
-        .searchable(text: $search, prompt: "Title, number or assignee")
+        .buzzPage(palette)
+        .filterBar("Title, number or assignee", text: $search, active: $searching)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu(
+                    "Filter",
+                    systemImage: includeDone
+                        ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"
+                ) {
+                    Toggle("Include finished tasks", isOn: $includeDone)
+                }
+                .accessibilityIdentifier("sample-tasks")
+            }
+        }
         .task(id: includeDone) {
             if includeDone { await loadArchive() }
         }

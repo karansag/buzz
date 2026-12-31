@@ -46,5 +46,8 @@ schemes:
     run:
       config: Debug
     test:
+      preActions:
+        - name: Enable software keyboard
+          script: defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
       targets:
         - BuzzUITests

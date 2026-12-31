@@ -41,6 +41,7 @@ extension Message.Status {
 struct MessageRow: View {
     let hub: Hub
     let message: Message
+    let showTime: Bool
     @State private var confirming = false
     @State private var cancelling = false
     @State private var problem: String?
@@ -54,8 +55,9 @@ struct MessageRow: View {
             reply: message.replyTo?.text,
             status: message.status.label,
             detail: message.statusReason,
-            attachmentCount: message.attachments.count
+            attachmentCount: message.attachments.count, chat: true, showTime: showTime
         )
+        .accessibilityIdentifier("message-\(message.id)")
         if message.isFromOwner && message.status == .held {
             Button(cancelling ? "Cancelling…" : "Cancel held message", role: .destructive) {
                 confirming = true
@@ -78,27 +80,27 @@ struct MessageRow: View {
 
 struct TaskRow: View {
     let task: BuzzTask
+    @Environment(\.buzz) private var palette
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(task.title).font(.system(.subheadline, design: .monospaced, weight: .medium))
             HStack {
-                Text("#\(task.id.formatted(.number.grouping(.never)))")
-                    .monospacedDigit()
-                Text(task.status.label)
-                Spacer()
+                Text("#\(String(task.id))" + (task.assignee.map { " · " + $0 } ?? ""))
+                if task.status != .open {
+                    Text(task.status.label)
+                        .foregroundStyle(palette.textDim)
+                }
+                Spacer(minLength: 0)
                 if task.commentCount > 0 {
                     Label(String(task.commentCount), systemImage: "bubble.left")
                         .accessibilityLabel("\(task.commentCount) comments")
                 }
             }
-            .font(.caption.bold())
-            .foregroundStyle(.secondary)
-            Text(task.title).font(.headline)
-            if let name = task.assignee {
-                Label(name, systemImage: "person").font(.subheadline)
-            }
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(palette.textDim)
         }
-        .padding(.vertical, 4)
+        .frame(minHeight: 48)
         .accessibilityElement(children: .combine)
     }
 }

@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# From a reviewed task branch: ios/simulator [--reviewed] [new-output-directory]
+set -euo pipefail
+fail() { echo "FAIL: $*" >&2; exit 1; }
+repo=karansag/buzz
+[[ -z $(git rev-parse --show-prefix) ]] || fail "run from the repository root"
+case $(git remote get-url origin) in
+    "git@github.com:$repo.git"|"https://github.com/$repo.git") ;;
+    *) fail "expected the public Buzz checkout" ;;
+esac
+reviewed=no
+if [[ ${1:-} == --reviewed ]]; then reviewed=yes; shift; fi
+[[ ${1:-} != -* ]] || fail "unknown option"
+branch=$(git symbolic-ref -q --short HEAD) || fail "check out a task branch"
+[[ $branch == task/* ]] || fail "only task branches can be pushed"
+sha=$(git rev-parse HEAD)
+[[ -z $(git status --porcelain) ]] || fail "commit or move outstanding changes first"
+# Include intermediate commits. Reverting a private file still publishes it.
+base=$(git merge-base refs/remotes/origin/master "$sha") || fail "need origin/master with shared history"
+files=$(git log --format= --name-only --no-renames --diff-merges=first-parent "$base..$sha")
+if [[ $reviewed != yes ]] && grep -Ev '^$|^ios/(.+[.]swift|App/project[.]yml)$' <<<"$files" >&2; then
+    fail "review the listed changes before pushing with --reviewed"
+fi
+private='/(home|mnt|Users)/|(^|[^0-9])(10|192[.]168|172[.](1[6-9]|2[0-9]|3[01])|100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))[.][0-9]+[.]|[.]ts[.]net'
+added=$(git log --format= --diff-merges=first-parent -p --no-ext-diff --no-textconv --no-renames "$base..$sha" |
+    awk -v re="$private" '/^[+]/{
+        # Exact string literals used by HubAddress and its offline test.
+        gsub(/"https:\/\/box[.]meadow[.]ts[.]net"|"[.]ts[.]net"/, "")
+        if ($0 ~ re) n++
+    } END {print n+0}')
+[[ $added == 0 ]] || fail "possible local path or private address in branch history"
+out=${1:-$(mktemp -d -t buzz-ios-XXXXXXXX)}
+if (( $# )); then
+    (( $# == 1 )) || fail "usage: ios/simulator [--reviewed] [new-output-directory]"
+    mkdir -- "$out" || fail "choose a new directory"
+fi
+api() {
+    local delay data
+    for delay in 0 2 4 6 8; do
+        sleep "$delay"
+        if data=$(timeout -k 5 25 gh api "repos/$repo/$1" --jq "$2"); then
+            printf '%s\n' "$data"
+            return
+        fi
+    done
+    return 1
+}
+start=$SECONDS
+export SSH_AUTH_SOCK=${BUZZ_SSH_AUTH_SOCK:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/keyring/ssh}
+pushed=$(timeout -k 5 60 git push --porcelain "git@github.com:$repo.git" "$sha:refs/heads/$branch") || fail "push failed"
+echo "Pushed $branch at ${sha:0:10}. Waiting for the iOS simulator." >&2
+run=
+while (( SECONDS - start < 120 )); do
+    # The workflow need not have reached the default branch. Match the exact
+    # push even when the same commit is present on several branches.
+    rows=$(api "actions/runs?event=push&head_sha=$sha" \
+        '.workflow_runs[] | select(.path==".github/workflows/ios.yml") | [.id,.head_branch,.created_at] | @tsv') || fail "cannot list runs"
+    while IFS=$'\t' read -r id ref created; do
+        if [[ $ref == "$branch" ]]; then run=$id; stamp=$created; break; fi
+    done <<<"$rows"
+    [[ -z $run ]] || break
+    sleep 4
+done
+[[ $run =~ ^[0-9]+$ ]] || fail "no run found after two minutes. The push must change ios/"
+url=https://github.com/$repo/actions/runs/$run
+if grep -q '^=' <<<"$pushed"; then
+    echo "Already pushed. Using run from $stamp." >&2
+fi
+echo "$url" >&2
+result=waiting
+while (( SECONDS - start < 3000 )); do
+    result=$(api "actions/runs/$run" '.conclusion // "waiting"') || fail "cannot read run $url"
+    if [[ $result != waiting ]]; then break; fi
+    sleep 8
+done
+if [[ $result == waiting ]]; then
+    echo "Not finished after 50 min. Check $url" >&2
+    exit 2
+fi
+if [[ $result != success ]]; then
+    timeout -k 5 45 gh run view "$run" -R "$repo" --log-failed |
+        awk '/error:|::error|Test Case .*failed|fatal:|Failed to|timed out/ && ++n<=12 {print substr($0,1,350)}' > "$out/errors.txt" || :
+    if [[ ! -s $out/errors.txt ]]; then
+        api "actions/runs/$run/jobs" '.jobs[].steps[] | select(.conclusion=="failure") | .name' > "$out/errors.txt" || :
+    fi
+    cat "$out/errors.txt" >&2
+    fail "$result after $((SECONDS-start))s. Inspect $url"
+fi
+timeout -k 5 90 gh run download "$run" -R "$repo" -n sample-screens -D "$out" || fail "download failed for $url"
+shopt -s nullglob
+pictures=("$out"/*.png)
+(( ${#pictures[@]} )) || fail "no pictures in $out"
+for picture in "${pictures[@]}"; do
+    [[ -s $picture ]] || fail "empty picture in $out"
+done
+echo "PASS in $((SECONDS-start))s. ${#pictures[@]} pictures in $out"

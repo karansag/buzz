@@ -42,6 +42,11 @@ struct PendingRow: View {
     @State private var confirming = false
     let item: OutgoingItem
 
+    private var isComment: Bool {
+        if case .task = item.destination { return true }
+        return false
+    }
+
     private var canDiscard: Bool {
         switch item.state {
         case .waiting, .retrying, .unclear, .refused: true
@@ -72,7 +77,7 @@ struct PendingRow: View {
         VStack(alignment: .trailing) {
             Bubble(
                 by: "You", date: item.date, text: item.text, mine: true,
-                reply: item.quote?.text, status: label, detail: reason)
+                reply: item.quote?.text, status: label, detail: reason, chat: !isComment)
             if item.needsOwner {
                 Button("Try again", systemImage: "arrow.clockwise") {
                     hub.outbox.sendAgain(item.id)

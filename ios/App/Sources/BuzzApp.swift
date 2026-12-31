@@ -20,6 +20,7 @@ struct BuzzApp: App {
 }
 
 private struct Session: View {
+    @AppStorage("buzz-theme") private var theme = BuzzTheme.all[0].id
     @Environment(\.scenePhase) private var phase
     @AppStorage("hubAddress") private var address = ""
     @State private var hub: Hub?
@@ -34,7 +35,7 @@ private struct Session: View {
                         ConnectionBanner(hub: hub)
                     }
                     .sheet(isPresented: $changing) {
-                        ConnectView(previous: address, connect: connect)
+                        ConnectView(previous: address, connect: connect).buzzTheme(.chosen(theme))
                     }
             } else if !address.isEmpty, (try? HubAddress(address)) != nil {
                 ProgressView("Opening Buzz…")
@@ -42,6 +43,7 @@ private struct Session: View {
                 ConnectView(connect: connect)
             }
         }
+        .buzzTheme(.chosen(theme))
         .onChange(of: phase, initial: true) { _, next in
             if next == .active {
                 if hub == nil, let saved = try? HubAddress(address) {
@@ -107,6 +109,7 @@ private final class BackgroundTime {
 }
 
 private struct ConnectionBanner: View {
+    @Environment(\.buzz) private var palette
     let hub: Hub
 
     var body: some View {
@@ -124,12 +127,12 @@ private struct ConnectionBanner: View {
         VStack(alignment: .leading, spacing: 4) {
             Label(message, systemImage: "wifi.exclamationmark")
             if let date = hub.snapshot?.date {
-                Text("Last updated \(date, style: .relative) ago").foregroundStyle(.secondary)
+                Text("Last updated \(date, style: .relative) ago").foregroundStyle(palette.textDim)
             }
         }
         .font(.footnote)
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.orange.opacity(0.15))
+        .background(palette.alert.opacity(0.15))
     }
 }

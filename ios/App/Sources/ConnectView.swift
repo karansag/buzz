@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ConnectView: View {
+    @Environment(\.buzz) private var palette
     let previous: String
     let connect: (String) async throws -> Void
     @State private var address: String
@@ -18,21 +19,18 @@ struct ConnectView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Bee().scaleEffect(1.6).frame(width: 70, height: 65)
-                    Text(previous.isEmpty ? "Connect to Buzz" : "Change hub")
-                        .font(.largeTitle.bold())
-                        .accessibilityIdentifier("sample-connect")
-                    Text("Turn on Tailscale and enter the same HTTPS address you use to open Buzz in Safari.")
-                        .foregroundStyle(.secondary)
+                    if !previous.isEmpty { ThemePicker() }
+                    Text("Use your Buzz HTTPS address with Tailscale on.")
+                        .foregroundStyle(palette.textDim)
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Hub address").font(.headline)
+                        Text("Hub address").font(.headline).accessibilityIdentifier("sample-connect")
                         TextField("https://", text: $address)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
                             .submitLabel(.go)
                             .padding(14)
-                            .background(.quaternary, in: RoundedRectangle(cornerRadius: 14))
+                            .inputSurface(palette, radius: 10)
                             .disabled(checking)
                             .onSubmit(check)
                     }
@@ -45,21 +43,24 @@ struct ConnectView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(palette.onAccent)
                     .controlSize(.large)
                     .disabled(checking || address.isEmpty)
                     if !previous.isEmpty {
                         Text("Drafts and pending messages stay with their original hub.")
-                            .font(.footnote).foregroundStyle(.secondary)
+                            .font(.footnote).foregroundStyle(palette.textDim)
                     }
                 }
                 .padding(24)
                 .frame(maxWidth: 520)
             }
+            .navigationTitle(previous.isEmpty ? "Connect to Buzz" : "Settings")
+            .buzzPage(palette)
             .interactiveDismissDisabled(checking)
             .toolbar {
                 if !previous.isEmpty {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }.disabled(checking)
+                        Button("Done") { dismiss() }.disabled(checking)
                     }
                 }
             }

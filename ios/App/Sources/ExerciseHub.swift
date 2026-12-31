@@ -1,0 +1,99 @@
+#if DEBUG
+    import BuzzKit
+    import Foundation
+
+    /// In-process stand-in for the interactive simulator test. The real Hub
+    /// encodes requests, saves drafts and retries. Nothing leaves this actor.
+    actor ExerciseHub: HubTransport {
+        private typealias Row = [String: Any]
+        private var messages: [Row] = SampleData.messages.map {
+            [
+                "id": $0.id, "sender": $0.sender, "recipient": $0.recipient, "content": $0.text,
+                "ts": $0.date.timeIntervalSince1970, "rev": $0.id, "status": "delivered",
+            ]
+        }
+        private var accepted: Row?
+        private var settled = false
+        private var comments: [Row] = []
+        private var ids = Set<String>()
+
+        func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
+            let path = request.path.prefix { $0 != "?" }
+            if request.method == "POST" {
+                guard let data = request.body,
+                    let body = try JSONSerialization.jsonObject(with: data) as? Row
+                else { return HubReply(status: 400) }
+                if path == "/waiting/7/close", body["version"] as? Int == 1 {
+                    settled = true
+                    return try reply(["ok": true])
+                }
+                guard let id = body["client_id"] as? String, !id.isEmpty
+                else { return HubReply(status: 400) }
+                if path == "/tasks/42/comments", let text = body["body"] as? String, ids.insert(id).inserted {
+                    let comment: Row = [
+                        "id": 71, "author": "owner", "body": text,
+                        "created_at": Date.now.timeIntervalSince1970,
+                    ]
+                    comments.append(comment)
+                    return try reply(["ok": true, "comment": comment])
+                }
+                guard path == "/owner/send", body["recipient"] as? String == "Dewdrop",
+                    let text = body["content"] as? String
+                else { return HubReply(status: 400) }
+                let message: Row = [
+                    "id": 31 + messages.count, "rev": 31 + messages.count,
+                    "sender": "owner", "recipient": "Dewdrop", "content": text,
+                    "client_id": id, "ts": Date.now.timeIntervalSince1970, "status": "delivered",
+                ]
+                if let quote = body["reply_to"] as? Int {
+                    guard quote == 34, ids.insert(id).inserted else { return HubReply(status: 409) }
+                    settled = true
+                    messages.append(message.merging(["reply_to": quote]) { old, _ in old })
+                } else if let accepted {
+                    // A changed key or text must fail the test. Only publish the original
+                    // once the outbox actually retries, so a poll cannot settle it first.
+                    guard accepted["client_id"] as? String == id, accepted["content"] as? String == text,
+                        messages.count == 4
+                    else { return HubReply(status: 409) }
+                    messages.append(accepted)
+                } else {
+                    accepted = message
+                    ids.insert(id)
+                    throw URLError(.networkConnectionLost)
+                }
+                return try reply(["ok": true, "status": "delivered"])
+            }
+            let task: Row = [
+                "id": 42, "title": "Chart the meadow visits", "status": "picked_up",
+                "assignee": "Dewdrop", "comment_count": comments.count,
+            ]
+            switch path {
+            case "/api/state":
+                let question: Row = [
+                    "id": 7, "version": 1, "user_id": "Dewdrop", "why": "asked",
+                    "question": SampleData.question, "message": messages[3],
+                ]
+                let state: Row = [
+                    "recipients": [["user_id": "Dewdrop", "flavor": "claude", "pane_alive": true]],
+                    "teams": [], "activity": Row(), "messages": messages, "tasks": [task],
+                    "task_counts": ["picked_up": 1], "waiting": settled ? [] : [question],
+                ]
+                return try reply(
+                    state.merging([
+                        "now": Date.now.timeIntervalSince1970, "boot": "sample",
+                        "stamps": state.mapValues { _ in "\(messages.count)-\(comments.count)" },
+                    ]) { old, _ in old })
+            case "/api/chats": return try reply(["chats": []])
+            case "/api/agents/Dewdrop/messages":
+                return try reply(["messages": messages, "has_more": false])
+            case "/tasks/42/comments": return try reply(["comments": comments])
+            case "/tasks/42": return try reply(["task": task])
+            default: return HubReply(status: 404)
+            }
+        }
+
+        private func reply(_ body: Row) throws -> HubReply {
+            HubReply(status: 200, body: try JSONSerialization.data(withJSONObject: body))
+        }
+    }
+#endif

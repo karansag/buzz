@@ -124,7 +124,7 @@ public struct Question: Identifiable, Hashable, Sendable, Codable {
     public var maybeAnswered: Bool
     /// The hub keeps this question on its list, so the owner can close it
     /// without an answer (`Hub.close`).
-    public var canClose: Bool { entry != nil }
+    public var canClose: Bool { entry != nil && version != nil }
 
     /// Its number and version on the hub's list. Nil: the hub only saw that
     /// the agent's last message asks something.
@@ -171,5 +171,14 @@ public struct Question: Identifiable, Hashable, Sendable, Codable {
         version = c.maybe(.version)
         why = c.maybe(.why) ?? "asked"
         isClosed = c.flag(.isClosed)
+    }
+}
+
+extension Message {
+    /// The first bubble after a change of speaker, a break or midnight gets a time.
+    public func beginsGroup(after previous: Message?, calendar: Calendar = .current) -> Bool {
+        guard let previous, previous.sender == sender, previous.recipient == recipient,
+              calendar.isDate(date, inSameDayAs: previous.date) else { return true }
+        return !(0..<300).contains(date.timeIntervalSince(previous.date))
     }
 }

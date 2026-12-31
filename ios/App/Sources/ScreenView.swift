@@ -23,26 +23,23 @@ struct ScreenView: View {
     let text: ScreenText
     let updated: Date?
     let error: String?
-    @State private var zoom = 1.0
+    @State private var zoom: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+    @Environment(\.buzz) private var palette
     @ScaledMetric(relativeTo: .caption) private var baseSize: CGFloat = 13
 
     var body: some View {
         VStack(spacing: 0) {
             if let error { Notice(message: error) }
             if let updated {
-                HStack {
-                    Text("Read only").accessibilityIdentifier("sample-screen")
-                    Spacer()
-                    Text("Updated \(updated, style: .relative) ago")
-                }
-                .font(.caption)
-                .padding(.horizontal)
-                .padding(.vertical, 8)
+                Text("Updated \(updated, style: .relative) ago")
+                    .font(.caption).foregroundStyle(palette.textDim)
+                    .accessibilityIdentifier("sample-screen")
             }
             if !text.lines.isEmpty {
                 ScrollView([.horizontal, .vertical]) {
-                    Text(text.display)
-                        .font(.system(size: baseSize * zoom, design: .monospaced))
+                    Text(text.display(in: palette))
+                        .font(.system(size: baseSize * min(3, max(0.5, zoom * pinch)), design: .monospaced))
                         .foregroundStyle(.white)
                         .fixedSize()
                         .textSelection(.enabled)
@@ -51,7 +48,11 @@ struct ScreenView: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .defaultScrollAnchor(.bottomLeading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(white: 0.08))
+                .background(palette.termBg)
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .updating($pinch) { value, scale, _ in scale = value.magnification }
+                        .onEnded { zoom = min(3, max(0.5, zoom * $0.magnification)) })
             } else if updated != nil || error != nil {
                 ContentUnavailableView("No screen text", systemImage: "terminal")
             } else {
@@ -59,32 +60,35 @@ struct ScreenView: View {
             }
         }
         .navigationTitle(agent)
-        .navigationBarTitleDisplayMode(.inline)
+        .buzzPage(palette)
         .toolbar {
-            ToolbarItemGroup(placement: .bottomBar) {
-                Button("Smaller text", systemImage: "minus.magnifyingglass") { zoom -= 0.25 }
-                    .disabled(zoom <= 0.5)
-                Spacer()
-                Button(zoom.formatted(.percent)) { zoom = 1 }
-                    .accessibilityHint("Reset text size")
-                Spacer()
-                Button("Larger text", systemImage: "plus.magnifyingglass") { zoom += 0.25 }
-                    .disabled(zoom >= 3)
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("Zoom", systemImage: "magnifyingglass") {
+                    Button("Larger text") { zoom = min(3, zoom + 0.25) }.disabled(zoom >= 3)
+                    Button("Reset to 100%") { zoom = 1 }
+                    Button("Smaller text") { zoom = max(0.5, zoom - 0.25) }.disabled(zoom <= 0.5)
+                }
             }
         }
     }
 }
 
 extension ScreenText {
-    fileprivate var display: AttributedString {
+    fileprivate func display(in palette: BuzzTheme) -> AttributedString {
         var result = AttributedString()
         for (i, line) in lines.enumerated() {
             if i > 0 { result.append(AttributedString("\n")) }
             for run in line {
                 var part = AttributedString(run.text)
                 let style = run.style
-                let ink = style.foreground?.display ?? .white
-                let paper = style.background?.display ?? SwiftUI.Color(white: 0.08)
+                // A terminal can ask for black ink on its default paper.
+                // Keep literal black on a light background and in reverse video.
+                let liftBlack =
+                    style.foreground?.isBlack == true && !style.reverse
+                    && (style.background == nil || style.background?.isBlack == true)
+                let ink =
+                    liftBlack ? SwiftUI.Color(white: 0.75) : (style.foreground?.display ?? palette.termFg)
+                let paper = style.background?.display ?? palette.termBg
                 part.foregroundColor = (style.reverse ? paper : ink).opacity(style.dim ? 0.7 : 1)
                 part.backgroundColor = style.reverse ? ink : paper
                 if style.bold { part.inlinePresentationIntent = .stronglyEmphasized }
@@ -101,6 +105,10 @@ extension ScreenText {
 }
 
 extension ScreenText.Color {
+    fileprivate var isBlack: Bool {
+        self == .named(0) || self == .rgb(0, 0, 0)
+    }
+
     fileprivate var display: SwiftUI.Color {
         switch self {
         case .rgb(let red, let green, let blue):

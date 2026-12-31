@@ -1,0 +1,36 @@
+#+title: Buzz simulator checks from Linux
+
+Run this from the checkout root on a reviewed =task/= branch. Commit the iOS
+changes first. This command publishes the branch to the public Buzz repository.
+Check the whole branch for private data before running it.
+
+#+begin_src sh
+ios/simulator
+#+end_src
+
+Requires Git with GitHub SSH access, the GitHub CLI with read access to
+Actions, and GNU timeout. The default SSH agent socket is the desktop
+keyring. Set =BUZZ_SSH_AUTH_SOCK= if the socket is elsewhere.
+
+The guard checks all commits since the fork from =origin/master=. For
+changes beyond Swift files and =ios/App/project.yml=, first get the exact
+commit reviewed, then use =ios/simulator --reviewed=. Both modes check
+added text for common local paths and private addresses. Check manually
+for secrets, personal data and private images too.
+
+The command pushes the current commit, waits for its simulator run and
+downloads ten PNGs. It prints the run link and the result directory.
+Pass a new directory name to choose where the pictures go. On a failed
+build, check =errors.txt= there and follow the run link for full logs.
+An unchanged branch can return its previous run. GitHub expires pictures
+after two days. Only pushes with changes under =ios/= start a new run.
+
+* Adding a screen
+
+- Give the debug app a =-buzz-sample= scene with invented data that works
+  offline. Put =sample-<scene>= on a visible accessibility element.
+- Add the scene to =App/UITests/Screens.swift= and =pictures.py=. Only named
+  PNG attachments are published. Keep test bundles, automatic screenshots
+  and logs out of the artifact.
+- The job generates =App/Buzz.xcodeproj= using the pinned XcodeGen release,
+  then runs the Buzz scheme with signing disabled. It needs no Apple account.

@@ -1,46 +1,74 @@
+import BuzzKit
 import SwiftUI
 
 struct AgentRow: View {
-    let name: String
-    let harness: String
-    let status: String
-    let preview: String?
-    let date: Date?
-    let unread: Bool
+    let row: ChatSummary
+    @Environment(\.buzz) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private var preview: String? {
+        row.latest.map { ($0.isFromOwner ? "You: " : "") + $0.text } ?? row.agent?.statusLine?.text
+    }
+
+    private var needsOwner: Bool { row.agent?.status == .needsAttention || row.questions > 0 }
+
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(spacing: 10) {
             if !typeSize.isAccessibilitySize {
-                Bee(harness: harness).padding(.top, 2)
+                Bee(
+                    harness: row.agent?.harness ?? "", machine: row.agent?.machine ?? "",
+                    working: row.agent?.status == .working)
             }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .firstTextBaseline) {
-                    if unread {
-                        Image(systemName: "circle.fill")
-                            .font(.caption2).foregroundStyle(.tint)
-                            .accessibilityLabel("Unread")
+            VStack(alignment: .leading, spacing: 2) {
+                if typeSize.isAccessibilitySize {
+                    name
+                    HStack {
+                        state
+                        age
                     }
-                    Text(name).font(.headline)
-                    if let date, !typeSize.isAccessibilitySize {
-                        Spacer(minLength: 6)
-                        TimeLabel(date: date)
+                } else {
+                    HStack(spacing: 6) {
+                        name.lineLimit(1).truncationMode(.middle)
+                        state.layoutPriority(1)
+                        Spacer(minLength: 0)
+                        age.layoutPriority(1)
                     }
                 }
                 if let preview, !preview.isEmpty {
                     Text(preview)
-                        .lineLimit(2)
-                        .font(.subheadline)
-                        .foregroundStyle(unread ? .primary : .secondary)
+                        .font(.system(.footnote))
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .foregroundStyle(row.unread > 0 ? palette.text : palette.textDim)
                 }
-                Text([harness, status].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .lineLimit(2)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let date, typeSize.isAccessibilitySize { TimeLabel(date: date) }
             }
         }
-        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    private var name: some View {
+        Text(row.name)
+            .font(.system(.subheadline, design: .monospaced, weight: row.unread > 0 ? .bold : .regular))
+            .foregroundStyle(row.unread > 0 ? palette.accent : palette.text)
+            .accessibilityLabel(row.unread > 0 ? "\(row.name), unread" : row.name)
+    }
+
+    @ViewBuilder private var state: some View {
+        if needsOwner {
+            Text("Needs you")
+                .font(.system(.caption2, design: .monospaced).bold())
+                .foregroundStyle(palette.onAccent)
+                .padding(.vertical, 2).padding(.horizontal, 5)
+                .background(palette.accent, in: RoundedRectangle(cornerRadius: 4))
+        } else if let status = row.agent?.status, status == .working || status == .stopped {
+            Circle().fill(status == .working ? palette.dotWorking : palette.dotStopped)
+                .frame(width: 7, height: 7)
+                .accessibilityLabel(status.label)
+        }
+    }
+
+    @ViewBuilder private var age: some View {
+        if let date = row.latest?.date ?? row.agent?.statusLine?.date { TimeLabel(date: date) }
     }
 }

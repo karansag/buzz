@@ -3,10 +3,12 @@ import SwiftUI
 
 struct ChatView: View {
     let hub: Hub
+    @Environment(\.buzz) private var palette
     let agent: String
 
     var body: some View {
         let chat = hub.chat(with: agent)
+        let messages = chat.messages
         let canReply = hub.agent(agent) != nil
         Transcript(newest: chat.messages.last?.id) {
             if chat.isLoading {
@@ -20,16 +22,17 @@ struct ChatView: View {
             if let error = chat.problem {
                 Notice(message: error.localizedDescription)
             } else if !chat.isLoading && chat.messages.isEmpty && chat.outgoing.isEmpty {
-                Text("No messages yet").foregroundStyle(.secondary)
+                Text("No messages yet").foregroundStyle(palette.textDim)
             }
-            ForEach(chat.messages) { message in
+            ForEach(messages.enumerated(), id: \.element.id) { index, message in
+                let showTime = message.beginsGroup(after: index == 0 ? nil : messages[index - 1])
                 if message.id == chat.messages.last?.id {
-                    MessageRow(hub: hub, message: message)
+                    MessageRow(hub: hub, message: message, showTime: showTime)
                         .onScrollVisibilityChange(threshold: 0.1) { visible in
                             if visible { hub.markRead(agent) }
                         }
                 } else {
-                    MessageRow(hub: hub, message: message)
+                    MessageRow(hub: hub, message: message, showTime: showTime)
                 }
             }
             ForEach(chat.outgoing) { item in
@@ -39,8 +42,18 @@ struct ChatView: View {
         .task { await chat.open() }
         .onDisappear { chat.close() }
         .navigationTitle(agent)
-        .navigationBarTitleDisplayMode(.inline)
+        .buzzPage(palette)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(agent).font(.system(.subheadline, design: .monospaced).bold())
+                        .accessibilityIdentifier("chat-title-\(agent)")
+                    if let record = hub.agent(agent) {
+                        Text(record.model ?? record.harness).font(.system(.caption2, design: .monospaced))
+                            .foregroundStyle(palette.textDim)
+                    }
+                }.lineLimit(1)
+            }
             if canReply {
                 ToolbarItem(placement: .topBarTrailing) {
                     NavigationLink(value: Route.screen(agent)) {
@@ -55,9 +68,9 @@ struct ChatView: View {
                 SendField(hub: hub, destination: .agent(agent), prompt: "Message \(agent)")
                     .padding(.horizontal)
                     .padding(.vertical, 6)
-                    .background(.bar)
+                    .background(palette.bg2)
             } else {
-                Text("Read only").foregroundStyle(.secondary)
+                Text("Read only").foregroundStyle(palette.textDim)
             }
         }
     }
@@ -65,6 +78,7 @@ struct ChatView: View {
 
 struct ThreadView: View {
     let hub: Hub
+    @Environment(\.buzz) private var palette
     let id: Int
     @State private var detail: BuzzTask?
     @State private var loadError: String?
@@ -79,8 +93,8 @@ struct ThreadView: View {
             if let loadError { Notice(message: loadError) }
             if let task = current ?? detail {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(task.title).font(.title2.bold()).accessibilityIdentifier("sample-thread")
-                    Text(task.status.label).font(.subheadline.bold()).foregroundStyle(.secondary)
+                    Text(task.title).font(.headline).accessibilityIdentifier("sample-thread")
+                    Text(task.status.label).font(.subheadline.bold()).foregroundStyle(palette.textDim)
                     if let text = task.details ?? detail?.details { Text(text).textSelection(.enabled) }
                     if let note = task.note ?? detail?.note { Text(note).textSelection(.enabled) }
                 }
@@ -102,7 +116,9 @@ struct ThreadView: View {
                     by: comment.isFromOwner ? "You" : comment.author, date: comment.date,
                     text: comment.text, mine: comment.isFromOwner,
                     reply: comment.replyTo.flatMap { thread.comment($0)?.text },
-                    attachmentCount: comment.attachments.count)
+                    attachmentCount: comment.attachments.count
+                )
+                .accessibilityIdentifier("comment-\(comment.id)")
             }
             ForEach(thread.outgoing) { item in
                 PendingRow(hub: hub, item: item)
@@ -118,12 +134,12 @@ struct ThreadView: View {
             }
         }
         .navigationTitle("Task #\(String(id))")
-        .navigationBarTitleDisplayMode(.inline)
+        .buzzPage(palette)
         .safeAreaInset(edge: .bottom) {
             SendField(hub: hub, destination: .task(id), prompt: "Add a comment")
                 .padding(.horizontal)
                 .padding(.vertical, 6)
-                .background(.bar)
+                .background(palette.bg2)
         }
     }
 }

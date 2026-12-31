@@ -6,26 +6,31 @@
     /// misspelled sample argument must never fall back to a stored hub.
     struct Sample: View {
         let name: String
+        var light = false
         @State private var hub = Hub.preview(
             SampleData.snapshot, unread: ["Dewdrop": 1, "Daybreak": 1],
             comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]
         )
 
         var body: some View {
+            content.buzzTheme(
+                light || name == "light" || name == "light-chat" ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
+        }
+
+        @ViewBuilder private var content: some View {
             switch name {
             case "connect":
                 ConnectView { _ in }
-            case "agents":
+            case "agents", "light":
                 Home(hub: hub, changeHub: {})
+            case "exercise", "exercise-chat", "exercise-thread":
+                Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
             case "tasks":
                 Home(hub: hub, tab: .tasks, changeHub: {})
-            case "chat":
-                NavigationStack {
-                    ChatView(hub: hub, agent: "Dewdrop")
-                        .navigationDestination(for: Route.self) { _ in Terminal(hub: hub, agent: "Dewdrop") }
-                }
+            case "chat", "light-chat":
+                SampleChat(hub: hub)
             case "thread":
                 NavigationStack { ThreadView(hub: hub, id: 42) }
             case "screen":
@@ -36,10 +41,52 @@
         }
     }
 
+    // Start at the detail with a real back stack, independent of tapping a list row.
+    private struct SampleChat: View {
+        let hub: Hub
+        @State private var path: [Route] = [.chat("Dewdrop")]
+
+        var body: some View {
+            NavigationStack(path: $path) {
+                AgentsView(hub: hub).navigationDestination(for: Route.self) { route in
+                    switch route {
+                    case .chat(let name): ChatView(hub: hub, agent: name)
+                    case .screen(let name): Terminal(hub: hub, agent: name)
+                    case .thread(let id): ThreadView(hub: hub, id: id)
+                    }
+                }
+            }
+        }
+    }
+
+    private struct Exercise: View {
+        let name: String
+        @State private var hub = Hub(
+            try! HubAddress("https://hub.example"),
+            folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+            transport: ExerciseHub()
+        )
+
+        var body: some View {
+            Group {
+                if hub.snapshot == nil {
+                    ProgressView()
+                } else if name == "exercise-chat" {
+                    SampleChat(hub: hub)
+                } else if name == "exercise-thread" {
+                    NavigationStack { ThreadView(hub: hub, id: 42) }
+                } else {
+                    Home(hub: hub, tab: .waiting, changeHub: {})
+                }
+            }
+            .onAppear { hub.start() }
+        }
+    }
+
     @MainActor
     private func variants(_ name: String) -> some View {
         Group {
-            Sample(name: name).preferredColorScheme(.light).previewDisplayName("Light")
+            Sample(name: name, light: true).previewDisplayName("Light")
             Sample(name: name).preferredColorScheme(.dark).previewDisplayName("Dark")
             Sample(name: name).dynamicTypeSize(.accessibility3).previewDisplayName("Large text")
         }

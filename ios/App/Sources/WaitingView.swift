@@ -3,22 +3,26 @@ import SwiftUI
 
 struct WaitingView: View {
     let hub: Hub
+    @Environment(\.buzz) private var palette
 
     var body: some View {
         let cards = hub.answerCards
         List {
             ForEach(cards) { card in
-                Section { QuestionCard(hub: hub, card: card) }
+                QuestionCard(hub: hub, card: card).buzzRow(palette)
             }
         }
-        .listSectionSpacing(.compact)
+        .listStyle(.plain)
+        .buzzPage(palette)
         .navigationTitle("Waiting")
         .refreshable { await hub.refresh() }
         .overlay {
             if cards.isEmpty && hub.snapshot != nil {
                 ContentUnavailableView(
                     "Nothing waiting", systemImage: "checkmark.circle",
-                    description: Text("Questions for you will appear here."))
+                    description: Text("Questions for you will appear here.")
+                )
+                .accessibilityIdentifier("waiting-empty")
             }
         }
         .scrollDismissesKeyboard(.interactively)
@@ -26,13 +30,14 @@ struct WaitingView: View {
 }
 
 private struct QuestionCard: View {
+    @Environment(\.buzz) private var palette
     let hub: Hub
     let card: AnswerCard
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(card.agent).font(.headline)
+                Text(card.agent).font(.system(.subheadline, design: .monospaced).bold())
                 Spacer()
                 if let question = card.questions.first { TimeLabel(date: question.message.date) }
             }
@@ -51,8 +56,9 @@ private struct QuestionCard: View {
                 }
                 Text(question.text).textSelection(.enabled)
                     .accessibilityIdentifier("sample-waiting")
+                if question.canClose { CloseQuestion(hub: hub, question: question) }
                 if let reason = question.reason, !reason.isEmpty {
-                    Text(reason).font(.footnote).foregroundStyle(.secondary)
+                    Text(reason).font(.footnote).foregroundStyle(palette.textDim)
                 }
             }
             if !card.questions.isEmpty && !card.originalText.isEmpty
@@ -71,15 +77,53 @@ private struct QuestionCard: View {
                 Text("This sender cannot receive replies.").font(.footnote)
                 Text(hub.drafts[card.id].text).textSelection(.enabled)
             }
-        }
-        .padding(.vertical, 6)
-        NavigationLink(value: Route.chat(card.agent)) {
-            Label("Open chat", systemImage: "bubble.left")
-        }
-        ForEach(Set(card.questions.flatMap(\.taskIDs)).sorted(), id: \.self) { id in
-            NavigationLink(value: Route.thread(id)) {
-                Label("Task #\(String(id))", systemImage: "checklist")
+            ScrollView(.horizontal) {
+                HStack(spacing: 22) {
+                    NavigationLink("Open chat", value: Route.chat(card.agent)).frame(minHeight: 44)
+                    ForEach(Set(card.questions.flatMap(\.taskIDs)).sorted(), id: \.self) { id in
+                        NavigationLink("Task #\(String(id))", value: Route.thread(id)).frame(minHeight: 44)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .font(.system(.footnote, design: .monospaced))
             }
         }
+        .padding(.top, 8)
+    }
+}
+
+private struct CloseQuestion: View {
+    let hub: Hub
+    let question: Question
+    @State private var pending: Question?
+    @State private var confirming = false
+    @State private var closing = false
+    @State private var problem: String?
+
+    var body: some View {
+        Button("No answer needed") {
+            pending = question
+            confirming = true
+        }
+        .frame(minHeight: 44)
+        .buttonStyle(.borderless)
+        .font(.callout)
+        .disabled(closing)
+        .confirmationDialog(
+            "Close without replying?", isPresented: $confirming,
+            titleVisibility: .visible, presenting: pending
+        ) { original in
+            Button("Close question") {
+                closing = true
+                problem = nil
+                Task {
+                    defer { closing = false }
+                    do { try await hub.close(original) } catch { problem = error.localizedDescription }
+                }
+            }
+        } message: { original in
+            Text(original.text)
+        }
+        if let problem { Notice(message: problem) }
     }
 }

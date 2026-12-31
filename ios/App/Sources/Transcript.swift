@@ -12,7 +12,7 @@ struct Transcript<ID: Hashable, Rows: View>: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     rows()
                     Color.clear.frame(height: 1).id(bottom)
                 }
@@ -20,6 +20,9 @@ struct Transcript<ID: Hashable, Rows: View>: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            // Keyboard and growing composer resize the viewport. Follow it
+            // only when reading the newest messages.
+            .defaultScrollAnchor(atEnd ? .bottom : nil, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height - geometry.visibleRect.maxY < 48
             } action: { _, nearEnd in
@@ -58,38 +61,49 @@ struct Bubble: View {
     var status: String?
     var detail: String?
     var attachmentCount = 0
+    var chat = false
+    var showTime = true
+    @Environment(\.buzz) private var palette
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    author
-                    timestamp
-                }
-                VStack(alignment: .leading) {
-                    author
-                    timestamp
+            if chat {
+                if showTime { timestamp }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        author
+                        timestamp
+                    }
+                    VStack(alignment: .leading) {
+                        author
+                        timestamp
+                    }
                 }
             }
             if let reply {
                 Label(reply, systemImage: "arrowshape.turn.up.left")
-                    .font(.callout).lineLimit(3).foregroundStyle(.secondary)
+                    .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
             Text(text).textSelection(.enabled)
+                .accessibilityLabel(chat ? "\(by): \(text)" : text)
             if attachmentCount > 0 {
                 Label("Attachments available on the web (\(attachmentCount))", systemImage: "paperclip")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(palette.textDim)
             }
             if let status {
                 Text(status).font(.caption.bold()).foregroundStyle(.tint)
                 if let detail { Text(detail).font(.caption) }
             }
         }
-        .padding(12)
+        .padding(.horizontal, 11).padding(.vertical, 8)
         .background(
-            mine ? Color.accentColor.opacity(0.13) : Color(.secondarySystemBackground),
-            in: RoundedRectangle(cornerRadius: 18)
+            mine ? palette.accent.opacity(0.14) : palette.panel,
+            in: RoundedRectangle(cornerRadius: 10)
         )
+        .overlay {
+            RoundedRectangle(cornerRadius: 10).strokeBorder(mine ? palette.accentDim : palette.line)
+        }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .accessibilityElement(children: .combine)
@@ -101,6 +115,6 @@ struct Bubble: View {
 
     private var timestamp: some View {
         Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(palette.textDim)
     }
 }

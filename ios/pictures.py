@@ -7,7 +7,8 @@ import sys
 source, output = map(Path, sys.argv[1:])
 output.mkdir()
 tests = json.loads((source / "manifest.json").read_text())
-for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen"):
+for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
+               "light-agents", "light-chat", "keyboard"):
     matches = [
         a["exportedFileName"]
         for test in tests

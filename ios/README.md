@@ -45,3 +45,15 @@ swift test                   # in ios/BuzzKit: without the private hub
 ```
 
 `test.sh` needs Swift 6.2 or newer and `PYTHON`, a Python with this repo's packages. The hub it starts takes a free port, has no terminals, and never touches a hub in use.
+
+## Appearance
+
+Choose a theme in Settings on the Agents tab. The first theme in the dashboard
+list is also the iPhone default. After changing the dashboard palette, run
+`python3 ios/themes.py` and include the regenerated `WebThemes.swift`.
+`tests/test_ios_themes.py` checks that they agree.
+
+The app uses the system monospace face for names, controls and times. Section
+titles use Iowan Old Style italic when installed, with the system serif as a
+fallback. The system body face gives message previews more room. No fonts ship
+with the app. All three use Dynamic Type.
