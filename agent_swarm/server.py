@@ -127,7 +127,7 @@ def create_app(
             token = bearer
             if token.startswith(service_credentials.TOKEN_PREFIX):
                 if request.method != "POST" or request.url.path != service_credentials.DELIVERY_PATH:
-                    return JSONResponse({"detail": "service credentials only allow delivery to the owner"},
+                    return JSONResponse({"detail": "service credentials only allow sending"},
                                         status_code=403)
                 name = services.name_for_token(hub.conn, token)
                 if name is None:

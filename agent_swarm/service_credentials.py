@@ -5,6 +5,7 @@ import re
 import secrets
 import stat
 import tempfile
+import unicodedata
 from pathlib import Path
 
 from . import config
@@ -19,6 +20,29 @@ DELIVERY_PATH = "/service-senders/deliver"
 def validate_name(name: str) -> None:
     if not re.fullmatch(NAME_PATTERN, name):
         raise ValueError("invalid service name (use lowercase letters, digits and hyphens)")
+
+
+def is_service(handle: str) -> bool:
+    return handle.startswith(HANDLE_PREFIX)
+
+
+def _hidden(char: str) -> bool:
+    """A character that ends a paste, or that an agent reads and the owner
+    does not see in the chat. Two joiners are part of some scripts and emoji."""
+    return (unicodedata.category(char) in ("Cc", "Cf", "Cs") and char not in "\n\r\t\u200c\u200d"
+            or "\U000e0000" <= char <= "\U000e0fff")
+
+
+def check_for_agent(content: str, context: str | None) -> None:
+    """Refuse text that could pass for more than a service's message once it
+    is typed, or that the owner cannot see: brackets or a line
+    break in the context can end the header (tmux.format_message)."""
+    if any(map(_hidden, content)):
+        raise ValueError("message text for a queen may contain no control characters or invisible characters")
+    if not content.strip("\u200c\u200d \n\r\t"):
+        raise ValueError("message text must be nonempty")
+    if context is not None and not re.fullmatch(r"[\w .,:;/#()+'&-]{1,80}", context):
+        raise ValueError("context for a queen is one line of up to 80 letters, digits, spaces and . , : ; / # ( ) + ' & -")
 
 
 def token_path(name: str) -> Path:

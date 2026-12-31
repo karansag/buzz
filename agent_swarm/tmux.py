@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from . import harnesses, input_guard
+from . import harnesses, input_guard, service_credentials
 from .input_guard import Uncertain  # noqa: F401 - raised by this module's operations
 
 # Panes are addressed by tmux's pane id (%N), which never changes or gets
@@ -635,14 +635,21 @@ def capture_pane(pane: str, colors: bool = False, *, join: bool = True) -> tuple
     return out.stdout, None
 
 
+def quoted(text: str) -> str:
+    """Each line behind "> ", whatever ends a line."""
+    return "\n".join(f"> {line}".rstrip() for line in text.splitlines())
+
+
 def format_message(
     sender: str, context: str | None, content: str, *, owner_reply_reminder: bool = True,
 ) -> str:
     """Compose the inbound message body that lands in the recipient's pane."""
     head = f"[agent-msg from {sender}"
+    if service := service_credentials.is_service(sender):
+        head += " · automated, not the owner"
     if context:
         head += f" · {context}"
-    head += "] "
+    head += "]\n\n" if service else "] "
     if sender == "owner" and owner_reply_reminder:
         head += (
             'Reply via `buzz send --to owner --message "..."` '

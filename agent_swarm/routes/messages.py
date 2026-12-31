@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .. import attachments, db, service_credentials
 from .waiting import Id, offer
 from ..db import decisions, messages as message_store, services
-from ..hub import ActorFields, Hub, OWNER, Replayed, read_json
+from ..hub import ActorFields, HELD_QUEUED, Hub, OWNER, Replayed, read_json
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +81,16 @@ class ServiceRegistration(ActorFields):
     model_config = ConfigDict(extra="forbid")
 
     token_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ServiceGrant(ActorFields):
+    model_config = ConfigDict(extra="forbid")
+
+    team: str = Field(min_length=1)
+    revoke: bool = False
+
+
+SERVICE_CANNOT_READ = "a svc: sender is a program that only sends; it cannot read a reply"
 
 
 class ServiceMessage(BaseModel):
@@ -233,12 +243,80 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             raise HTTPException(status_code=404, detail="unknown service sender")
         return {"ok": True}
 
+    def _grants(name: str) -> dict:
+        if not services.exists(hub.conn, name):
+            raise HTTPException(status_code=404, detail="unknown service sender")
+        teams = [db.get_team(hub.conn, team_id) for team_id in services.granted_teams(hub.conn, name)]
+        return {"ok": True, "sender": service_credentials.HANDLE_PREFIX + name,
+                "per_day": services.QUEEN_MESSAGES_PER_DAY,
+                "teams": [{"id": t["id"], "name": t["name"]} for t in teams if t]}
+
+    @app.get("/service-senders/{name}/grants")
+    def service_grants(name: str, _: None = Depends(hub.require_owner)):
+        return _grants(name)
+
+    @app.post("/service-senders/{name}/grants")
+    def grant_service(name: str, req: ServiceGrant, request: Request):
+        """Let a service message the queen of one team, or end that."""
+        if hub.actor(request, req) != OWNER:
+            raise HTTPException(status_code=403, detail="only the owner can change what a service may do")
+        _grants(name)
+        team = hub.find_team(req.team.strip())
+        done = (services.ungrant if req.revoke else services.grant)(hub.conn, name, team["id"])
+        if not done:
+            raise HTTPException(status_code=404 if req.revoke else 409, detail=(
+                "the service has no permission for that team" if req.revoke else "the service or the team was just removed"))
+        return {**_grants(name), "team": {"id": team["id"], "name": team["name"]}}
+
+    def _service_to_queen(req: ServiceMessage) -> dict:
+        """Queue a service's message for a team's queen, or refuse and store nothing.
+
+        The hub's drainer types it, never this request: a sender that gave up
+        waiting for its answer would send again what is still to be typed.
+        """
+        try:
+            team = hub.find_team(req.recipient[len("queen:"):].strip(), among=services.granted_teams(hub.conn, req.name))
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            # The same words whether or not there is such a team.
+            raise HTTPException(status_code=403, detail="the service has no permission to message that team's queen; "
+                                "only the owner can give it (buzz service-grant)") from exc
+        context = (req.context or "").strip() or None
+        try:
+            service_credentials.check_for_agent(req.content, context)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        queen = db.get_recipient(hub.conn, team["queen"]) if team["queen"] else None
+        if queen is None:
+            raise HTTPException(status_code=409, detail="nothing was sent: the team has no queen")
+        stored = services.sent_lately(hub.conn, req.name, queen, req.content, context)
+        if stored is None:
+            node = hub.node_of(queen)
+            if reason := hub.offline(queen, node, hub.try_snapshot(node, fresh=True)):
+                raise HTTPException(status_code=409, detail="nothing was sent: the team's queen is not running "
+                                    f"({reason.removeprefix('recipient offline: ')})")
+            try:
+                stored = services.hold_for_queen(hub.conn, req.name, team["id"], queen, req.content, context, HELD_QUEUED)
+            except message_store.ServiceMessageLimit as exc:
+                raise HTTPException(status_code=429, detail=f"nothing was sent: {services.QUEEN_MESSAGES_PER_DAY} "
+                                    "messages to queens in 24 hours is the limit",
+                                    headers={"Retry-After": str(exc.retry_after)}) from exc
+            if stored is None:
+                raise HTTPException(status_code=409, detail="nothing was sent: the team's queen or the permission "
+                                    "changed just now; try again")
+            hub.wake_drain(queen["user_id"])
+        return {"ok": True, "status": stored["status"], "message_id": stored["id"],
+                "team": {"id": team["id"], "name": team["name"]}}
+
     @app.post(service_credentials.DELIVERY_PATH)
     def service_delivery(req: ServiceMessage, request: Request):
         if request.state.principal.service != req.name:
             raise HTTPException(status_code=403, detail="a matching service token is required")
-        if req.recipient != OWNER:
-            raise HTTPException(status_code=403, detail="service senders can only message the owner")
+        to_queen = req.recipient.lower().startswith("queen:")
+        if req.recipient != OWNER and (req.notify or not to_queen):
+            raise HTTPException(status_code=403, detail="service senders can only message the owner, and notify nobody else; "
+                                "a queen is addressed by team")
         sender = service_credentials.HANDLE_PREFIX + req.name
         if req.notify:
             if len(req.content) > db.MAX_TEXT_LENGTH:
@@ -246,6 +324,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return _notify(sender, req.content, req.context)
         if not req.content.strip() or "\0" in req.content:
             raise HTTPException(status_code=422, detail="message text must be nonempty and contain no NUL characters")
+        if to_queen:
+            return _service_to_queen(req)
         try:
             mid = message_store.record_service_message(hub.conn, sender, req.content, req.context)
         except message_store.ServiceMessageLimit as exc:
@@ -265,7 +345,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         original = _reply_original(req.reply_to)
         target, via_team = _queen_target(req.recipient)
         if target.startswith(service_credentials.HANDLE_PREFIX):
-            raise HTTPException(status_code=403, detail="service senders cannot receive messages")
+            raise HTTPException(status_code=403, detail=SERVICE_CANNOT_READ)
         if target == OWNER:
             # Messages to the human are recorded for the dashboard, not
             # injected into a pane.
@@ -382,7 +462,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     @app.post("/owner/send")
     def owner_send(req: OwnerSendReq, _: None = Depends(hub.require_owner)):
         if req.recipient.startswith(service_credentials.HANDLE_PREFIX):
-            raise HTTPException(status_code=403, detail="service senders cannot receive messages")
+            raise HTTPException(status_code=403, detail=SERVICE_CANNOT_READ)
         content = _checked_content(req.content, req.attachments)
         if req.client_id and (earlier := db.message_by_client_id(hub.conn, OWNER, req.client_id)):
             hub.require_same(earlier, req.recipient, content, req.context, req.attachments, req.reply_to)

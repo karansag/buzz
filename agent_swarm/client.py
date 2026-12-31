@@ -599,13 +599,14 @@ def cmd_autoregister(args: argparse.Namespace) -> int:
     return 0
 
 
-def _service_delivery(name: str, content: str, context: str | None, *, notify: bool = False) -> int:
+def _service_delivery(name: str, content: str, context: str | None, *, recipient: str = "owner",
+                      notify: bool = False) -> int:
     try:
         path = service_credentials.token_path(name)
         token = service_credentials.read_token(path)
     except (OSError, ValueError) as exc:
         raise HubError(f"cannot load service credential for {name}: {exc}") from exc
-    payload = {"name": name, "recipient": "owner", "content": content, "context": context, "notify": notify}
+    payload = {"name": name, "recipient": recipient, "content": content, "context": context, "notify": notify}
     return _report(hub_request("POST", service_credentials.DELIVERY_PATH,
                                json=payload, timeout=10, service_token=token))
 
@@ -647,9 +648,11 @@ def cmd_send(args: argparse.Namespace) -> int:
     if args.message is None and not attach and not asks:
         raise HubError("give --message, --attach, or both")
     if name := getattr(args, "as_service", None):
-        if args.to != "owner" or args.pane or args.reply_to is not None or attach:
-            raise HubError("service sends require --to owner and do not accept --pane, --reply-to or --attach")
-        return _service_delivery(name, args.message, args.context)
+        if (args.to != "owner" and not args.to_queen) or args.pane or args.reply_to is not None or attach:
+            raise HubError("service sends require --to owner or --to-queen TEAM, and do not accept --pane, "
+                           "--reply-to or --attach")
+        return _service_delivery(name, args.message, args.context,
+                                 recipient=f"queen:{args.to_queen}" if args.to_queen else "owner")
     who = caller(getattr(args, "pane", None))
     if not _identify_or_explain(who):
         return 2
@@ -688,6 +691,16 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return _report(hub_request("POST", "/notify", json=payload, timeout=10))
 
 
+def _owner_or_agent(args: argparse.Namespace) -> dict:
+    """Identity fields for a command that the owner may give from any shell:
+    those of the agent it runs in, or none with --as-owner or outside a pane."""
+    if not args.as_owner:
+        who = caller()
+        if who["agent_id"] or who["pane_verified"]:
+            return _identity_payload(who)
+    return {}
+
+
 def cmd_service_token(args: argparse.Namespace) -> int:
     try:
         service_credentials.validate_name(args.name)
@@ -704,11 +717,7 @@ def cmd_service_token(args: argparse.Namespace) -> int:
         print(token_hash)
         return 0
 
-    identity = {}
-    if not args.as_owner:
-        who = caller()
-        if who["agent_id"] or who["pane_verified"]:
-            identity = _identity_payload(who)
+    identity = _owner_or_agent(args)
     # The bearer stays in the local private file. Only its verifier is registered.
     body = hub_request("POST", f"/service-senders/{args.name}/token",
                        json={**identity, "token_hash": token_hash}).json()
@@ -724,6 +733,30 @@ def cmd_service_revoke(args: argparse.Namespace) -> int:
     except ValueError as exc:
         raise HubError(str(exc)) from exc
     return _report(hub_request("DELETE", f"/service-senders/{args.name}/token"))
+
+
+def cmd_service_grant(args: argparse.Namespace) -> int:
+    try:
+        service_credentials.validate_name(args.name)
+    except ValueError as exc:
+        raise HubError(str(exc)) from exc
+    path = f"/service-senders/{args.name}/grants"
+    if args.team is None:
+        if args.revoke:
+            raise HubError("--revoke needs --team")
+        body = hub_request("GET", path).json()
+        teams = ", ".join(f"{t['name']} (team {t['id']})" for t in body["teams"])
+        print(f"{body['sender']} may message the owner" + (f" and the queen of: {teams}" if teams else " and no queen"))
+        return 0
+    body = hub_request("POST", path, json={**_owner_or_agent(args), "team": args.team, "revoke": args.revoke}).json()
+    team = f"{body['team']['name']} (team {body['team']['id']})"
+    if args.revoke:
+        print(f"Removed: {body['sender']} can no longer message the queen of {team}.")
+    else:
+        print(f"Allowed: {body['sender']} can send the queen of {team}, whoever that is at the time, up to "
+              f"{body['per_day']} messages in 24 hours. It cannot read replies or message any other agent.\n"
+              f"To take it back: buzz service-grant {args.name} --team {body['team']['id']} --revoke")
+    return 0
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -1864,7 +1897,8 @@ def main(argv: list[str] | None = None) -> int:
     snd.add_argument("--context")
     snd.add_argument("--reply-to", type=int, help="id of the message this responds to")
     snd.add_argument("--pane", help="the agent's tmux pane, when this process isn't in it")
-    snd.add_argument("--as-service", metavar="NAME", help="use a service credential (owner only)")
+    snd.add_argument("--as-service", metavar="NAME", help="use a service credential: to the owner, or to a queen "
+                     "the owner allowed (service-grant)")
     snd.set_defaults(func=cmd_send)
 
     ntf = sub.add_parser("notify", help="notify the owner about a result or a blocking decision")
@@ -1905,6 +1939,14 @@ def main(argv: list[str] | None = None) -> int:
     revoke = sub.add_parser("service-revoke", help="revoke a service token on the hub (owner only)")
     revoke.add_argument("name")
     revoke.set_defaults(func=cmd_service_revoke)
+
+    grant = sub.add_parser("service-grant", help="let a service message the queen of one team (owner only); "
+                           "without --team, show what it may do")
+    grant.add_argument("name")
+    grant.add_argument("--team", help="team name or id")
+    grant.add_argument("--revoke", action="store_true", help="take the permission for --team away")
+    grant.add_argument("--as-owner", action="store_true", help="for the owner, inside a tmux pane")
+    grant.set_defaults(func=cmd_service_grant)
 
     msg = sub.add_parser("messages", help="recent messages, for history (delivery is push; do not poll)")
     msg.add_argument("--user")

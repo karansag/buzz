@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from .. import config
+from .. import config, service_credentials
 from .connection import _writes
 from .messages import _message, record_message
 from .recipients import SESSION_FIELDS, WAY_BACK, get_recipient, is_retired, record_harness_switch, set_session
@@ -34,6 +34,7 @@ def claim_head(conn: sqlite3.Connection, recipient: str, message_id: int, regist
     Only while it is still `message_id`, sent to the lineage of
     `registration`, and the agent's registration and launch are still the
     ones the caller checked: anything that changed since is checked again.
+    A service's message also needs its grant for this queen, at this moment.
     One UPDATE decides the claim, so two drains of the same agent cannot
     both take a row. With `resume_token`, the claim also takes that
     agy resume's one message before it registers, in the same transaction:
@@ -43,10 +44,13 @@ def claim_head(conn: sqlite3.Connection, recipient: str, message_id: int, regist
         "UPDATE messages SET status='pending', delivery_error=NULL, typed_at=? "
         "WHERE id=? AND status='held' AND lineage IS ? "
         "AND id=(SELECT MIN(id) FROM messages WHERE recipient=? AND status='held') "
+        "AND (sender NOT GLOB ? || '*' OR EXISTS(SELECT 1 FROM service_grants g JOIN teams t ON t.id=g.team_id "
+        "WHERE ? || g.name=messages.sender AND t.queen=messages.recipient)) "
         "AND EXISTS(SELECT 1 FROM recipients WHERE user_id=? AND lineage IS ? AND registered_at=? "
         "AND tmux_pane=? AND tmux_server IS ? AND node IS ? AND flavor IS ? AND agent_id IS ?) "
         "AND (SELECT token || ':' || generation || ':' || state FROM launches WHERE user_id=?) IS ?",
-        (time.time(), message_id, registration.get("lineage"), recipient, recipient, registration.get("lineage"),
+        (time.time(), message_id, registration.get("lineage"), recipient,
+         service_credentials.HANDLE_PREFIX, service_credentials.HANDLE_PREFIX, recipient, registration.get("lineage"),
          registration["registered_at"], registration["tmux_pane"], registration.get("tmux_server"),
          registration.get("node"), registration.get("flavor"), registration.get("agent_id"), recipient,
          f"{launch_row['token']}:{launch_row['generation']}:{launch_row['state']}" if launch_row else None),
@@ -117,6 +121,12 @@ def fail_held(conn: sqlite3.Connection, recipient: str, reason: str,
               tell: Callable[[list[dict]], list[dict]]) -> list[str]:
     """End every held message to an agent that no longer exists. `tell`: see _fail."""
     return _fail(conn, "recipient=?", (recipient,), reason, tell)
+
+
+@_writes
+def fail_one(conn: sqlite3.Connection, message_id: int, reason: str) -> None:
+    """End one held message, without a notice to anyone."""
+    _fail(conn, "id=?", (message_id,), reason, lambda failed: [])
 
 
 def _fail(conn: sqlite3.Connection, where: str, params: tuple, reason: str,

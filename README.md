@@ -200,8 +200,8 @@ buzz notify --as-service litter-watch "Litter box needs attention"
 Run these as the account that owns the token file. The sender appears as
 `svc:litter-watch` in the owner's Chats. Each service can send 30 plain
 messages per rolling hour. Notifications have the usual five-minute interval
-per sender and share a six-per-UTC-day budget across services. Service credentials can send only to the owner and
-cannot read messages or act as a node. Use the CLI's exit code to detect a
+per sender and share a six-per-UTC-day budget across services. Service credentials can send only to the owner, unless
+the owner allows one team's queen (below), and cannot read messages or act as a node. Use the CLI's exit code to detect a
 delivery failure.
 
 For a systemd service on another machine, run `buzz service-token wifi-watch
@@ -211,6 +211,20 @@ which enrolls the credential without moving the token file. Set `hub` to the HTT
 `~/.agent-swarm/node.toml` (an existing Buzz installation can reuse its
 current config). A node token and tmux are unnecessary. If the service
 doesn't have Buzz on its PATH, use the installed executable's absolute path.
+
+The owner can let one service message the queen of one team:
+
+```sh
+buzz service-grant security-review --team system            # --revoke takes it away; without --team it shows what is allowed
+buzz send --as-service security-review --to-queen system --context "weekly review" --message "The review is due."
+```
+
+The hub finds the queen at each send. The message arrives as a quote under
+`[agent-msg from svc:security-review · automated, not the owner · weekly review]`.
+Exit code 0 means that it is in the queen's queue. An error means that nothing
+was stored: no permission, no queen, the queen is not running, or more than five messages in
+24 hours. If the command timed out, send it again: the same text within three hours is
+one message. Revoking the service or deleting the team ends the permission.
 
 The owner can revoke a credential with `buzz service-revoke litter-watch`.
 To replace it, revoke it, remove the old credential file on the service host,

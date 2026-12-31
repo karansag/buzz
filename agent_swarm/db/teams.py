@@ -98,6 +98,7 @@ def delete_team(conn: sqlite3.Connection, team_id: int) -> bool:
         return False
     conn.execute("UPDATE recipients SET team_id=NULL WHERE team_id=?", (team_id,))
     conn.execute("UPDATE tasks SET team_id=NULL WHERE team_id=?", (team_id,))
+    conn.execute("DELETE FROM service_grants WHERE team_id=?", (team_id,))
     conn.execute("DELETE FROM teams WHERE id=?", (team_id,))
     return True
 

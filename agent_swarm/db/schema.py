@@ -252,6 +252,14 @@ CREATE TABLE IF NOT EXISTS service_senders (
     token_hash TEXT NOT NULL UNIQUE
 );
 
+-- Which team's queen a service may message besides the owner. Only the owner
+-- gives one. It ends with the service or the team.
+CREATE TABLE IF NOT EXISTS service_grants (
+    name       TEXT NOT NULL,
+    team_id    INTEGER NOT NULL,
+    PRIMARY KEY (name, team_id)
+);
+
 -- Bundles already taken in, so importing the same export twice does not
 -- duplicate its tasks and history.
 CREATE TABLE IF NOT EXISTS imports (

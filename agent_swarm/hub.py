@@ -28,7 +28,8 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, stuck, tmux, unblock_monitor, undelivered
+from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, service_credentials, stuck, tmux, unblock_monitor, undelivered
+from .db import services
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -1303,9 +1304,10 @@ class Hub:
             return False
         return self.is_alive(user_id)
 
-    def find_team(self, ref: str) -> dict:
-        """A team by name (case-insensitive) or id; 404 or 409 otherwise."""
-        teams = db.list_teams(self.conn)
+    def find_team(self, ref: str, among: list[int] | None = None) -> dict:
+        """A team by name (case-insensitive) or id; 404 or 409 otherwise.
+        `among`: only these ids, so a refusal says nothing about any other."""
+        teams = [t for t in db.list_teams(self.conn) if among is None or t["id"] in among]
         named = [t for t in teams if t["name"].casefold() == ref.casefold()]
         found = [t for t in teams if str(t["id"]) == ref.lstrip("0")] or named
         if not found:
@@ -1707,6 +1709,11 @@ class Hub:
                         self.conn, user_id, current.get("lineage"), reason, self.failure_notices(
                             "another agent has that name now; send it again if it still applies", until)))
                     continue
+                if service_credentials.is_service(head["sender"]) and not services.may_reach(
+                        self.conn, head["sender"].removeprefix(service_credentials.HANDLE_PREFIX), user_id):
+                    db.held.fail_one(self.conn, head["id"], "not delivered: the owner removed the service's "
+                                     "permission, or this agent is no longer the team's queen")
+                    continue
                 ready = self.release(current)
                 if ready.blocker:
                     db.held.note_reason(self.conn, user_id, f"held: {ready.blocker}")
@@ -1972,7 +1979,8 @@ class Hub:
                 except sqlite3.Error:
                     log.exception("could not read board hint for %s", user_id)
             suffix = "\n\n" + hint[1] if hint else ""
-            body = tmux.format_message(sender, row.get("context"), reply_note + row["content"] + suffix,
+            content = tmux.quoted(row["content"]) if service_credentials.is_service(sender) else row["content"]
+            body = tmux.format_message(sender, row.get("context"), reply_note + content + suffix,
                                        owner_reply_reminder=reminder)
             if not db.held.note_typed(self.conn, row["id"], (recipient.get("message_prefix") or "") + body,
                                       recipient.get("agent_id"), recipient.get("flavor")):
