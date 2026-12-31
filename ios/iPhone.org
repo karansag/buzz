@@ -8,7 +8,10 @@ pay, submit an app or give anyone your credentials.
 * Quick start if the project is ready on your Mac
 
 1. In Terminal run =open ~/buzz-iphone/ios/App/Buzz.xcodeproj=. You should
-   see the Buzz project. If the file is missing, use the full steps below.
+   see the Buzz project. If Xcode asks to install components on first
+   launch, allow it and enter your Mac password when prompted. Wait for
+   installation to finish, then run the same command again. If the project
+   is missing, use the full steps below.
 2. In Xcode → Settings → Apple Accounts, sign in with your Apple Account.
    Look for your name and “Personal Team”.
 3. Plug in your unlocked iPhone, trust your Mac and pick the phone beside
@@ -30,33 +33,31 @@ won't load, check the Tailscale connection and the hub first.
 
 * 2. Prepare the project on the Mac
 
-Open Xcode once. Finish installing any components it asks for. In Terminal
-run =xcodebuild -version=. You should see the Xcode version and build number.
-If it reports only Command Line Tools, choose this Xcode under Xcode →
-Settings → Locations → Command Line Tools and try again.
-
-In Terminal, from a folder where you want a new checkout, run the following.
-If you already have a current Buzz checkout, just enter its =ios/App= folder.
+Open Xcode and finish installing any components it asks for. If you
+already have a current checkout, go to its =ios/App= folder. Otherwise
+run these commands in Terminal.
 
 #+begin_src sh
-git clone --depth 1 https://github.com/karansag/buzz.git
-cd buzz/ios/App
+git clone --depth 1 https://github.com/karansag/buzz.git ~/buzz-iphone
+cd ~/buzz-iphone/ios/App
 #+end_src
 
-You should see =project.yml= and =Sources= when you run =ls=. If
-=xcodegen --version= reports that the command is missing and you use
-Homebrew, run =brew install xcodegen=. Alternatively install
-[[https://github.com/yonaskolb/XcodeGen/releases][XcodeGen]] from its releases. Generate and open the project.
+You should see =project.yml= and =Sources= when you run =ls=. Run the
+[[#generate][project generation commands below]] from this folder. Then check that
+Xcode can load the project.
 
 #+begin_src sh
-xcodegen generate
-open Buzz.xcodeproj
+xcodebuild -list -project Buzz.xcodeproj
 #+end_src
 
-XcodeGen should print the path of the generated project. In Xcode you
-should see Buzz in the navigator and the local BuzzKit package. Keep this
-project for next week's install. Generating it again resets local signing
-choices.
+Look for the Buzz scheme and the Buzz and BuzzUITests targets. If a
+required plug-in fails to load, open Xcode, complete first-launch setup
+and retry the check. If the active developer directory points to Command
+Line Tools, select Xcode under Xcode → Settings → Locations → Command
+Line Tools and try again.
+
+Run =open Buzz.xcodeproj=. You should see Buzz in the navigator and the
+local BuzzKit package. Keep this project for next week's install.
 
 * 3. Add your account
 
@@ -122,11 +123,46 @@ phone, open the same Buzz.xcodeproj, pick the same phone and use Command-R
 again. Keep the same team and bundle identifier. Avoid deleting the app,
 which can remove drafts and messages still waiting to send.
 
-* After updating the source
+* Update Buzz on the phone
 
-If a new version adds or removes files, close the project, run
-=xcodegen generate= again in =ios/App= and reopen Buzz.xcodeproj.
-Choose the same team and bundle identifier again before pressing Command-R.
+Close the project in Xcode. In Terminal, run the following commands,
+using your own checkout path if different.
+
+#+begin_src sh
+cd ~/buzz-iphone/ios/App && git pull --ff-only
+#+end_src
+
+If Git reports an error, stop and resolve it before continuing. If the
+update adds or removes files or changes =project.yml=, run the generation
+block below again. Regenerating resets local signing choices.
+
+Run =open Buzz.xcodeproj=. If you regenerated the project, select the
+same team and bundle identifier. Connect your phone, select it in Xcode
+and press Command-R to install the update.
+
+* Generate the project without installing XcodeGen
+:PROPERTIES:
+:CUSTOM_ID: generate
+:END:
+
+From =ios/App=, paste the whole block into Terminal. It downloads the
+same XcodeGen release as the simulator build into a temporary folder and
+checks the archive before unpacking it. Nothing is added to your PATH.
+
+#+begin_src sh
+(
+  set -eu
+  tmp=$(mktemp -d)
+  curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+    https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$tmp/gen.zip"
+  echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $tmp/gen.zip" | shasum -a 256 -c -
+  unzip -q "$tmp/gen.zip" -d "$tmp"
+  "$tmp/xcodegen/bin/xcodegen" generate
+)
+#+end_src
+
+Look for =gen.zip: OK= and the path to =Buzz.xcodeproj=. If the checksum
+fails, stop. The remaining commands in the block will not run.
 
 * Apple's instructions
 
