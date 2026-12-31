@@ -832,7 +832,7 @@ def model_hub(monkeypatch, fake_hub):
         {"user_id": "stoat", "team_id": 7, "flavor": "pi", "model": "openrouter/x/y", "effort": None},
     ]
     posts = []
-    monkeypatch.setattr(cli, "caller", lambda *a, **k: {"pane": None, "agent_id": None})
+    monkeypatch.setattr(cli, "caller", lambda *a, **k: {"pane": None, "agent_id": None, "pane_verified": None})
 
     def answer(method, path, kwargs):
         if method == "GET":

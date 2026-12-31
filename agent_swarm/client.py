@@ -253,15 +253,18 @@ def caller(pane_arg: str | None = None, agent_id_arg: str | None = None) -> dict
     `pane_verified` is True when the pane was given explicitly or this process
     really runs inside it, False when it doesn't (a background host, or tmux's
     active-pane guess with no TMUX_PANE), None when that can't be checked.
+    A pane that the environment names and tmux does not know is kept, as not
+    verified: without it the hub would take the request as the owner's.
     """
     pane = pane_arg or current_pane()
+    gone = None if pane else own_pane_env()
     # in_tree is only ever the process-tree check, never an explicit --pane:
     # it is what lets the hub move a registration to a new session id.
-    in_tree = rex.terminal_for(pane).process_in_pane(pane) if pane else None
+    in_tree = rex.terminal_for(pane).process_in_pane(pane) if pane else False if gone else None
     verified: bool | None = True if pane_arg else in_tree
     harness, session = (None, agent_id_arg) if agent_id_arg else harness_session()
     return {
-        "pane": pane,
+        "pane": pane or gone,
         "pane_verified": verified,
         "pane_in_tree": in_tree,
         "agent_id": session,
@@ -691,13 +694,22 @@ def cmd_notify(args: argparse.Namespace) -> int:
     return _report(hub_request("POST", "/notify", json=payload, timeout=10))
 
 
+def _unclear_who(pane: str) -> str:
+    return (f"this process is not known to run inside pane {pane}, which its environment names, "
+            "so it is not clear who asks.")
+
+
 def _owner_or_agent(args: argparse.Namespace) -> dict:
     """Identity fields for a command that the owner may give from any shell:
-    those of the agent it runs in, or none with --as-owner or outside a pane."""
+    those of the agent it runs in, or none with --as-owner or in a terminal
+    that names no pane. A pane this process is not in says that something is
+    wrong, not that the owner asks."""
     if not args.as_owner:
         who = caller()
         if who["agent_id"] or who["pane_verified"]:
             return _identity_payload(who)
+        if pane := own_pane_env():
+            raise HubError(f"{_unclear_who(pane)} If you are the owner, add --as-owner.")
     return {}
 
 
@@ -1053,9 +1065,14 @@ def _acting_fields() -> dict:
 
     Keep an explicitly unverified pane in the request so the server refuses
     it. Dropping that evidence would make a loopback request look like an
-    owner action.
+    owner action. A pane from the environment is refused here, in words that
+    also help the owner in a terminal that inherited it. (Without TMUX_PANE it
+    would be refused too while tmux runs: the pane is then tmux's guess.)
     """
     who = caller()
+    if who["pane_verified"] is False and not who["agent_id"] and (pane := own_pane_env()):
+        raise HubError(f"{_unclear_who(pane)} Nothing was sent. If you are the owner, do this in the dashboard. "
+                       "An agent runs it from its own pane.")
     if not who["pane"] and not who["agent_id"]:
         return {}
     return _identity_payload(who)
@@ -1250,7 +1267,7 @@ def _parse_since(raw: str, now: float) -> float:
 
 def _board_scope_params() -> dict:
     who = caller()
-    if not (who["agent_id"] or who["pane_verified"]):
+    if not (who["agent_id"] or who["pane_verified"] or own_pane_env()):
         return {}
     return _identity_payload(who)
 
