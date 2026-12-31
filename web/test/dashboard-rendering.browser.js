@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { launch, openPage } from "./fixtures/browser.js";
 import { mock } from "./fixtures/mobile-state.js";
+import { openTasks } from "./fixtures/page.js";
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -171,6 +172,7 @@ test("board, history, and agent page send the same task assignment patches", asy
     assert.equal(await page.locator(".htile").getByRole("combobox", { name: "Assign task #72" }).count(), 0);
 
     await page.goto(base + "#/agent/stoat");
+    await openTasks(page);
     const row = page.locator(".trow").getByRole("combobox", { name: "Assign task #74" });
     await row.locator('option[value="t:1"]:checked').waitFor({ state: "attached" });
     await row.selectOption("stoat");

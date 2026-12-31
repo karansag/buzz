@@ -40,6 +40,8 @@ export async function sidebar(page) {
   await settled(panel);
   return panel;
 }
+// An agent's page has the tasks closed under the chat. This opens them.
+export const openTasks = page => page.locator('.agent-tasks-toggle[aria-expanded="false"]').click();
 // Team 1's board, with every task of the state on it.
 export async function teamBoard(page, base, state) {
   for (const task of state.tasks) task.team_id ??= 1;

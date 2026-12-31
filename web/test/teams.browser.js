@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit, sidebar, teamBoard } from './fixtures/page.js';
+import { openMocked, openTasks, answer, fit, sidebar, teamBoard } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -230,6 +230,7 @@ for (const width of [390, 1500]) {
       assert.match(await page.locator('.fhead .nm .crown-word').innerText(), /^queen of agent-swarm$/i);
       assert.equal(await crownCount('.team-strip .team-mate[href="#/agent/stoat"]'), 1);
       assert.equal(await crownCount(`.team-strip .team-mate[href="#/agent/${numbat}"]`), 0);
+      await openTasks(page);
       assert.ok((await page.locator('.trow select').first().locator('option').allTextContents()).includes(label()));
 
       // Task history: the tiles and the agent filter's list.

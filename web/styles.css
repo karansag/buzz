@@ -603,8 +603,6 @@
     color: var(--accent-dim); text-decoration: none;
   }
   a.col-more:hover { color: var(--accent); }
-  h2 .h2-link { order: 3; font-family: var(--mono); font-size: 10.5px; letter-spacing: 0; text-transform: none; color: var(--accent-dim); text-decoration: none; }
-  h2 .h2-link:hover { color: var(--accent); }
   .colempty { color: var(--text-dim); font-size: 11px; text-align: center; padding: 14px 0; }
 
   .bee-key { color:var(--text-dim); font-size:12px; }
@@ -626,7 +624,17 @@
      controls share a row, then the details, then whatever "more" opens. */
   .stage:has(> .agent-page) { padding-top: 10px; }
   /* Opened from the agents list, the view scrolls to its top: a short page must allow that. */
-  @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) { .agent-page { min-height: 100dvh; } }
+  @media (max-width: 1000px), (max-width: 1200px) and (pointer: coarse) {
+    .stage:has(> .agent-page) { padding-bottom: 8px; }
+    main .stage:has(> .agent-page) { scroll-margin-top: 0; }
+    .agent-page { min-height: calc(100dvh - 18px); }
+  }
+  /* What is under the chat stays closed: one line. See the chat's height in thread.js. */
+  .agent-folds { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+  .no-tasks, .agent-tasks-head { color: var(--text-dim); font: 11px var(--mono); }
+  .agent-tasks-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; margin: 12px 0 8px; }
+  .agent-tasks-head a { color: var(--accent-dim); text-decoration: none; overflow-wrap: anywhere; }
+  .agent-tasks-head a:hover { color: var(--accent); }
   .agent-page > .focus-top { margin-bottom: 8px; flex-wrap: nowrap; }
   .agent-page > .focus-top > * { flex: none; }
   /* The team is one row, however many: it scrolls sideways to the others. */
@@ -895,7 +903,7 @@
   }
   .thread-head > .bar .swap { color: var(--accent); font-family: var(--mono); font-size: 12px; }
   .thread-head > .bar .n { margin-left: auto; font-family: var(--mono); font-size: 10px; color: var(--text-dim); letter-spacing: .1em; }
-  .msgs { padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; align-content: start; height: var(--history-fit, clamp(340px, 65vh, 900px)); min-height: 120px; max-height: 85vh; overflow: auto; resize: none; }
+  .msgs { padding: 12px 14px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; align-content: start; height: var(--history-fit, clamp(340px, 65vh, 900px)); min-height: 120px; max-height: max(85vh, var(--history-fit, 0px)); overflow: auto; resize: none; }
   /* Floats at the bottom of the history while the reader is scrolled up. The
      dock is always there and takes no room (its row's gap is cancelled), so
      showing the button never changes the history's height or scroll. */
@@ -1490,7 +1498,6 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .task-compose-actions .act { width: 100%; }
   .trow .t { min-width: 0; flex-basis: 70%; }
   h2 { flex-wrap: wrap; }
-  .h2-link { overflow-wrap: anywhere; }
   .h-agentlist input { min-height: 44px; font-size: 16px; }
   .h-agentrow { min-height: 44px; }
   .h-who { flex-wrap: wrap; }
@@ -1555,6 +1562,9 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   :is(.msg, .prose) .md pre code { white-space: pre-wrap; }
   .msg .bubble { min-width: 0; }
   .history-resizer { min-height: 44px; }
+  .agent-page > .thread:has(+ .agent-folds) { margin-bottom: 6px; }
+  .agent-folds .fold-word { display: none; } /* so that both fit in one row */
+  .agent-folds .mini { padding-inline: 7px; }
 }
 
 /* The small message box: in a full-screen chat on a phone, and on the overview's cards. */

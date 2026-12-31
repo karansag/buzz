@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
-import { openMocked, answer, fit, sidebar } from './fixtures/page.js';
+import { openMocked, openTasks, answer, fit, sidebar } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -1173,5 +1173,70 @@ test('the reply box stays in the window when the usage arrives late and the head
     assert.equal(after.end, before.end);
     assert.ok(after.end <= 900, `the reply box ends at ${after.end}`);
     assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+for (const [width, touch] of [[390, true], [1440, false]]) test(`the tasks under the chat are closed until a press, and again on the next visit, at ${width}px`, async () => {
+  const { page, state, errors } = await setup(width, 844, touch);
+  for (let i = 0; i < 41; i++) state.tasks.push({ id: 700 + i, title: `Plant row ${i}`, status: i < 3 ? 'open' : 'done', assignee: 'stoat', created_at: now, updated_at: now, depends_on: [], attachments: [] });
+  const line = page.locator('.agent-tasks-toggle'), rows = page.locator('.trow'), history = page.getByRole('link', { name: "search stoat's history" });
+  const hers = state.tasks.filter(t => t.assignee === 'stoat'), count = { all: hers.length, open: hers.filter(t => t.status !== 'done').length };
+  const text = `tasks · ${count.open} open · ${count.all} in all`;
+  try {
+    await page.goto(base + '#/agent/stoat');
+    await line.waitFor();
+    assert.equal((await line.innerText()).trim(), text);
+    assert.deepEqual([await line.getAttribute('aria-expanded'), await rows.count(), await history.count()], ['false', 0, 0]);
+    await openTasks(page);
+    assert.deepEqual([await line.getAttribute('aria-expanded'), await rows.count(), await history.count()], ['true', count.all, 1]);
+    // Another agent starts closed; Back finds the first one open; a link closed.
+    const go = hash => page.evaluate(h => { location.hash = h; }, hash);
+    await go('#/agent/hoopoe-codex-gpt5-karanslinux');
+    await page.locator('.nm', { hasText: 'hoopoe' }).waitFor();
+    assert.equal(await rows.count(), 0);
+    await page.goBack();
+    await rows.first().waitFor();
+    assert.equal(await rows.count(), count.all);
+    await go('#/chats');
+    await page.locator('.agent-page').waitFor({ state: 'detached' });
+    await go('#/agent/stoat');
+    await line.waitFor();
+    assert.equal(await rows.count(), 0);
+    await line.click(); await line.click();
+    assert.equal(await rows.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+for (const height of [844, 664, 480]) test(`on a phone the chat with its text box ends with the window, at 390x${height}`, async () => {
+  const { page, state } = await setup(390, height);
+  for (let i = 0; i < 20; i++) state.messages.push({ id: 900 + i, ts: now + i, sender: i % 2 ? 'owner' : 'stoat', recipient: i % 2 ? 'stoat' : 'owner', content: `Row ${i} of the beans is watered.`, status: 'delivered', attachments: [] });
+  state.messages.push({ id: 899, ts: now - 5, sender: 'stoat', recipient: 'smew', content: 'Do you have the hose?', status: 'delivered', attachments: [] });
+  try {
+    await page.goto(base + '#/chats');
+    await page.locator('.chat-row').first().waitFor();
+    await page.evaluate(() => { location.hash = '#/agent/stoat'; }); // as a press on a link
+    await page.locator('.agent-chats-toggle').waitFor();
+    await settled(page);
+    const look = () => page.evaluate(() => {
+      const box = s => document.querySelector(s).getBoundingClientRect(), last = [...document.querySelectorAll('.msgs .msg')].at(-1).getBoundingClientRect();
+      return { left: document.documentElement.scrollHeight - innerHeight - scrollY, chat: box('.thread').top, head: box('.thread-head').bottom,
+        field: box('.thread .composer textarea').bottom, folds: box('.agent-folds').height, last: last.bottom, messages: box('.msgs').height };
+    });
+    const first = await look();
+    if (height === 844) assert.ok(first.left < 2, `nothing is left to drag: ${JSON.stringify(first)}`);
+    await page.evaluate(() => scrollTo(0, 1e6));
+    const end = await look();
+    assert.ok(end.chat >= 0, `the whole chat is in the window: ${JSON.stringify(end)}`);
+    assert.ok(end.folds <= 46, `one closed line: ${JSON.stringify(end)}`);
+    assert.ok(end.messages >= 240 && height - end.field < 75, JSON.stringify(end));
+    // The keyboard of a phone takes the lower part; the page keeps its layout.
+    await page.locator('.thread .composer textarea').tap();
+    await page.setViewportSize({ width: 390, height: Math.min(height, 480) });
+    // A phone brings the text box into sight by itself; this is the least that it moves.
+    await page.locator('.thread .composer textarea').evaluate(e => e.scrollIntoView({ block: 'nearest' }));
+    await page.waitForTimeout(300);
+    const typing = await look();
+    assert.equal(typing.messages, end.messages, 'the chat does not jump');
+    assert.ok(typing.field <= 480 && typing.last > typing.head && typing.last < typing.field, `box and last message in sight: ${JSON.stringify(typing)}`);
   } finally { await page.close(); }
 });

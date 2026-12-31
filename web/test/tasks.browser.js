@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now, threadPart } from './fixtures/mobile-state.js';
-import { openMocked, fit, settled, sidebar, teamBoard } from './fixtures/page.js';
+import { openMocked, openTasks, fit, settled, sidebar, teamBoard } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -88,6 +88,7 @@ test('task completion has one note-aware action across board, agent page, and hi
     assert.deepEqual(patches[3], { id: 74, status: 'picked_up' });
 
     await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
     const row = page.locator('.trow').filter({ hasText: 'Make the dashboard mobile friendly' });
     await row.getByRole('button', { name: 'complete task' }).tap();
     await page.waitForFunction(() => [...document.querySelectorAll('.trow.done')]
@@ -114,9 +115,11 @@ test("a queen's page lists the team's tasks; a member's page lists only theirs",
   const ids = () => page.$$eval('.trow .tid', els => els.map(e => e.textContent).sort());
   try {
     await page.goto(base + '#/agent/stoat');
+    assert.equal((await page.locator('.agent-tasks-toggle').innerText()).trim(), 'tasks · 2 open · 3 in all');
+    await openTasks(page);
     await page.locator('.trow').first().waitFor();
     assert.deepEqual(await ids(), ['#72', '#73', '#75']);
-    assert.match(await page.locator('h2', { hasText: 'whole team' }).textContent(), /tasks\s*· 3\s*· whole team/);
+    assert.match(await page.locator('.agent-tasks-head').innerText(), /the whole team's tasks/);
     // A new task from a queen's page goes to her team, marked as a team.
     await page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' }).click();
     const pick = page.locator('dialog.task-dialog[open] select[aria-label="Task assignee"]');
@@ -124,9 +127,10 @@ test("a queen's page lists the team's tasks; a member's page lists only theirs",
     assert.equal((await pick.locator('option:checked').textContent()).trim(), '⬢ agent-swarm · team');
     await page.keyboard.press('Escape');
     await page.goto(base + `#/agent/${names[2]}`);
-    await page.waitForFunction(() => document.querySelectorAll('.trow').length === 1);
+    await page.locator('.agent-tasks-toggle', { hasText: '0 open · 1 in all' }).waitFor();
+    await openTasks(page);
     assert.deepEqual(await ids(), ['#72']);
-    assert.equal(await page.locator('h2', { hasText: 'whole team' }).count(), 0);
+    assert.doesNotMatch(await page.locator('.agent-tasks-head').innerText(), /whole team/);
     await page.locator('.focus-top').getByRole('button', { name: `Create task for ${names[2]}` }).click();
     assert.equal(await page.locator('dialog.task-dialog[open] select[aria-label="Task assignee"]').inputValue(), names[2]);
     assert.deepEqual(errors, []);
@@ -241,6 +245,7 @@ test('on a phone, every task list opens the task detail and links to the agent',
     // An agent's page: the row opens the detail, and a link next to the
     // assignee select opens the agent; the select still assigns.
     await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
     const row = page.locator('.trow', { hasText: task.title });
     await row.waitFor();
     assert.equal(await row.getByRole('button', { name: /#73/ }).count(), 1);

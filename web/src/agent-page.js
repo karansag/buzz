@@ -10,7 +10,7 @@ import { ModelLabel } from "./model-label.js";
 import { useKeptLines } from "./kept-lines.js";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import { goBackTo } from "./place.js";
+import { goBackTo, useKept } from "./place.js";
 import { STATE, agentStatus, Bee, MachineBadge, rel, mergeLines, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
 import { BoardLink } from "./board.js";
 import { historyHash } from "./history.js";
@@ -141,6 +141,7 @@ function useRows(history, recent, hides, previewLimit) {
 export function FocusView({ user, messageId = null, state, refresh, freshIds, unreadFor, returnState, onCreateTask }) {
   const [showAgentChats, setShowAgentChats] = useState(!!returnState?.showPeers);
   if (returnState) returnState.showPeers = showAgentChats;
+  const [showTasks, setShowTasks] = useKept("tasks", false);
   const history = useAgentHistory(user, "owner", returnState && (returnState.owner ??= {}));
   const peers = useAgentHistory(user, "peers", returnState && (returnState.peers ??= {}), showAgentChats);
   const conversationSearch = useConversationSearch(user, returnState);
@@ -218,6 +219,8 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   const looseGaps = peers.gaps.filter(gap => !peerThreads.some(msgs =>
     msgs.some(m => m.id === gap.after) && msgs.some(m => m.id === gap.before)));
   const peerChatsId = `agent-chats-${encodeURIComponent(user)}`;
+  const tasksId = `agent-tasks-${encodeURIComponent(user)}`;
+  const openTasks = myTasks.filter(t => t.status !== "done").length;
   const newTask = readOnly ? null : () => onCreateTask({ user });
   const renderThread = msgs => {
     const owner = msgs === ownerRows;
@@ -293,12 +296,19 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
       ${!readOnly && walkieMode && walkieAvailable(voice) && html`<${WalkiePanel} key=${user} recipient=${user} />`}
       ${!readOnly && html`<${MessageComposer} recipient=${user} refresh=${refresh} autoFocus=${!walkieMode}
         hidden=${walkieMode && walkieAvailable(voice)} />`}</div>`}
-    ${hasPeers && html`<button type="button" class="mini agent-chats-toggle"
-      aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
-      aria-expanded=${showAgentChats} aria-controls=${peerChatsId}
-      onClick=${() => setShowAgentChats(v => !v)}>${showAgentChats ? "hide agent chats" : "show agent chats"}
-      ${peerThreads.length > 0 && html`<span class="count"> · ${peerThreads.length}${!peers.loaded || peers.more ? "+" : ""}</span>`}</button>
-      <div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && html`
+    <div class="agent-folds">
+      ${hasPeers && html`<button type="button" class="mini agent-chats-toggle"
+        aria-label=${showAgentChats ? "Hide agent chats" : "Show agent chats"}
+        aria-expanded=${showAgentChats} aria-controls=${peerChatsId}
+        onClick=${() => setShowAgentChats(v => !v)}><span class="fold-word">${showAgentChats ? "hide " : "show "}</span>agent chats
+        ${peerThreads.length > 0 && html`<span class="count"> · ${peerThreads.length}${!peers.loaded || peers.more ? "+" : ""}</span>`}</button>`}
+      ${!service && html`<h2 class="sr-only">tasks</h2>
+        ${myTasks.length === 0 ? html`<span class="no-tasks">no tasks</span>`
+          : html`<button type="button" class="mini agent-tasks-toggle" aria-expanded=${showTasks} aria-controls=${tasksId}
+            title=${`${showTasks ? "Hide" : "Show"} the tasks of ${user}${queened.length ? " and their team" : ""}`}
+            onClick=${() => setShowTasks(v => !v)}>tasks<span class="count"> · ${openTasks} open · ${myTasks.length} in all</span></button>`}`}
+    </div>
+    ${hasPeers && html`<div id=${peerChatsId} hidden=${!showAgentChats}>${showAgentChats && html`
         ${peers.error && html`<p role="status">${peers.error}</p>`}
         ${!peers.loaded && !peers.error && html`<p role="status">Loading agent chats…</p>`}
         ${looseGaps.map(gap => html`<p class="history-gap" role="status">
@@ -309,12 +319,10 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
         ${peers.more && html`<button type="button" class="mini" disabled=${peers.busy} onClick=${peers.loadOlder}>
           Load older agent chats</button>`}
       `}</div>`}
-    ${!service && html`<h2 style="margin-top:26px">tasks ${myTasks.length > 0 && html`<span class="count">· ${myTasks.length}</span>`}
-      ${queened.length > 0 && html`<span class="count team-scope">· whole team</span>`}
-      ${myTasks.length > 0 && html`<a class="h2-link" href=${historyHash({ agent: user })}>search ${user}'s history →</a>`}</h2>
-    ${myTasks.length === 0
-      ? html`<div class="empty">No tasks assigned to ${user}${queened.length ? " or their team" : ""} yet.</div>`
-      : myTasks.map(t => html`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
-          agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}`}
+    ${!service && myTasks.length > 0 && html`<div id=${tasksId} class="agent-tasks" hidden=${!showTasks}>${showTasks && html`
+      <p class="agent-tasks-head">${queened.length > 0 && html`<span>the whole team's tasks</span>`}
+        <a href=${historyHash({ agent: user })}>search ${user}'s history →</a></p>
+      ${myTasks.map(t => html`<${AgentTaskRow} key=${t.id} t=${t} taskIds=${taskIds}
+        agentIds=${agentIds} teams=${state.teams} refresh=${refresh} />`)}`}</div>`}
   </div>`;
 }

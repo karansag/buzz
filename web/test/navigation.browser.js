@@ -411,7 +411,11 @@ for (const platform of ['MacIntel', 'Linux x86_64']) {
       assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
       await page.setViewportSize({width:390,height:844});
       // At phone width the shortcut opens the slide-over and leaves the desktop choice alone.
-      await page.waitForFunction(() => document.querySelector('.roster-toggle').getAttribute('aria-expanded') === 'false');
+      // The page is in that layout when the closed list is not drawn at all, and
+      // its effects have run two frames later.
+      await page.locator('.agents-panel').waitFor({ state: 'detached' });
+      await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
       await page.keyboard.press(`${modifier}+b`);
       await page.waitForSelector('.roster-toggle[aria-expanded="true"]');
       assert.equal(await page.evaluate(() => localStorage.getItem('swarm-roster-open')), 'false');

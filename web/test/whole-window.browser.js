@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { now } from './fixtures/mobile-state.js';
-import { openMocked } from './fixtures/page.js';
+import { openMocked, openTasks } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -121,6 +121,7 @@ for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.f
 test('chat: leaving full screen returns to the same place in the page', async () => {
   const { page, errors } = await open();
   try {
+    await openTasks(page); // a long page
     await page.evaluate(() => scrollTo(0, 430));
     await page.waitForFunction(() => scrollY === 430);
     for (let i = 0; i < 2; i++) {
@@ -186,6 +187,7 @@ test('chat: a window for a new task opens over full screen, and closes to it', a
 test('on a desktop the page stays behind the full chat, and in its place', async () => {
   const { page } = await open({ width: 1440, height: 900, touch: false });
   try {
+    await openTasks(page);
     await page.evaluate(() => scrollTo(0, 120));
     await enter(page);
     assert.deepEqual(await box(page, '.thread.focused'), [24, 876]);

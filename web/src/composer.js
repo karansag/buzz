@@ -166,11 +166,11 @@ export const editIntoDraft = async item => {
 // survives, but its mic button goes: that ends a dictation, whose words still
 // come into the draft, so the two never record at once.
 // answers: the message this box is for, on a card that shows it (overview.js).
-// The box is small there, and what it sends is a reply to that message. It has
+// The box is small there, as in a chat on a phone, and what it sends is a reply to that message. It has
 // its own draft (draftKey) and says when it is in use: onUse({here, words}).
 export function MessageComposer({ recipient, refresh, autoFocus = false, focused = false, answers = null, replyTo = null, clearReply = () => {}, hidden = false }) {
-  const narrow = useMedia(COMPACT_LAYOUT);
-  const compact = !!answers || (focused && narrow);
+  const narrow = useMedia(COMPACT_LAYOUT), touch = useMedia("(pointer: coarse)");
+  const compact = !!answers || (narrow && (focused || touch));
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [text, setText] = useState("");
   const [images, setImages] = useState([]);

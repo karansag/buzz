@@ -12,6 +12,7 @@ import { platformModifier, plural, rel, stamp, pairKey, disp, isServiceSender } 
 import { createBottomFollower } from "./scroll-follow.js";
 import { PinDialog, PinStrip, pinHref, setPinned } from "./pins.js";
 import { agentHash } from "./agent-route.js";
+import { COMPACT_LAYOUT } from "./use-media.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { CancelHeld, MarkSeen, SendNow, Resend, MessageComposer, editIntoDraft } from "./composer.js";
 import { neverSent, retry as retryOutbox, withdraw } from "./outbox.js";
@@ -38,6 +39,7 @@ const saveFocus = (agent, on) => writeJSON(THREAD_FOCUS_KEY, { ...readJSON(THREA
 // How long a scroll anchor is held across the reflows that follow a layout
 // change in focus mode (a phone's viewport sizing, a font swapping in).
 const FIT_MIN = 240, FIT_EDGE = 10; // the fitted history: its least height, and the room under the chat
+const FIT_PHONE_GAPS = 15; // on a phone: over and under the closed line (.agent-folds), and a rounded pixel
 const FOCUS_HOLD_MS = 500;
 
 // Chat convention: the sender whose side you are on sits on the right. In a
@@ -207,8 +209,11 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
   // reply box still on screen. Measured when the chat opens and when the window
   // changes, never when something above it opens, so it does not jump. Only the
   // header and the bar under it, which grow when the usage or an update arrives, are made up for: the reply box
-  // stays where it is. Where the window leaves too little (a phone), the
-  // stylesheet's height stays.
+  // stays where it is. Where the window leaves too little, the stylesheet's
+  // height stays.
+  // On a phone the page opens below the header (main.js), so there the chat and
+  // the closed line under it end with the window: nothing is left to drag. Where
+  // that leaves too little, the chat and that line fill the window by themselves.
   // Before the effects that scroll: they need the final height.
   useLayoutEffect(() => {
     if (!recipient || !page || focused || !expanded) return;
@@ -219,6 +224,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       if (room >= FIT_MIN) el.style.setProperty("--history-fit", `${room}px`);
       else el.style.removeProperty("--history-fit");
     };
+    const phone = () => matchMedia(COMPACT_LAYOUT).matches && matchMedia("(pointer: coarse)").matches;
     const fit = () => {
       // A phone's keyboard changes only the height: leave the history alone.
       if (width === innerWidth && matchMedia("(pointer: coarse)").matches) return;
@@ -227,7 +233,13 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       let top = 0;
       for (let e = el; e; e = e.offsetParent) top += e.offsetTop;
       above = topHeight();
-      room = innerHeight - top - (el.offsetHeight - boxRef.current.offsetHeight) - FIT_EDGE;
+      const others = el.offsetHeight - boxRef.current.offsetHeight;
+      if (phone()) {
+        const stage = el.closest(".stage"), folds = stage.querySelector(".agent-folds");
+        const whole = innerHeight - others - folds.offsetHeight - FIT_PHONE_GAPS;
+        room = whole - (top - stage.offsetTop);
+        if (room < FIT_MIN) room = Math.max(FIT_MIN, whole);
+      } else room = innerHeight - top - others - FIT_EDGE;
       set();
     };
     fit();
@@ -235,7 +247,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     const topSize = new ResizeObserver(() => {
       const grown = topHeight() - above;
       above += grown;
-      if (!grown || room < FIT_MIN) return;
+      if (!grown || phone() || room < FIT_MIN) return;
       room = Math.max(FIT_MIN, room - grown);
       set();
     });
