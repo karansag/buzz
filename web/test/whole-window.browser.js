@@ -163,6 +163,20 @@ test('chat: a window for a new task opens over full screen, and closes to it', a
     const dialog = page.locator('dialog[open]');
     await dialog.waitFor();
     assert.ok((await dialog.boundingBox()).height > 100);
+    // The phone moves the window up to the dialog's field: that stays so.
+    const title = dialog.locator('input[type="text"], input:not([type]), textarea').first();
+    await title.tap();
+    await page.evaluate(() => {
+      window.moved = [];
+      window.scrollTo = (...to) => moved.push(to);
+      report({ height: 514, offsetTop: 120 });
+    });
+    await page.waitForTimeout(1100);
+    assert.ok(await title.evaluate(e => e === document.activeElement));
+    assert.deepEqual(await page.evaluate(() => moved), []);
+    await title.evaluate(e => e.blur());
+    await page.evaluate(() => report({ height: null }));
+    assert.deepEqual(await page.evaluate(() => moved[0]), [0, 0]);
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await fills(page, '.thread.focused', '.thread.focused textarea', [0, HIGH], 'after the window');

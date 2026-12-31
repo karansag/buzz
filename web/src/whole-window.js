@@ -38,7 +38,8 @@ export function useWholeWindow(ref, on = true) {
     const el = ref.current, view = window.visualViewport;
     const fit = () => {
       const field = document.activeElement;
-      const typing = el.contains(field) && field.matches("input, textarea, select, [contenteditable]");
+      const text = !!field?.matches("input, textarea, select, [contenteditable]");
+      const typing = text && el.contains(field);
       const seen = view ? view.height * view.scale : innerHeight; // the same when it is zoomed
       const keyboard = typing && Math.max(innerHeight, root.clientHeight) - seen > KEYBOARD;
       if (keyboard) {
@@ -48,8 +49,9 @@ export function useWholeWindow(ref, on = true) {
       }
       el.style.removeProperty("--part-top");
       el.style.removeProperty("--part-height");
-      // The window can stay moved up when the keyboard has gone.
-      if (alone() && !typing && (scrollY > 0 || (view?.offsetTop > 0 && view.scale <= 1))) scrollTo(0, 0);
+      // The window can stay moved up when the keyboard has gone. Not while the
+      // cursor is in a dialog over this: there the phone moved it to that field.
+      if (alone() && !text && (scrollY > 0 || (view?.offsetTop > 0 && view.scale <= 1))) scrollTo(0, 0);
     };
     let timers = [];
     const look = () => {
