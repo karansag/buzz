@@ -100,7 +100,7 @@ test('on a phone the keyboard stays away, and Back closes the task and not the p
   } finally { await page.close(); }
 });
 
-test('a link in the new task leads there, and Back from there finds the page again', async () => {
+test('a link in the new task leads there, and one Back from there leads to the page before', async () => {
   const { page, errors, made, hash } = await setup();
   try {
     await page.goto(base + '#/');
@@ -115,6 +115,7 @@ test('a link in the new task leads there, and Back from there finds the page aga
     await page.goBack();
     await page.locator('.overview').waitFor();
     assert.equal(await made.count(), 0);
+    assert.equal(await page.evaluate(() => history.state?.dialog), undefined, 'no empty step is left');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

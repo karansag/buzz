@@ -108,7 +108,8 @@ function App() {
   const closeRefTask = () => {
     // A reload must not open the comment again.
     if (parseTaskComment(location.hash)) history.replaceState(history.state, "", taskHref(refTask.id));
-    setRefTask(null);
+    // A link can have put another task here while this one closed.
+    setRefTask(now => (now === refTask ? null : now));
   };
   // Drop what removed parts of the page kept in this browser.
   useEffect(() => {

@@ -4,6 +4,7 @@ import "../shell.css";
 import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
+import { goTo } from "./dialogs.js";
 import { useLowBandwidth } from "./low-bandwidth.js";
 import { UpdateNote } from "./page-update.js";
 import { ANSWER_KEYS, terminalRuns } from "./terminal.js";
@@ -17,7 +18,7 @@ let waiting = null;
 export function toShell(text) {
   waiting = text;
   if (location.hash === SHELL_ROUTE) dispatchEvent(new Event("to-shell"));
-  else location.hash = SHELL_ROUTE;
+  else goTo(SHELL_ROUTE);
 }
 // The second tap of a double tap falls on this page: it must not press enter.
 const HOLD_MS = 800;

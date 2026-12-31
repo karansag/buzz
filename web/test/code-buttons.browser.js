@@ -159,6 +159,9 @@ for (const width of [390, 1280]) {
     await page.locator("dialog[open]").waitFor({ state: "detached" });
     assert.equal(await field.inputValue(), LONG);
     assert.deepEqual(typed, []);
+    await page.goBack();
+    await page.locator(".msg a.task-ref").waitFor();
+    assert.equal(await page.evaluate(() => history.state?.dialog), undefined, "one Back leads to the chat, no empty step is left");
   });
 }
 

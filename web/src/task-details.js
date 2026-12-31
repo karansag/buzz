@@ -5,11 +5,11 @@ import { Fragment, createContext } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { AttachmentList } from "./attachments.js";
-import { taskHref } from "./markdown.js";
+import { parseTaskComment, taskHref } from "./markdown.js";
 import { boardHash } from "./board.js";
 import { Crown } from "./queen.js";
 import { Prose } from "./prose.js";
-import { Dialog, useBackCloses } from "./dialogs.js";
+import { Dialog, goTo, useBackCloses } from "./dialogs.js";
 import { focusHash, formatDate, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
 import { AgentFace, TaskCommentForm, TaskThread, isAgent, useReply, useTaskThread } from "./task-thread.js";
@@ -63,7 +63,7 @@ function createdText(t, teams) {
 // `created`: the task as the hub answered, when it was created a moment ago.
 export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, comment = null, created = null }) {
   const ref = useRef(null);
-  useBackCloses(ref, !!created);
+  useBackCloses(ref, !!parseTaskComment(location.hash));
   // A new task is ready for its first comment. Not on a touch screen: the
   // keyboard would come up.
   const [write] = useState(() => !!created && !matchMedia("(pointer: coarse)").matches);
@@ -77,7 +77,11 @@ export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, ho
   // opens its own (main.js).
   const leave = e => {
     const link = e.target.closest?.('a[href^="#/"]');
-    if (link && !e.defaultPrevented && !link.classList.contains("task-ref") && plainClick(e)) ref.current.close();
+    if (link && !e.defaultPrevented && !link.classList.contains("task-ref") && plainClick(e)) {
+      e.preventDefault();
+      ref.current.close();
+      goTo(link.getAttribute("href"));
+    }
   };
   return html`<${Dialog} dialogRef=${ref} className="task-details" labelledBy=${`task-details-title-${t.id}`} onClose=${close}>
     <header class="task-details-header">

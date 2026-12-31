@@ -6,7 +6,7 @@
 // element that had it before the dialog opened. Dialog, at the end, is the
 // same modal for components.
 import { html } from "htm/preact";
-import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { useLayoutEffect, useRef } from "preact/hooks";
 
 let queue = Promise.resolve();
 
@@ -74,21 +74,38 @@ export function showNotice(message) {
   return enqueue(() => openDialog(message, { confirmLabel: "OK", cancelLabel: null })).then(() => {});
 }
 
+// The entry of a dialog that went away just now, until it is taken out of the
+// browser's history: a dialog that takes its place takes the entry too.
+let left = null;
+
 /** Back (the button, or a swipe on a phone) closes the dialog and leaves the
  * page under it as it is: while the dialog is open, the browser's history has
- * one more entry with the same address. */
-export function useBackCloses(dialogRef, on = true) {
-  useEffect(() => {
-    if (!on) return;
+ * one more entry with the same address. Not with `ownPage`: the address is the
+ * dialog's own then, and Back leaves both. */
+export function useBackCloses(dialogRef, ownPage = false) {
+  useLayoutEffect(() => {
     const mine = `${Date.now()}-${Math.random()}`, here = () => history.state?.dialog === mine;
-    history.pushState({ ...history.state, dialog: mine }, "");
-    const moved = () => { if (!here()) dialogRef.current?.close(); };
+    const { hash } = location;
+    if (!ownPage) {
+      history[left && history.state?.dialog === left ? "replaceState" : "pushState"]({ ...history.state, dialog: mine }, "");
+      left = null;
+    }
+    const moved = () => { if (ownPage ? location.hash !== hash : !here()) dialogRef.current?.close(); };
     addEventListener("popstate", moved);
     return () => {
       removeEventListener("popstate", moved);
-      if (here()) history.back(); // closed in another way
+      if (!here()) return; // closed by Back, or by a link to another page
+      left = mine;
+      setTimeout(() => { if (here()) history.back(); if (left === mine) left = null; }, 0);
     };
   }, []);
+}
+
+/** To another page of the dashboard, from a dialog or not: the page takes the
+ * place of the dialog's entry, so that one Back leads to where it was opened. */
+export function goTo(hash) {
+  if (history.state?.dialog) location.replace(hash);
+  else location.hash = hash;
 }
 
 /**

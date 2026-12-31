@@ -13,7 +13,7 @@ launch(started => ({ browser, base } = started));
 const LONG = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n');
 const TABLE = '| Harness | Key |\n|---|---|\n| Codex | Enter |\n| Claude Code | Ctrl+S |';
 
-async function open({ width = 1280, height = 900, theme, seen, hash = '#/board?team=1', change = () => {} } = {}) {
+async function open({ width = 1280, height = 900, theme, seen, from, hash = '#/board?team=1', change = () => {} } = {}) {
   const phone = width < 500;
   const { page, errors } = await openPage(browser, { viewport: { width, height }, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' });
   await page.addInitScript(({ theme, seen }) => {
@@ -36,6 +36,7 @@ async function open({ width = 1280, height = 900, theme, seen, hash = '#/board?t
   await page.route(/\/tasks\/ids$/, r => r.fulfill({ json: { ids: state.tasks.map(t => t.id) } }));
   const posts = [];
   page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/tasks/73/comments')) posts.push(r.postDataJSON()); });
+  if (from) await page.goto(base + from);
   await page.goto(base + hash);
   if (hash.startsWith('#/board')) await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first().click();
   const win = page.locator('dialog.task-details');
@@ -321,4 +322,66 @@ test('names, times and marks can be read in every theme', async () => {
     await page.close();
   }));
   assert.deepEqual(bad, []);
+});
+
+// Back is the button, or the swipe on a phone.
+test('Back closes the task window that is on top, and leaves the page as it is', async () => {
+  const { page, errors, win } = await open({ width: 390, from: '#/chats' });
+  try {
+    const hash = () => page.evaluate(() => location.hash), left = n => page.waitForFunction(k => document.querySelectorAll('dialog.task-details').length === k, n);
+    const card = page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first();
+    await win.locator('.task-details-text a.task-ref').tap(); // #74, over #73
+    await left(2);
+    await page.goBack();
+    await left(1);
+    assert.equal(await win.locator('.tid').first().textContent(), '#73');
+    await page.goBack();
+    await left(0);
+    assert.equal(await hash(), '#/board?team=1');
+    // Closed with its button it leaves nothing for Back.
+    await card.tap();
+    await win.getByRole('button', { name: 'close' }).tap();
+    await left(0);
+    await page.waitForFunction(() => !history.state?.dialog);
+    await page.goBack();
+    await page.waitForFunction(() => location.hash === '#/chats');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('Back after a task link that took the place of another task closes the window once', async () => {
+  const { page, errors, state, win } = await open();
+  try {
+    const hash = () => page.evaluate(() => location.hash);
+    state.tasks.find(t => t.id === 74).description = 'See #73.';
+    state.version = 'next';
+    await page.waitForResponse('**/api/state');
+    await win.locator('.task-details-text a.task-ref').click(); // #74 over the card's window
+    const top = page.locator('dialog.task-details').last();
+    await top.locator('.task-details-text a.task-ref', { hasText: '#73' }).click(); // #73 in its place
+    await page.waitForFunction(() => [...document.querySelectorAll('dialog.task-details .task-details-header .tid')].every(t => t.textContent === '#73'));
+    await page.waitForTimeout(200);
+    assert.equal(await win.count(), 2, 'the new one stays');
+    for (const n of [1, 0]) {
+      await page.goBack();
+      await page.waitForFunction(k => document.querySelectorAll('dialog.task-details').length === k, n);
+    }
+    assert.equal(await hash(), '#/board?team=1');
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
+test('Back from a window that a link to a comment opened leaves both', async () => {
+  const { page, errors, win } = await open();
+  try {
+    await win.getByRole('button', { name: 'close' }).click();
+    await page.waitForFunction(() => !history.state?.dialog);
+    await page.evaluate(() => { location.hash = '#/tasks?q=%2373&comment=2'; });
+    await win.waitFor();
+    await page.goBack();
+    await page.waitForFunction(() => location.hash === '#/board?team=1' && !document.querySelector('dialog[open]'));
+    await page.waitForTimeout(200);
+    assert.equal(await win.count(), 0);
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
 });
