@@ -346,6 +346,7 @@ npm test                     # dashboard unit tests
 npm run build                # builds web/ into agent_swarm/portal.html and agent_swarm/static/
 npx playwright install chromium
 npm run test:browser         # desktop, tablet, and phone browser tests
+uv run python tests/manual/webkit_check.py   # the built page in Safari's engine; run it before a page change lands (10 s; 77 = skipped, not checked)
 ```
 
 - Dashboard source lives in `web/` (Preact + HTM + Vite). Commit rebuilt `agent_swarm/portal.html` and `agent_swarm/static/` assets so running the hub requires only Python.
