@@ -956,6 +956,22 @@
   }
   :is(.msg, .prose) .md pre { padding: 8px 10px; border-radius: 6px; background: var(--pre-bg); border: 1px solid var(--line); overflow-x: auto; }
   :is(.msg, .prose) .md pre code { padding: 0; border: 0; background: none; white-space: pre; color: inherit; }
+  /* A code block and its buttons (code-buttons.js), beside the code; under it
+     where a finger presses them or the window is narrow. Never over the code. */
+  .md .code-box { display: flex; align-items: flex-start; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 0 0 .6em; border: 1px solid var(--line); border-radius: 6px; background: var(--pre-bg); }
+  .md .code-box > pre { flex: 1; min-width: 0; margin: 0; border: 0; background: none; }
+  .code-tools { flex: none; display: flex; justify-content: flex-end; user-select: none; -webkit-user-select: none; }
+  .code-tools button { min-height: 26px; padding: 0 8px; border: 0; background: none; color: var(--text-dim); font: 11px var(--mono); cursor: pointer; }
+  .code-tools button:hover, .code-copy[data-said] { color: var(--accent); }
+  .code-copy::before { content: "copy"; }
+  .code-copy[data-said]::before { content: attr(data-said); }
+  .code-shell::before { content: "to shell"; }
+  :root:not(.has-shell) .code-shell { display: none; }
+  @media (pointer: coarse), (max-width: 600px) {
+    .md .code-box { display: block; }
+    .md .code-box > pre { padding-bottom: 0; }
+    .code-tools button { min-width: 64px; min-height: 44px; font-size: 13px; }
+  }
   /* Fenced code colors (highlight.js classes), in the dashboard's palette. */
   .md .hljs-comment, .md .hljs-quote { color: var(--text-dim); font-style: italic; }
   .md .hljs-keyword, .md .hljs-selector-tag, .md .hljs-built_in, .md .hljs-type { color: var(--code-keyword); }

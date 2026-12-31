@@ -125,6 +125,26 @@ md.block.ruler.at("table", (state, startLine, endLine, silent) => {
 md.renderer.rules.math = md.renderer.rules.math_block = (tokens, i) =>
   renderMath(tokens[i].content, tokens[i].meta);
 
+// The buttons of a code block hold no text of their own (styles.css writes the
+// labels), so a search, a selection and a copy see only the code.
+//
+// Into the shell goes only one line, with nothing in it that one does not see: no control, format or
+// other invisible character, and no space that is not a plain one.
+const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs}/u;
+
+function withCodeButtons(pre, code) {
+  const text = code.replace(/\n$/, "");
+  if (!text.trim()) return pre;
+  const shell = UNSEEN.test(text) ? ""
+    : '<button type="button" class="code-shell" aria-label="Put this command into the shell" title="Opens the shell with this in the field. It does not run."></button>';
+  return `<div class="code-box">${pre.trimEnd()}<div class="code-tools">${shell}<button type="button" class="code-copy" aria-label="Copy this code"></button></div></div>\n`;
+}
+
+for (const block of ["fence", "code_block"]) {
+  const render = md.renderer.rules[block];
+  md.renderer.rules[block] = (tokens, i, ...rest) => withCodeButtons(render(tokens, i, ...rest), tokens[i].content);
+}
+
 const renderLinkOpen = md.renderer.rules.link_open
   || ((tokens, i, options, env, self) => self.renderToken(tokens, i, options));
 md.renderer.rules.link_open = (tokens, i, options, env, self) => {

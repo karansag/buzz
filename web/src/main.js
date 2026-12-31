@@ -38,6 +38,7 @@ import { AgentsPanel } from "./team-bees.js";
 import { StuckAgents } from "./stuck.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
 import { parseTaskComment, setTaskIds, taskHref } from "./markdown.js";
+import { onCodeButton } from "./code-buttons.js";
 import { copyTex } from "./math-copy.js";
 import { loadMathWhenWanted } from "./math-load.js";
 import { UpdateNote, keepPlace, noteUpdate, reloadPage, takePlace } from "./page-update.js";
@@ -94,6 +95,7 @@ function App() {
   const [refTask, setRefTask] = useState(() => parseTaskComment(location.hash)); // { id, comment }
   useEffect(() => {
     const onClick = (e) => {
+      if (onCodeButton(e)) { setRefTask(null); return; }
       const a = e.target.closest?.("a.task-ref[data-task-id]");
       if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
@@ -510,6 +512,9 @@ function App() {
   const knownTaskIds = useMemo(() => [...allTaskIds, ...(state?.tasks || []).map(t => t.id)],
     [allTaskIds, state?.tasks]);
   setTaskIds(knownTaskIds);
+
+  // The code blocks show their button into the shell (styles.css).
+  useEffect(() => { document.documentElement.classList.toggle("has-shell", !!state?.shell); }, [state?.shell]);
 
   const [, redraw] = useState(0);
   useEffect(() => {

@@ -11,6 +11,16 @@ import { usePoll } from "./use-poll.js";
 
 export const SHELL_ROUTE = "#/shell";
 
+// A command from a message on its way into the field: only here, in memory.
+let waiting = null;
+export function toShell(text) {
+  waiting = text;
+  if (location.hash === SHELL_ROUTE) dispatchEvent(new Event("to-shell"));
+  else location.hash = SHELL_ROUTE;
+}
+// The second tap of a double tap falls on this page: it must not press enter.
+const HOLD_MS = 800;
+
 const KEYS = [["Enter", "⏎", "Enter"], ["C-c", "ctrl-c", "Ctrl+C"], ["Tab", "tab", "Tab"], ["Escape", "esc", "Escape"],
   ["Up", "↑", "Up"], ["Down", "↓", "Down"], ["Left", "←", "Left"], ["Right", "→", "Right"],
   ["PageUp", "pgup", "Page up"], ["PageDown", "pgdn", "Page down"], ["C-d", "ctrl-d", "Ctrl+D"]];
@@ -59,6 +69,8 @@ export function ShellView() {
   const unclear = useRef(null); // the text and id of a line whose answer was lost
   const [data, setData] = useState(null);
   const [status, setStatus] = useState("");
+  const [note, setNote] = useState(""); // about a command from a message
+  const notBefore = useRef(0);
   const [busy, setBusy] = useState(false);
   const [hidden, setHidden] = useState(false);
   const low = useLowBandwidth();
@@ -114,7 +126,7 @@ export function ShellView() {
   }, [data]);
 
   const send = async (body, id) => {
-    if (flight.current) return "busy";
+    if (flight.current || performance.now() < notBefore.current) return "busy";
     flight.current = true;
     setBusy(true);
     setStatus("");
@@ -140,13 +152,34 @@ export function ShellView() {
     const end = await send({ text }, id);
     if (end === "busy" || end === "gone") return;
     unclear.current = end === "unclear" ? { text, id } : null;
-    if (end === "ok" && field.current.value === text) { field.current.value = ""; grow(); }
+    if (end === "ok" && field.current.value === text) { field.current.value = ""; setNote(""); grow(); }
   };
   const grow = () => {
     const box = field.current;
     box.style.height = "auto";
-    box.style.height = `${Math.min(box.scrollHeight + 2, 120)}px`;
+    // A long command from a message must be read before enter: more of it shows.
+    const most = Math.max(120, (window.visualViewport?.height ?? innerHeight) * .35);
+    box.style.height = `${Math.min(box.scrollHeight + 2, most)}px`;
   };
+  // It only fills the field. Enter is the owner's.
+  useLayoutEffect(() => {
+    const take = () => {
+      const text = waiting;
+      waiting = null;
+      if (text === null) return;
+      if (field.current.value) { setNote("The field has text already, so the command was not put in."); return; }
+      notBefore.current = performance.now() + HOLD_MS;
+      field.current.value = text;
+      grow();
+      setNote("From a message. Read all of it, then press enter.");
+      // Not on a phone: the keyboard would cover half of the page.
+      if (matchMedia("(pointer: fine)").matches) field.current.focus();
+      field.current.scrollTop = 0;
+    };
+    take();
+    addEventListener("to-shell", take);
+    return () => removeEventListener("to-shell", take);
+  }, []);
   const press = key => send({ key }, crypto.randomUUID());
   // A press on a button leaves the keyboard of the phone open.
   const stay = event => event.preventDefault();
@@ -176,10 +209,12 @@ export function ShellView() {
           autocomplete="off" autocapitalize="off" spellcheck=${false} enterkeyhint="send"
           data-1p-ignore data-lpignore="true" data-gramm="false" placeholder="type here"
           onBeforeInput=${keepPlain} onInput=${grow}
-          onKeyDown=${e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) submit(e); }}></textarea>
+          onKeyDown=${e => { if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+            // A key still held down from the button in the message is not an enter.
+            if (e.repeat) e.preventDefault(); else submit(e); }}></textarea>
         <button type="submit" class="act" disabled=${busy} onPointerDown=${stay} onMouseDown=${stay}>enter</button>
       </div>
-      <div class="shell-status" role="status">${status}</div>
+      <div class="shell-status" role="status">${status || note}</div>
       <div class="shell-keys" role="group" aria-label="Keys">
         <button type="button" class="mini" aria-pressed=${hidden} onMouseDown=${stay}
           title="Hides only this field. What the shell shows or stores does not change."

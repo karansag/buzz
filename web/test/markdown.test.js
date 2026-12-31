@@ -16,7 +16,7 @@ test("an untagged unified diff is colored as a diff", () => {
 });
 
 test("other untagged or unknown fences stay plain and escaped", () => {
-  assert.equal(renderMarkdown("```\n<b>hi</b> - x\n```"), "<pre><code>&lt;b&gt;hi&lt;/b&gt; - x\n</code></pre>\n");
+  assert.match(renderMarkdown("```\n<b>hi</b> - x\n```"), /<pre><code>&lt;b&gt;hi&lt;\/b&gt; - x\n<\/code><\/pre>/);
   assert.doesNotMatch(renderMarkdown("```cobol\nMOVE A TO B\n```"), /hljs-/);
 });
 
@@ -41,7 +41,7 @@ test("code spans with more than a URL, or a non-web scheme, stay plain code", ()
 });
 
 test("URLs in fenced code and code inside a link do not become extra links", () => {
-  assert.equal(renderMarkdown("```\nhttps://x.test/a\n```"), "<pre><code>https://x.test/a\n</code></pre>\n");
+  assert.match(renderMarkdown("```\nhttps://x.test/a\n```"), /<pre><code>https:\/\/x\.test\/a\n<\/code><\/pre>/);
   const out = renderMarkdown("[`https://x.test/a`](https://y.test/b)");
   assert.equal(out.match(/<a /g).length, 1);
   assert.match(out, /href="https:\/\/y\.test\/b"/);
@@ -164,3 +164,18 @@ test("characters outside the BMP and combining marks are word characters", withT
   assert.equal(renderMarkdown("😀 #12"), `<p>😀 ${ref(12)}</p>\n`);
   assert.equal(renderMarkdown("é #12"), `<p>é ${ref(12)}</p>\n`);
 }));
+
+test("a code block has a copy button; one plain line can also go into the shell", () => {
+  const buttons = text => ["code-copy", "code-shell"].filter(name => renderMarkdown(text).includes(`class="${name}"`));
+  const fence = code => "```\n" + code + "\n```";
+  assert.deepEqual(buttons(fence("ls -la | grep 'é' # ünï 日本")), ["code-copy", "code-shell"]);
+  assert.deepEqual(buttons("text\n\n    make test\n"), ["code-copy", "code-shell"]);
+  assert.deepEqual(buttons(fence("one\ntwo")), ["code-copy"]);
+  assert.deepEqual(buttons(fence("one\n")), ["code-copy"]);
+  assert.deepEqual(buttons(fence("")), []);
+  assert.deepEqual(buttons("a `code span`"), []);
+  // Tab, escape, delete, zero width, right-to-left override, soft hyphen, byte order mark, no-break and wide
+  // space, line separator, Hangul filler, variation selector, empty braille, tag, private use.
+  for (const c of ["\t", "\x1b", "\x7f", "\u200b", "\u202e", "\u00ad", "\ufeff", "\u00a0", "\u3000", "\u2028", "\u3164", "\ufe0f", "\u2800",
+    "\u{e0041}", "\ue000"]) assert.deepEqual(buttons(fence(`ls ${c}x`)), ["code-copy"], c.codePointAt(0).toString(16));
+});

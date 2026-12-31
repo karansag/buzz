@@ -2,7 +2,8 @@
 
 It goes out again when there is a page with its own passkey. To take it out,
 delete this file, web/src/shell.js, web/shell.css and their tests, and the
-lines that `grep -rn "buzz-shell\\|shell\\.js\\|import shell\\|shell\\.enabled"` finds.
+lines that `grep -rn "buzz-shell\\|shell\\.js\\|import shell\\|shell\\.enabled\\|code-shell\\|has-shell"`
+finds: also the button "to shell" on code in messages; its "copy" stays.
 To turn it off, start the hub with AGENT_SWARM_SHELL=0: then these routes do
 not exist.
 
