@@ -2,11 +2,15 @@
 server, with a private HOME. SECRET stands for a typed password: apart from
 the program that reads it, nothing may have it."""
 
+import fcntl
 import logging
 import os
+import pty
 import shutil
 import signal
+import struct
 import subprocess
+import termios
 import threading
 import time
 import uuid
@@ -104,6 +108,40 @@ def test_a_shell_starts_runs_and_ends(made):
     made.type("exit")
     made.until(lambda: not made.screen()["running"], "it ended")
     made.start()
+
+
+def test_it_keeps_its_size_beside_the_owners_other_terminals(made):
+    size = lambda: made.out("display-message", "-p", "-t", "=buzz-shell:", "#{window_width}x#{window_height}").strip()  # noqa: E731
+    made.out("new-session", "-d", "-s", "work", "cat")
+    server = made.out("display-message", "-p", "#{b:socket_path}").strip()
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.environ.update(TERM="xterm")
+        os.execvp("tmux", ["tmux", "-L", server, "-f", "/dev/null", "attach", "-t", "=work"])
+    try:
+        def resize(columns, rows):
+            fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+            os.kill(pid, signal.SIGWINCH)
+            made.until(lambda: made.out("list-clients", "-F", "#{client_width}").strip() == str(columns), "the terminal's size")
+
+        # A phone in another session: tmux would give the new window its size.
+        resize(56, 17)
+        made.post("start", {})
+        assert size() == "50x40"
+        resize(120, 30)
+        assert size() == "50x40"
+        # One that got another size gets its own back when the page looks, and keeps it.
+        made.out("resize-window", "-t", "=buzz-shell:", "-x", "56", "-y", "16")
+        made.type("echo " + "0123456789" * 5)
+        assert size() == "56x16"
+        made.until(lambda: made.screen()["running"] and size() == "50x40", "its own size")
+        assert made.out("show-options", "-wv", "-t", "=buzz-shell:", "window-size").strip() == "manual"
+        assert max(map(len, made.screen()["text"].split("\n"))) <= 50
+        assert made.out("display-message", "-p", "-t", "=work:", "#{window_width}").strip() == "120"
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(terminal)
 
 
 def test_it_is_not_an_agent_and_has_nothing_of_the_hub(made):

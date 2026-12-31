@@ -38,6 +38,9 @@ SESSION = "buzz-shell"
 TARGET = f"={SESSION}:"
 # So many columns are readable on a phone 390 px wide (web/shell.css).
 COLUMNS, ROWS = 50, 40
+# tmux gives a new window the size of a client that is attached somewhere, whatever
+# -x and -y say. This also stops it from following a client later.
+RESIZE = ("resize-window", "-t", TARGET, "-x", str(COLUMNS), "-y", str(ROWS))
 HISTORY = 200  # lines above the screen that the page can scroll to
 MAX_TEXT = 16 * 1024
 ANSWER_WITHIN = 5.0  # seconds for tmux
@@ -164,7 +167,7 @@ def _start() -> None:
     # -E: the owner's variables (the ssh agent's), not the hub's.
     _tmux("new-session", "-d", "-E", "-s", SESSION, "-c", str(Path.home()), "-x", str(COLUMNS), "-y", str(ROWS),
           "env", *NOT_AN_AGENT, shell, "-l",
-          ";", "set-option", "-w", "-t", TARGET, "window-size", "manual",
+          ";", *RESIZE,
           ";", "set-option", "-w", "-t", TARGET, "remain-on-exit", "off", prefix=scope)
 
 
@@ -177,7 +180,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
     def shell_screen():
         """The shell's screen, with the lines above it that the page can scroll to."""
         try:
-            out = _tmux("display-message", "-p", "-t", TARGET, "#{alternate_on} #{pane_height}",
+            # One that has another size all the same gets its own back: the page cuts what is wider.
+            out = _tmux("if-shell", "-F", "-t", TARGET, f"#{{!=:#{{window_width}}x#{{window_height}},{COLUMNS}x{ROWS}}}",
+                        " ".join(RESIZE), ";", "display-message", "-p", "-t", TARGET, "#{alternate_on} #{pane_height}",
                         ";", "capture-pane", "-p", "-e", "-S", f"-{HISTORY}", "-t", TARGET)
         except HTTPException as error:
             if error.detail["why"] != "ended":

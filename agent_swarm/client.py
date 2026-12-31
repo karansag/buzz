@@ -701,6 +701,17 @@ def _owner_or_agent(args: argparse.Namespace) -> dict:
     return {}
 
 
+def _post_as_owner_or_agent(args: argparse.Namespace, path: str, body: dict) -> dict:
+    identity = _owner_or_agent(args)
+    try:
+        return hub_request("POST", path, json={**identity, **body}).json()
+    except HubError as exc:
+        # A plain shell in a tmux pane. A caller with a session id is an agent.
+        if identity and "agent_id" not in identity and "acting agent is not registered" in str(exc):
+            raise HubError(f"{exc}. If you are the owner, add --as-owner.") from exc
+        raise
+
+
 def cmd_service_token(args: argparse.Namespace) -> int:
     try:
         service_credentials.validate_name(args.name)
@@ -717,10 +728,8 @@ def cmd_service_token(args: argparse.Namespace) -> int:
         print(token_hash)
         return 0
 
-    identity = _owner_or_agent(args)
     # The bearer stays in the local private file. Only its verifier is registered.
-    body = hub_request("POST", f"/service-senders/{args.name}/token",
-                       json={**identity, "token_hash": token_hash}).json()
+    body = _post_as_owner_or_agent(args, f"/service-senders/{args.name}/token", {"token_hash": token_hash})
     if path is not None:
         body["token_file"] = str(path)
     print(json.dumps(body))
@@ -748,7 +757,7 @@ def cmd_service_grant(args: argparse.Namespace) -> int:
         teams = ", ".join(f"{t['name']} (team {t['id']})" for t in body["teams"])
         print(f"{body['sender']} may message the owner" + (f" and the queen of: {teams}" if teams else " and no queen"))
         return 0
-    body = hub_request("POST", path, json={**_owner_or_agent(args), "team": args.team, "revoke": args.revoke}).json()
+    body = _post_as_owner_or_agent(args, path, {"team": args.team, "revoke": args.revoke})
     team = f"{body['team']['name']} (team {body['team']['id']})"
     if args.revoke:
         print(f"Removed: {body['sender']} can no longer message the queen of {team}.")

@@ -512,3 +512,24 @@ def test_cli_sends_to_a_queen_and_gives_grants(monkeypatch, tmp_path, fake_hub, 
     assert buzz.main(["service-grant", "review"]) == 0
     assert "the queen of: system (team 9)" in capsys.readouterr().out
     assert buzz.main(["service-grant", "review", "--revoke"]) != 0
+
+
+@pytest.mark.parametrize("command", [
+    ["service-token", "wifi-watch", "--register-hash", "a" * 64], ["service-grant", "review", "--team", "system"]])
+def test_a_refusal_in_a_plain_pane_names_as_owner(monkeypatch, fake_hub, capsys, command):
+    who = {"pane": "%1", "agent_id": None, "pane_verified": True, "pane_in_tree": True, "harness": None}
+    monkeypatch.setattr(buzz, "caller", lambda *args: who)
+    refused = {"error": "acting agent is not registered", "detail": "this pane is not registered"}
+    hint = "If you are the owner, add --as-owner."
+    fake_hub.handler = lambda *call: (404, {"detail": refused})
+    assert buzz.main(command) == 1
+    assert hint in capsys.readouterr().err
+    assert fake_hub.calls[-1][2]["json"]["tmux_pane"] == "%1"  # who is let through has not changed
+    # Not for another refusal, nor for an agent.
+    fake_hub.handler = lambda *call: (403, {"detail": "only the owner can do this"})
+    assert buzz.main(command) == 1
+    assert hint not in capsys.readouterr().err
+    fake_hub.handler = lambda *call: (404, {"detail": refused})
+    who.update(agent_id="s-1", harness="claude")
+    assert buzz.main(command) == 1
+    assert hint not in capsys.readouterr().err
