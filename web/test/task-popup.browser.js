@@ -27,7 +27,7 @@ async function setup(width, touch = false) {
 
 const popup = (page, user) => page.getByRole('dialog', { name: `New task for ${user}` });
 
-// Fills and sends the popup, then checks it closed with a confirmation.
+// Fills and sends the popup, then checks that the new task shows, and closes it.
 // `target` is where "Assign to" starts: the agent, or "t:<id>" for a team.
 async function create(page, user, title, id, target = user) {
   const dialog = popup(page, user);
@@ -37,8 +37,12 @@ async function create(page, user, title, id, target = user) {
   await titleBox.fill(title);
   await dialog.getByRole('button', { name: 'create task' }).click();
   await dialog.waitFor({ state: 'detached' });
-  const to = target.startsWith('t:') ? 'team' : user;
-  await page.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${to}.` }).waitFor();
+  const to = target.startsWith('t:') ? 'team agent-swarm (queen stoat)' : user;
+  const made = page.locator('dialog.task-details[open]');
+  await made.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${to}.` }).waitFor();
+  await made.getByRole('button', { name: 'close' }).click();
+  await made.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => !history.state?.dialog); // its entry for Back goes a moment later
 }
 
 for (const width of [390, 1280]) {

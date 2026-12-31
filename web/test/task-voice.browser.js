@@ -154,6 +154,7 @@ test("Create after the mic's own stop waits for the words, and the next window i
     await submit.click();
     held.answer({ json: { text: "fix the login page" } });
     await page.getByRole("status").filter({ hasText: "Created task #101 · unassigned" }).waitFor();
+    await page.keyboard.press("Escape");
     assert.equal(calls.tasks.length, 1);
     assert.equal(calls.tasks[0].title, "fix the login page");
     assert.equal(await (await openForm(page, "overview")).title.inputValue(), "");
@@ -414,6 +415,8 @@ for (const outcome of ["created", "refused"]) {
       if (outcome === "created") {
         await closed(page);
         await page.getByRole("status").filter({ hasText: "Created task #101 · assigned to ferret." }).waitFor();
+        await page.keyboard.press("Escape");
+        await page.locator("dialog.task-details").waitFor({ state: "detached" });
         const again = await openForm(page);
         assert.equal(await again.title.inputValue(), "", "no draft left to create again");
       } else {

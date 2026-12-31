@@ -88,11 +88,10 @@ function App() {
   const [state, setState] = useState(null);
   // The task popup: {team}, {user} or {} (for nobody yet), or null while closed.
   const [taskTarget, setTaskTarget] = useState(null);
-  const [taskNotice, setTaskNotice] = useState("");
-  const openTask = target => { setTaskNotice(""); setTaskTarget(target); };
   // A "#N" task link in a message: a plain click opens the task's details;
   // a modified or middle click follows the href as usual.
-  const [refTask, setRefTask] = useState(() => parseTaskComment(location.hash)); // { id, comment }
+  // A task that was just created opens in the same window, as `created`.
+  const [refTask, setRefTask] = useState(() => parseTaskComment(location.hash)); // { id, comment, created }
   useEffect(() => {
     const onClick = (e) => {
       if (onCodeButton(e)) { setRefTask(null); return; }
@@ -117,11 +116,6 @@ function App() {
   }, []);
   // The Alt+T listener is attached once; it reads these as they are now.
   const taskKeys = useRef(null);
-  useEffect(() => {
-    if (!taskNotice) return;
-    const timer = setTimeout(() => setTaskNotice(""), 8000);
-    return () => clearTimeout(timer);
-  }, [taskNotice]);
   const [harness, setHarness] = useState(before?.harness ?? null);
   const [route, setRoute] = useState(location.hash);
   // #/agent/<handle>?m=<message id> opens the page at one message.
@@ -475,7 +469,7 @@ function App() {
         e.preventDefault();
         const user = parseAgentRoute(location.hash)?.user;
         const recipients = taskKeys.current;
-        openTask(recipients.some(r => r.user_id === user) ? { user } : {});
+        setTaskTarget(recipients.some(r => r.user_id === user) ? { user } : {});
       }
       // Cmd+Shift+[ / ] (Ctrl+Shift elsewhere) step through the header's
       // views. Browsers keep these keys for their own tabs; the Mac app and
@@ -581,7 +575,7 @@ function App() {
   if (!state) return html`<${BeeProvider}>${header}<main class=${layout}><div class="stage"><div class="empty">connecting…</div></div></main></${BeeProvider}>`;
   const view = outboxView(state, outbox);
   const agentsPanel = html`<${AgentsPanel} state=${state} refresh=${poll} harness=${harness} setHarness=${setHarness} unreadFor=${unreadFor}
-    focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${openTask} inPage=${listInPage} />`;
+    focusUser=${focusUser} onClose=${closeRoster} onCreateTask=${setTaskTarget} inPage=${listInPage} />`;
 
   // The header sits in the left column, so the roster can run
   // the full height of the window beside them.
@@ -594,7 +588,7 @@ function App() {
         ? html`<${FocusView} key=${`${focusUser}:${currentRetirement}`} user=${focusUser} messageId=${agentRoute?.messageId ?? null}
             state=${view} refresh=${poll} freshIds=${freshIds} unreadFor=${unreadFor}
             returnState=${currentAgent ? conversation.current : null}
-            onCreateTask=${openTask} />`
+            onCreateTask=${setTaskTarget} />`
         : onHistory
           ? html`<${HistoryView} state=${state} refresh=${poll} />`
           : onChats
@@ -603,12 +597,12 @@ function App() {
               ? html`<${BoardView} key=${boardRoute.team ?? "index"} teamId=${boardRoute.team} postId=${boardRoute.post}
                   view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
                   tasksView=${html`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
-                  onCreateTask=${openTask} />`
+                  onCreateTask=${setTaskTarget} />`
               : onShell
                 ? html`<${ShellView} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
-                : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask}
+                : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${setTaskTarget}
                     listInPage=${listInPage} agentsPanel=${listInPage && listOpen && agentsPanel} />`}
     </div>
     </div>
@@ -622,9 +616,9 @@ function App() {
     </div>
     ${taskTarget && html`<${TaskComposer} key=${taskTarget.team ? `team:${taskTarget.team.id}` : taskTarget.user}
       state=${state} refresh=${poll} team=${taskTarget.team ?? null} user=${taskTarget.user ?? ""}
-      onClose=${() => setTaskTarget(null)} onCreated=${setTaskNotice} />`}
-    ${refTask !== null && html`<${TaskRefDialog} key=${`${refTask.id} ${refTask.comment}`} id=${refTask.id} comment=${refTask.comment} state=${state} close=${closeRefTask} />`}
-    <div role="status" class=${taskNotice ? "task-notice" : null}>${taskNotice}</div>
+      onClose=${() => setTaskTarget(null)}
+      onCreated=${task => { setTaskTarget(null); setRefTask({ id: task.id, created: task }); }} />`}
+    ${refTask !== null && html`<${TaskRefDialog} key=${`${refTask.id} ${refTask.comment}`} id=${refTask.id} comment=${refTask.comment} created=${refTask.created} state=${state} close=${closeRefTask} />`}
   </main></${PageState.Provider}></${BeeProvider}>`;
 }
 

@@ -812,6 +812,7 @@ for (const [where, on] of [['the overview', '#/'], ['an agent page', '#/agent/st
   await tryAgain(page).tap();
   await form.waitFor({ state: 'detached' });
   await later(300);
+  await page.locator('dialog.task-details').getByRole('button', { name: 'close' }).tap(); // the task that was created
   await openForm();
   await until(async () => await title.inputValue() === 'please land it', 'the words in the next form');
   await until(() => clean(page), 'an empty device');

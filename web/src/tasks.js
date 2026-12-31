@@ -52,6 +52,7 @@ const DONE_ON_BOARD = 10;
 const CREATE_TIMEOUT_MS = 20_000;
 
 // A window for a new task: for `team`, for the agent `user`, or for nobody yet.
+// `onCreated` gets the task; it also takes this window away.
 export function TaskComposer({ state, refresh, user = "", team = null, onClose, onCreated }) {
   const dialog = useRef(null);
   // Reuses the plain agent key so drafts from the old inline form carry over.
@@ -117,11 +118,10 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose, 
           : `Creation not confirmed${error ? ` (${error})` : ""}. Check the task history before retrying; draft kept.`);
         return false;
       }
-      const confirmation = `Created task #${result.task.id}${result.task.assignee ? ` · assigned to ${result.task.assignee}` : result.task.team_id ? " · assigned to team" : " · unassigned"}.`;
       writeJSON(draftKey, null);
       setTitle(""); setDescription(""); setFiles([]);
-      onCreated(confirmation);
-      dialog.current?.close();
+      dialog.current?.close(); // first: the focus goes back to where the task was asked for
+      onCreated(result.task);
       refresh(); // not awaited: a slow poll must not keep the form locked
     } finally { clearTimeout(timer); posting.current = false; }
   };

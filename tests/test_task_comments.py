@@ -853,3 +853,21 @@ def test_the_cli_asks_for_the_whole_thread(fake_hub, capsys):
     assert buzz.cmd_task_comments(argparse.Namespace(id=7)) == 0
     [(method, path, kwargs)] = fake_hub.calls
     assert (method, path) == ("GET", "/tasks/7/comments") and not kwargs.get("params")
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_a_comment_on_a_new_task_comes_after_the_task(client, busy):
+    """The page shows a new task at once, ready for a comment (#1365)."""
+    a = register(client, "0:0.0")
+    before = len(client._calls)
+    hub = client.app.state.hub
+    if busy:  # both wait, and the agent gets them once it is back
+        hub.restarting.add(a)
+    task = _task(client, assignee=a)
+    _comment(client, task["id"], "and one more thing")
+    if busy:
+        assert len(client._calls) == before
+        hub.restarting.discard(a)
+        hub.drain(a)
+    texts = [text for _, text, *_ in client._calls[before:]]
+    assert [("You are assigned task" in t, "and one more thing" in t) for t in texts] == [(True, False), (False, True)]

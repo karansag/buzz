@@ -9,7 +9,7 @@ import { taskHref } from "./markdown.js";
 import { boardHash } from "./board.js";
 import { Crown } from "./queen.js";
 import { Prose } from "./prose.js";
-import { Dialog } from "./dialogs.js";
+import { Dialog, useBackCloses } from "./dialogs.js";
 import { focusHash, formatDate, plural, rel } from "./shared.js";
 import { hl } from "./highlight.js";
 import { AgentFace, TaskCommentForm, TaskThread, isAgent, useReply, useTaskThread } from "./task-thread.js";
@@ -53,14 +53,26 @@ export const PageState = createContext(null);
 
 const plainClick = e => e.button === 0 && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
 
-export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, comment = null }) {
+// Who a new task went to.
+function createdText(t, teams) {
+  const team = !t.assignee && teams.find(x => x.id === t.team_id);
+  return `Created task #${t.id} · ${t.assignee ? `assigned to ${t.assignee}`
+    : team ? `assigned to team ${team.name}${team.queen ? ` (queen ${team.queen})` : ""}` : "unassigned"}.`;
+}
+
+// `created`: the task as the hub answered, when it was created a moment ago.
+export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, holder, comment = null, created = null }) {
   const ref = useRef(null);
+  useBackCloses(ref, !!created);
+  // A new task is ready for its first comment. Not on a touch screen: the
+  // keyboard would come up.
+  const [write] = useState(() => !!created && !matchMedia("(pointer: coarse)").matches);
   const state = useContext(PageState);
   const agents = state?.recipients || [], teams = state?.teams || [];
   const names = agents.map(a => a.user_id).filter(isAgent);
   const members = teams.find(x => x.id === t.team_id)?.members || [];
   const thread = useTaskThread(t, `${names} / ${members}`, comment);
-  const reply = useReply();
+  const reply = useReply(t.id);
   // A link to another page of the dashboard leaves the window; a task link
   // opens its own (main.js).
   const leave = e => {
@@ -71,9 +83,10 @@ export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, ho
     <header class="task-details-header">
       <span class="tid">#${t.id}</span>
       <span class=${`pill ${t.status}`}>${t.status.replace("_", " ")}</span>
-      <button type="button" class="mini" autofocus onClick=${() => ref.current.close()}>close</button>
+      <button type="button" class="mini" autofocus=${!write} onClick=${() => ref.current.close()}>close</button>
     </header>
     <div class="task-details-body" tabindex="0" onClick=${leave}>
+      ${created && html`<p class="task-created" role="status">${createdText(created, teams)}</p>`}
       <div class="task-details-top">
         <h2 id=${`task-details-title-${t.id}`}>${hl(f.title, re)}</h2>
         <div class="task-facts">
@@ -98,7 +111,7 @@ export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, ho
       </section>`}
       <${TaskThread} task=${t} thread=${thread} now=${now} names=${names} agents=${agents} teams=${teams} target=${comment} reply=${reply} />
     </div>
-    <${TaskCommentForm} task=${t} thread=${thread} teamName=${f.team} reply=${reply} />
+    <${TaskCommentForm} task=${t} thread=${thread} teamName=${f.team} reply=${reply} autofocus=${write} />
   </${Dialog}>`;
 }
 
@@ -118,22 +131,26 @@ export function TaskOpener({ task, teams, fields, re, now, agentLabel = plainLab
 // The dialog a "#N" task link in a message opens (main.js catches the click).
 // The polled copy of the task is used when the state has it; an older task
 // is fetched. If that fails, the link's own route shows the task instead.
-export function TaskRefDialog({ id, comment = null, state, close }) {
+// A task that was just `created` shows as the hub answered until it is polled.
+export function TaskRefDialog({ id, comment = null, created = null, state, close }) {
   const live = (state.tasks || []).find(t => t.id === id);
   const [fetched, setFetched] = useState(null);
+  // Once shown it stays, also when the state drops the task (an old done one).
+  const last = useRef(created);
+  if (live) last.current = live;
   useEffect(() => {
-    if (live) return;
+    if (live || (created && last.current === created)) return;
     let on = true;
     api(`/tasks/${id}`).then(({ ok, body }) => {
       if (!on) return;
       if (ok && body?.task) setFetched(body.task);
-      else { close(); location.hash = taskHref(id); }
+      else if (!last.current) { close(); location.hash = taskHref(id); }
     });
     return () => { on = false; };
   }, [id, !!live]);
-  const t = live || fetched;
+  const t = live || fetched || last.current;
   if (!t) return null;
   const liveIds = (state.recipients || []).filter(r => r.pane_alive).map(r => r.user_id);
   return html`<${TaskDetails} task=${t} fields=${taskFields(t, state.teams)} now=${state.now ?? nowSeconds()}
-    agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} comment=${comment} close=${close} />`;
+    agentLabel=${plainLabel} holder=${taskHolder(t, state.teams, liveIds)} comment=${comment} created=${created} close=${close} />`;
 }

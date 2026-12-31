@@ -6,7 +6,7 @@
 // element that had it before the dialog opened. Dialog, at the end, is the
 // same modal for components.
 import { html } from "htm/preact";
-import { useLayoutEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 
 let queue = Promise.resolve();
 
@@ -72,6 +72,23 @@ export function confirmDialog(message, { confirmLabel = "OK", cancelLabel = "can
 /** Show a message in the page. Resolves when it is dismissed. */
 export function showNotice(message) {
   return enqueue(() => openDialog(message, { confirmLabel: "OK", cancelLabel: null })).then(() => {});
+}
+
+/** Back (the button, or a swipe on a phone) closes the dialog and leaves the
+ * page under it as it is: while the dialog is open, the browser's history has
+ * one more entry with the same address. */
+export function useBackCloses(dialogRef, on = true) {
+  useEffect(() => {
+    if (!on) return;
+    const mine = `${Date.now()}-${Math.random()}`, here = () => history.state?.dialog === mine;
+    history.pushState({ ...history.state, dialog: mine }, "");
+    const moved = () => { if (!here()) dialogRef.current?.close(); };
+    addEventListener("popstate", moved);
+    return () => {
+      removeEventListener("popstate", moved);
+      if (here()) history.back(); // closed in another way
+    };
+  }, []);
 }
 
 /**

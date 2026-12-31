@@ -121,7 +121,9 @@ for (const width of [390, 1280]) {
         await title.fill(text);
         await dialog.getByRole("button", { name: "create task" }).click();
         await dialog.waitFor({ state: "detached" });
-        await page.getByRole("status").filter({ hasText: confirmation }).waitFor();
+        await page.locator("dialog.task-details .task-created").filter({ hasText: confirmation }).waitFor();
+        await page.locator("dialog.task-details").getByRole("button", { name: "close" }).click();
+        await page.locator("dialog.task-details").waitFor({ state: "detached" });
         assert.equal(await button.evaluate(el => el === document.activeElement), true);
       };
       await open(listButton);
@@ -131,13 +133,13 @@ for (const width of [390, 1280]) {
       assert.equal(await listButton.evaluate(el => el === document.activeElement), true);
       assert.equal(await group.evaluate(el => el.open), true);
       await open(listButton);
-      await create(listButton, "Task from the agent list", "Created task #101 · assigned to team");
+      await create(listButton, "Task from the agent list", "Created task #101 · assigned to team agent-swarm");
 
       await group.getByRole("link", { name: /agent-swarm board/ }).click();
       const boardButton = page.locator(".board-head").getByRole("button", { name: "Create task for agent-swarm" });
       await open(boardButton);
       assert.equal(await title.inputValue(), "");
-      await create(boardButton, "Task from the team board", "Created task #102 · assigned to team");
+      await create(boardButton, "Task from the team board", "Created task #102 · assigned to team agent-swarm");
       await page.locator(".team-board .tcard").getByText("Task from the team board", { exact: true }).waitFor();
 
       await open(boardButton);

@@ -1299,12 +1299,6 @@ button:focus-visible { outline:2px solid var(--text); outline-offset:3px; }
 @media (pointer: coarse) {
   .team-bees-chips .team-mate, .bee-tile { -webkit-user-select:none; user-select:none; -webkit-touch-callout:none; }
 }
-.task-notice {
-  position:fixed; z-index:20; bottom:calc(16px + env(safe-area-inset-bottom)); left:50%;
-  transform:translateX(-50%); width:max-content; max-width:calc(100vw - 32px);
-  padding:10px 14px; border:1px solid var(--line); border-radius:8px;
-  background:var(--panel); color:var(--text); box-shadow:0 4px 18px color-mix(in srgb, var(--shadow) 40%, transparent);
-}
 
 
 .thread-toggle { width:100%; border:0; text-align:left; color:var(--text); cursor:pointer; }
@@ -1686,6 +1680,7 @@ dialog.task-details[open] { display: flex; flex-direction: column; }
   flex: 1 1 auto; min-height: 0; padding: 18px 20px 16px; overflow: auto; overscroll-behavior: contain;
   overflow-wrap: anywhere; font-size: var(--thread-font); line-height: 1.55;
 }
+.task-created { margin: 0; color: var(--ok); font-size: 13px; }
 .task-details-body > * + * { margin-top: 18px; }
 .task-details-body h2 { margin: 0; font-size: 22px; line-height: 1.3; }
 .task-details-body h2::after { content: none; }

@@ -101,11 +101,14 @@ function CommentTime({ task, comment: c, now, age = false }) {
     ${stamp(c.created_at, c.created_at).short}${age && ` · ${rel(c.created_at, now)}`}</a><span class="link-said" role="status">${said}</span>`;
 }
 
+// What is written in a task's box and not posted yet, on this device.
+const draftKey = id => `agent-swarm:comment-draft:${id}`;
+
 // The comment the owner replies to, from the press on it until the post. Held
 // by the window: the thread picks it and the box shows it. While the box is
 // `locked`, a comment is on its way and its target stays.
-export function useReply() {
-  const [to, set] = useState(null);
+export function useReply(taskId) {
+  const [to, set] = useState(() => readJSON(draftKey(taskId))?.reply ?? null);
   const [locked, lock] = useState(false);
   return { to, set, locked, lock };
 }
@@ -364,22 +367,28 @@ export function TaskThread({ task: t, thread, now, names, agents, teams, target 
   </section>`;
 }
 
-// The owner's box, at the bottom of the window.
-export function TaskCommentForm({ task: t, thread, teamName, reply }) {
-  const [draft, setDraft] = useState("");
+// The owner's box, at the bottom of the window. What is in it is kept for each
+// task until it is posted, with who it is for and what it answers (useReply).
+export function TaskCommentForm({ task: t, thread, teamName, reply, autofocus = false }) {
+  const [kept] = useState(() => readJSON(draftKey(t.id)) || {});
+  const [draft, setDraft] = useState(kept.text || "");
   const [status, setStatus] = useState("");
-  const [kind, setKind] = useState(null); // null: the default, the assignee or the author replied to
+  const [kind, setKind] = useState(kept.kind ?? null); // null: the default, the assignee or the author replied to
   const options = choices(thread.readers, { assignee: t.assignee, team: teamName, author: reply.to?.author });
   const to = options.find(o => o.kind === kind) || options[0];
   // The same post has the same id, so a repeat after a lost answer adds and sends nothing twice.
-  const attempt = useRef(null);
+  const attempt = useRef(kept.attempt ?? null);
+  const keep = () => writeJSON(draftKey(t.id), draft ? { text: draft, kind, reply: reply.to, attempt: attempt.current } : null);
+  useLayoutEffect(keep, [draft, kind, reply.to]);
   const post = async () => {
     setStatus("Posting…");
     const quoted = reply.to?.quote ? `> ${reply.to.quote}\n\n` : "";
     const body = { body: quoted + draft.trim(), to: to.kind, ...(reply.to && { reply_to: reply.to.id }) };
     const key = JSON.stringify(body);
     if (attempt.current?.key !== key) attempt.current = { key, id: newClientId() };
-    const res = await api(`/tasks/${t.id}/comments`, { json: { ...body, client_id: attempt.current.id } });
+    keep();
+    const { id } = attempt.current;
+    const res = await api(`/tasks/${t.id}/comments`, { json: { ...body, client_id: id } });
     // A 201 whose body broke after the headers is as unclear as no answer.
     if (!res.ok || res.body?.ok !== true) {
       if (!res.ok && res.body?.detail?.error) setStatus(`Not posted: ${res.error}. Draft kept.`);
@@ -390,6 +399,9 @@ export function TaskCommentForm({ task: t, thread, teamName, reply }) {
       return false;
     }
     attempt.current = null;
+    // The window can be closed by now, and open again with another text.
+    const now = readJSON(draftKey(t.id));
+    if (now?.attempt?.id === id && now.text === draft) writeJSON(draftKey(t.id), null);
     setDraft(""); setKind(null); reply.set(null); // back to the assignee, so nobody is woken by mistake
     setStatus(deliveryText(res.body.deliveries));
     thread.load(); // not awaited: a slow answer must not keep the box locked
@@ -420,7 +432,7 @@ export function TaskCommentForm({ task: t, thread, teamName, reply }) {
     ${reply.to && html`<${ReplyingTo} reply=${reply.to} disabled=${text.locked} cancel=${() => { reply.set(null); field.ref.current?.focus({ preventScroll: true }); }} />`}
     <div class="text-field">
       <textarea aria-label=${`Comment on task #${t.id}`} rows="2" title="Shift + Enter for a new line"
-        placeholder=${`${reply.to ? "Reply" : "Comment"}${who} · Enter to post`} ...${field} onKeyDown=${onKeyDown} />
+        placeholder=${`${reply.to ? "Reply" : "Comment"}${who} · Enter to post`} autofocus=${autofocus} ...${field} onKeyDown=${onKeyDown} />
       ${text.mic(0)}
     </div>
     ${text.recordings()}
