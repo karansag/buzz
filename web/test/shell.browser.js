@@ -18,6 +18,9 @@ async function shell(width = 390, height = 844, { running = true, touch = true }
   const hub = { running, text: `${ROW}\n${Array.from({ length: 60 }, (_, i) => `line ${i}`).join("\n")}\n$ `, typed: [], starts: 0, looks: 0, answer: null };
   await page.route("**/api/shell", r => { hub.looks++; return r.fulfill(hub.off ? { status: 404, json: { detail: "Not Found" } } : { json: { running: hub.running, text: hub.running ? hub.text : "" } }); });
   await page.route("**/api/shell/start", r => { hub.starts++; hub.running = true; return r.fulfill({ json: { ok: true } }); });
+  // The overview asks for these two, if a test stays there for a moment.
+  await page.route("**/api/spawn-options", r => r.fulfill({ json: { harnesses: [] } }));
+  await page.route("**/unblock", r => r.fulfill({ json: { enabled: false } }));
   await page.route("**/api/shell/type", r => {
     hub.typed.push(r.request().postDataJSON());
     return hub.answer ? hub.answer(r) : r.fulfill({ json: { ok: true } });
@@ -113,6 +116,7 @@ test("the field can be hidden, and what is typed is kept nowhere", async () => {
   await page.waitForFunction(() => document.querySelector(".shell textarea").value === "");
   assert.deepEqual(await kept(), [false, false, false]);
   await page.goto(base + "#/");
+  await page.waitForTimeout(200); // until the overview has asked the hub
   await page.goto(base + "#/shell");
   assert.equal(await field.inputValue(), "");
   assert.deepEqual(said, []);
