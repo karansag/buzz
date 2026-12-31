@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { fit, openMocked } from './fixtures/page.js';
+import { mockTabs, pressInTab } from './fixtures/tab.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -124,17 +125,18 @@ for (const [platform, modifier] of [['MacIntel', 'Meta'], ['Linux x86_64', 'Cont
   });
 }
 
-test('the supervisor key works from inside a tab page', async () => {
+test('the supervisor key opens no terminal from inside a tab page: a script there could press it', async () => {
   const { page, state, errors } = await openMocked(browser, 1280, 900, false);
   state.tabs = ['usage'];
   state.supervisor = { user_id: 'stoat', objective: '', since: state.now, cursor: 0 };
-  await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>AI Usage</title><input id=q>' }));
+  await mockTabs(page);
   try {
     await page.goto(base + '#/tab/usage');
     await page.frameLocator('iframe.tab-frame').locator('#q').click();
     await page.keyboard.press('Control+Shift+s');
-    await page.waitForFunction(() => location.hash === '#/agent/stoat');
-    await page.locator('.scope.full').waitFor();
+    // One that works there: by then the first was handled.
+    await pressInTab(page, 'Alt+KeyT', () => page.locator('dialog.task-dialog[open]').waitFor());
+    assert.deepEqual(await page.evaluate(() => [location.hash, document.querySelectorAll('.scope.full').length]), ['#/tab/usage', 0]);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { fit, newTabAddress, openMocked } from './fixtures/page.js';
+import { mockTabs } from './fixtures/tab.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -12,7 +13,7 @@ const TABS = ['usage', 'prs', 'system', 'services', 'iris'];
 async function setup(width, touch, tabs = TABS) {
   const opened = await openMocked(browser, width, 844, touch);
   opened.state.tabs = tabs;
-  await opened.page.route('**/tabs/*/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><input id=q>' }));
+  await mockTabs(opened.page);
   return opened;
 }
 const button = page => page.locator('.nav-more-button');

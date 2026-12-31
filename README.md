@@ -261,6 +261,7 @@ When an agent with an open task loses its pane, the hub tells the owner (in that
 - **Code in messages:** each code block has a **copy** button. While the shell is on, a one-line block also has **to shell**: it puts the line into the shell's field, and you press enter there.
 - **Shell (temporary):** the owner's login shell on the hub machine, for a phone: **settings → open the shell**. It is one tmux session, `buzz-shell`, not an agent. Buzz does not store or log what is typed there; the shell keeps its own history as usual. `AGENT_SWARM_SHELL=0` on the hub turns it off (a shell that runs goes on until `tmux kill-session -t =buzz-shell`).
 - **Extensions:** mount local web pages as extra tabs via `AGENT_SWARM_TABS="name=url,..."` (they open from the header's **More** menu, which also holds Task history and Boards on a phone) and show weekly quota bars via `AGENT_SWARM_USAGE_URL` (schema in `agent_swarm/routes/usage.py`).
+  Each page is shut in a sandbox: a script in it cannot read or use Buzz. It keeps its settings, Buzz's shortcuts work in it (not the ones that open a terminal), and Buzz does for it only what `AGENT_SWARM_TAB_ACTIONS` names: `copy` for its copy buttons, and POSTs with their exact address and fields (after a press only, unless `*` is among the fields), such as `"prs=copy,prs=https://box.example.ts.net:8448/api/star repo number starred"`.
 
 ### Automatic help for stuck agents
 

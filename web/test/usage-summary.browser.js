@@ -4,6 +4,7 @@ import { before, after, test } from "node:test";
 import { preview } from "vite";
 import { chromium } from "playwright";
 import { fixture, mock } from "./fixtures/mobile-state.js";
+import { mockTabs } from "./fixtures/tab.js";
 
 let browser, server, base;
 before(async () => {
@@ -40,9 +41,7 @@ async function setup(width, initial, tabs = ["usage"]) {
     if (!response) return route.abort();
     return route.fulfill({ json: response });
   });
-  await page.route("**/tabs/usage/", route => route.fulfill({
-    contentType: "text/html", body: "<!doctype html><h1>Usage details</h1>",
-  }));
+  await mockTabs(page, () => "<h1>Usage details</h1>");
   return { page, errors, change: next => { response = next; }, calls: () => calls };
 }
 

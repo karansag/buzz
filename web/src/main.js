@@ -17,12 +17,12 @@ import { openLinksInSafari } from "./safari-links.js";
 import { platformModifier, focusHash, harnessStyle } from "./shared.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { Overview } from "./overview.js";
-import { TabView } from "./tabs.js";
+import { AloneTab, TabView } from "./tabs.js";
 import { SHELL_ROUTE, ShellView } from "./shell.js";
 import { MoreMenu, Place } from "./nav-more.js";
 import { UsageSummary } from "./usage-summary.js";
 import { BOARD_ROUTE, BoardView, parseBoardRoute } from "./board.js";
-import { TAB_ROUTE, stepView, tabHash } from "./views.js";
+import { ALONE_ROUTE, TAB_ROUTE, stepView, tabHash } from "./views.js";
 import { HistoryView, HISTORY_ROUTE } from "./history.js";
 import { attentionReporter } from "./native.js";
 import { notificationReporter } from "./notifications.js";
@@ -628,4 +628,10 @@ function App() {
 startTheme();
 startPlaces();
 openLinksInSafari();
-render(html`<${App} />`, document.getElementById("app"));
+// Buzz has no service worker. One that a tab's page left here, from before the
+// tabs had a sandbox, could still answer for the hub.
+navigator.serviceWorker?.getRegistrations().then(all => all.forEach(r => r.unregister()), () => {});
+const alone = () => location.hash.startsWith(ALONE_ROUTE) ? decodeURIComponent(location.hash.slice(ALONE_ROUTE.length)) : null;
+const aloneNow = alone();
+addEventListener("hashchange", () => { if (alone() !== aloneNow) location.reload(); });
+render(aloneNow === null ? html`<${App} />` : html`<${AloneTab} name=${aloneNow} />`, document.getElementById("app"));

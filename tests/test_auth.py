@@ -390,7 +390,7 @@ def test_no_other_website_can_show_an_answer_in_a_frame(hub):
     for r, status in [(ask(hub, "GET", LOCAL, path="/"), 200), (ask(hub, "GET", LOCAL, path="/static/portal.js"), 200), (ask(hub, "GET", LOCAL, path="/health"), 200),
                       (ask(hub, "GET", LOCAL, path="/tabs/none/"), 404), (ask(hub, "POST", LOCAL), 200), (ask(hub, "GET", "http://evil.example", path="/"), 403),
                       (ask(hub, "GET", LOCAL, peer="100.64.0.9", path="/"), 401), (remote(hub, token).get("/nodes/me"), 200)]:
-        assert (r.status_code, r.headers.get_list("content-security-policy")) == (status, ["frame-ancestors 'self'"])
+        assert r.status_code == status and "frame-ancestors 'self'" in r.headers.get_list("content-security-policy")
 
 
 @pytest.mark.parametrize("site, status", [("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200), (None, 200)])

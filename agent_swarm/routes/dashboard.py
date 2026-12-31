@@ -15,13 +15,14 @@ import httpx
 import orjson
 from pydantic import BaseModel, Field, StrictBool
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import boards, db, stuck
 from . import shell
 from ..db import unblock
-from ..hub import extra_tabs, Hub, json_bytes, OWNER
+from ..hub import Hub, json_bytes, OWNER
+from ..tab_frames import FRAME_SCRIPT, extra_tabs, known_tab, own_sources, tab_rights, with_frame_script
 
 PORTAL_PATH = Path(__file__).parent.parent / "portal.html"
 PORTAL_STATIC_PATH = Path(__file__).parent.parent / "static"
@@ -195,7 +196,9 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         # content so a normal refresh cannot reuse an older JS/CSS bundle.
         for name in PORTAL_ASSETS:
             page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={asset_digest(name)}"')
-        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+        # Its frames show only the hub's own addresses: a tab's page cannot put
+        # another website in its place.
+        return HTMLResponse(page, headers={"Cache-Control": "no-store", "Content-Security-Policy": "frame-src 'self'"})
 
     @app.get("/api/state")
     def state(request: Request, _: None = Depends(hub.require_owner)):
@@ -298,24 +301,40 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"summaries": {user: lines.get(user, [])} if user is not None else lines}
 
     # Response headers worth passing back from a tab's page. The body arrives
-    # decoded, so length and encoding are the hub's to set.
-    # The last two only make the page stricter. X-Frame-Options stays out: a
-    # page that forbids foreign frames would forbid its own tab.
+    # decoded, so length and encoding are the hub's to set. A page's own content
+    # rules only make it stricter (the browser applies them beside the hub's);
+    # `'self'` in them becomes the opening's address (own_sources).
+    # X-Frame-Options stays out: a page that forbids foreign frames would forbid
+    # its own tab, as `frame-ancestors 'none'` in its rules would.
     tab_headers = ("content-type", "cache-control", "etag", "last-modified", "location",
                    "content-security-policy", "x-content-type-options")
-    # A page may ask for these, not for one that tells other sites more.
-    strict_referrers = {"no-referrer", "same-origin", "strict-origin", "strict-origin-when-cross-origin"}
+
+    @app.post("/api/tabs/{name}/open")
+    def tab_open(name: str, _: None = Depends(hub.require_owner)):
+        """A new opening of a tab: the address for its frame, and what the
+        dashboard may do for it."""
+        if known_tab(name) is None:
+            raise HTTPException(status_code=404, detail={"error": "no such tab"})
+        return JSONResponse({"src": hub.tab_frames.open(name), **tab_rights(name)},
+                            headers={"Cache-Control": "no-store"})
 
     @app.get("/tabs/{name}")
-    def tab_root(name: str, _: None = Depends(hub.require_owner)):
-        # The page's relative links need the trailing slash.
-        return RedirectResponse(f"/tabs/{name}/", status_code=307)
+    @app.get("/tabs/{name}/")
+    def tab_alone(name: str, _: None = Depends(hub.require_owner)):
+        """An address without a secret shows no page: it leads to the tab in Buzz."""
+        if known_tab(name) is None:
+            raise HTTPException(status_code=404, detail={"error": "no such tab"})
+        return RedirectResponse(f"/#/alone/{name}", status_code=307)
 
     @app.api_route("/tabs/{name}/{path:path}", methods=["GET", "HEAD"])
     async def tab_page(name: str, path: str, request: Request, _: None = Depends(hub.require_owner)):
-        tab = next((t for t in extra_tabs() if t["name"] == name), None)
-        if tab is None:
-            raise HTTPException(status_code=404, detail={"error": "no such tab"})
+        opened, tab = hub.tab_frames.page_path(request.scope["path"]), known_tab(name)
+        if opened is None or tab is None:
+            raise HTTPException(status_code=404, detail={"error": "no such page; open the tab from Buzz"})
+        root, path = opened
+        if path == FRAME_SCRIPT:
+            return FileResponse(PORTAL_STATIC_PATH / "tab-frame.js", media_type="text/javascript",
+                                headers={"Cache-Control": "no-store"})
         base = tab["url"].rstrip("/") + "/"
         url = base + path + (f"?{request.url.query}" if request.url.query else "")
         # Only content negotiation goes along: never the caller's identity.
@@ -326,11 +345,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         except httpx.HTTPError as e:
             return Response(f"{name} is unreachable at {base}: {e}", status_code=502, media_type="text/plain")
         headers = {k: v for k, v in r.headers.items() if k in tab_headers}
-        if (referrer := r.headers.get("referrer-policy", "").strip().lower()) in strict_referrers:
-            headers["referrer-policy"] = referrer
         if "location" in headers and headers["location"].startswith(base):
-            headers["location"] = f"/tabs/{name}/" + headers["location"][len(base):]
-        return Response(r.content, status_code=r.status_code, headers=headers)
+            headers["location"] = root + headers["location"][len(base):]
+        if rule := headers.get("content-security-policy"):
+            headers["content-security-policy"] = own_sources(rule, request.state.address, root)
+        body = r.content
+        if body and headers.get("content-type", "").lower().startswith("text/html"):
+            body = with_frame_script(body, root)
+        return Response(body, status_code=r.status_code, headers=headers)
 
     # Peeking should still work when slow sends or switches occupy the
     # default worker pool. Bound captures separately so repeated polls

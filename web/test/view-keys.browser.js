@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch, openPage } from './fixtures/browser.js';
 import { fixture, mock } from './fixtures/mobile-state.js';
+import { mockTabs, pressInTab } from './fixtures/tab.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -27,7 +28,7 @@ async function open({ mac = false, width = 1500, where = '#/', agent = true, tab
     addEventListener('keydown', e => { window.last = e; });
   }, mac ? 'MacIntel' : 'Linux x86_64');
   await mock(page, state);
-  await page.route('**/tabs/*/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><input id=q>' }));
+  await mockTabs(page);
   await page.goto(base + where);
   await page.locator('.stage > *:not(.empty)').first().waitFor();
   return { page, errors, posts, mod: mac ? 'Meta' : 'Control' };
@@ -163,9 +164,9 @@ test('from inside a tab: the numbers work, show, and go away with the key', asyn
     await page.frames()[1].evaluate(() => dispatchEvent(new Event('blur')));
     await badges(page).first().waitFor({ state: 'detached' });
     await page.keyboard.up('Control');
-    await page.keyboard.press('Control+Digit7'); await hash(page, '#/tab/prs');
+    await pressInTab(page, 'Control+Digit7', () => hash(page, '#/tab/prs'));
     await page.frameLocator('iframe.tab-frame[title=prs]').locator('#q').click();
-    await page.keyboard.press('Control+Digit1'); await hash(page, '#/');
+    await pressInTab(page, 'Control+Digit1', () => hash(page, '#/'));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now } from './fixtures/mobile-state.js';
 import { openMocked } from './fixtures/page.js';
+import { mockTabs, pressInTab } from './fixtures/tab.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -48,7 +49,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
   test(`Alt+T opens the window for a new task from the overview, an agent page, chats and a tab at ${width}px`, async () => {
     const { page, state, errors } = await setup(width, 900, touch);
     state.tabs = ['usage'];
-    await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>AI Usage</title><input id=q>' }));
+    await mockTabs(page);
     try {
       await page.goto(base + '#/');
       await page.waitForSelector('.overview');
@@ -80,8 +81,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
       // From inside a tab's page.
       await page.goto(base + '#/tab/usage');
       await page.frameLocator('iframe.tab-frame').locator('#q').click();
-      await page.keyboard.press('Alt+KeyT');
-      await page.waitForFunction(() => document.activeElement?.classList.contains('task-title'));
+      await pressInTab(page, 'Alt+KeyT', () => page.waitForFunction(() => document.activeElement?.classList.contains('task-title')));
       await page.keyboard.press('Escape');
       await page.locator('dialog.task-dialog').waitFor({ state: 'detached' });
       // An open agent switcher keeps its keys.
@@ -96,7 +96,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
 test('a tab from AGENT_SWARM_TABS shows its page and passes shortcuts up', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   state.tabs = ['usage'];
-  await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>AI Usage</title><h1>AI usage</h1><input id=q>' }));
+  await mockTabs(page, () => '<title>AI Usage</title><h1>AI usage</h1><input id=q>');
   try {
     await page.goto(base + '#/');
     await fromMore(page, '#/tab/usage');
@@ -107,8 +107,7 @@ test('a tab from AGENT_SWARM_TABS shows its page and passes shortcuts up', async
     assert.ok(await page.locator('iframe.tab-frame').evaluate(e => e.getBoundingClientRect().height >= 480));
     // Alt+H typed inside the page still goes home.
     await frame.locator('#q').click();
-    await page.keyboard.press('Alt+KeyH');
-    await page.waitForFunction(() => location.hash === '#/');
+    await pressInTab(page, 'Alt+KeyH', () => page.waitForFunction(() => location.hash === '#/'));
     // A tab the hub no longer lists explains where tabs come from.
     await page.goto(base + '#/tab/gone');
     await page.waitForSelector('text=AGENT_SWARM_TABS');
@@ -119,14 +118,10 @@ for (const width of [390, 1500]) {
   test(`configured Usage and PR tabs follow built-ins and load their own pages at ${width}px`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
     state.tabs = ['usage', 'prs'];
-    const loads = [];
-    await page.route('**/tabs/*/**', async route => {
-      const path = new URL(route.request().url()).pathname;
-      loads.push(path);
-      const name = path.split('/')[2];
-      if (path.endsWith('api/data')) return route.fulfill({json: {name}});
-      if (path.endsWith('style.css')) return route.fulfill({contentType:'text/css',body:'h1 { color: rgb(1, 2, 3); }'});
-      return route.fulfill({contentType:'text/html',body:`<!doctype html><link rel="stylesheet" href="style.css"><h1>${name}</h1><output></output><input id=q><script>fetch('api/data').then(r=>r.json()).then(d=>document.querySelector('output').textContent=d.name)</script>`});
+    const { asked } = await mockTabs(page, (name, path) => {
+      if (path === 'api/data') return { json: { name } };
+      if (path === 'style.css') return { contentType: 'text/css', body: 'h1 { color: rgb(1, 2, 3); }' };
+      return `<link rel="stylesheet" href="style.css"><h1>${name}</h1><output></output><input id=q><script>fetch('api/data').then(r=>r.json()).then(d=>document.querySelector('output').textContent=d.name)</script>`;
     });
     try {
       await page.goto(base + '#/');
@@ -146,9 +141,9 @@ for (const width of [390, 1500]) {
         await frame.locator('output').filter({hasText:name}).waitFor();
         assert.equal(await frame.locator('h1').innerText(), name);
         assert.equal(await frame.locator('h1').evaluate(e=>getComputedStyle(e).color), 'rgb(1, 2, 3)');
-        assert.equal(await page.locator('.tab-bar a').getAttribute('href'), `/tabs/${name}/`);
-        assert.ok(loads.includes(`/tabs/${name}/api/data`));
-        assert.ok(loads.includes(`/tabs/${name}/style.css`));
+        assert.equal(await page.locator('.tab-bar a').getAttribute('href'), `#/alone/${name}`);
+        assert.ok(asked.includes(`${name}/api/data`));
+        assert.ok(asked.includes(`${name}/style.css`));
       }
       await page.reload();
       await page.frameLocator('iframe.tab-frame').getByRole('heading', {name:'prs',exact:true}).waitFor();
@@ -161,7 +156,7 @@ for (const width of [390, 1500]) {
 test('Ctrl+Shift+[ / ] step through the header views, including extra tabs', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   state.tabs = ['usage'];
-  await page.route('**/tabs/usage/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><input id=q>' }));
+  await mockTabs(page);
   try {
     await page.goto(base + '#/agent/stoat');
     const box = page.locator('.thread .composer textarea').first();
@@ -176,7 +171,7 @@ test('Ctrl+Shift+[ / ] step through the header views, including extra tabs', asy
     await go('Control+Shift+BracketRight', '#/tab/usage');
     // From inside the tab's page too.
     await page.frameLocator('iframe.tab-frame').locator('#q').click();
-    await go('Control+Shift+BracketRight', '#/');
+    await pressInTab(page, 'Control+Shift+BracketRight', () => page.waitForFunction(() => location.hash === '#/'));
     await go('Control+Shift+BracketRight', '#/agent/stoat');
     await go('Control+Shift+BracketLeft', '#/');
     await go('Control+Shift+BracketLeft', '#/tab/usage');

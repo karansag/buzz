@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, service_credentials, stuck, tmux, unblock_monitor, undelivered
 from .db import services
+from .tab_frames import TabFrames
 
 log = logging.getLogger("agent_swarm.monitor")
 
@@ -185,25 +186,6 @@ STATUS_GUIDANCE = (
     "\"waiting on review\") and end with \"done: #12\"; the owner's "
     "dashboard shows each agent's latest line."
 )
-
-
-TAB_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,23}")
-
-
-def extra_tabs() -> list[dict[str, str]]:
-    """Other pages to show as dashboard tabs, from AGENT_SWARM_TABS:
-    comma-separated name=url pairs, e.g. "usage=http://127.0.0.1:8531".
-    The hub serves each page under /tabs/<name>/, so the dashboard shows it
-    from its own origin (the Mac app blocks frames from other origins).
-    Entries with a bad name or a non-http(s) url are skipped."""
-    tabs = []
-    for entry in os.environ.get("AGENT_SWARM_TABS", "").split(","):
-        name, _, url = entry.strip().partition("=")
-        name, url = name.strip().lower(), url.strip()
-        if (TAB_NAME.fullmatch(name) and url.startswith(("http://", "https://"))
-                and name not in {t["name"] for t in tabs}):
-            tabs.append({"name": name, "url": url})
-    return tabs
 
 
 class ActorFields(BaseModel):
@@ -382,6 +364,7 @@ class Hub:
         # here; others come and go with their connection.
         self.attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
         self.screens_root = self.attachments_root.with_name("unknown-screens")
+        self.tab_frames = TabFrames()
         self.held_seen_at: float | None = None  # watch_held's last look, monotonic
         self.held_input: dict[str, float] = {}  # agent -> how long another input has had its pane
         self.drop_screens_at = 0.0

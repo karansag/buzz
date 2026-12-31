@@ -23,6 +23,7 @@ from fastapi.responses import JSONResponse
 from . import db, service_credentials
 from .db import scan, services
 from .hub import Hub, SnapshotScopeMiddleware
+from .tab_frames import SANDBOX, hide_secrets_in_log
 
 DB_PATH = Path(os.environ.get("AGENT_SWARM_DB", "~/.agent-swarm/db.sqlite")).expanduser()
 
@@ -57,7 +58,18 @@ def _authority(text: str, scheme: str) -> tuple[str, int] | None:
     return (found[1], int(found[2] or _PORTS[scheme])) if found else None
 
 
-def foreign_website(request: Request, proxied: bool) -> str | None:
+def own_address(request: Request, proxied: bool) -> tuple[str, str, int] | None:
+    """The hub's address as this request names it: scheme, name and port. None
+    for a name that is not the hub's own (see foreign_website)."""
+    hosts = request.headers.getlist("host")
+    scheme = "https" if proxied and request.headers.get("x-forwarded-proto") != "http" else "http"
+    host = _authority(hosts[0], scheme) if len(hosts) == 1 else None
+    if host is None or not (host[0] in LOOPBACK_NAMES or (proxied and host[0].endswith(".ts.net"))):
+        return None
+    return scheme, *host
+
+
+def foreign_website(request: Request, proxied: bool, sandboxed_tab: bool = False) -> str | None:
     """Why a request that would count as the owner may come from a website that
     is not this dashboard, or None. A browser on the owner's machine sends what
     any page tells it to, so where a request comes from does not prove who sent it.
@@ -66,19 +78,21 @@ def foreign_website(request: Request, proxied: bool) -> str | None:
       headers, Tailscale's included. It cannot take the names allowed here:
       loopback's own, and for a proxied request a name under ts.net.
     - Origin: the page that sent the request. Another port is another page.
+      A page in a sandbox says "null": only a tab's page may, reading below its
+      own secret path (`sandboxed_tab`, see tab_frames.py).
     - Sec-Fetch-Site: says the same where a browser leaves Origin out.
 
     The command line and other programs send neither of the last two.
     """
-    hosts = request.headers.getlist("host")
-    scheme = "https" if proxied and request.headers.get("x-forwarded-proto") != "http" else "http"
-    host = _authority(hosts[0], scheme) if len(hosts) == 1 else None
-    if host is None or not (host[0] in LOOPBACK_NAMES or (proxied and host[0].endswith(".ts.net"))):
+    address = own_address(request, proxied)
+    if address is None:
         return "this address is not one of the hub's own"
     origins = request.headers.getlist("origin")
+    if origins == ["null"] and sandboxed_tab:
+        return None
     if origins:
         site, _, rest = origins[0].partition("://")
-        if len(origins) > 1 or site not in _PORTS or _authority(rest, site) != host:
+        if len(origins) > 1 or site not in _PORTS or _authority(rest, site) != address[1:]:
             return "another website sent this request"
     # Reading a board with mark=1 moves the read mark.
     elif (request.method not in ("GET", "HEAD", "OPTIONS") or "mark" in request.query_params) and (
@@ -129,6 +143,11 @@ def create_app(
     app.add_middleware(GZipMiddleware, minimum_size=1000, compresslevel=6)
 
     logins = owner_logins()
+    hide_secrets_in_log()
+
+    def tab_read(request: Request) -> bool:
+        """Whether this reads a tab's page below its secret path."""
+        return request.method in ("GET", "HEAD") and hub.tab_frames.page_path(request.scope["path"]) is not None
 
     async def _authenticate(request: Request, call_next):
         """Attach a Principal, or refuse.
@@ -211,7 +230,8 @@ def create_app(
                 {"detail": {"error": "authentication required", "hint": "set AGENT_SWARM_TOKEN or run `buzz join`"}},
                 status_code=401,
             )
-        if why := foreign_website(request, proxied):
+        request.state.address = own_address(request, proxied)
+        if why := foreign_website(request, proxied, tab_read(request)):
             return JSONResponse(
                 {"detail": {"error": why, "hint": "open the dashboard at http://127.0.0.1, http://localhost "
                                                   "or its https://….ts.net address"}},
@@ -225,8 +245,18 @@ def create_app(
         it could lead the owner's click onto a button. The hub's own tabs are
         frames of its own page. A tab's page may bring rules of its own: the
         browser applies them and this one."""
-        response = await _authenticate(request, call_next)
+        tab = (request.scope["path"] + "/").startswith("/tabs/")
+        if tab and "service-worker" in request.headers:
+            # It would stay in the browser and answer for the hub, without the sandbox.
+            response = JSONResponse({"detail": "a tab's page cannot have a service worker"}, status_code=403)
+        else:
+            response = await _authenticate(request, call_next)
         response.headers.append("Content-Security-Policy", "frame-ancestors 'self'")
+        if tab:  # every answer: one without the sandbox, opened by itself, would be the hub's own page
+            response.headers.append("Content-Security-Policy", f"sandbox {SANDBOX}")
+            response.headers["Referrer-Policy"] = "no-referrer"  # the path holds a secret
+            if request.headers.get("origin") == "null" and tab_read(request):
+                response.headers["Access-Control-Allow-Origin"] = "null"
         return response
 
     from .routes import agents, dashboard, messages, nodes, shell, tasks, teams, usage, voice, waiting
