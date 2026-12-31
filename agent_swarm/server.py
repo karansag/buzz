@@ -223,9 +223,10 @@ def create_app(
     async def _guard(request: Request, call_next):
         """Check who asks, and let no other website show the answer in a frame:
         it could lead the owner's click onto a button. The hub's own tabs are
-        frames of its own page."""
+        frames of its own page. A tab's page may bring rules of its own: the
+        browser applies them and this one."""
         response = await _authenticate(request, call_next)
-        response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
+        response.headers.append("Content-Security-Policy", "frame-ancestors 'self'")
         return response
 
     from .routes import agents, dashboard, messages, nodes, shell, tasks, teams, usage, voice, waiting

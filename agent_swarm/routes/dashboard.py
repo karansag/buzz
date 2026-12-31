@@ -299,7 +299,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
 
     # Response headers worth passing back from a tab's page. The body arrives
     # decoded, so length and encoding are the hub's to set.
-    tab_headers = ("content-type", "cache-control", "etag", "last-modified", "location")
+    # The last two only make the page stricter. X-Frame-Options stays out: a
+    # page that forbids foreign frames would forbid its own tab.
+    tab_headers = ("content-type", "cache-control", "etag", "last-modified", "location",
+                   "content-security-policy", "x-content-type-options")
+    # A page may ask for these, not for one that tells other sites more.
+    strict_referrers = {"no-referrer", "same-origin", "strict-origin", "strict-origin-when-cross-origin"}
 
     @app.get("/tabs/{name}")
     def tab_root(name: str, _: None = Depends(hub.require_owner)):
@@ -321,6 +326,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         except httpx.HTTPError as e:
             return Response(f"{name} is unreachable at {base}: {e}", status_code=502, media_type="text/plain")
         headers = {k: v for k, v in r.headers.items() if k in tab_headers}
+        if (referrer := r.headers.get("referrer-policy", "").strip().lower()) in strict_referrers:
+            headers["referrer-policy"] = referrer
         if "location" in headers and headers["location"].startswith(base):
             headers["location"] = f"/tabs/{name}/" + headers["location"][len(base):]
         return Response(r.content, status_code=r.status_code, headers=headers)

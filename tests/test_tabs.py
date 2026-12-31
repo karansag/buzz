@@ -73,6 +73,37 @@ def test_a_tab_serves_its_page_paths_and_queries(tabs_client, upstream, monkeypa
     assert r.status_code == 302 and r.headers["location"] == "/tabs/usage/there"
 
 
+def test_a_tab_keeps_its_pages_own_rules_beside_the_hubs(tabs_client, monkeypatch):
+    rule, sent = "default-src 'self'; base-uri 'none'", {}
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            for name, value in sent.items():
+                self.send_header(name, value)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    monkeypatch.setenv("AGENT_SWARM_TABS", f"iris=http://127.0.0.1:{httpd.server_port}")
+    try:
+        assert tabs_client.get("/tabs/iris/").headers.get_list("content-security-policy") == ["frame-ancestors 'self'"]
+        sent.update({"Content-Security-Policy": rule, "X-Content-Type-Options": "nosniff",
+                     "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY"})
+        got = tabs_client.get("/tabs/iris/").headers
+        # Two rules, not one: the browser applies both.
+        assert got.get_list("content-security-policy") == [rule, "frame-ancestors 'self'"]
+        assert got["x-content-type-options"] == "nosniff" and got["referrer-policy"] == "no-referrer"
+        assert "x-frame-options" not in got  # it would leave the tab empty
+        sent["Referrer-Policy"] = "unsafe-url"
+        assert "referrer-policy" not in tabs_client.get("/tabs/iris/").headers
+    finally:
+        httpd.shutdown()
+
+
 def test_a_tab_without_the_slash_redirects_so_relative_links_work(tabs_client, upstream, monkeypatch):
     monkeypatch.setenv("AGENT_SWARM_TABS", f"usage={upstream[0]}")
     r = tabs_client.get("/tabs/usage", follow_redirects=False)
