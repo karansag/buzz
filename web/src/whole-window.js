@@ -12,9 +12,12 @@ const root = document.documentElement;
 const alone = () => matchMedia(COMPACT_LAYOUT).matches;
 
 /** `ref`: an element that the styles let fill the window while `on`. It gets
- * --part-top and --part-height only while a text field in it has the cursor
- * and the keyboard takes a part of the window. Otherwise the whole window is
- * its, whatever the browser says about the keyboard. */
+ * --part-height only while a text field in it has the cursor and the keyboard
+ * takes a part of the window. Otherwise the whole window is its, whatever the
+ * browser says about the keyboard.
+ * An iPhone or iPad pushes the page up for its keyboard. The element does not
+ * follow (iOS reports the same push as scrollY and as offsetTop): it stays at
+ * the top, fits over the keyboard, and the page is put back. */
 export function useWholeWindow(ref, on = true) {
   // Read while the page is still drawn. null: it began in full screen.
   const place = useRef(null), was = useRef(null);
@@ -42,16 +45,14 @@ export function useWholeWindow(ref, on = true) {
       const typing = text && el.contains(field);
       const seen = view ? view.height * view.scale : innerHeight; // the same when it is zoomed
       const keyboard = typing && Math.max(innerHeight, root.clientHeight) - seen > KEYBOARD;
-      if (keyboard) {
-        el.style.setProperty("--part-top", `${view.offsetTop + (alone() ? scrollY : 0)}px`);
-        el.style.setProperty("--part-height", `${view.height}px`);
-        return;
-      }
-      el.style.removeProperty("--part-top");
-      el.style.removeProperty("--part-height");
-      // The window can stay moved up when the keyboard has gone. Not while the
-      // cursor is in a dialog over this: there the phone moved it to that field.
-      if (alone() && !text && (scrollY > 0 || (view?.offsetTop > 0 && view.scale <= 1))) scrollTo(0, 0);
+      if (keyboard) el.style.setProperty("--part-height", `${view.height}px`);
+      else el.style.removeProperty("--part-height");
+      // A layer over the page (a large touch screen) is not pushed with it.
+      if (keyboard && !alone()) el.style.setProperty("--part-top", `${view.offsetTop}px`);
+      else el.style.removeProperty("--part-top");
+      // Not while the cursor is in a dialog over this: there the phone moved the
+      // page to that field. Nor when it is zoomed: then the reader moved it.
+      if (alone() && (typing || !text) && !(view?.scale > 1) && (scrollY > 0 || view?.offsetTop > 0)) scrollTo(0, 0);
     };
     let timers = [];
     const look = () => {

@@ -23,10 +23,21 @@ async function open({ width = 393, height = HIGH, touch = true, shell = false } 
   }
   // An iPhone's keyboard: the test says what the browser reports, and when.
   await page.addInitScript(() => {
-    const seen = { height: null, offsetTop: 0 };
+    const seen = { height: null, offsetTop: 0, push: 0, stuck: false };
     const height = Object.getOwnPropertyDescriptor(VisualViewport.prototype, 'height').get;
     Object.defineProperty(visualViewport, 'height', { get: () => seen.height ?? height.call(visualViewport) });
     Object.defineProperty(visualViewport, 'offsetTop', { get: () => seen.offsetTop });
+    // `push`: what iOS adds to scrollY. The page put back to 0 ends both, unless they are `stuck`.
+    const y = Object.getOwnPropertyDescriptor(window, 'scrollY').get, to = window.scrollTo;
+    Object.defineProperty(window, 'scrollY', { get: () => seen.push || y.call(window) });
+    window.back = 0;
+    window.scrollTo = (...a) => {
+      if (a[0] === 0 && a[1] === 0 && (seen.push || seen.offsetTop)) {
+        back++;
+        if (!seen.stuck) { seen.push = seen.offsetTop = 0; setTimeout(() => visualViewport.dispatchEvent(new Event('scroll'))); }
+      }
+      to.apply(window, a);
+    };
     window.report = (next, event = true) => {
       Object.assign(seen, next);
       if (event) for (const type of ['resize', 'scroll']) visualViewport.dispatchEvent(new Event(type));
@@ -58,7 +69,7 @@ for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.f
   const type = async page => {
     await page.locator(field).tap();
     await page.evaluate(k => report({ height: innerHeight - k, offsetTop: 24 }), KEYBOARD);
-    await fills(page, part, field, [24, 24 + HIGH - KEYBOARD], 'over the keyboard');
+    await fills(page, part, field, [0, HIGH - KEYBOARD], 'over the keyboard');
   };
 
   test(`${name}: only it is on the page, and nothing under it scrolls`, async () => {
@@ -117,6 +128,43 @@ for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.f
     } finally { await page.close(); }
   });
 }
+
+// iOS pushes the page up for the keyboard and says so in one number, in the
+// other or in both. Each time: the head at the top, the text box on the keyboard.
+for (const [name, part, field, shell] of [['chat', '.thread.focused', '.thread.focused .composer', false], ['shell', '.shell', '.shell form', true]])
+  for (const [width, height, keys] of [[393, 852, 338], [834, 1194, 340], [1194, 834, 420]])
+    test(`${name}: the keyboard's push moves it nowhere, at ${width}x${height}`, async () => {
+      const { page, errors } = await open({ width, height, shell });
+      const over = async why => {
+        await fills(page, part, field, [0, height - keys], why);
+        if (!shell) assert.equal((await box(page, field))[1], height - keys, `${why}: directly on the keyboard`);
+      };
+      const shut = async why => {
+        await page.evaluate(() => { document.activeElement.blur(); });
+        await fills(page, part, field, [0, height], `${why}, closed`);
+        await page.evaluate(() => report({ height: null, offsetTop: 0, push: 0, stuck: false }));
+      };
+      try {
+        if (!shell) await enter(page);
+        for (const [why, pushed] of [['only offsetTop', { offsetTop: keys }], ['only scrollY', { push: keys }], ['both', { offsetTop: keys, push: keys }]]) {
+          for (const stuck of [false, true]) {
+            await page.locator(field).locator('textarea').tap();
+            await page.evaluate(next => { back = 0; report(next); }, { height: height - keys, stuck, ...pushed });
+            await over(why);
+            assert.ok(await page.evaluate(() => back) > 0, `${why}: the page is put back`);
+            // Stuck: the numbers stay as they are, also after the keyboard closed.
+            await shut(`${why}${stuck ? ', stuck' : ''}`);
+          }
+          await page.locator(field).locator('textarea').tap();
+          await page.waitForTimeout(120);
+          await page.evaluate(next => { back = 0; report(next, false); }, { height: height - keys, ...pushed });
+          await over(`${why}, late and without an event`);
+          assert.ok(await page.evaluate(() => back) > 0);
+          await shut(`${why}, late`);
+        }
+        assert.deepEqual(errors, []);
+      } finally { await page.close(); }
+    });
 
 test('chat: leaving full screen returns to the same place in the page', async () => {
   const { page, errors } = await open();

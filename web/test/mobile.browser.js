@@ -184,9 +184,9 @@ test('mobile focused composer follows a resized and panned visual viewport', asy
     });
     const chat = await page.locator('.thread.focused').boundingBox();
     const composer = await page.locator('.thread.focused .composer').boundingBox();
-    assert.equal(chat.y, 24);
+    assert.equal(chat.y, 0); // it does not follow the push (whole-window.js)
     assert.equal(chat.height, 420);
-    assert.ok(Math.abs(composer.y + composer.height - 444) <= 1);
+    assert.ok(Math.abs(composer.y + composer.height - 420) <= 1);
     assert.ok((await page.locator('.thread.focused .msgs').boundingBox()).height > 250);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
