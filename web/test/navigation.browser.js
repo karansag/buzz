@@ -558,3 +558,22 @@ test('Alt+T passes over a task popup that is closed but still in the page', asyn
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
+// The address can change between the first drawing and the page's listener for it.
+for (const [to, shown] of [['#/agent/ferret', '.composer textarea'], ['#/tasks?q=%2373&comment=1', 'dialog.task-details[open]']]) {
+  test(`an address that changes while the page starts is the page that shows: ${to}`, async () => {
+    const { page, errors } = await setup(1500, 900, false);
+    try {
+      await page.addInitScript(to => {
+        new MutationObserver((_, me) => {
+          if (!document.getElementById('app')?.childElementCount) return;
+          me.disconnect();
+          location.hash = to;
+        }).observe(document, { childList: true, subtree: true });
+      }, to);
+      await page.goto(base + '#/chats');
+      await page.locator(shown).first().waitFor({ timeout: 5000 });
+      assert.equal(await page.evaluate(() => location.hash), to);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+}

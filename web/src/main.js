@@ -103,6 +103,7 @@ function App() {
     const onHash = () => { const link = parseTaskComment(location.hash); if (link) setRefTask(link); };
     document.addEventListener("click", onClick);
     addEventListener("hashchange", onHash);
+    onHash(); // it can have changed since the first drawing
     return () => { document.removeEventListener("click", onClick); removeEventListener("hashchange", onHash); };
   }, []);
   const closeRefTask = () => {
@@ -483,6 +484,7 @@ function App() {
       }
     };
     addEventListener("hashchange", onHash);
+    onHash(); // it can have changed since the first drawing
     addEventListener("keydown", onKey);
     return () => {
       polling.current.active = false;
