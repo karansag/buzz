@@ -171,7 +171,9 @@ export function ShellView() {
       notBefore.current = performance.now() + HOLD_MS;
       field.current.value = text;
       grow();
-      setNote("From a message. Read all of it, then press enter.");
+      setNote(field.current.scrollHeight > field.current.clientHeight + 2
+        ? "From a message. There is more below: scroll to its end, then press enter."
+        : "From a message. Read all of it, then press enter.");
       // Not on a phone: the keyboard would cover half of the page.
       if (matchMedia("(pointer: fine)").matches) field.current.focus();
       field.current.scrollTop = 0;

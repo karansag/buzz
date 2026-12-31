@@ -161,3 +161,14 @@ for (const width of [390, 1280]) {
     assert.deepEqual(typed, []);
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`a command longer than the field says that there is more, at ${width} px`, async () => {
+    const { page, box, field } = await chat(width, { text: `\`\`\`\necho ${"a".repeat(6000)}; echo end\n\`\`\`` });
+    await box.locator(".code-shell").click();
+    await field.waitFor();
+    await page.getByText("There is more below: scroll to its end").waitFor();
+    assert.ok(await field.evaluate(f => f.scrollHeight > f.clientHeight + 2 && f.scrollTop === 0));
+    assert.ok(await page.locator(".shell form").evaluate(f => f.getBoundingClientRect().bottom <= innerHeight), "enter is in sight");
+  });
+}

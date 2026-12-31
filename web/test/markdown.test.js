@@ -174,8 +174,9 @@ test("a code block has a copy button; one plain line can also go into the shell"
   assert.deepEqual(buttons(fence("one\n")), ["code-copy"]);
   assert.deepEqual(buttons(fence("")), []);
   assert.deepEqual(buttons("a `code span`"), []);
+  // Letters that show the line in another order are the last four.
   // Tab, escape, delete, zero width, right-to-left override, soft hyphen, byte order mark, no-break and wide
   // space, line separator, Hangul filler, variation selector, empty braille, tag, private use.
   for (const c of ["\t", "\x1b", "\x7f", "\u200b", "\u202e", "\u00ad", "\ufeff", "\u00a0", "\u3000", "\u2028", "\u3164", "\ufe0f", "\u2800",
-    "\u{e0041}", "\ue000"]) assert.deepEqual(buttons(fence(`ls ${c}x`)), ["code-copy"], c.codePointAt(0).toString(16));
+    "\u{e0041}", "\ue000", "א", "ع", "ﷺ", "\u{1e900}"]) assert.deepEqual(buttons(fence(`ls ${c}x`)), ["code-copy"], c.codePointAt(0).toString(16));
 });

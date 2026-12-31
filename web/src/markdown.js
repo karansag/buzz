@@ -131,11 +131,14 @@ md.renderer.rules.math = md.renderer.rules.math_block = (tokens, i) =>
 // Into the shell goes only one line, with nothing in it that one does not see: no control, format or
 // other invisible character, and no space that is not a plain one.
 const UNSEEN = /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs}/u;
+// And no letter of a right-to-left script (their Unicode blocks): it changes the order in which
+// the rest of the line shows.
+const RIGHT_TO_LEFT = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff\u{10800}-\u{10fff}\u{1e800}-\u{1efff}]/u;
 
 function withCodeButtons(pre, code) {
   const text = code.replace(/\n$/, "");
   if (!text.trim()) return pre;
-  const shell = UNSEEN.test(text) ? ""
+  const shell = UNSEEN.test(text) || RIGHT_TO_LEFT.test(text) ? ""
     : '<button type="button" class="code-shell" aria-label="Put this command into the shell" title="Opens the shell with this in the field. It does not run."></button>';
   return `<div class="code-box">${pre.trimEnd()}<div class="code-tools">${shell}<button type="button" class="code-copy" aria-label="Copy this code"></button></div></div>\n`;
 }
