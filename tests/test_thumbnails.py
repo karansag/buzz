@@ -291,7 +291,7 @@ def test_waiting_previews_do_not_hold_worker_threads(client, monkeypatch):
         anyio.to_thread.current_default_thread_limiter().total_tokens = 1
         asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(3))
         transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 1234))
-        async with httpx.AsyncClient(transport=transport, base_url="http://hub") as http:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as http:
             async with anyio.create_task_group() as group:
                 for name in names:
                     group.start_soon(http.get, f"/attachments/{name}/thumb")

@@ -317,6 +317,7 @@ See [docs/multi-machine.md](docs/multi-machine.md) for delivery semantics (`deli
 - **Owner:** loopback requests (while `AGENT_SWARM_TRUST_LOOPBACK=1`) or Tailscale Serve requests matching `AGENT_SWARM_OWNER_LOGINS`. Full access.
 - **Node:** requests with a per-node bearer token. Scoped to managing agents on that node plus reading/updating shared tasks, boards, and digests; cannot act as `owner`, spawn/stop agents, manage teams, or enroll nodes.
 - **Anyone else:** HTTP `401`.
+- **Other websites:** a browser sends what any open page tells it to, so the hub also checks an owner request itself. Its `Host` must be `127.0.0.1`, `localhost` or `[::1]`, or through Tailscale Serve a name under `ts.net`. When it has an `Origin`, that must be the dashboard itself; a page on another port of the same machine is another website. Otherwise HTTP `403`.
 
 When binding `AGENT_SWARM_HOST=0.0.0.0`, firewall port 8765 to loopback and your private network (such as `tailscale0`). Never put another reverse proxy in front of the hub without setting `AGENT_SWARM_TRUST_LOOPBACK=0`, since proxied requests arrive from loopback. Because Buzz pastes into tmux panes, owner access controls every registered agent.
 

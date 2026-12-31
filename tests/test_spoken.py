@@ -129,7 +129,7 @@ def test_a_hang_up_closes_the_request(hub, monkeypatch, caplog):
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
              "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
              "client": ("127.0.0.1", 40000), "server": ("127.0.0.1", 8765),
-             "headers": [(b"content-type", b"application/json")]}
+             "headers": [(b"host", b"127.0.0.1:8765"), (b"content-type", b"application/json")]}
     with caplog.at_level(logging.INFO, logger="uvicorn.error"):
         asyncio.run(asyncio.wait_for(hub(scope, receive, send), 10))
     assert closed == [1] and sent[0]["status"] == 499
@@ -333,7 +333,7 @@ def drive(hub, monkeypatch, chunks, stall=False, kind=b"application/json"):
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
              "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
-             "client": ("127.0.0.1", 40000), "server": ("127.0.0.1", 8765), "headers": [(b"content-type", kind)]}
+             "client": ("127.0.0.1", 40000), "server": ("127.0.0.1", 8765), "headers": [(b"host", b"127.0.0.1:8765"), (b"content-type", kind)]}
     asyncio.run(asyncio.wait_for(hub(scope, receive, send), 10))
     return sent[0]["status"], len(calls), len(messages)
 

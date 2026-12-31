@@ -15,6 +15,16 @@ from fastapi.testclient import TestClient
 
 from tests import tmux_guard
 
+# The hub lets the owner in only by its own names; "testserver" is none.
+_make_client = TestClient.__init__
+
+
+def _client_at_loopback(self, *args, base_url="http://127.0.0.1:8765", **kwargs):
+    _make_client(self, *args, base_url=base_url, **kwargs)
+
+
+TestClient.__init__ = _client_at_loopback
+
 # Before importing Buzz: several modules bind paths at import, and collection
 # and session fixtures run before the per-test environment is in place.
 _suite = pytest.MonkeyPatch()

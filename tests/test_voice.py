@@ -419,7 +419,7 @@ def _asgi(app, path, body_chunks, then_disconnect=True, headers=None):
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
              "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
              "root_path": "", "client": ("127.0.0.1", 40000), "server": ("127.0.0.1", 8765),
-             "headers": headers or [(b"content-type", b"audio/webm")]}
+             "headers": [(b"host", b"127.0.0.1:8765"), *(headers or [(b"content-type", b"audio/webm")])]}
     return scope, receive, send, sent
 
 
@@ -492,7 +492,7 @@ def test_a_second_recording_is_refused_before_its_body_is_read(hub, monkeypatch)
     async def run():
         state["running"], state["release"] = running(), running()
         transport = httpx.ASGITransport(app=hub, client=("127.0.0.1", 40000))
-        async with httpx.AsyncClient(transport=transport, base_url="http://hub") as c:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as c:
             first = asyncio.create_task(c.post("/voice/transcribe", content=b"first",
                                                headers={"content-type": "audio/webm"}))
             await asyncio.wait_for(state["running"].wait(), 5)

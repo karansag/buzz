@@ -420,7 +420,7 @@ def test_restart_wait_does_not_hold_a_worker_thread(client, tmp_path, monkeypatc
         limiter.total_tokens = 1
         transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 50000))
         try:
-            async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as http:
                 restarting = asyncio.create_task(http.post("/agents/sleepy/restart", json={"force": True, "dry_run": False}))
                 with anyio.fail_after(3):
                     while not respawned.is_set():
@@ -519,7 +519,7 @@ def test_peek_does_not_wait_for_default_workers(client):
         original = limiter.total_tokens
         limiter.total_tokens = 1
         transport = httpx.ASGITransport(app=client.app, client=("127.0.0.1", 50000))
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8765") as http:
             held = asyncio.create_task(http.get("/test/hold-worker"))
             try:
                 with anyio.fail_after(3):

@@ -648,7 +648,7 @@ def test_send_through_a_silent_node(remote_hub, monkeypatch, capsys, recovers, f
     monkeypatch.setattr(cli, "time", SimpleNamespace(
         monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
     monkeypatch.setattr(cli, "local_node", lambda: "macbook")
-    monkeypatch.setattr(cli, "base_url", lambda: "http://testserver")
+    monkeypatch.setattr(cli, "base_url", lambda: "http://127.0.0.1:8765")
     monkeypatch.setattr(cli, "caller", lambda pane: {
         "pane": "%1", "agent_id": None, "pane_verified": True, "pane_in_tree": True})
 
@@ -662,7 +662,7 @@ def test_send_through_a_silent_node(remote_hub, monkeypatch, capsys, recovers, f
         return protocol.result("fake", "ok", pane="%1", label="a:0.0", tmux_server="mac-srv")
 
     def request(method, url, **kw):
-        path = url.removeprefix("http://testserver")
+        path = url.removeprefix("http://127.0.0.1:8765")
         requests.append(path)
         if silent() and failure == "timeout":
             assert path == "/whoami"
@@ -694,7 +694,7 @@ def test_lost_whoami_after_adoption_preserves_the_caller(remote_hub, monkeypatch
     db.register(hub.conn, "otter", "%2", "unrelated", node="macbook", tmux_server="mac-srv")
     monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: 0, sleep=lambda s: None))
     monkeypatch.setattr(cli, "local_node", lambda: "macbook")
-    monkeypatch.setattr(cli, "base_url", lambda: "http://testserver")
+    monkeypatch.setattr(cli, "base_url", lambda: "http://127.0.0.1:8765")
     monkeypatch.setattr(cli, "caller", lambda pane: {
         "pane": "%1", "agent_id": "current", "harness": "claude", "pane_verified": True, "pane_in_tree": True})
     lookups = []

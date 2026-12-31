@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,12 +38,52 @@ class Principal:
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+# The same, as a Host header writes them.
+LOOPBACK_NAMES = frozenset({"127.0.0.1", "[::1]", "localhost"})
 
 # Tailscale Serve proxies to the hub from loopback and adds these headers,
 # stripping any the client sent, so from the loopback peer they are the
 # proxy's word about who is on the other end.
 TAILSCALE_LOGIN_HEADER = "tailscale-user-login"
 FORWARDED_HEADERS = ("x-forwarded-for", "forwarded")
+
+_AUTHORITY = re.compile(r"(\[[0-9a-f:.]+\]|[a-z0-9._-]+)(?::([0-9]{1,5}))?")
+_PORTS = {"http": 80, "https": 443}
+
+
+def _authority(text: str, scheme: str) -> tuple[str, int] | None:
+    """The name and port in "name:port", or None when it is anything else."""
+    found = _AUTHORITY.fullmatch(text.lower())
+    return (found[1], int(found[2] or _PORTS[scheme])) if found else None
+
+
+def foreign_website(request: Request, proxied: bool) -> str | None:
+    """Why a request that would count as the owner may come from a website that
+    is not this dashboard, or None. A browser on the owner's machine sends what
+    any page tells it to, so where a request comes from does not prove who sent it.
+
+    - Host: a website can point its own name at 127.0.0.1, and may then also set
+      headers, Tailscale's included. It cannot take the names allowed here:
+      loopback's own, and for a proxied request a name under ts.net.
+    - Origin: the page that sent the request. Another port is another page.
+    - Sec-Fetch-Site: says the same where a browser leaves Origin out.
+
+    The command line and other programs send neither of the last two.
+    """
+    hosts = request.headers.getlist("host")
+    scheme = "https" if proxied and request.headers.get("x-forwarded-proto") != "http" else "http"
+    host = _authority(hosts[0], scheme) if len(hosts) == 1 else None
+    if host is None or not (host[0] in LOOPBACK_NAMES or (proxied and host[0].endswith(".ts.net"))):
+        return "this address is not one of the hub's own"
+    origins = request.headers.getlist("origin")
+    if origins:
+        site, _, rest = origins[0].partition("://")
+        if len(origins) > 1 or site not in _PORTS or _authority(rest, site) != host:
+            return "another website sent this request"
+    elif request.method not in ("GET", "HEAD", "OPTIONS") and (
+            request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none")):
+        return "another website sent this request"
+    return None
 
 
 def owner_logins() -> frozenset[str]:
@@ -107,6 +148,9 @@ def create_app(
         - loopback, forwarded without an identity: refused, whatever the
           proxy; an identity from a non-loopback peer is refused too
 
+        The owner's requests must also come from no other website
+        (foreign_website). A token needs no such check: no page has one.
+
         Health stays open so a node can check the hub is up.
         """
         auth = request.headers.get("authorization", "")
@@ -166,6 +210,12 @@ def create_app(
             return JSONResponse(
                 {"detail": {"error": "authentication required", "hint": "set AGENT_SWARM_TOKEN or run `buzz join`"}},
                 status_code=401,
+            )
+        if why := foreign_website(request, proxied):
+            return JSONResponse(
+                {"detail": {"error": why, "hint": "open the dashboard at http://127.0.0.1, http://localhost "
+                                                  "or its https://….ts.net address"}},
+                status_code=403,
             )
         return await call_next(request)
 

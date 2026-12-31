@@ -2,6 +2,7 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from agent_swarm import config, nodes, server, tmux
 from tests.helpers import register
@@ -281,3 +282,104 @@ def test_notifications_require_auth_and_use_the_registered_node_identity(hub):
     messages = owner(hub).get('/messages').json()['messages']
     assert len(messages) == 1
     assert (messages[0]['sender'], messages[0]['recipient'], messages[0]['notify']) == (user, 'owner', 1)
+
+
+LOCAL = "http://127.0.0.1:8765"
+SERVED = "https://box.meadow.ts.net:8445"
+LOGIN = {"Tailscale-User-Login": "owner@example.com"}
+SERVE = {**LOGIN, "X-Forwarded-For": "100.87.6.39", "X-Forwarded-Proto": "https"}
+
+
+def ask(app, method, url, headers=(), peer="127.0.0.1", path="/tasks"):
+    """One request, with exactly these headers beside the usual Host."""
+    return TestClient(app, client=(peer, 40000), base_url=url).request(
+        method, path, headers=headers, **({"json": {"title": "Water the plants"}} if method == "POST" else {}))
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8765", "http://localhost:8765", "http://LocalHost", "http://[::1]:9", "http://127.0.0.1"])
+def test_the_hubs_own_names_on_this_machine_are_the_owner(hub, url):
+    assert ask(hub, "GET", url).status_code == 200
+    assert ask(hub, "POST", url).status_code == 200
+    assert ask(hub, "POST", url, {"Origin": url.lower()}).status_code == 200
+
+
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8765", "127.0.0.1.evil.example", "localhost.evil.example:8765", "evil.example@127.0.0.1",
+                                  "127.0.0.1:8765, evil.example", "localhost:x", "localhost:", "", " ", "box.meadow.ts.net:8445", "0.0.0.0:8765", "127.0.0.1/x"])
+def test_a_website_that_points_its_name_at_this_machine_is_refused(hub, host):
+    for path in ("/tasks", "/api/state", "/", "/static/portal.js"):
+        r = ask(hub, "GET", LOCAL, {"Host": host}, path=path)
+        assert r.status_code == 403 and "not one of the hub's own" in r.json()["detail"]["error"], path
+    assert ask(hub, "POST", LOCAL, {"Host": host, "Origin": f"http://{host}"}).status_code == 403
+    assert ask(hub, "GET", LOCAL).json() == {"tasks": []}
+
+
+@pytest.mark.parametrize("claim", [LOGIN, SERVE])
+@pytest.mark.parametrize("host", ["evil.example:8765", "ts.net", "ts.net.evil.example", "evilts.net", "box.meadow.ts.net.:8445"])
+def test_such_a_website_cannot_claim_to_come_through_tailscale(named_hub, claim, host):
+    """It may set any header of a request to its own name."""
+    assert ask(named_hub, "GET", LOCAL, {**claim, "Host": host}).status_code == 403
+    assert ask(named_hub, "POST", LOCAL, {**claim, "Host": host, "Origin": f"http://{host}"}).status_code == 403
+
+
+def test_two_hosts_or_two_origins_are_refused(hub):
+    assert ask(hub, "GET", LOCAL, [("Host", "127.0.0.1"), ("Host", "evil.example")]).status_code == 403
+    assert ask(hub, "GET", LOCAL, [("Host", "127.0.0.1"), ("Host", "127.0.0.1")]).status_code == 403
+    assert ask(hub, "GET", LOCAL, [("Origin", LOCAL), ("Origin", "http://evil.example")]).status_code == 403
+
+
+FOREIGN = ["null", "", "http://evil.example", "http://127.0.0.1:3000", "http://127.0.0.1", "http://localhost:8765", "tauri://localhost", "127.0.0.1:8765",
+           "https://box.meadow.ts.net", "https://box.meadow.ts.net:8447", "http://box.meadow.ts.net", "https://other.meadow.ts.net:8445", f"{SERVED}/x", f"{SERVED} {SERVED}"]
+
+
+@pytest.mark.parametrize("origin", FOREIGN)
+@pytest.mark.parametrize("url, headers", [(LOCAL, {}), (SERVED, SERVE)])
+def test_a_request_from_another_page_is_refused(named_hub, url, headers, origin):
+    for method in ("GET", "POST"):
+        r = ask(named_hub, method, url, {**headers, "Origin": origin})
+        assert r.status_code == 403 and "another website" in r.json()["detail"]["error"], method
+    # A POST without a body needs no permission from the browser first.
+    assert TestClient(named_hub, client=("127.0.0.1", 1), base_url=url).post("/api/messages/1/cancel", headers={**headers, "Origin": origin}).status_code == 403
+    assert ask(named_hub, "GET", LOCAL).json() == {"tasks": []}
+
+
+@pytest.mark.parametrize("url, headers", [(LOCAL, {}), (SERVED, SERVE), (SERVED, LOGIN), ("https://box.meadow.ts.net", SERVE)])
+def test_the_dashboard_itself_works(named_hub, url, headers):
+    for more in ({"Origin": url, "Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {}):
+        for method in ("GET", "POST"):
+            assert ask(named_hub, method, url, {**headers, **more}).status_code == 200, (method, more)
+    assert ask(named_hub, "GET", url, {**headers, "Origin": url}, path="/static/portal.js").status_code == 200
+
+
+def test_the_default_port_may_be_written_or_not(named_hub):
+    assert ask(named_hub, "POST", "https://box.meadow.ts.net", {**SERVE, "Host": "box.meadow.ts.net:443", "Origin": "https://box.meadow.ts.net"}).status_code == 200
+    # Port 80 of the same machine is another page.
+    assert ask(named_hub, "POST", "https://box.meadow.ts.net", {**SERVE, "Origin": "http://box.meadow.ts.net"}).status_code == 403
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site", "new-word"])
+@pytest.mark.parametrize("url, headers", [(LOCAL, {}), (SERVED, SERVE)])
+def test_without_an_origin_another_site_can_only_link_here(named_hub, url, headers, site):
+    me = TestClient(named_hub, client=("127.0.0.1", 1), base_url=url, headers={**headers, "Sec-Fetch-Site": site})
+    assert me.get("/", headers={"Sec-Fetch-Mode": "navigate"}).status_code == 200
+    for method, path in [("POST", "/tasks"), ("PATCH", "/tasks/1"), ("DELETE", "/tasks/1"), ("PUT", "/unblock"), ("POST", "/api/messages/1/cancel")]:
+        assert me.request(method, path).status_code == 403, path
+
+
+def test_a_token_works_from_anywhere_and_under_any_name(hub):
+    token = enrol(hub, "macbook")
+    for peer in ("127.0.0.1", "100.64.0.9"):
+        r = ask(hub, "GET", "http://hub-host:8765", {"Authorization": f"Bearer {token}"}, peer=peer, path="/nodes/me")
+        assert r.json() == {"kind": "node", "node": "macbook"}
+
+
+def test_a_page_cannot_open_the_nodes_websocket(hub):
+    """A page cannot send a token with a websocket, and nothing else counts there."""
+    for url, headers in [(LOCAL, {"Origin": "http://evil.example"}), (LOCAL, {"Origin": LOCAL}), (LOCAL, {"Host": "evil.example", **LOGIN}), (SERVED, SERVE)]:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with TestClient(hub, client=("127.0.0.1", 1), base_url=url).websocket_connect("/nodes/ws", headers=headers):
+                pass
+        assert closed.value.code == 1008
+
+
+def test_health_says_the_same_to_everybody(hub):
+    assert ask(hub, "GET", "http://evil.example", path="/health").status_code == 200
