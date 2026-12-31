@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import boards, db, stuck
+from . import shell
 from ..db import unblock
 from ..hub import extra_tabs, Hub, json_bytes, OWNER
 
@@ -253,6 +254,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "stuck": db.stuck_agents(hub.conn, stuck.LINE_AFTER, stuck.NOT_RUNNING),
             "waiting": db.waiting(hub.conn),
             "tabs": [t["name"] for t in extra_tabs()],
+            "shell": shell.enabled(),
         }
         encoded = {key: json_bytes(value) for key, value in sections.items()}
         stamps = {key: hashlib.blake2b(raw, digest_size=8).hexdigest() for key, raw in encoded.items()}

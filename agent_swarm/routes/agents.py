@@ -13,6 +13,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .. import agy_session, db, handoff, harnesses, input_guard, model_switch, names, nodes, occupant, restart, restore, rex, transitions, tmux
+from . import shell
 from ..hub import TRANSITION, ActorFields, Busy, Hub, Looks, log, protocol_brief
 
 RESTART_WAIT = 30.0
@@ -416,6 +417,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 "error": f"pane {req.tmux_pane} does not resolve on node {node.name}; "
                          "register from the agent's live pane or supply its --pane explicitly"
             })
+        if node is hub.fleet.local and shell.is_shell(label):
+            raise HTTPException(status_code=409, detail={"error": "the owner's shell is not an agent"})
         flavor_hint = req.flavor or (harnesses.infer_flavor(req.model) if req.model else None)
 
         def involved() -> list[tuple]:

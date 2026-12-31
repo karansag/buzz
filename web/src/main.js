@@ -18,6 +18,7 @@ import { platformModifier, focusHash, harnessStyle } from "./shared.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { Overview } from "./overview.js";
 import { TabView } from "./tabs.js";
+import { SHELL_ROUTE, ShellView } from "./shell.js";
 import { MoreMenu, Place } from "./nav-more.js";
 import { UsageSummary } from "./usage-summary.js";
 import { BOARD_ROUTE, BoardView, parseBoardRoute } from "./board.js";
@@ -128,7 +129,8 @@ function App() {
   const onChats = route.startsWith(CHATS_ROUTE);
   const onTab = route.startsWith(TAB_ROUTE) ? decodeURIComponent(route.slice(TAB_ROUTE.length)) : null;
   const boardRoute = parseBoardRoute(route);
-  const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute;
+  const onShell = route === SHELL_ROUTE;
+  const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute && !onShell;
   // On a desktop the sidebar sits beside the page and its state is kept. On
   // a phone it slides over the page, so it starts closed on every load; the
   // overview there has the same list in the page, and that is what opens and
@@ -532,6 +534,7 @@ function App() {
   // bar keeps to one row.
   const [overview, agentView, ...others] = views;
   const inBar = others.splice(0, compact ? 1 : 3);
+  if (others.length && state?.shell) others.push({ href: SHELL_ROUTE, label: "shell", on: onShell });
   const viewLink = v => html`<a key=${v.href} href=${v.href} class=${v.on ? "on" : ""} ...${v.keys}>${v.label}<${Place} n=${v.n} /></a>`;
   const header = html`<header class="top">
     <h1 style="cursor:pointer" onClick=${() => { location.hash = "#/"; }}>Buzz</h1>
@@ -559,7 +562,7 @@ function App() {
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
       <${ShortcutHelp} />
-      <${Settings} />
+      <${Settings} shell=${state?.shell} />
       <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}
@@ -596,6 +599,8 @@ function App() {
                   view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
                   tasksView=${html`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
                   onCreateTask=${openTask} />`
+              : onShell
+                ? html`<${ShellView} />`
               : onTab !== null
                 ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
                 : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${openTask}

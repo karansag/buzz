@@ -49,6 +49,8 @@ def read_layout() -> list[dict]:
         if len(parts) != 8:
             continue
         session, window, wname, layout, pane, pane_id, cwd, command = parts
+        if session == "buzz-shell":  # routes/shell.py makes it again when asked
+            continue
         rows.append({
             "session": session, "window": int(window), "window_name": wname,
             "layout": layout, "pane": int(pane), "pane_id": pane_id,

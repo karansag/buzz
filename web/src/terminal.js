@@ -175,7 +175,7 @@ export function Scope({ user, open, setOpen, button }) {
 // for menus a command opens, such as Codex's /model picker.
 const TERMINAL_KEYS = [["Escape", "esc"], ["Up", "↑"], ["Down", "↓"], ["Enter", "⏎"], ["Tab", "tab"]];
 // For a question that takes one key. Typed text gets an Enter after it.
-const ANSWER_KEYS = [..."1234567890yn"];
+export const ANSWER_KEYS = [..."1234567890yn"];
 
 const terminalUrl = (user) => `/agents/${encodeURIComponent(user)}/terminal`;
 export const typeInto = (user, body) => api(terminalUrl(user), { json: body });

@@ -228,11 +228,11 @@ def create_app(
         response.headers["Content-Security-Policy"] = "frame-ancestors 'self'"
         return response
 
-    from .routes import agents, dashboard, messages, nodes, tasks, teams, usage, voice, waiting
+    from .routes import agents, dashboard, messages, nodes, shell, tasks, teams, usage, voice, waiting
 
     from .routes import scan as scan_routes
 
-    for routes in (dashboard, nodes, tasks, teams, messages, agents, usage, voice, waiting, scan_routes):
+    for routes in (dashboard, nodes, tasks, teams, messages, agents, usage, voice, waiting, shell, scan_routes):
         routes.register_routes(app, hub)
     return app
 
