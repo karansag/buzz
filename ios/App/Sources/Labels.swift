@@ -88,12 +88,15 @@ struct TaskRow: View {
             HStack {
                 Text("#\(String(task.id))" + (task.assignee.map { " · " + $0 } ?? ""))
                 if task.status != .open {
-                    Text(task.status.label)
+                    Text("· " + task.status.label)
                         .foregroundStyle(palette.textDim)
                 }
                 Spacer(minLength: 0)
                 if task.commentCount > 0 {
-                    Label(String(task.commentCount), systemImage: "bubble.left")
+                    HStack(spacing: 4) {
+                        Image(systemName: "bubble.left")
+                        Text(String(task.commentCount))
+                    }
                         .accessibilityLabel("\(task.commentCount) comments")
                 }
             }

@@ -21,6 +21,8 @@
             switch name {
             case "connect":
                 ConnectView { _ in }
+            case "large":
+                Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
             case "exercise", "exercise-chat", "exercise-thread":

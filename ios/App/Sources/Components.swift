@@ -16,6 +16,7 @@ struct Composer: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(alignment: .bottom, spacing: 6) {
             TextField(
                 prompt, text: $text, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
@@ -37,7 +38,8 @@ struct Composer: View {
             .accessibilityLabel("Send")
             .accessibilityIdentifier("send")
             .buttonStyle(.borderless)
-            .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(empty)
+            .opacity(empty ? 0.45 : 1)
         }
     }
 }

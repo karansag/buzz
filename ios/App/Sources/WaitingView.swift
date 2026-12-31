@@ -7,25 +7,51 @@ struct WaitingView: View {
 
     var body: some View {
         let cards = hub.answerCards
+        let alerts = hub.snapshot?.screenAlerts ?? []
         List {
+            ForEach(alerts) { alert in
+                Group {
+                    if alert.running {
+                        NavigationLink(value: Route.screen(alert.id)) {
+                            screenPrompt(alert)
+                        }
+                        .accessibilityIdentifier("screen-alert-\(alert.id)")
+                    } else {
+                        screenPrompt(alert)
+                    }
+                }
+                .buzzRow(palette)
+            }
             ForEach(cards) { card in
                 QuestionCard(hub: hub, card: card).buzzRow(palette)
             }
         }
         .listStyle(.plain)
         .buzzPage(palette)
-        .navigationTitle("Waiting")
+        .buzzTitle("Waiting")
         .refreshable { await hub.refresh() }
         .overlay {
-            if cards.isEmpty && hub.snapshot != nil {
+            if cards.isEmpty && alerts.isEmpty && hub.snapshot != nil {
                 ContentUnavailableView(
                     "Nothing waiting", systemImage: "checkmark.circle",
-                    description: Text("Questions for you will appear here.")
+                    description: Text("Questions and screen alerts will appear here.")
                 )
                 .accessibilityIdentifier("waiting-empty")
             }
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func screenPrompt(_ alert: Snapshot.ScreenAlert) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Label(alert.id, systemImage: alert.running ? "terminal" : "pause.circle")
+                .font(.system(.subheadline, design: .monospaced).bold())
+                .foregroundStyle(palette.accent)
+            Text(alert.detail).font(.system(.callout))
+        }
+        .frame(minHeight: 48)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(alert.running ? "Open screen" : "")
     }
 }
 
@@ -56,7 +82,7 @@ private struct QuestionCard: View {
                 }
                 Text(question.text).textSelection(.enabled)
                     .accessibilityIdentifier("sample-waiting")
-                if question.canClose { CloseQuestion(hub: hub, question: question) }
+                if card.questions.count > 1 && question.canClose { CloseQuestion(hub: hub, question: question) }
                 if let reason = question.reason, !reason.isEmpty {
                     Text(reason).font(.footnote).foregroundStyle(palette.textDim)
                 }
@@ -78,10 +104,13 @@ private struct QuestionCard: View {
                 Text(hub.drafts[card.id].text).textSelection(.enabled)
             }
             ScrollView(.horizontal) {
-                HStack(spacing: 22) {
+                HStack(spacing: 14) {
                     NavigationLink("Open chat", value: Route.chat(card.agent)).frame(minHeight: 44)
                     ForEach(Set(card.questions.flatMap(\.taskIDs)).sorted(), id: \.self) { id in
                         NavigationLink("Task #\(String(id))", value: Route.thread(id)).frame(minHeight: 44)
+                    }
+                    if card.questions.count == 1, let only = card.questions.first, only.canClose {
+                        CloseQuestion(hub: hub, question: only)
                     }
                 }
                 .buttonStyle(.borderless)
@@ -107,7 +136,7 @@ private struct CloseQuestion: View {
         }
         .frame(minHeight: 44)
         .buttonStyle(.borderless)
-        .font(.callout)
+        .font(.system(.footnote, design: .monospaced))
         .disabled(closing)
         .confirmationDialog(
             "Close without replying?", isPresented: $confirming,

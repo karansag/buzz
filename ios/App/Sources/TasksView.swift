@@ -43,11 +43,12 @@ struct TasksView: View {
                     TaskRow(task: task)
                 }
                 .accessibilityIdentifier("task-\(task.id)")
+                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                 .buzzRow(palette)
             }
         }
         .listStyle(.plain)
-        .navigationTitle("Tasks")
+        .buzzTitle("Tasks")
         .buzzPage(palette)
         .filterBar("Title, number or assignee", text: $search, active: $searching)
         .toolbar {

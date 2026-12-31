@@ -49,7 +49,7 @@ struct AgentsView: View {
             held = nil
         }
         .refreshable { await hub.refresh() }
-        .navigationTitle("Agents")
+        .buzzTitle("Agents")
         .buzzPage(palette)
         .filterBar("Agent or team", text: $search, active: $searching)
         .toolbar {
@@ -79,7 +79,7 @@ struct AgentsView: View {
     private func agents(_ rows: [ChatSummary]) -> some View {
         ForEach(rows) { row in
             NavigationLink(value: Route.chat(row.name)) {
-                AgentRow(row: row)
+                AgentRow(row: row, queen: hub.snapshot?.teams.contains { $0.queen == row.name } == true)
             }
             .buttonStyle(RowPress(id: row.name, pressed: $pressed))
             .accessibilityIdentifier("agent-\(row.name)")

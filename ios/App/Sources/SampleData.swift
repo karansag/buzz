@@ -117,7 +117,8 @@
                         Agent(
                             id: name, teamID: 101 + index,
                             harness: ["claude", "codex", "pi", "claude", "codex", "agy"][i % 6],
-                            model: i == 0 ? "Opus" : nil, machine: "studio", activity: .init(active)))
+                            model: i == 0 ? "Opus" : nil, machine: "studio",
+                            activity: .init(active, detail: active == .needsAttention ? "Continue with the next batch? [y/n]" : nil)))
                     if i == 0 || i == 6 { continue }
                     let mine = i == 5 || i == 8
                     let text =

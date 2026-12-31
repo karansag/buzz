@@ -10,7 +10,7 @@ struct ChatView: View {
         let chat = hub.chat(with: agent)
         let messages = chat.messages
         let canReply = hub.agent(agent) != nil
-        Transcript(newest: chat.messages.last?.id) {
+        Transcript(newest: chat.messages.last?.id, alignBottom: true) {
             if chat.isLoading {
                 ProgressView()
             } else if chat.hasOlder {
@@ -46,7 +46,7 @@ struct ChatView: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 0) {
-                    Text(agent).font(.system(.subheadline, design: .monospaced).bold())
+                    Text(agent).font(.teamTitle).lineLimit(1)
                         .accessibilityIdentifier("chat-title-\(agent)")
                     if let record = hub.agent(agent) {
                         Text(record.model ?? record.harness).font(.system(.caption2, design: .monospaced))
@@ -133,7 +133,7 @@ struct ThreadView: View {
                 if !Task.isCancelled { loadError = error.localizedDescription }
             }
         }
-        .navigationTitle("Task #\(String(id))")
+        .buzzTitle("Task #\(String(id))")
         .buzzPage(palette)
         .safeAreaInset(edge: .bottom) {
             SendField(hub: hub, destination: .task(id), prompt: "Add a comment")

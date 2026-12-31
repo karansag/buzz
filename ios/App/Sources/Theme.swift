@@ -34,6 +34,15 @@ extension View {
             .preferredColorScheme(palette.light ? .light : .dark)
     }
 
+    func buzzTitle(_ title: String) -> some View {
+        navigationTitle(title)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(title).font(.teamTitle).lineLimit(1).accessibilityAddTraits(.isHeader)
+                }
+            }
+    }
+
     func buzzPage(_ palette: BuzzTheme) -> some View {
         scrollContentBackground(.hidden)
             .background(palette.bg)

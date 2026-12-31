@@ -54,7 +54,7 @@ struct ConnectView: View {
                 .padding(24)
                 .frame(maxWidth: 520)
             }
-            .navigationTitle(previous.isEmpty ? "Connect to Buzz" : "Settings")
+            .buzzTitle(previous.isEmpty ? "Connect to Buzz" : "Settings")
             .buzzPage(palette)
             .interactiveDismissDisabled(checking)
             .toolbar {

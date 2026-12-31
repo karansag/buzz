@@ -17,6 +17,28 @@ public struct Snapshot: Sendable, Codable, Equatable {
     /// The agent the owner asks about all others.
     public var supervisor: String?
 
+    // Optional so snapshots saved before the app read this section still load.
+    fileprivate var stuck: [Blockage]?
+
+    public struct ScreenAlert: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let detail: String
+        public let running: Bool
+    }
+
+    public var screenAlerts: [ScreenAlert] {
+        let blocked = stuck ?? []
+        let names = Set(blocked.map(\.user_id))
+        let prompts = agents.filter { $0.status == .needsAttention && !names.contains($0.id) }
+            .sorted { ($0.activity.since ?? .distantPast) < ($1.activity.since ?? .distantPast) }
+        return prompts.map {
+            let text = $0.activity.detail ?? ""
+            return ScreenAlert(id: $0.id, detail: text.isEmpty ? "Waiting for input" : text, running: true)
+        } + blocked.map {
+            ScreenAlert(id: $0.user_id, detail: "\($0.why) · \($0.minutes) min · \($0.waiting) waiting", running: $0.running)
+        }
+    }
+
     public init(date: Date = .now, agents: [Agent] = [], teams: [Team] = [], messages: [Message] = [], tasks: [BuzzTask] = [],
                 taskCounts: [BuzzTask.Status: Int]? = nil, questions: [Question] = [], supervisor: String? = nil) {
         self.date = date
@@ -28,6 +50,14 @@ public struct Snapshot: Sendable, Codable, Equatable {
         self.questions = questions
         self.supervisor = supervisor
     }
+}
+
+private struct Blockage: Codable, Equatable, Sendable {
+    let user_id: String
+    let why: String
+    let minutes: Int
+    let waiting: Int
+    let running: Bool
 }
 
 /// Puts the hub's answers together. The hub sends only the sections that
@@ -79,6 +109,7 @@ struct StateMemory: Sendable {
         if answer.sections.contains("task_counts") {
             next.taskCounts = Dictionary(answer.taskCounts.map { (BuzzTask.Status(rawValue: $0.key) ?? .other, $0.value) }, uniquingKeysWith: +)
         }
+        if answer.sections.contains("stuck") { next.stuck = answer.stuck }
         if answer.sections.contains("waiting") { next.questions = answer.waiting.filter(\.isOpen) }
         if answer.sections.contains("supervisor") { next.supervisor = answer.supervisor }
         snapshot = next
@@ -119,6 +150,7 @@ struct StateMemory: Sendable {
         var sections: Set<String>
         var delta: Delta?
         var agents: [Agent], activity: [String: Agent.Activity], teams: [Team], messages: [Message], tasks: [BuzzTask]
+        var stuck: [Blockage]
         var taskCounts: [String: Int], waiting: [Question], supervisor: String?
 
         struct Key: CodingKey {
@@ -143,6 +175,7 @@ struct StateMemory: Sendable {
             messages = c.list(Key("messages"))
             tasks = c.list(Key("tasks"))
             taskCounts = c.dictionary(Key("task_counts"))
+            stuck = c.list(Key("stuck"))
             waiting = c.list(Key("waiting"))
             supervisor = c.maybe(Key("supervisor"), Supervisor.self)?.user_id
         }

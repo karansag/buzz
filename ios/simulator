@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# From a reviewed task branch: ios/simulator [--reviewed] [new-output-directory]
+# From a reviewed task branch: ios/simulator [--reviewed HASH] [new-output-directory]
 set -euo pipefail
 fail() { echo "FAIL: $*" >&2; exit 1; }
 repo=karansag/buzz
@@ -8,18 +8,26 @@ case $(git remote get-url origin) in
     "git@github.com:$repo.git"|"https://github.com/$repo.git") ;;
     *) fail "expected the public Buzz checkout" ;;
 esac
-reviewed=no
-if [[ ${1:-} == --reviewed ]]; then reviewed=yes; shift; fi
+reviewed=
+if [[ ${1:-} == --reviewed ]]; then
+    [[ ${2:-} =~ ^[0-9a-fA-F]{7,40}$ ]] || fail "--reviewed requires the cleared commit hash"
+    reviewed=${2,,}
+    shift 2
+fi
 [[ ${1:-} != -* ]] || fail "unknown option"
 branch=$(git symbolic-ref -q --short HEAD) || fail "check out a task branch"
 [[ $branch == task/* ]] || fail "only task branches can be pushed"
 sha=$(git rev-parse HEAD)
+if [[ -n $reviewed ]]; then
+    [[ $(git rev-parse --disambiguate="$reviewed") == "$sha" ]] ||
+        fail "reviewed hash $reviewed must identify only the commit to push ($sha)"
+fi
 [[ -z $(git status --porcelain) ]] || fail "commit or move outstanding changes first"
 # Include intermediate commits. Reverting a private file still publishes it.
 base=$(git merge-base refs/remotes/origin/master "$sha") || fail "need origin/master with shared history"
 files=$(git log --format= --name-only --no-renames --diff-merges=first-parent "$base..$sha")
-if [[ $reviewed != yes ]] && grep -Ev '^$|^ios/(.+[.]swift|App/project[.]yml)$' <<<"$files" >&2; then
-    fail "review the listed changes before pushing with --reviewed"
+if [[ -z $reviewed ]] && grep -Ev '^$|^ios/(.+[.]swift|App/project[.]yml)$' <<<"$files" >&2; then
+    fail "review the listed changes before pushing with --reviewed HASH"
 fi
 private='/(home|mnt|Users)/|(^|[^0-9])(10|192[.]168|172[.](1[6-9]|2[0-9]|3[01])|100[.](6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))[.][0-9]+[.]|[.]ts[.]net'
 added=$(git log --format= --diff-merges=first-parent -p --no-ext-diff --no-textconv --no-renames "$base..$sha" |
@@ -31,7 +39,7 @@ added=$(git log --format= --diff-merges=first-parent -p --no-ext-diff --no-textc
 [[ $added == 0 ]] || fail "possible local path or private address in branch history"
 out=${1:-$(mktemp -d -t buzz-ios-XXXXXXXX)}
 if (( $# )); then
-    (( $# == 1 )) || fail "usage: ios/simulator [--reviewed] [new-output-directory]"
+    (( $# == 1 )) || fail "usage: ios/simulator [--reviewed HASH] [new-output-directory]"
     mkdir -- "$out" || fail "choose a new directory"
 fi
 api() {

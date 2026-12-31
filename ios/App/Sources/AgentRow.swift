@@ -3,6 +3,7 @@ import SwiftUI
 
 struct AgentRow: View {
     let row: ChatSummary
+    let queen: Bool
     @Environment(\.buzz) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -21,14 +22,14 @@ struct AgentRow: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 if typeSize.isAccessibilitySize {
-                    name
+                    titledName
                     HStack {
                         state
                         age
                     }
                 } else {
                     HStack(spacing: 6) {
-                        name.lineLimit(1).truncationMode(.middle)
+                        titledName.lineLimit(1).truncationMode(.middle)
                         state.layoutPriority(1)
                         Spacer(minLength: 0)
                         age.layoutPriority(1)
@@ -45,6 +46,17 @@ struct AgentRow: View {
         .frame(maxWidth: .infinity, minHeight: 45, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+
+    private var titledName: some View {
+        HStack(spacing: 4) {
+            name
+            if queen {
+                Image(systemName: "crown.fill").font(.caption)
+                    .foregroundStyle(palette.accent)
+                    .accessibilityLabel("Team queen")
+            }
+        }
     }
 
     private var name: some View {

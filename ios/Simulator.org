@@ -14,12 +14,15 @@ keyring. Set =BUZZ_SSH_AUTH_SOCK= if the socket is elsewhere.
 
 The guard checks all commits since the fork from =origin/master=. For
 changes beyond Swift files and =ios/App/project.yml=, first get the exact
-commit reviewed, then use =ios/simulator --reviewed=. Both modes check
+commit reviewed, then use =ios/simulator --reviewed HASH=. Copy HASH from the
+reviewer's clearance. A unique prefix of at least seven hex digits works.
+A missing, ambiguous or different hash stops the command before the push.
+Both modes check
 added text for common local paths and private addresses. Check manually
 for secrets, personal data and private images too.
 
 The command pushes the current commit, waits for its simulator run and
-downloads ten PNGs. It prints the run link and the result directory.
+downloads twelve PNGs. It prints the run link and the result directory.
 Pass a new directory name to choose where the pictures go. On a failed
 build, check =errors.txt= there and follow the run link for full logs.
 An unchanged branch can return its previous run. GitHub expires pictures

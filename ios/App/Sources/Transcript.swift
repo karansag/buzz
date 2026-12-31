@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Keep short conversations at the top. Follow the end only while the reader
+/// Align short chats with the composer. Follow the end only while the reader
 /// is already there. Fetching older messages doesn't change the newest ID.
 struct Transcript<ID: Hashable, Rows: View>: View {
     let newest: ID?
+    var alignBottom = false
     @ViewBuilder let rows: () -> Rows
     @State private var atEnd = true
     @State private var missed = false
@@ -20,6 +21,7 @@ struct Transcript<ID: Hashable, Rows: View>: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(alignBottom ? .bottom : .top, for: .alignment)
             // Keyboard and growing composer resize the viewport. Follow it
             // only when reading the newest messages.
             .defaultScrollAnchor(atEnd ? .bottom : nil, for: .sizeChanges)
@@ -85,7 +87,7 @@ struct Bubble: View {
                 Label(reply, systemImage: "arrowshape.turn.up.left")
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
-            Text(text).textSelection(.enabled)
+            Text(text).font(.system(.body)).textSelection(.enabled)
                 .accessibilityLabel(chat ? "\(by): \(text)" : text)
             if attachmentCount > 0 {
                 Label("Attachments available on the web (\(attachmentCount))", systemImage: "paperclip")
@@ -102,7 +104,7 @@ struct Bubble: View {
             in: RoundedRectangle(cornerRadius: 10)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 10).strokeBorder(mine ? palette.accentDim : palette.line)
+            if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) }
         }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)

@@ -48,7 +48,9 @@ final class Screens: XCTestCase {
         for light in [false, true] {
             let app = launch(light ? "light-chat" : "chat")
             let live = element("sample-chat", in: app)
-            _ = element("message-34", in: app)
+            let last = element("message-34", in: app)
+            let box = element("composer", in: app)
+            XCTAssertLessThan(box.frame.minY - last.frame.maxY, 54)
             picture(light ? "light-chat" : "chat")
             if !light {
                 live.tap()
@@ -72,6 +74,37 @@ final class Screens: XCTestCase {
         _ = element("sample-thread", in: app)
         picture("thread")
         app.terminate()
+    }
+
+    @MainActor
+    func testScreenAlert() {
+        let app = launch("waiting")
+        defer { app.terminate() }
+        element("screen-alert-Dewdrop", in: app).tap()
+        _ = element("sample-screen", in: app)
+    }
+
+    @MainActor
+    func testReadingSizes() async throws {
+        let app = launch("large")
+        _ = element("agent-Dewdrop", in: app)
+        picture("large")
+        app.terminate()
+
+        let chat = launch("chat")
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            chat.terminate()
+        }
+        _ = element("message-34", in: chat)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        for _ in 0..<50 {
+            if chat.frame.width > chat.frame.height { break }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTAssertGreaterThan(chat.frame.width, chat.frame.height)
+        XCTAssertTrue(element("composer", in: chat).isHittable)
+        picture("landscape")
     }
 
     @MainActor

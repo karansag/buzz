@@ -59,7 +59,7 @@ struct ScreenView: View {
                 ProgressView("Reading screen…").frame(maxHeight: .infinity)
             }
         }
-        .navigationTitle(agent)
+        .buzzTitle(agent)
         .buzzPage(palette)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

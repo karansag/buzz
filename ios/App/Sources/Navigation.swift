@@ -80,7 +80,7 @@ struct Home: View {
     private var tabs: some View {
         HStack(spacing: 0) {
             ForEach(SectionTab.allCases, id: \.self) { item in
-                let count = item == .waiting ? hub.questions.count : 0
+                let count = item == .waiting ? hub.questions.count + (hub.snapshot?.screenAlerts.count ?? 0) : 0
                 Button {
                     tab = item
                 } label: {

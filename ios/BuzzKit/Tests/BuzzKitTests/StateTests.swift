@@ -215,3 +215,24 @@ import Testing
         #expect(chat?.outgoing.isEmpty == true)
     }
 }
+
+@Test func screenAlertsFollowDeltas() throws {
+    var memory = StateMemory()
+    let first = HubReply.json([
+        "boot": "one", "stamps": ["recipients": "1", "activity": "1", "stuck": "1"],
+        "recipients": [["user_id": "Blue", "pane_alive": true], ["user_id": "Gold", "pane_alive": true]],
+        "activity": ["Blue": ["status": "needs_attention", "detail": "Choose a font"],
+                     "Gold": ["status": "needs_attention"]],
+        "stuck": [["user_id": "Gold", "why": "cannot type", "minutes": 12, "waiting": 2, "running": false]]
+    ])
+    _ = try memory.apply(first, at: .now)
+    let saved = try JSONDecoder().decode(Snapshot.self, from: JSONEncoder().encode(memory.snapshot))
+    #expect(saved.screenAlerts.map(\.id) == ["Blue", "Gold"])
+    #expect(saved.screenAlerts.first?.detail == "Choose a font")
+    #expect(saved.screenAlerts.last?.running == false)
+    _ = try memory.apply(.json(["boot": "one", "stamps": ["activity": "2", "stuck": "1"],
+                                "activity": [:] as [String: String]]), at: .now)
+    #expect(memory.snapshot?.screenAlerts.map(\.id) == ["Gold"])
+    _ = try memory.apply(.json(["boot": "one", "stamps": ["stuck": "2"], "stuck": [] as [String]]), at: .now)
+    #expect(memory.snapshot?.screenAlerts.isEmpty == true)
+}
