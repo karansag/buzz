@@ -1,0 +1,47 @@
+# Buzz for iPhone
+
+- `BuzzKit`: a Swift package with everything that is not a view: the hub's data, the requests, drafts, and texts on their way. It has no packages from outside. It builds and is tested on Linux.
+- `App`: the SwiftUI views on top of it.
+
+The phone reaches the hub as Safari does: over the `https://` address that `tailscale serve` gives it. Tailscale says who is asking; the app has no login and no token.
+
+## Requests
+
+The app uses these and no others. All are the web page's own requests, and the hub has no code for the app.
+
+| Request | For | When |
+|---|---|---|
+| `GET /waiting?limit=1` | Is this Buzz, and am I let in? | When the owner enters an address |
+| `GET /api/state` | Agents, teams, questions, current tasks, the newest 300 messages | Every 2 s while the app is in front. After a failure 1, 2, 4, 8, 15, then every 30 s |
+| `GET /api/chats` | The newest message of each chat | Once each time the app comes to the front |
+| `GET /api/agents/NAME/messages?scope=owner&limit=60&before=ID` | A page of a chat | When a chat opens with less than 30 messages, or the owner scrolls up |
+| `GET /tasks?compact=true` | All tasks, finished ones without text | When the owner asks for finished tasks |
+| `GET /tasks/ID` | One task with all its text | When a task from that list opens |
+| `GET /tasks/ID/comments?limit=N` with `before` or `after` | A part of a thread | When a thread opens, when the state shows a newer comment, or for earlier ones |
+| `GET /api/peek/NAME` | An agent's screen | Every 2 s while the screen is open |
+| `POST /owner/send` | A message, or the answer to a question | |
+| `POST /tasks/ID/comments` | A comment | |
+| `POST /owner/cancel` | Take back a message that may have arrived | |
+| `POST /api/messages/ID/cancel` | Cancel a message that the hub holds | |
+| `POST /waiting/ID/close` | Close a question without an answer | |
+
+`/api/state` sends only what changed: the app names what it has in `If-None-Match` and `X-State-Have`, and mostly gets an empty 304.
+
+## Rules
+
+- **A text is never lost and never sent twice.** It is saved before the first attempt. Each attempt has the same `client_id`, and the hub takes each id once.
+- **"Not sent" is only said when the hub said so.** No answer, or one that is not clear, means "not known". Such a text goes out again by itself for an hour; after that the owner decides.
+- **Order:** texts to one agent, or to one thread, go one at a time. One that waits for the owner holds back the later ones.
+- **An answer** replies to the message that has the question, so that the hub can settle it.
+- **A held message** (the agent is busy or not there) is at the hub, which types it later.
+- **Unread** counts on this device only.
+- **Fields can come and go.** A model reads each field on its own; only an id or a name must be there.
+
+## Tests
+
+```
+ios/BuzzKit/test.sh          # fake server, and a private hub with invented data
+swift test                   # in ios/BuzzKit: without the private hub
+```
+
+`test.sh` needs Swift 6.2 or newer and `PYTHON`, a Python with this repo's packages. The hub it starts takes a free port, has no terminals, and never touches a hub in use.

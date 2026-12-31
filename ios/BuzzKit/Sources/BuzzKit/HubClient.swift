@@ -1,0 +1,170 @@
+import Foundation
+
+/// The requests the app makes, each as one function. `Hub` uses them; views do not.
+actor HubClient {
+    let address: HubAddress
+    private let transport: any HubTransport
+    private var memory = StateMemory()
+
+    /// Typing into a busy agent's terminal can take the hub half a minute.
+    static let sendTimeout: TimeInterval = 40
+
+    init(_ address: HubAddress, transport: any HubTransport) {
+        self.address = address
+        self.transport = transport
+    }
+
+    // MARK: Reading
+
+    /// A small answer that only the owner gets.
+    func check() async throws {
+        struct Answer: Decodable { var items: [Lossy<Int>] }
+        _ = try await get("/waiting?limit=1", as: Answer.self)
+    }
+
+    func state() async throws -> Snapshot {
+        for _ in 0..<2 {
+            let reply = try await raw(HubRequest(path: "/api/state", headers: memory.headers))
+            if reply.status == 304, memory.snapshot != nil {
+                memory.confirm(at: .now)
+                return memory.snapshot!
+            }
+            guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
+            if try memory.apply(reply, at: .now), let snapshot = memory.snapshot { return snapshot }
+            memory = StateMemory()
+        }
+        throw HubError.notBuzz(status: 200)
+    }
+
+    struct ChatRow: Decodable, Sendable { var agent: String, last: Message }
+    func chats() async throws -> [ChatRow] {
+        struct Answer: Decodable { var chats: [Lossy<ChatRow>] }
+        return try await get("/api/chats", as: Answer.self).chats.compactMap(\.value)
+    }
+
+    struct History: Sendable { var messages: [Message], hasMore: Bool }
+    enum Place: Sendable { case newest, before(Int), after(Int) }
+
+    /// The owner's messages with an agent, oldest first.
+    func history(with agent: String, _ place: Place, limit: Int) async throws -> History {
+        struct Answer: Decodable { var messages: [Lossy<Message>], has_more: Bool }
+        let at = switch place { case .newest: ""; case .before(let id): "&before=\(id)"; case .after(let id): "&after=\(id)" }
+        let answer = try await get("/api/agents/\(Self.escaped(agent))/messages?scope=owner&limit=\(limit)\(at)", as: Answer.self)
+        return History(messages: answer.messages.compactMap(\.value).sorted { $0.id < $1.id }, hasMore: answer.has_more)
+    }
+
+    func allTasks() async throws -> [BuzzTask] {
+        struct Answer: Decodable { var tasks: [Lossy<BuzzTask>] }
+        return try await get("/tasks?compact=true", as: Answer.self).tasks.compactMap(\.value)
+    }
+
+    func task(_ id: Int) async throws -> BuzzTask {
+        struct Answer: Decodable { var task: BuzzTask }
+        return try await get("/tasks/\(id)", as: Answer.self).task
+    }
+
+    struct ThreadPart: Decodable, Sendable {
+        var comments: [Comment], quoted: [Comment]
+        /// How many comments there are on each side of these.
+        var before: Int, after: Int
+        var readers: [String: [String]]
+
+        enum CodingKeys: CodingKey { case comments, quoted, before, after, readers }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            guard c.contains(.comments) else { throw HubError.notBuzz(status: 200) }
+            comments = c.list(.comments)
+            quoted = c.list(.quoted)
+            before = c.maybe(.before) ?? 0
+            after = c.maybe(.after) ?? 0
+            readers = c.dictionary(.readers)
+        }
+    }
+
+    func thread(_ task: Int, _ place: Place, limit: Int) async throws -> ThreadPart {
+        let at = switch place { case .newest: ""; case .before(let id): "&before=\(id)"; case .after(let id): "&after=\(id)" }
+        return try await get("/tasks/\(task)/comments?limit=\(limit)\(at)", as: ThreadPart.self)
+    }
+
+    struct Capture: Decodable, Sendable { var text: String?, error: String? }
+    func screen(of agent: String) async throws -> Capture {
+        try await get("/api/peek/\(Self.escaped(agent))", as: Capture.self)
+    }
+
+    // MARK: Writing
+
+    /// Send, and say what the hub's answer proves (see `Outcome`).
+    func deliver(_ item: OutgoingItem) async -> Outcome {
+        do {
+            switch item.destination {
+            case .agent(let agent), .answer(let agent, _):
+                struct Body: Encodable { var recipient: String, content: String, client_id: String, reply_to: Int?, seen_message_id: Int? }
+                let reply = try await post("/owner/send", Body(recipient: agent, content: item.text, client_id: item.id,
+                                                               reply_to: item.replyTo, seen_message_id: item.seenMessage))
+                return Outcome(message: reply)
+            case .task(let task):
+                struct Body: Encodable { var body: String, client_id: String, to: CommentReaders?, reply_to: Int? }
+                let reply = try await post("/tasks/\(task)/comments", Body(body: item.text, client_id: item.id, to: item.readers, reply_to: item.replyTo))
+                return Outcome(comment: reply)
+            }
+        } catch {
+            return .unclear(HubError(error).localizedDescription)
+        }
+    }
+
+    enum Withdrawal: Sendable { case cancelled, tooLate, notKnown }
+
+    /// Take a message back by its client id, whether or not the hub has it yet.
+    func withdraw(_ clientID: String) async -> Withdrawal {
+        struct Body: Encodable { var client_id: String }
+        struct Answer: Decodable { var status: String }
+        guard let reply = try? await post("/owner/cancel", Body(client_id: clientID)), (200..<300).contains(reply.status),
+              let answer = try? JSONDecoder.buzz.decode(Answer.self, from: reply.body) else { return .notKnown }
+        return switch answer.status {
+        case "cancelled": .cancelled
+        case "delivered", "unknown", "pending": .tooLate
+        default: .notKnown
+        }
+    }
+
+    func cancel(_ message: Int) async throws {
+        let reply = try await raw(HubRequest(method: "POST", path: "/api/messages/\(message)/cancel", timeout: Self.sendTimeout))
+        guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
+    }
+
+    func closeQuestion(_ entry: Int, version: Int) async throws {
+        struct Body: Encodable { var version: Int }
+        let reply = try await post("/waiting/\(entry)/close", Body(version: version))
+        guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
+    }
+
+    // MARK: -
+
+    private func raw(_ request: HubRequest) async throws -> HubReply {
+        try Task.checkCancellation()
+        do { return try await transport.send(request, to: address) } catch {
+            try Task.checkCancellation()
+            throw HubError(error)
+        }
+    }
+
+    private func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
+        let reply = try await raw(HubRequest(path: path))
+        guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
+        guard let value = try? JSONDecoder.buzz.decode(type, from: reply.body) else { throw HubError.notBuzz(status: reply.status) }
+        return value
+    }
+
+    private func post(_ path: String, _ body: some Encodable) async throws -> HubReply {
+        try await raw(HubRequest(method: "POST", path: path, headers: ["Content-Type": "application/json"],
+                                 body: JSONEncoder.buzz.encode(body), timeout: Self.sendTimeout))
+    }
+
+    /// `.alphanumerics` has the letters of all languages; these are the ones a path may have.
+    static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+
+    private static func escaped(_ name: String) -> String {
+        name.addingPercentEncoding(withAllowedCharacters: unreserved) ?? name
+    }
+}

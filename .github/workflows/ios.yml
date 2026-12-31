@@ -1,0 +1,54 @@
+name: iOS simulator
+on:
+  push:
+    branches: ['**']
+    paths: ['ios/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    if: github.repository == 'karansag/buzz'
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ios
+      - name: Test BuzzKit with Apple Foundation
+        if: hashFiles('ios/BuzzKit/Package.swift') != ''
+        working-directory: ios/BuzzKit
+        run: swift test
+      - name: Generate the Xcode project
+        working-directory: ios/App
+        run: |
+          curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$RUNNER_TEMP/gen.zip"
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/gen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/gen.zip" -d "$RUNNER_TEMP"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" generate
+      - name: Build and test the unsigned app
+        working-directory: ios/App
+        run: |
+          xcodebuild -version
+          xcodebuild test -quiet -project Buzz.xcodeproj -scheme Buzz \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Buzz.xcresult" \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Export only the named sample pictures
+        run: |
+          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Buzz.xcresult" --output-path "$RUNNER_TEMP/images"
+          python3 ios/pictures.py "$RUNNER_TEMP/images" "$RUNNER_TEMP/pictures"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sample-screens
+          path: ${{ runner.temp }}/pictures/*.png
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0

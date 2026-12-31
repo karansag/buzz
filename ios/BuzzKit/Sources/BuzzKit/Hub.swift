@@ -1,0 +1,375 @@
+import Foundation
+import Observation
+
+/// One hub: what it last told, and everything the owner can do there. The app
+/// makes one for the address in use, calls `start` when it comes to the front
+/// and `pause` when it leaves. Views read the properties; they never wait.
+@MainActor @Observable public final class Hub {
+    public let address: HubAddress
+    /// The last known state, also from before this start of the app. Its
+    /// `date` says how old it is.
+    public private(set) var snapshot: Snapshot?
+    public private(set) var connection: Connection = .connecting
+    /// One row for each agent and each service that wrote to the owner, the
+    /// newest activity first.
+    public private(set) var chats: [ChatSummary] = []
+
+    public let drafts: Drafts
+    public let outbox: Outbox
+
+    public enum Connection: Hashable, Sendable {
+        /// No answer yet since `start`.
+        case connecting
+        case live
+        /// The hub is asked again by itself, less and less often.
+        case away(since: Date, HubError)
+    }
+
+    /// Without a connection: is it likely that Tailscale is off? The app cannot
+    /// know; the hub's machine may also be down.
+    public var mayNeedTailscale: Bool {
+        guard case .away(_, let why) = connection, address.isTailscale else { return false }
+        return [.nameNotFound, .noAnswer].contains(why)
+    }
+
+    /// What waits for the owner's answer, in the hub's order.
+    public var questions: [Question] { snapshot?.questions ?? [] }
+
+    // MARK: Start and stop
+
+    /// `folder` keeps the drafts, the unsent texts and the last state, for each
+    /// hub apart. `transport` is for tests.
+    public convenience init(_ address: HubAddress, folder: URL = Hub.usualFolder,
+                            transport: any HubTransport = NetworkTransport()) {
+        self.init(address, storage: Storage(folder: folder.appending(path: address.folderName, directoryHint: .isDirectory)), transport: transport, timing: Timing())
+    }
+
+    /// "Buzz" in the app's own Application Support folder.
+    nonisolated public static var usualFolder: URL {
+        let place = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        return (place ?? FileManager.default.temporaryDirectory).appending(path: "Buzz", directoryHint: .isDirectory)
+    }
+
+    /// Ask if Buzz is at this address and lets this device in.
+    public static func check(_ address: HubAddress, transport: any HubTransport = NetworkTransport()) async throws(HubError) {
+        do { try await HubClient(address, transport: transport).check() } catch { throw HubError(error) }
+    }
+
+    public func start() {
+        guard !isRunning, !isPreview else { return }
+        isRunning = true
+        outbox.isPaused = false
+        needsChats = true
+        wakeOnAnswer = true
+        loop = Task {
+            var misses = 0
+            while !Task.isCancelled {
+                await refresh()
+                if Task.isCancelled { return }
+                if case .away = connection { misses += 1 } else { misses = 0 }
+                let wait = misses == 0 ? timing.state : timing.away[min(misses, timing.away.count) - 1]
+                try? await Task.sleep(for: wait)
+            }
+        }
+        for screen in screens.values { screen.resume() }
+        for thread in threads.values where thread.isOpen { Task { await thread.reload() } }
+    }
+
+    /// Stop asking. Returns when the text on the wire has its answer and the
+    /// state is saved; the app asks iOS for the time to do so.
+    public func pause() async {
+        isRunning = false
+        outbox.isPaused = true
+        loop?.cancel()
+        loop = nil
+        let last = flight
+        last?.cancel()
+        for screen in screens.values { screen.suspend() }
+        save()
+        await last?.value
+        await outbox.finishSending()
+        await saving?.value
+    }
+
+    /// Ask now, for example when the owner pulls the list down or the phone's
+    /// network changed.
+    public func refresh() async {
+        guard !isPreview else { return }
+        if let under = flight {
+            // It may have left before what the caller wants to see.
+            await under.value
+            if let next = flight { await next.value; return }
+        }
+        let mine = Task { await look() }
+        flight = mine
+        await mine.value
+        if flight == mine { flight = nil }
+    }
+
+    // MARK: Parts
+
+    public func agent(_ name: String) -> Agent? { snapshot?.agents.first { $0.id == name } }
+    public func team(_ id: Int?) -> Team? { id.flatMap { id in snapshot?.teams.first { $0.id == id } } }
+
+    public func chat(with name: String) -> Chat { chatsByName[name] ?? keep(Chat(name, hub: self), in: \.chatsByName, name) }
+    public func thread(of task: Int) -> TaskThread { threads[task] ?? keep(TaskThread(task, hub: self), in: \.threads, task) }
+    public func screen(of agent: String) -> LiveScreen { screens[agent] ?? keep(LiveScreen(agent, hub: self), in: \.screens, agent) }
+
+    /// Every task there is, the finished ones without their texts.
+    public func allTasks() async throws(HubError) -> [BuzzTask] {
+        do { return try await client.allTasks() } catch { throw HubError(error) }
+    }
+
+    /// One task with all its texts.
+    public func task(_ id: Int) async throws(HubError) -> BuzzTask {
+        do { return try await client.task(id) } catch { throw HubError(error) }
+    }
+
+    // MARK: Doing
+
+    public enum SendProblem: Error, Hashable, Sendable {
+        case empty
+        /// A service only sends; it cannot read a reply.
+        case cannotRead
+        /// The device could not save the text. The draft stays.
+        case notSaved(String)
+    }
+
+    /// Send the draft of a destination, and empty it. The text goes to
+    /// `outbox`, which delivers it, also after the app was closed.
+    @discardableResult
+    public func send(_ destination: Destination) throws(SendProblem) -> OutgoingItem {
+        let draft = drafts[destination]
+        guard !draft.isBlank else { throw .empty }
+        var quote = draft.replyTo, seen: Int?
+        switch destination {
+        case .agent(let name):
+            guard !Self.isService(name) else { throw .cannotRead }
+            seen = chat(with: name).messages.last { !$0.isFromOwner }?.id
+        case .answer(let name, let message):
+            guard !Self.isService(name) else { throw .cannotRead }
+            let asked = questions.first { $0.message.id == message }?.message ?? chat(with: name).messages.first { $0.id == message }
+            // The question may be off the list by now; its quote in the draft still says what it was.
+            let kept = draft.replyTo?.id == message ? draft.replyTo : nil
+            quote = asked?.asQuote ?? kept ?? Message.Quote(id: message, sender: name, text: "")
+            seen = message
+        case .task: break
+        }
+        let item = OutgoingItem(to: destination, draft.text.trimmingCharacters(in: .whitespacesAndNewlines), quote: quote,
+                                readers: draft.readers, seenMessage: seen)
+        do { try outbox.add(item) } catch { throw .notSaved(error.localizedDescription) }
+        drafts[destination] = Draft()
+        return item
+    }
+
+    /// Take a text back that the hub does not have for certain. With
+    /// `intoDraft` it goes back to where it was written.
+    ///
+    /// The hub cannot take a comment back. An unclear one leaves the outbox
+    /// all the same, and the answer is `notKnown`: it may be on the thread.
+    @discardableResult
+    public func takeBack(_ item: OutgoingItem, intoDraft: Bool) async -> Outbox.TakenBack {
+        let answer = await outbox.takeBack(item.id)
+        let isGone = !outbox.items.contains { $0.id == item.id }
+        if intoDraft, isGone, answer != .tooLate { drafts.putBack(item) }
+        if answer == .tooLate { await refresh() }
+        return answer
+    }
+
+    /// Cancel a message that the hub holds (`status == .held`): it is never
+    /// typed. Refused when it is too late.
+    public func cancel(_ message: Message) async throws(HubError) {
+        do { try await client.cancel(message.id) } catch { throw HubError(error) }
+        await refresh()
+    }
+
+    /// The owner has read this chat up to its newest message, on this device.
+    public func markRead(_ name: String) {
+        guard let newest = [latest[name]?.id, chatsByName[name]?.messages.last?.id].compactMap({ $0 }).max(),
+              newest > marks.through(name) else { return }
+        marks.chats[name] = newest
+        try? storage.write(marks, "read.json")
+        summarize()
+    }
+
+    /// Take a question off the hub's list without an answer.
+    public func close(_ question: Question) async throws(HubError) {
+        guard let entry = question.entry, let version = question.version else { return }
+        do { try await client.closeQuestion(entry, version: version) } catch { throw HubError(error) }
+        await refresh()
+    }
+
+    // MARK: -
+
+    @ObservationIgnored let client: HubClient
+    @ObservationIgnored let timing: Timing
+    @ObservationIgnored let isPreview: Bool
+    @ObservationIgnored private(set) var isRunning = false
+    @ObservationIgnored private let storage: Storage
+    @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var flight: Task<Void, Never>?
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var lastSave = Date.distantPast
+    @ObservationIgnored private var needsChats = true
+    @ObservationIgnored private var wakeOnAnswer = true
+    @ObservationIgnored private var chatsByName: [String: Chat] = [:]
+    @ObservationIgnored private var threads: [Int: TaskThread] = [:]
+    @ObservationIgnored private var screens: [String: LiveScreen] = [:]
+    /// The newest message of each chat.
+    @ObservationIgnored private var latest: [String: Message] = [:]
+    @ObservationIgnored private var marks = ReadMarks()
+
+    struct ReadMarks: Codable {
+        /// Everything up to here was there before the app was: it counts as read.
+        var start: Int?
+        var chats: [String: Int] = [:]
+        func through(_ name: String) -> Int { max(start ?? 0, chats[name] ?? 0) }
+    }
+
+    private struct Saved: Codable { var snapshot: Snapshot, latest: [String: Message] }
+
+    init(_ address: HubAddress, storage: Storage, transport: any HubTransport, timing: Timing, isPreview: Bool = false) {
+        self.address = address
+        self.storage = storage
+        self.timing = timing
+        self.isPreview = isPreview
+        client = HubClient(address, transport: transport)
+        drafts = Drafts(storage.within("drafts"))
+        outbox = Outbox(storage.within("outbox"), client: isPreview ? nil : client, timing: timing)
+        marks = storage.read("read.json") ?? ReadMarks()
+        if let saved = storage.within("cache").read("state.json", as: Saved.self) {
+            snapshot = saved.snapshot
+            latest = saved.latest
+            summarize()
+        }
+        outbox.onSent = { [weak self] item, note in
+            guard let self else { return }
+            if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }
+        }
+    }
+
+    static func isService(_ name: String) -> Bool { name.hasPrefix("svc:") }
+
+    private func keep<Key: Hashable, Part>(_ part: Part, in place: ReferenceWritableKeyPath<Hub, [Key: Part]>, _ key: Key) -> Part {
+        self[keyPath: place][key] = part
+        return part
+    }
+
+    private func look() async {
+        do {
+            let next = try await client.state()
+            if needsChats {
+                let rows = try await client.chats()
+                needsChats = false
+                latest = Dictionary(rows.map { ($0.agent, $0.last.shortened) }, uniquingKeysWith: { a, _ in a })
+            }
+            try Task.checkCancellation()
+            take(next)
+        } catch is CancellationError {} catch {
+            guard !Task.isCancelled else { return }
+            if case .away(let since, _) = connection { connection = .away(since: since, HubError(error)) } else {
+                connection = .away(since: .now, HubError(error))
+            }
+        }
+    }
+
+    func take(_ next: Snapshot) {
+        let isSame = snapshot.map { var old = $0; old.date = next.date; return old == next } ?? false
+        snapshot = next
+        if !isSame {
+            for message in next.messages where message.recipient == Message.owner || message.isFromOwner {
+                let name = message.isFromOwner ? message.recipient : message.sender
+                if (latest[name]?.id ?? 0) <= message.id { latest[name] = message.shortened }
+            }
+            for chat in chatsByName.values { chat.take(next) }
+        }
+        if marks.start == nil {
+            marks.start = (next.messages.map(\.id) + latest.values.map(\.id)).max() ?? 0
+            try? storage.write(marks, "read.json")
+        }
+        for thread in threads.values { thread.take(next) }
+        summarize()
+        outbox.settle(Set(next.messages.compactMap(\.clientID)))
+        if connection != .live { connection = .live; wakeOnAnswer = true }
+        if wakeOnAnswer { wakeOnAnswer = false; outbox.wake() }
+        if Date.now.timeIntervalSince(lastSave) > 60 { save() }
+    }
+
+    func showPreview(_ snapshot: Snapshot, _ connection: Connection, _ unread: [String: Int]) {
+        take(snapshot)
+        self.connection = connection
+        for i in chats.indices { chats[i].unread = unread[chats[i].name] ?? 0 }
+    }
+
+    private func summarize() {
+        let agents = snapshot?.agents ?? [], known = Set(agents.map(\.id))
+        let waiting = Dictionary(grouping: questions, by: \.agent).mapValues(\.count)
+        var unread: [String: Int] = [:]
+        for message in snapshot?.messages ?? [] where message.recipient == Message.owner && message.id > marks.through(message.sender) {
+            unread[message.sender, default: 0] += 1
+        }
+        func row(_ name: String, _ agent: Agent?) -> ChatSummary {
+            let last = latest[name]
+            // The state has only the newest messages of all chats.
+            let missed = last.map { !$0.isFromOwner && $0.id > marks.through(name) } ?? false
+            return ChatSummary(name: name, agent: agent, latest: last, unread: max(unread[name] ?? 0, missed ? 1 : 0), questions: waiting[name] ?? 0)
+        }
+        let rows = agents.map { row($0.id, $0) } + latest.keys.filter { Self.isService($0) && !known.contains($0) }.map { row($0, nil) }
+        let sorted = rows.sorted {
+            let (a, b) = ($0.latest?.date ?? .distantPast, $1.latest?.date ?? .distantPast)
+            return a == b ? $0.name < $1.name : a > b
+        }
+        if sorted != chats { chats = sorted }
+    }
+
+    private func save() {
+        guard let snapshot, !isPreview else { return }
+        lastSave = .now
+        let cache = storage.within("cache"), saved = Saved(snapshot: snapshot, latest: latest), before = saving
+        saving = Task.detached(priority: .utility) {
+            await before?.value
+            try? cache.write(saved, "state.json")
+            cache.leaveOutOfBackup()
+        }
+    }
+}
+
+/// A row in the list of chats.
+public struct ChatSummary: Identifiable, Hashable, Sendable {
+    public var name: String
+    /// Nil for a service, such as a nightly check.
+    public var agent: Agent?
+    /// The newest message, either way. A long text is cut.
+    public var latest: Message?
+    /// Messages to the owner since `Hub.markRead` on this device. After a long
+    /// time away it can be too low, but never 0 when there is one.
+    public var unread: Int
+    /// How many questions wait.
+    public var questions: Int
+
+    public var id: String { name }
+    public var canReply: Bool { agent != nil }
+
+    public init(name: String, agent: Agent? = nil, latest: Message? = nil, unread: Int = 0, questions: Int = 0) {
+        self.name = name
+        self.agent = agent
+        self.latest = latest
+        self.unread = unread
+        self.questions = questions
+    }
+}
+
+extension Message {
+    /// As the message that another one answers.
+    public var asQuote: Quote { Quote(id: id, sender: sender, text: String(text.prefix(300))) }
+
+    var shortened: Message {
+        var copy = self
+        copy.text = String(text.prefix(300))
+        return copy
+    }
+}
+
+extension Comment {
+    public var asQuote: Message.Quote { Message.Quote(id: id, sender: author, text: String(text.prefix(300))) }
+}

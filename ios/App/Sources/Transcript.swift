@@ -1,0 +1,106 @@
+import SwiftUI
+
+/// Keep short conversations at the top. Follow the end only while the reader
+/// is already there. Fetching older messages doesn't change the newest ID.
+struct Transcript<ID: Hashable, Rows: View>: View {
+    let newest: ID?
+    @ViewBuilder let rows: () -> Rows
+    @State private var atEnd = true
+    @State private var missed = false
+    @Namespace private var bottom
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    rows()
+                    Color.clear.frame(height: 1).id(bottom)
+                }
+                .padding()
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentSize.height - geometry.visibleRect.maxY < 48
+            } action: { _, nearEnd in
+                atEnd = nearEnd
+                if nearEnd { missed = false }
+            }
+            .onChange(of: newest) { old, new in
+                guard new != nil else { return }
+                if atEnd || old == nil {
+                    proxy.scrollTo(bottom, anchor: .bottom)
+                } else {
+                    missed = true
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if !atEnd {
+                    Button {
+                        proxy.scrollTo(bottom, anchor: .bottom)
+                    } label: {
+                        Label(missed ? "New below" : "Latest", systemImage: "arrow.down")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.bottom, 6)
+                }
+            }
+        }
+    }
+}
+
+struct Bubble: View {
+    let by: String
+    let date: Date
+    let text: String
+    let mine: Bool
+    var reply: String?
+    var status: String?
+    var detail: String?
+    var attachmentCount = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    author
+                    timestamp
+                }
+                VStack(alignment: .leading) {
+                    author
+                    timestamp
+                }
+            }
+            if let reply {
+                Label(reply, systemImage: "arrowshape.turn.up.left")
+                    .font(.callout).lineLimit(3).foregroundStyle(.secondary)
+            }
+            Text(text).textSelection(.enabled)
+            if attachmentCount > 0 {
+                Label("Attachments available on the web (\(attachmentCount))", systemImage: "paperclip")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let status {
+                Text(status).font(.caption.bold()).foregroundStyle(.tint)
+                if let detail { Text(detail).font(.caption) }
+            }
+        }
+        .padding(12)
+        .background(
+            mine ? Color.accentColor.opacity(0.13) : Color(.secondarySystemBackground),
+            in: RoundedRectangle(cornerRadius: 18)
+        )
+        .padding(mine ? .leading : .trailing, 26)
+        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var author: some View {
+        Text(by).font(.subheadline.bold())
+    }
+
+    private var timestamp: some View {
+        Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
+            .font(.caption).foregroundStyle(.secondary)
+    }
+}

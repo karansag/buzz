@@ -1,0 +1,148 @@
+import Foundation
+import Testing
+@testable import BuzzKit
+
+private let url = ProcessInfo.processInfo.environment["BUZZKIT_TEST_HUB"]
+
+/// With the real server and invented data: Tests/hub.py, started by test.sh.
+@MainActor @Suite(.serialized, .enabled(if: url != nil, "run test.sh")) struct PrivateHub {
+    let address: HubAddress
+    let folder = Folder()
+
+    init() throws { address = try HubAddress(url!) }
+
+    struct Seen: Decodable {
+        struct Typed: Decodable { var agent: String, text: String }
+        var typed: [Typed], requests: [String: Int]
+    }
+
+    private func change(_ json: String) async throws {
+        let reply = try await NetworkTransport().send(HubRequest(method: "POST", path: "/_test", headers: ["Content-Type": "application/json"], body: Data(json.utf8)), to: address)
+        #expect(reply.status == 200)
+    }
+    private func seen() async throws -> Seen {
+        try await JSONDecoder().decode(Seen.self, from: NetworkTransport().send(HubRequest(path: "/_test"), to: address).body)
+    }
+    private func live(_ timing: Timing = .fast) async -> Hub {
+        let hub = hub(NetworkTransport(), timing, folder: folder.url, at: address)
+        hub.start()
+        await eventually("live") { hub.connection == .live }
+        return hub
+    }
+
+    @Test func stateChatAndScreen() async throws {
+        try await Hub.check(address)
+        let hub = await live()
+        #expect(Set(hub.snapshot!.agents.map(\.id)) == ["stoat", "ferret", "otter", "tapir"])
+        #expect(hub.agent("stoat")?.status == .idle && hub.agent("stoat")?.activity.contextPercent == 41 && hub.team(hub.agent("stoat")?.teamID)?.queen == "ferret")
+        #expect(hub.snapshot?.taskCounts[.done] == 2)
+
+        try await change(#"{"say": ["stoat", "A fresh one"]}"#)
+        await eventually("unread") { hub.chats.first?.name == "stoat" && hub.chats.first?.unread == 1 }
+        let chat = hub.chat(with: "stoat")
+        await chat.open()
+        while chat.hasOlder, chat.problem == nil { await chat.loadOlder() }
+        #expect(chat.messages.count >= 151 && chat.messages.first?.text == "Message 0" && Set(chat.messages.map(\.id)).count == chat.messages.count)
+
+        let screen = hub.screen(of: "stoat")
+        screen.open()
+        await eventually("screen") { screen.text?.plain == "ok stoat" }
+        #expect(screen.text?.lines[0][0].style.foreground == .named(2))
+        await hub.pause()
+    }
+
+    @Test func aQuietHubSaysOnlyThatNothingChanged() async throws {
+        let client = HubClient(address, transport: Counting())
+        _ = try await client.state()
+        let first = Counting.last.value
+        _ = try await client.state()
+        #expect(first == 200 && Counting.last.value == 304)
+    }
+
+    @Test func aLostAnswerIsTypedOnce() async throws {
+        let hub = await live()
+        try await change(#"{"lose": 2}"#)
+        hub.drafts[.agent("otter")].text = "Once only"
+        let item = try hub.send(.agent("otter"))
+        await eventually("shown") { hub.chat(with: "otter").messages.contains { $0.clientID == item.id } && hub.outbox.items.isEmpty }
+        let seen = try await seen()
+        #expect(seen.typed.filter { $0.text.contains("Once only") }.count == 1 && seen.requests["/owner/send"]! >= 3)
+        await hub.pause()
+    }
+
+    @Test func anAgentThatIsGone() async throws {
+        let hub = await live(), chat = hub.chat(with: "tapir")
+        try await change(#"{"gone": "tapir"}"#)
+        hub.drafts[.agent("tapir")].text = "Are you there?"
+        try hub.send(.agent("tapir"))
+        // The hub keeps it for later, and says why.
+        await eventually("held") { chat.messages.last?.status == .held && chat.outgoing.isEmpty }
+        #expect(chat.messages.last?.statusReason?.isEmpty == false && hub.agent("tapir")?.status == .stopped)
+        try await hub.cancel(chat.messages.last!)
+        #expect(chat.messages.last?.status == .cancelled)
+        await #expect(throws: HubError.self) { try await hub.cancel(Message(id: 1, from: "owner", "")) } // the agent has it
+        try await change(#"{"back": "tapir"}"#)
+
+        hub.drafts[.agent("nobody")].text = "Hello?"
+        let item = try hub.send(.agent("nobody"))
+        await eventually("refused") { hub.outbox.items.first?.state == .refused("recipient not registered") }
+        #expect(await hub.takeBack(item, intoDraft: true) == .yes)
+        #expect(hub.drafts[.agent("nobody")].text == "Hello?" && hub.outbox.items.isEmpty)
+        await hub.pause()
+        #expect(try await seen().typed.allSatisfy { $0.agent != "tapir" })
+    }
+
+    @Test func anAnswerSettlesTheQuestion() async throws {
+        let hub = await live()
+        try await change(#"{"say": ["ferret", "I looked at both colours.", "Red or blue?"]}"#)
+        await eventually("asked") { hub.questions.contains { $0.agent == "ferret" } }
+        let question = hub.questions.first { $0.agent == "ferret" }!
+        #expect(question.text == "Red or blue?" && question.message.text.contains("both colours") && question.canClose)
+        let destination = Destination.answer(agent: "ferret", message: question.message.id)
+        hub.drafts[destination].text = "Blue"
+        try hub.send(destination)
+        await eventually("settled") { !hub.questions.contains { $0.id == question.id } }
+        // The hub reads its messages before its questions: the chat can be one look behind.
+        await eventually("shown as a reply") { hub.chat(with: "ferret").messages.last?.replyTo?.id == question.message.id }
+
+        try await change(#"{"say": ["ferret", "Another.", "Big or small?"]}"#)
+        await eventually("asked again") { hub.questions.contains { $0.text == "Big or small?" } }
+        try await hub.close(hub.questions.first { $0.text == "Big or small?" }!)
+        #expect(!hub.questions.contains { $0.text == "Big or small?" })
+        await hub.pause()
+    }
+
+    @Test func aThread() async throws {
+        let hub = await live(), thread = hub.thread(of: 5)
+        await thread.open()
+        #expect(thread.comments.count == 30 && thread.readers[.assignee] == ["stoat"] && thread.readers[.queen] == ["ferret"])
+        while thread.earlier > 0, thread.problem == nil { await thread.loadEarlier() }
+        #expect(thread.comments.first?.text == "Comment 0" && thread.comments.count == 75)
+        try await change(#"{"comment": [5, "stoat", "Done with the first half"]}"#)
+        await eventually("new comment") { thread.comments.last?.text == "Done with the first half" }
+        try await change(#"{"lose": 1}"#)
+        hub.drafts[.task(5)] = Draft("Go on", replyTo: thread.comments.last?.asQuote)
+        try hub.send(.task(5))
+        await eventually("posted") { thread.comments.last?.text == "Go on" && thread.outgoing.isEmpty }
+        #expect(thread.comments.filter { $0.text == "Go on" }.count == 1 && thread.comments.last?.readers == ["stoat"])
+        #expect(try await seen().typed.filter { $0.text.contains("Go on") }.count == 1)
+
+        let done = try await hub.allTasks().first { $0.id == 1 }!
+        #expect(done.needsText && done.details == nil)
+        #expect(try await hub.task(1).note == "It works.")
+        await #expect(throws: HubError.refused(status: 404, "unknown task")) { try await hub.task(99) }
+        await hub.pause()
+    }
+}
+
+/// The network, noting the last status.
+private struct Counting: HubTransport {
+    final class Box: @unchecked Sendable { var value = 0 }
+    static let last = Box()
+
+    func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
+        let reply = try await NetworkTransport().send(request, to: address)
+        Self.last.value = reply.status
+        return reply
+    }
+}

@@ -1,0 +1,69 @@
+import Foundation
+import Observation
+
+/// What an agent's terminal shows. `Hub.screen(of:)` gives it. It is read
+/// again every two seconds between `open` and `close`, while the app is in use.
+@MainActor @Observable public final class LiveScreen: Identifiable {
+    public let agent: String
+    public private(set) var text: ScreenText?
+    /// When `text` was read.
+    public private(set) var date: Date?
+    /// Why there is no newer text. The last one stays.
+    public private(set) var problem: String?
+
+    @ObservationIgnored private weak var hub: Hub?
+    @ObservationIgnored private let client: HubClient
+    @ObservationIgnored private let pace: Duration
+    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var loop: Task<Void, Never>?
+
+    nonisolated public var id: String { agent }
+
+    init(_ agent: String, hub: Hub) {
+        self.agent = agent
+        self.hub = hub
+        client = hub.client
+        pace = hub.timing.screen
+    }
+
+    public func open() {
+        isOpen = true
+        resume()
+    }
+
+    public func close() {
+        isOpen = false
+        suspend()
+    }
+
+    func resume() {
+        guard isOpen, loop == nil, hub?.isRunning == true else { return }
+        loop = Task {
+            while !Task.isCancelled {
+                await look()
+                try? await Task.sleep(for: pace)
+            }
+        }
+    }
+
+    func suspend() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    private func look() async {
+        do {
+            let capture = try await client.screen(of: agent)
+            guard !Task.isCancelled else { return }
+            if let text = capture.text { show(ScreenText(text)) }
+            problem = capture.text == nil ? capture.error ?? "The hub has no picture of this screen." : nil
+        } catch {
+            if !Task.isCancelled { problem = HubError(error).localizedDescription }
+        }
+    }
+
+    func show(_ text: ScreenText) {
+        if text != self.text { self.text = text }
+        date = .now
+    }
+}

@@ -1,0 +1,129 @@
+import BuzzKit
+import SwiftUI
+
+struct ChatView: View {
+    let hub: Hub
+    let agent: String
+
+    var body: some View {
+        let chat = hub.chat(with: agent)
+        let canReply = hub.agent(agent) != nil
+        Transcript(newest: chat.messages.last?.id) {
+            if chat.isLoading {
+                ProgressView()
+            } else if chat.hasOlder {
+                Button("Earlier messages") {
+                    Task { await chat.loadOlder() }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            if let error = chat.problem {
+                Notice(message: error.localizedDescription)
+            } else if !chat.isLoading && chat.messages.isEmpty && chat.outgoing.isEmpty {
+                Text("No messages yet").foregroundStyle(.secondary)
+            }
+            ForEach(chat.messages) { message in
+                if message.id == chat.messages.last?.id {
+                    MessageRow(hub: hub, message: message)
+                        .onScrollVisibilityChange(threshold: 0.1) { visible in
+                            if visible { hub.markRead(agent) }
+                        }
+                } else {
+                    MessageRow(hub: hub, message: message)
+                }
+            }
+            ForEach(chat.outgoing) { item in
+                PendingRow(hub: hub, item: item)
+            }
+        }
+        .task { await chat.open() }
+        .onDisappear { chat.close() }
+        .navigationTitle(agent)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if canReply {
+                ToolbarItem(placement: .topBarTrailing) {
+                    NavigationLink(value: Route.screen(agent)) {
+                        Label("Live screen", systemImage: "terminal")
+                    }
+                    .accessibilityIdentifier("sample-chat")
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if canReply {
+                SendField(hub: hub, destination: .agent(agent), prompt: "Message \(agent)")
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(.bar)
+            } else {
+                Text("Read only").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+struct ThreadView: View {
+    let hub: Hub
+    let id: Int
+    @State private var detail: BuzzTask?
+    @State private var loadError: String?
+
+    private var current: BuzzTask? {
+        hub.snapshot?.tasks.first { $0.id == id }
+    }
+
+    var body: some View {
+        let thread = hub.thread(of: id)
+        Transcript(newest: thread.comments.last?.id) {
+            if let loadError { Notice(message: loadError) }
+            if let task = current ?? detail {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(task.title).font(.title2.bold()).accessibilityIdentifier("sample-thread")
+                    Text(task.status.label).font(.subheadline.bold()).foregroundStyle(.secondary)
+                    if let text = task.details ?? detail?.details { Text(text).textSelection(.enabled) }
+                    if let note = task.note ?? detail?.note { Text(note).textSelection(.enabled) }
+                }
+                Divider()
+            }
+            if let problem = thread.problem {
+                Notice(message: problem.localizedDescription) { Task { await thread.reload() } }
+            }
+            if let notice = thread.notice { Text(notice).font(.callout) }
+            if thread.isLoading {
+                ProgressView()
+            } else if thread.earlier > 0 {
+                Button("Earlier comments") {
+                    Task { await thread.loadEarlier() }
+                }
+            }
+            ForEach(thread.comments) { comment in
+                Bubble(
+                    by: comment.isFromOwner ? "You" : comment.author, date: comment.date,
+                    text: comment.text, mine: comment.isFromOwner,
+                    reply: comment.replyTo.flatMap { thread.comment($0)?.text },
+                    attachmentCount: comment.attachments.count)
+            }
+            ForEach(thread.outgoing) { item in
+                PendingRow(hub: hub, item: item)
+            }
+        }
+        .task { await thread.open() }
+        .onDisappear { thread.close() }
+        .task(id: current?.updated) {
+            guard current == nil || current?.needsText == true else { return }
+            loadError = nil
+            do { detail = try await hub.task(id) } catch {
+                if !Task.isCancelled { loadError = error.localizedDescription }
+            }
+        }
+        .navigationTitle("Task #\(String(id))")
+        .navigationBarTitleDisplayMode(.inline)
+        .safeAreaInset(edge: .bottom) {
+            SendField(hub: hub, destination: .task(id), prompt: "Add a comment")
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(.bar)
+        }
+    }
+}
