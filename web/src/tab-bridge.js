@@ -118,6 +118,9 @@ async function act(actions, message, say) {
 // the frame while the owner presses or types there. Each time can cost a letter, so a page that does it
 // again and again is closed. A press in the frame looks the same from here, but does
 // not come within BUSY_MS of a key.
+// Left open: in Safari's engine a page can take it from a field beside the frame also after
+// a longer pause. `navigator.userActivation` cannot tell that from the owner: it knows of no
+// press when the arrows above the iPad's keyboard lead into the frame (3 of 3, #1367).
 // An honest page that refreshes takes nothing: see focus() in tab-frame.js.
 const BUSY_MS = 600, TAKES = 3, TAKES_MS = 10_000;
 const FIELD = "input, textarea, select, [contenteditable]";
