@@ -19,6 +19,7 @@ import { confirmDialog } from "./dialogs.js";
 import { RecordingButtons } from "./recording-controls.js";
 import { AutoReadToggle, SpeakButton, SpeechError, useAutoRead, useVoiceStatus } from "./voice.js";
 import { showing } from "./seen.js";
+import { useWholeWindow } from "./whole-window.js";
 import { WalkiePanel, WalkieToggle, setWalkieMode, useWalkieMode, walkieAvailable } from "./walkie.js";
 
 // What a teammate switch carries to the next agent's page: whether the reply
@@ -201,6 +202,7 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
       return next;
     });
   };
+  useWholeWindow(threadRef, focused);
   // On the agent's page the history is as tall as the window allows with the
   // reply box still on screen. Measured when the chat opens and when the window
   // changes, never when something above it opens, so it does not jump. Only the
@@ -349,30 +351,8 @@ export function Thread({ a, b, msgs, freshIds, now, refresh, page = null, agents
     if (recipient) saveFocus(recipient, next);
   };
   const toggleFocus = () => setFocus(!focused);
-  useEffect(() => {
-    document.documentElement.classList.toggle("thread-focus-open", focused);
-    return () => document.documentElement.classList.remove("thread-focus-open");
-  }, [focused]);
-  // Mobile keyboards shrink/pan the visual viewport without necessarily
-  // resizing the layout viewport. Keep the bottom composer above the keyboard.
-  useLayoutEffect(() => {
-    const viewport = window.visualViewport;
-    if (!focused || !viewport) return;
-    const el = threadRef.current;
-    const fitViewport = () => {
-      el.style.setProperty("--chat-top", `${viewport.offsetTop}px`);
-      el.style.setProperty("--chat-height", `${viewport.height}px`);
-    };
-    fitViewport();
-    viewport.addEventListener("resize", fitViewport);
-    viewport.addEventListener("scroll", fitViewport);
-    return () => {
-      viewport.removeEventListener("resize", fitViewport);
-      viewport.removeEventListener("scroll", fitViewport);
-    };
-  }, [focused]);
   // Put the reader back where they were, after every layout effect that moves
-  // the box (the phone's visual-viewport sizing above included) has run.
+  // the box (the sizing in full screen included) has run.
   useLayoutEffect(() => {
     if (!scrollAnchor.current || !expanded) return;
     applyAnchor();

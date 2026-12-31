@@ -8,6 +8,7 @@ import { useLowBandwidth } from "./low-bandwidth.js";
 import { UpdateNote } from "./page-update.js";
 import { ANSWER_KEYS, terminalRuns } from "./terminal.js";
 import { usePoll } from "./use-poll.js";
+import { useWholeWindow } from "./whole-window.js";
 
 export const SHELL_ROUTE = "#/shell";
 
@@ -43,21 +44,6 @@ function keepPlain(event) {
   field.setRangeText(PLAIN[event.data], field.selectionStart, field.selectionEnd, "end");
 }
 
-// The part of the window over the keyboard: an iPhone does not shrink the page for it.
-function useWindowPart(ref) {
-  useLayoutEffect(() => {
-    const view = window.visualViewport;
-    const place = () => {
-      ref.current.style.setProperty("--shell-top", `${view?.offsetTop ?? 0}px`);
-      ref.current.style.setProperty("--shell-height", `${view?.height ?? innerHeight}px`);
-    };
-    place();
-    view?.addEventListener("resize", place);
-    view?.addEventListener("scroll", place);
-    return () => { view?.removeEventListener("resize", place); view?.removeEventListener("scroll", place); };
-  }, []);
-}
-
 export function ShellView() {
   const page = useRef(null);
   const screen = useRef(null);
@@ -74,7 +60,7 @@ export function ShellView() {
   const [busy, setBusy] = useState(false);
   const [hidden, setHidden] = useState(false);
   const low = useLowBandwidth();
-  useWindowPart(page);
+  useWholeWindow(page);
 
   // As an attribute: the property is a boolean, which the word "off" turns on.
   useLayoutEffect(() => { field.current.setAttribute("autocorrect", "off"); }, []);
