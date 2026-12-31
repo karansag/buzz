@@ -1470,14 +1470,8 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   /* Controls remain reachable even with long handles, paths, or file names. */
   button, select, input[type="text"], input:not([type]), summary, .file-link, a.col-more { min-height: 44px; }
   button { min-width: 44px; }
-  input, select, textarea { max-width: 100%; }
-  input[type="text"], input:not([type]), select, textarea,
-  .text-field > input, .text-field > textarea,
-  .composer textarea, .tcard .foot select,
-  .fhead .model-edit input, .fhead .model-edit select { font-size: 16px; }
   .thread { --thread-font: 16px; }
   .thread.focused { --thread-font: var(--focus-font); }
-  .thread .composer textarea { font-size: max(16px, var(--thread-font)); }
   .team-mate { min-height: 44px; box-sizing: border-box; }
   .agents-view-switch button { min-height: 44px; }
   .harness-filter button.harness-swatch { width: 44px; height: 44px; font-size: 15px; }
@@ -1486,13 +1480,12 @@ form.team-manage :is(input,select) { width:100%; min-width:0; box-sizing:border-
   .tcard .t { font-size: 14px; }
   .task-open { min-height: 44px; min-width: 44px; }
   .trow-agent { display: inline-flex; align-items: center; min-height: 44px; align-self: center; }
-  .tcard .foot select, .trow select { min-width: 0; width: 100%; }
   .task-compose-actions label { flex: 1 1 100%; flex-wrap: wrap; }
   .task-compose-actions select { width: 100%; }
   .task-compose-actions .act { width: 100%; }
   .trow .t { min-width: 0; flex-basis: 70%; }
   h2 { flex-wrap: wrap; }
-  .h-agentlist input { min-height: 44px; font-size: 16px; }
+  .h-agentlist input { min-height: 44px; }
   .h-agentrow { min-height: 44px; }
   .h-who { flex-wrap: wrap; }
   .h-who .h-agent { white-space: normal; overflow-wrap: anywhere; }
@@ -1749,7 +1742,7 @@ a.task-comment-author:hover { text-decoration: underline; }
   .task-comment.msg { scroll-margin-top: 72px; } /* the bar is higher here */
   .cut-more { min-height: 44px; padding: 0 6px; }
   .thread-more .mini { min-height: 44px; }
-  .comment-to select { min-height: 44px; font-size: 16px; }
+  .comment-to select { min-height: 44px; }
   .task-details-header .mini { min-height: 44px; }
 }
 @media (max-width: 600px) {
@@ -2252,4 +2245,12 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
   .need-task a { min-height: 44px; }
   .need-rest > summary, .comb-key summary { box-sizing: border-box; padding-block: 12px; line-height: 20px; }
   .need-rest li > a { line-height: 28px; }
+}
+
+/* iOS zooms the page into a field whose text is below 16px, and does not zoom back.
+   So this holds for every field, whatever its own rule says. */
+@media (max-width: 1000px), (pointer: coarse) {
+  input, select, textarea, [contenteditable] { max-width: 100%; font-size: 16px !important; }
+  .thread .composer textarea { font-size: max(16px, var(--thread-font)) !important; }
+  .tcard .foot select, .trow select { min-width: 0; width: 100%; }
 }
