@@ -31,6 +31,7 @@ struct AgentDetails: View {
                         LabeledContent("Here since") { Text(date, format: .dateTime.day().month().hour().minute()) }
                     }
                 }
+                AgentTasks(hub: hub, name: agent.id)
             }
             .buzzTitle(agent.id)
             .buzzPage(palette)
