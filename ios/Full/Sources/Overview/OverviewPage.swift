@@ -39,16 +39,17 @@ struct OverviewPage: View {
                     switch card {
                     case .alert(let alert): AlertCard(alert: alert)
                     case .question(let card): QuestionCard(hub: hub, card: card)
-                    case .error(let error):
-                        ErrorRow(error: error)
-                            .swipeActions {
-                                Button("I know", systemImage: "checkmark") { hub.visits.putAside(error.id) }.tint(palette.accent)
-                            }
-                            .contextMenu { Button("I know", systemImage: "checkmark") { hub.visits.putAside(error.id) } }
+                    case .error(let error): ErrorRow(error: error)
                     }
                 }
                 .readingWidth()
                 .buzzRow(palette)
+                // On the row itself: inside the group SwiftUI does not find it.
+                .swipeActions {
+                    if case .error(let error) = card {
+                        Button("I know", systemImage: "checkmark") { hub.visits.putAside(error.id) }.tint(palette.accent)
+                    }
+                }
             }
             if cards.count > shown.count {
                 Button("Show all \(cards.count)") { showsAll = true }.buzzRow(palette)
