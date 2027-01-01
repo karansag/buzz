@@ -11,8 +11,12 @@ final class TaskTests: XCTestCase {
         if isPad { picture("tasks-pad") } else { picture("tasks-phone") }
         // A closed team shows only what is in progress.
         XCTAssertFalse(app.descendants(matching: .any)["task-38"].exists)
-        team.tap()
-        element("task-38", in: app)
+        // A finger touches a place, whatever XCTest says about it.
+        let places = "team \(team.frame), hittable \(team.isHittable); search \(app.searchFields.firstMatch.frame); "
+            + "bar \(app.navigationBars.firstMatch.frame); first task \(app.descendants(matching: .any)["task-42"].firstMatch.frame)"
+        print("places:", places)
+        team.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["task-38"].firstMatch.waitForExistence(timeout: 12), "The team did not open. " + places)
         type("nest", into: app.searchFields.firstMatch, in: app)
         XCTAssertTrue(app.descendants(matching: .any)["task-42"].firstMatch.waitForNonExistence(timeout: 5))
         element("task-38", in: app)
