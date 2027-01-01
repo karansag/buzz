@@ -1,0 +1,135 @@
+import Foundation
+import Testing
+@testable import BuzzKit
+
+@MainActor @Suite struct TypingIntoATerminal {
+    let fake = Fake()
+
+    init() {
+        fake.on("/api/state") { _ in
+            state(agents: [agent("stoat").merging(["control_keys": [["key": "C-c", "label": "Ctrl+C", "title": "interrupt"],
+                                                                    ["key": "Escape", "label": "Esc", "title": "cancel"]]]) { _, new in new },
+                           agent("moss", alive: false)])
+        }
+        fake.on("/agents/stoat/terminal") { _ in .json(["ok": true, "user_id": "stoat"]) }
+    }
+
+    /// A hub in front, with an answer.
+    private func live() async -> Hub {
+        let hub = hub(fake)
+        hub.start()
+        await eventually("live") { hub.connection == .live }
+        return hub
+    }
+
+    private func typed() -> [[String: Any]] { fake.requests("/agents/stoat/terminal").map(\.json) }
+
+    @Test func aLineIsTypedOnceAndCleared() async {
+        let hub = await live()
+        let input = hub.terminal(of: "stoat")
+        input.line = "/model sonnet"
+        #expect(await input.sendLine())
+        #expect(typed().map { $0["text"] as? String } == ["/model sonnet"])
+        #expect(input.line.isEmpty && input.problem == nil)
+        #expect(hub.terminal(of: "stoat") === input)
+        #expect(hub.drafts[.agent("stoat")].text.isEmpty) // never the chat's draft
+        await hub.pause()
+    }
+
+    @Test func aLostAnswerIsNeverSentAgain() async throws {
+        let hub = await live()
+        fake.on("/agents/stoat/terminal") { _ in throw URLError(.timedOut) }
+        let input = hub.terminal(of: "stoat")
+        input.line = "git status"
+        #expect(await input.sendLine() == false)
+        #expect(input.problem == "The line may have been typed: not confirmed. Check the screen first.")
+        #expect(input.line == "git status") // kept to look at, not sent
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(typed().count == 1)
+        fake.on("/agents/stoat/terminal") { _ in .json(["detail": ["error": "could not type into the pane", "status": "unknown"]], status: 502) }
+        #expect(await input.press(TerminalInput.menuKeys[0]) == false)
+        #expect(input.problem?.hasSuffix("Check the screen first.") == true)
+        fake.on("/agents/stoat/terminal") { _ in .json(["detail": ["error": "unknown key F13"]], status: 422) }
+        #expect(await input.press(TerminalInput.menuKeys[0]) == false)
+        #expect(input.problem == "Not typed: unknown key F13")
+        await hub.pause()
+    }
+
+    @Test func nothingGoesOutInTheBack() async {
+        let hub = await live()
+        await hub.pause()
+        let input = hub.terminal(of: "stoat")
+        input.line = "yes"
+        #expect(await input.sendLine() == false)
+        #expect(await input.press(TerminalInput.answerKeys[0]) == false)
+        #expect(input.problem == "Buzz is in the back. Nothing is typed.")
+        #expect(typed().isEmpty && input.line == "yes")
+    }
+
+    @Test func nothingGoesOutWhileTheHubIsAway() async {
+        let hub = await live()
+        fake.on("/api/state") { _ in throw URLError(.networkConnectionLost) }
+        await hub.refresh()
+        let input = hub.terminal(of: "stoat")
+        input.line = "yes"
+        #expect(await input.sendLine() == false)
+        #expect(input.problem == "The hub is not connected. Nothing is typed.")
+        #expect(typed().isEmpty)
+        await hub.pause()
+    }
+
+    @Test func nothingForAStoppedAgentOrAnEmptyLine() async {
+        let hub = await live()
+        let moss = hub.terminal(of: "moss")
+        moss.line = "hello"
+        #expect(await moss.sendLine() == false && moss.problem == "The agent is not running.")
+        let stoat = hub.terminal(of: "stoat")
+        stoat.line = "  \n"
+        #expect(await stoat.sendLine() == false)
+        stoat.line = String(repeating: "x", count: TerminalInput.lineLimit + 1)
+        #expect(await stoat.sendLine() == false && stoat.problem?.hasPrefix("The line is too long") == true)
+        #expect(fake.requests("/agents").isEmpty)
+        await hub.pause()
+    }
+
+    @Test func theKeysOfTheHarness() async {
+        let hub = await live()
+        let keys = hub.terminal(of: "stoat").keys
+        #expect(keys.prefix(5).map(\.key) == ["Escape", "Up", "Down", "Enter", "Tab"])
+        #expect(keys.filter(\.isHarnessKey).map(\.label) == ["Ctrl+C"]) // Escape is a menu key already
+        #expect(keys.count == 5 + 12 + 1)
+        await hub.pause()
+    }
+
+    @Test func ctrlCWaitsBetweenPresses() async throws {
+        let hub = await live()
+        let input = hub.terminal(of: "stoat")
+        input.coolDown = .milliseconds(200)
+        let interrupt = try #require(input.keys.first { $0.key == "C-c" })
+        #expect(await input.press(interrupt))
+        #expect(input.isCoolingDown && input.lastSent == "Ctrl+C")
+        #expect(await input.press(interrupt) == false)
+        #expect(await input.press(TerminalInput.answerKeys[10])) // other keys go
+        await eventually("the lock ends") { !input.isCoolingDown }
+        #expect(await input.press(interrupt))
+        #expect(typed().map { $0["key"] as? String } == ["C-c", "y", "C-c"])
+        await hub.pause()
+    }
+
+    @Test func oneAtATime() async throws {
+        let hub = await live()
+        fake.on("/agents/stoat/terminal") { _ in
+            try await Task.sleep(for: .milliseconds(100))
+            return .json(["ok": true])
+        }
+        let input = hub.terminal(of: "stoat")
+        input.line = "first"
+        async let first = input.sendLine()
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(input.isBusy)
+        #expect(await input.press(TerminalInput.menuKeys[3]) == false)
+        #expect(await first)
+        #expect(typed().count == 1)
+        await hub.pause()
+    }
+}
