@@ -21,8 +21,14 @@ struct SendField: View {
         VStack(alignment: .leading, spacing: 4) {
             if let problem = drafts.problem { Notice(message: problem) }
             if let error { Notice(message: error) }
-            Composer(prompt: prompt, text: text) {
+            DictationNotes(dictation: hub.dictation, destination: destination)
+            Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination) {
                 error = nil
+                // Also for a send from the keyboard.
+                guard !hub.dictation.isBusy(for: destination) else {
+                    error = "Not sent yet: the words you spoke are still on their way."
+                    return
+                }
                 do throws(Hub.SendProblem) {
                     try hub.send(destination)
                 } catch {

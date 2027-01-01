@@ -9,7 +9,8 @@ output.mkdir()
 tests = json.loads((source / "manifest.json").read_text())
 for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
                "light-agents", "light-chat", "keyboard", "large", "landscape",
-               "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting"):
+               "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
+               "dictating", "dictated"):
     matches = [
         a["exportedFileName"]
         for test in tests

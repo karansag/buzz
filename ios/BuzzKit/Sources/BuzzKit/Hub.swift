@@ -16,6 +16,7 @@ import Observation
 
     public let drafts: Drafts
     public let outbox: Outbox
+    public let dictation: Dictation
 
     public enum Connection: Hashable, Sendable {
         /// No answer yet since `start`.
@@ -59,6 +60,7 @@ import Observation
         guard !isRunning, !isPreview else { return }
         isRunning = true
         outbox.isPaused = false
+        dictation.resume()
         needsChats = true
         wakeOnAnswer = true
         loop = Task {
@@ -79,6 +81,7 @@ import Observation
     /// state is saved; the app asks iOS for the time to do so.
     public func pause() async {
         isRunning = false
+        dictation.suspend()
         outbox.isPaused = true
         loop?.cancel()
         loop = nil
@@ -237,12 +240,16 @@ import Observation
         client = HubClient(address, transport: transport)
         drafts = Drafts(storage.within("drafts"))
         outbox = Outbox(storage.within("outbox"), client: isPreview ? nil : client, timing: timing)
+        dictation = Dictation(client, storage: storage.within("recordings"), timing: timing)
         marks = storage.read("read.json") ?? ReadMarks()
         if let saved = storage.within("cache").read("state.json", as: Saved.self) {
             snapshot = saved.snapshot
             latest = saved.latest
             summarize()
         }
+        dictation.question = { [weak self] place in self?.answerCards.first { $0.id == place }?.questions.first?.message.asQuote }
+        dictation.place = { [weak self] recording, words in self?.put(words, of: recording) ?? false }
+        dictation.forget = { [weak self] in if self?.drafts[$0.destination].heard == $0.id { self?.drafts[$0.destination].heard = nil } }
         outbox.onSent = { [weak self] item, note in
             guard let self else { return }
             if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }
@@ -292,7 +299,7 @@ import Observation
         summarize()
         outbox.settle(Set(next.messages.compactMap(\.clientID)))
         if connection != .live { connection = .live; wakeOnAnswer = true }
-        if wakeOnAnswer { wakeOnAnswer = false; outbox.wake() }
+        if wakeOnAnswer { wakeOnAnswer = false; outbox.wake(); dictation.wake() }
         if Date.now.timeIntervalSince(lastSave) > 60 { save() }
     }
 

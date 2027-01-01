@@ -47,17 +47,27 @@ private struct Session: View {
         .onChange(of: phase, initial: true) { _, next in
             if next == .active {
                 if hub == nil, let saved = try? HubAddress(address) {
-                    hub = Hub(saved)
+                    hub = open(saved)
                 }
                 hub?.start()
             } else if next == .background, let hub {
                 let lease = BackgroundTime()
                 Task {
-                    if phase != .active { await hub.pause() }
+                    if phase != .active {
+                        await hub.pause()
+                        // The words of a recording, if they come in time.
+                        await hub.dictation.finish()
+                    }
                     lease.finish()
                 }
             }
         }
+    }
+
+    private func open(_ address: HubAddress) -> Hub {
+        let hub = Hub(address)
+        hub.dictation.recorder = Microphone()
+        return hub
     }
 
     private func connect(_ text: String) async throws {
@@ -72,7 +82,7 @@ private struct Session: View {
         guard hub?.address != candidate else { return }
         await hub?.pause()
         address = candidate.url.absoluteString
-        let next = Hub(candidate)
+        let next = open(candidate)
         hub = next
         if phase == .active { next.start() }
     }

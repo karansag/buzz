@@ -51,6 +51,23 @@ private let url = ProcessInfo.processInfo.environment["BUZZKIT_TEST_HUB"]
         await hub.pause()
     }
 
+    @Test func dictation() async throws {
+        let hub = await live(), microphone = SavedSound(), place = Destination.agent("otter")
+        hub.dictation.recorder = microphone
+        await hub.dictation.look()
+        #expect(hub.dictation.isOffered && hub.dictation.offer?.stt == true && hub.dictation.offer?.defaultVoice == "eve" && hub.dictation.offer?.voices.count == 5)
+        try await change(#"{"deaf": 1}"#)
+        hub.drafts[place].text = "First:"
+        await hub.dictation.start(for: place)
+        hub.dictation.stop()
+        await eventually("the words") { hub.dictation.recordings.isEmpty }
+        // The first try failed; the sound came in whole, under the name that ffmpeg goes by.
+        #expect(hub.drafts[place] == Draft("First: heard speech.aac, \(SavedSound.sound.count) bytes"))
+        let seen = try await seen()
+        #expect(seen.requests["/voice/transcribe"] == 2 && !seen.typed.contains { $0.text.contains("heard") })
+        await hub.pause()
+    }
+
     @Test func aQuietHubSaysOnlyThatNothingChanged() async throws {
         let client = HubClient(address, transport: Counting())
         _ = try await client.state()

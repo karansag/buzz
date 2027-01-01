@@ -16,9 +16,19 @@
         private var settled = false
         private var comments: [Row] = []
         private var ids = Set<String>()
+        private var heard = 0
 
         func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
             let path = request.path.prefix { $0 != "?" }
+            if path == "/voice" { return try reply(["stt": true]) }
+            if path == "/voice/transcribe" {
+                guard request.body == SavedSound.sound, request.headers["Content-Type"] == "audio/aac" else { return HubReply(status: 400) }
+                heard += 1
+                // First the hub has another recording, then its speech server fails once.
+                if heard == 1 { return HubReply(status: 429, body: Data(#"{"detail": {"error": "busy"}}"#.utf8)) }
+                if heard == 2 { return HubReply(status: 503, body: Data(#"{"detail": {"error": "speech to text is not running"}}"#.utf8)) }
+                return try reply(["text": "the dusk visits"])
+            }
             if request.method == "POST" {
                 guard let data = request.body,
                     let body = try JSONSerialization.jsonObject(with: data) as? Row

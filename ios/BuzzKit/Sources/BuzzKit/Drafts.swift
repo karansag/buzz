@@ -39,6 +39,8 @@ public struct Draft: Hashable, Sendable, Codable {
     /// Who gets a comment. Nil: the hub's own choice, which is the assignee,
     /// or for a reply its author.
     public var readers: CommentReaders?
+    /// The recording whose words went in last, until it is deleted.
+    var heard: String?
 
     public init(_ text: String = "", replyTo: Message.Quote? = nil, readers: CommentReaders? = nil) {
         self.text = text
@@ -68,6 +70,14 @@ public struct Draft: Hashable, Sendable, Codable {
     /// is gone from `Hub.questions` is found only here.
     public var unsent: [Destination] {
         all.filter { !$0.value.isBlank }.keys.sorted { $0.fileName < $1.fileName }
+    }
+
+    /// A text that could not be saved the last time.
+    func saveAgain(_ destination: Destination) {
+        do {
+            try storage.write(Saved(destination: destination, draft: self[destination]), destination.fileName)
+            problem = nil
+        } catch { problem = error.localizedDescription }
     }
 
     public subscript(destination: Destination) -> Draft {
