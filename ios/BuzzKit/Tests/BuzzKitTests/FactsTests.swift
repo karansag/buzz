@@ -92,6 +92,24 @@ private func read<T: Decodable>(_ json: String, as: T.Type = T.self) throws -> T
         #expect(fake.requests("/agents/stoat/terminal").count == 6) // each was sent once
     }
 
+    /// Whoever asks while the hub is being asked wants to see what happened
+    /// since: it needs a look that begins later.
+    @MainActor @Test func aRefreshNeverEndsWithAnOlderLook() async {
+        for _ in 0..<200 {
+            let fake = Fake(), one = hub(fake)
+            fake.on("/api/state") { _ in
+                try await Task.sleep(for: .microseconds(200))
+                return state()
+            }
+            async let first: Void = one.refresh()
+            while fake.requests("/api/state").isEmpty { await Task.yield() }
+            async let second: Void = one.refresh()
+            async let third: Void = one.refresh()
+            _ = await (first, second, third)
+            #expect(fake.requests("/api/state").count == 2)
+        }
+    }
+
     @MainActor @Test func aPartLivesAsLongAsTheHub() {
         final class Controls {}
         final class Other {}
