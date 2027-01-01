@@ -21,55 +21,58 @@ struct NewAgentSheet: View {
         let why = hub.whyNoSpawn(on: new.machine, harness: new.harness)
         NavigationStack {
             Form {
-                if let problem { Text(problem).foregroundStyle(palette.danger) }
-                Section {
-                    Picker("Harness", selection: $new.harness) {
-                        ForEach(options?.harnesses.map(\.flavor) ?? [new.harness], id: \.self) { Text($0).tag($0) }
-                    }
-                    .accessibilityIdentifier("new-harness")
-                    Picker("Model", selection: $new.model) {
-                        Text("Harness default").tag(String?.none)
-                        ForEach(harness?.models ?? [], id: \.self) { Text($0).tag(String?.some($0)) }
-                    }
-                    if !levels.isEmpty {
-                        Picker("Level", selection: $new.effort) {
-                            Text("Default").tag(String?.none)
-                            ForEach(levels, id: \.self) { Text($0).tag(String?.some($0)) }
+                Group {
+                    if let problem { Text(problem).foregroundStyle(palette.danger) }
+                    Section {
+                        Picker("Harness", selection: $new.harness) {
+                            ForEach(options?.harnesses.map(\.flavor) ?? [new.harness], id: \.self) { Text($0).tag($0) }
                         }
-                    }
-                }
-                Section {
-                    Picker("Machine", selection: $new.machine) {
-                        Text("The hub's own").tag(String?.none)
-                        ForEach(machines.filter { !$0.isLocal }) { Text($0.name).tag(String?.some($0.name)) }
-                    }
-                    if let folders = machine?.spawnFolders, !folders.isEmpty {
-                        Picker("Folder", selection: $new.folder) {
-                            Text("The first: \(folders[0])").tag(String?.none)
-                            ForEach(folders.dropFirst(), id: \.self) { Text($0).tag(String?.some($0)) }
+                        .accessibilityIdentifier("new-harness")
+                        Picker("Model", selection: $new.model) {
+                            Text("Harness default").tag(String?.none)
+                            ForEach(harness?.models ?? [], id: \.self) { Text($0).tag(String?.some($0)) }
                         }
-                    }
-                    if !terminals.isEmpty {
-                        Picker("Terminal", selection: $new.terminal) {
-                            ForEach(terminals, id: \.name) { option in
-                                Text(option.isAvailable ? option.name : "\(option.name): \(option.reason ?? "not there")")
-                                    .tag(option.name)
-                                    .selectionDisabled(!option.isAvailable)
+                        if !levels.isEmpty {
+                            Picker("Level", selection: $new.effort) {
+                                Text("Default").tag(String?.none)
+                                ForEach(levels, id: \.self) { Text($0).tag(String?.some($0)) }
                             }
                         }
                     }
-                }
-                Section {
-                    if let why { Text(why).foregroundStyle(palette.danger) }
-                    Button {
-                        start()
-                    } label: {
-                        if hub.isSpawning { ProgressView("Starting…") } else { Text("Start the agent") }
+                    Section {
+                        Picker("Machine", selection: $new.machine) {
+                            Text("The hub's own").tag(String?.none)
+                            ForEach(machines.filter { !$0.isLocal }) { Text($0.name).tag(String?.some($0.name)) }
+                        }
+                        if let folders = machine?.spawnFolders, !folders.isEmpty {
+                            Picker("Folder", selection: $new.folder) {
+                                Text("The first: \(folders[0])").tag(String?.none)
+                                ForEach(folders.dropFirst(), id: \.self) { Text($0).tag(String?.some($0)) }
+                            }
+                        }
+                        if !terminals.isEmpty {
+                            Picker("Terminal", selection: $new.terminal) {
+                                ForEach(terminals, id: \.name) { option in
+                                    Text(option.isAvailable ? option.name : "\(option.name): \(option.reason ?? "not there")")
+                                        .tag(option.name)
+                                        .selectionDisabled(!option.isAvailable)
+                                }
+                            }
+                        }
                     }
-                    .disabled(hub.isSpawning || why != nil || result?.kind == .done)
-                    .accessibilityIdentifier("start-agent")
-                    if let result { ResultRow(result: result) }
+                    Section {
+                        if let why { Text(why).foregroundStyle(palette.danger) }
+                        Button {
+                            start()
+                        } label: {
+                            if hub.isSpawning { ProgressView("Starting…") } else { Text("Start the agent") }
+                        }
+                        .disabled(hub.isSpawning || why != nil || result?.kind == .done)
+                        .accessibilityIdentifier("start-agent")
+                        if let result { ResultRow(result: result) }
+                    }
                 }
+                .listRowBackground(palette.panel)
             }
             .buzzTitle("New agent")
             .buzzPage(palette)

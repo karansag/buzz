@@ -72,24 +72,27 @@ struct RestartSheet: View {
         let controls = hub.controls(of: agent)
         NavigationStack {
             Form {
-                switch planning {
-                case nil:
-                    ProgressView("Asking the hub for its plan…")
-                case .cannot(let why)?:
-                    Text(why)
-                case .needsForce(let why)?:
-                    Text(why)
-                    Toggle("Force restart", isOn: $force).accessibilityIdentifier("restart-force")
-                case .plan(let action)?:
-                    PlanRows(action: action)
-                    Section {
-                        Button(action.button, role: .destructive) { restart(action, controls) }
-                            .disabled(controls.busy != nil || (result != nil && result?.newPlan == nil))
-                            .accessibilityIdentifier("restart-now")
+                Group {
+                    switch planning {
+                    case nil:
+                        ProgressView("Asking the hub for its plan…")
+                    case .cannot(let why)?:
+                        Text(why)
+                    case .needsForce(let why)?:
+                        Text(why)
+                        Toggle("Force restart", isOn: $force).accessibilityIdentifier("restart-force")
+                    case .plan(let action)?:
+                        PlanRows(action: action)
+                        Section {
+                            Button(action.button, role: .destructive) { restart(action, controls) }
+                                .disabled(controls.busy != nil || (result != nil && result?.newPlan == nil))
+                                .accessibilityIdentifier("restart-now")
+                        }
                     }
+                    if let busy = controls.busy { ProgressView(busy) }
+                    if let result { ResultRow(result: result) }
                 }
-                if let busy = controls.busy { ProgressView(busy) }
-                if let result { ResultRow(result: result) }
+                .listRowBackground(palette.panel)
             }
             .buzzTitle("Restart \(agent)")
             .buzzPage(palette)
@@ -137,39 +140,42 @@ struct SwitchSheet: View {
         let controls = hub.controls(of: agent.id)
         NavigationStack {
             Form {
-                if let why = controls.whyNoSwitch { Text(why).foregroundStyle(palette.danger) }
-                Section {
-                    Picker("Harness", selection: $choice.target) {
-                        Text("Choose").tag("")
-                        ForEach(AgentControls.switchTargets.filter { $0 != agent.harness }, id: \.self) { Text($0).tag($0) }
-                    }
-                    .accessibilityIdentifier("switch-target")
-                    if !choice.target.isEmpty {
-                        Picker("Model", selection: $choice.model) {
-                            Text("Harness default").tag("")
-                            ForEach(models[choice.target] ?? [], id: \.self) { Text($0).tag($0) }
+                Group {
+                    if let why = controls.whyNoSwitch { Text(why).foregroundStyle(palette.danger) }
+                    Section {
+                        Picker("Harness", selection: $choice.target) {
+                            Text("Choose").tag("")
+                            ForEach(AgentControls.switchTargets.filter { $0 != agent.harness }, id: \.self) { Text($0).tag($0) }
+                        }
+                        .accessibilityIdentifier("switch-target")
+                        if !choice.target.isEmpty {
+                            Picker("Model", selection: $choice.model) {
+                                Text("Harness default").tag("")
+                                ForEach(models[choice.target] ?? [], id: \.self) { Text($0).tag($0) }
+                            }
                         }
                     }
-                }
-                .disabled(controls.busy != nil)
-                switch planning {
-                case .plan(let action)?:
-                    if case .switchHarness(let plan) = action.kind, plan.returns == true || choice.convert {
-                        Toggle("Convert the conversation instead", isOn: $choice.convert).disabled(controls.busy != nil)
+                    .disabled(controls.busy != nil)
+                    switch planning {
+                    case .plan(let action)?:
+                        if case .switchHarness(let plan) = action.kind, plan.returns == true || choice.convert {
+                            Toggle("Convert the conversation instead", isOn: $choice.convert).disabled(controls.busy != nil)
+                        }
+                        PlanRows(action: action)
+                        Section {
+                            Button(action.button, role: .destructive) { apply(action, controls) }
+                                .disabled(controls.busy != nil || (result != nil && result?.newPlan == nil))
+                                .accessibilityIdentifier("switch-now")
+                        }
+                    case .cannot(let why)?:
+                        Text(why)
+                    case nil:
+                        if !choice.target.isEmpty { ProgressView("Asking the hub for its plan…") }
                     }
-                    PlanRows(action: action)
-                    Section {
-                        Button(action.button, role: .destructive) { apply(action, controls) }
-                            .disabled(controls.busy != nil || (result != nil && result?.newPlan == nil))
-                            .accessibilityIdentifier("switch-now")
-                    }
-                case .cannot(let why)?:
-                    Text(why)
-                case nil:
-                    if !choice.target.isEmpty { ProgressView("Asking the hub for its plan…") }
+                    if let busy = controls.busy { ProgressView(busy) }
+                    if let result { ResultRow(result: result) }
                 }
-                if let busy = controls.busy { ProgressView(busy) }
-                if let result { ResultRow(result: result) }
+                .listRowBackground(palette.panel)
             }
             .buzzTitle("Switch \(agent.id)")
             .buzzPage(palette)

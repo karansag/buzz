@@ -138,33 +138,36 @@ private struct TeamForm: View {
         let name = kept("name", saved: team.name)
         let objective = kept("objective", saved: "")
         Form {
-            TextField("Name", text: name)
-            Picker("Queen", selection: $edit.queen) {
-                Text("No queen").tag(String?.none)
-                ForEach(members, id: \.self) { Text($0).tag(String?.some($0)) }
-            }
-            if edit.queen != team.queen && edit.queen != nil {
-                TextField("What the team is for, for the new queen", text: objective, axis: .vertical)
-                    .lineLimit(2...6)
-            }
-            Button("Save") {
-                saving = true
-                var next = edit
-                next.name = name.wrappedValue
-                next.objective = objective.wrappedValue
-                let edit = next
-                Task {
-                    let outcome = await hub.save(edit, of: team)
-                    if outcome.kind == .done {
-                        hub.keptWords.forget("team \(team.id) name", sent: edit.name)
-                        hub.keptWords.forget("team \(team.id) objective", sent: edit.objective)
-                    }
-                    result = outcome
-                    saving = false
+            Group {
+                TextField("Name", text: name)
+                Picker("Queen", selection: $edit.queen) {
+                    Text("No queen").tag(String?.none)
+                    ForEach(members, id: \.self) { Text($0).tag(String?.some($0)) }
                 }
+                if edit.queen != team.queen && edit.queen != nil {
+                    TextField("What the team is for, for the new queen", text: objective, axis: .vertical)
+                        .lineLimit(2...6)
+                }
+                Button("Save") {
+                    saving = true
+                    var next = edit
+                    next.name = name.wrappedValue
+                    next.objective = objective.wrappedValue
+                    let edit = next
+                    Task {
+                        let outcome = await hub.save(edit, of: team)
+                        if outcome.kind == .done {
+                            hub.keptWords.forget("team \(team.id) name", sent: edit.name)
+                            hub.keptWords.forget("team \(team.id) objective", sent: edit.objective)
+                        }
+                        result = outcome
+                        saving = false
+                    }
+                }
+                .disabled(saving)
+                if let result { ResultRow(result: result) }
             }
-            .disabled(saving)
-            if let result { ResultRow(result: result) }
+            .listRowBackground(palette.panel)
         }
         .disabled(saving)
         .buzzTitle(team.name)
