@@ -68,6 +68,7 @@ struct Bubble: View {
     @Environment(\.buzz) private var palette
 
     var body: some View {
+        let simple = MessageText.isSimple(text)
         VStack(alignment: .leading, spacing: 6) {
             if chat {
                 if showTime { timestamp }
@@ -84,11 +85,15 @@ struct Bubble: View {
                 }
             }
             if let reply {
-                Label(reply, systemImage: "arrowshape.turn.up.left")
+                Label(MessageText.line(reply), systemImage: "arrowshape.turn.up.left")
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
-            Text(text).font(.system(.body)).textSelection(.enabled)
-                .accessibilityLabel(chat ? "\(by): \(text)" : text)
+            if simple {
+                MessageText(text).font(.system(.body))
+                    .accessibilityLabel(chat ? "\(by): \(MessageText.line(text))" : MessageText.line(text))
+            } else {
+                MessageText(text).font(.system(.body))
+            }
             if attachmentCount > 0 {
                 Label("Attachments available on the web (\(attachmentCount))", systemImage: "paperclip")
                     .font(.caption).foregroundStyle(palette.textDim)
@@ -106,9 +111,14 @@ struct Bubble: View {
         .overlay {
             if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) }
         }
+        .contextMenu {
+            Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+        }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        .accessibilityElement(children: .combine)
+        // Lists, tables, links and code stay apart for VoiceOver.
+        .accessibilityElement(children: simple ? .combine : .contain)
+        .accessibilityLabel(by, isEnabled: !simple)
     }
 
     private var author: some View {

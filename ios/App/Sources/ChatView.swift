@@ -39,7 +39,9 @@ struct ChatView: View {
                 PendingRow(hub: hub, item: item)
             }
         }
+        .opensTasks(hub)
         .task { await chat.open() }
+        .task(id: messages.count) { await MessageText.prepare(messages.reversed().map(\.text)) }
         .onDisappear { chat.close() }
         .navigationTitle(agent)
         .buzzPage(palette)
@@ -95,8 +97,8 @@ struct ThreadView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(task.title).font(.headline).accessibilityIdentifier("sample-thread")
                     Text(task.status.label).font(.subheadline.bold()).foregroundStyle(palette.textDim)
-                    if let text = task.details ?? detail?.details { Text(text).textSelection(.enabled) }
-                    if let note = task.note ?? detail?.note { Text(note).textSelection(.enabled) }
+                    if let text = task.details ?? detail?.details { MessageText(text).textSelection(.enabled) }
+                    if let note = task.note ?? detail?.note { MessageText(note).textSelection(.enabled) }
                 }
                 Divider()
             }
@@ -124,7 +126,9 @@ struct ThreadView: View {
                 PendingRow(hub: hub, item: item)
             }
         }
+        .opensTasks(hub)
         .task { await thread.open() }
+        .task(id: thread.comments.count) { await MessageText.prepare(thread.comments.reversed().map(\.text)) }
         .onDisappear { thread.close() }
         .task(id: current?.updated) {
             guard current == nil || current?.needsText == true else { return }

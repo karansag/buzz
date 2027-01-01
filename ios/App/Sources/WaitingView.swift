@@ -26,6 +26,7 @@ struct WaitingView: View {
                 QuestionCard(hub: hub, card: card).buzzRow(palette)
             }
         }
+        .opensTasks(hub)
         .listStyle(.plain)
         .buzzPage(palette)
         .buzzTitle("Waiting")
@@ -73,14 +74,14 @@ private struct QuestionCard: View {
                 )
                 .font(.caption.bold())
                 Text("This reply still goes to the earlier message.").font(.footnote)
-                if !card.originalText.isEmpty { Text(card.originalText).textSelection(.enabled) }
+                if !card.originalText.isEmpty { MessageText(card.originalText).textSelection(.enabled) }
             }
             ForEach(card.questions) { question in
                 if question.maybeAnswered {
                     Label("Possibly answered", systemImage: "questionmark.bubble")
                         .font(.caption.bold())
                 }
-                Text(question.text).textSelection(.enabled)
+                MessageText(question.text).textSelection(.enabled)
                     .accessibilityIdentifier("sample-waiting")
                 if card.questions.count > 1 && question.canClose { CloseQuestion(hub: hub, question: question) }
                 if let reason = question.reason, !reason.isEmpty {
@@ -91,7 +92,7 @@ private struct QuestionCard: View {
                 && !card.questions.contains(where: { $0.text == card.originalText })
             {
                 DisclosureGroup("Original message") {
-                    Text(card.originalText).textSelection(.enabled)
+                    MessageText(card.originalText).textSelection(.enabled)
                 }
             }
             ForEach(hub.outbox.items(for: card.id).filter { $0.destination == card.id }) { item in
@@ -151,7 +152,7 @@ private struct CloseQuestion: View {
                 }
             }
         } message: { original in
-            Text(original.text)
+            Text(MessageText.line(original.text))
         }
         if let problem { Notice(message: problem) }
     }

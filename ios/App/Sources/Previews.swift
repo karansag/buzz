@@ -12,9 +12,11 @@
             comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]
         )
 
+        @State private var texts = Hub.preview(SampleData.texts, comments: [42: SampleData.comments])
+
         var body: some View {
             content.buzzTheme(
-                light || name == "light" || name == "light-chat" ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
+                light || name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
         }
 
         @ViewBuilder private var content: some View {
@@ -33,6 +35,14 @@
                 Home(hub: hub, tab: .tasks, changeHub: {})
             case "chat", "light-chat":
                 SampleChat(hub: hub)
+            case "text", "light-text":
+                SampleChat(hub: texts, path: [.chat("Seedling")])
+            case "large-text":
+                SampleChat(hub: texts, path: [.chat("Seedling")]).dynamicTypeSize(.accessibility3)
+            case "text-thread":
+                NavigationStack { ThreadView(hub: texts, id: 42) }
+            case "text-waiting":
+                Home(hub: texts, tab: .waiting, changeHub: {})
             case "thread":
                 NavigationStack { ThreadView(hub: hub, id: 42) }
             case "screen":
@@ -46,7 +56,7 @@
     // Start at the detail with a real back stack, independent of tapping a list row.
     private struct SampleChat: View {
         let hub: Hub
-        @State private var path: [Route] = [.chat("Dewdrop")]
+        @State var path: [Route] = [.chat("Dewdrop")]
 
         var body: some View {
             NavigationStack(path: $path) {

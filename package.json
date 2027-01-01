@@ -6,6 +6,8 @@
     "build": "vite build",
     "dev": "vite",
     "test": "node --test \"web/test/*.test.js\"",
+    "app-code-colors": "node web/test/app-code-colors.js",
+    "app-cases": "node web/test/app-cases.js",
     "test:browser": "npm run build && node --test --test-concurrency=5 \"web/test/*.browser.js\""
   },
   "dependencies": {

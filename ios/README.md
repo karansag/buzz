@@ -59,3 +59,13 @@ The app uses the system monospace face for names, controls and times. Section
 titles use Iowan Old Style italic when installed, with the system serif as a
 fallback. The system body face gives message previews more room. No fonts ship
 with the app. All three use Dynamic Type.
+
+## Markdown
+
+The app reads a message as the web page does. Its parser is `BuzzKit/Sources/BuzzKit/Markdown.swift`.
+After a change to the page's Markdown, its tests or its code colours run:
+
+    npm run app-cases         # the texts of the page's tests, with what the page makes of them
+    npm run app-code-colors   # highlight.js, packed for the app
+
+`npm test` fails while one of the two is out of date, and the tests in `BuzzKit` fail while the app reads a text in another way.

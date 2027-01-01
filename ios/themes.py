@@ -5,7 +5,8 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "ios/App/Sources/WebThemes.swift"
 COLORS = """bg bg-2 panel panel-2 line accent accent-dim text text-dim on-accent well typed
-            dot-working dot-attention dot-idle dot-stopped alert danger term-bg term-fg""".split()
+            dot-working dot-attention dot-idle dot-stopped alert danger term-bg term-fg
+            ok code-keyword code-number code-attr code-meta code-add code-del md-code md-strong md-link md-th""".split()
 
 
 def swift_name(name):
@@ -36,7 +37,8 @@ def generate():
     result.extend(f"    let {swift_name(field)}: Color" for field in COLORS)
     result.extend(["", "    static let all: [Self] = ["])
     for key, label, bar in themes:
-        props = dict(re.findall(r'(--[\w-]+|color-scheme):\s*([^;]+);', blocks[key]))
+        # :root is the first theme: what a block leaves out comes from there.
+        props = dict(re.findall(r'(--[\w-]+|color-scheme):\s*([^;]+);', blocks[themes[0][0]] + blocks[key]))
         if key in terminal:
             props.update(re.findall(r'(--term-[\w-]+):\s*([^;]+);', blocks[terminal[key]]))
         assert props["--bg"] == bar and props["color-scheme"] in ("light", "dark")
