@@ -39,7 +39,7 @@ struct TasksView: View {
                 }
             }
             ForEach(shown) { task in
-                NavigationLink(value: Route.thread(task.id)) {
+                SidebarLink(value: Route.thread(task.id)) {
                     TaskRow(task: task)
                 }
                 .accessibilityIdentifier("task-\(task.id)")

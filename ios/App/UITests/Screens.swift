@@ -1,8 +1,8 @@
 import XCTest
 
-final class Screens: XCTestCase {
+private extension XCTestCase {
     @MainActor
-    private func launch(_ name: String) -> XCUIApplication {
+    func launch(_ name: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-buzz-sample", name]
@@ -11,14 +11,14 @@ final class Screens: XCTestCase {
     }
 
     @MainActor
-    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+    func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
         let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 12), "Missing \(id)")
         return item
     }
 
     @MainActor
-    private func picture(_ name: String) {
+    func picture(_ name: String) {
         let picture = XCTAttachment(
             data: XCUIScreen.main.screenshot().pngRepresentation,
             uniformTypeIdentifier: "public.png"
@@ -28,6 +28,20 @@ final class Screens: XCTestCase {
         add(picture)
     }
 
+    @MainActor
+    func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
+        field.tap()
+        // A new simulator may present the swipe-typing lesson over the keys.
+        let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
+        if lesson.waitForExistence(timeout: 2) {
+            app.buttons["Continue"].tap()
+            XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
+        }
+        app.typeText(text)
+    }
+}
+
+final class Screens: XCTestCase {
     @MainActor
     func testSampleScreens() {
         let connect = launch("connect")
@@ -165,18 +179,6 @@ final class Screens: XCTestCase {
     }
 
     @MainActor
-    private func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
-        field.tap()
-        // A new simulator may present the swipe-typing lesson over the keys.
-        let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
-        if lesson.waitForExistence(timeout: 2) {
-            app.buttons["Continue"].tap()
-            XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
-        }
-        app.typeText(text)
-    }
-
-    @MainActor
     func testAnswer() {
         let app = launch("exercise")
         defer { app.terminate() }
@@ -201,5 +203,108 @@ final class Screens: XCTestCase {
         element("send", in: app).tap()
         let posted = element("comment-71", in: app)
         XCTAssertTrue(posted.label.contains("Ready for review"), posted.label)
+    }
+}
+
+final class Tablet: XCTestCase {
+    @MainActor
+    private func rotate(_ app: XCUIApplication, wide: Bool) async throws {
+        XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
+        for _ in 0..<50 {
+            if (app.frame.width > app.frame.height) == wide { return }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        XCTFail("Rotation did not complete")
+    }
+
+    @MainActor
+    func testColumns() async throws {
+        let app = launch("agents")
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            app.terminate()
+        }
+        try await rotate(app, wide: false)
+        let agent = element("agent-Dewdrop", in: app)
+        agent.tap()
+        let message = element("message-34", in: app)
+        XCTAssertLessThanOrEqual(agent.frame.maxX, message.frame.minX)
+        picture("pad-agents")
+        try await rotate(app, wide: true)
+        element("tab-Tasks", in: app).tap()
+        let task = element("task-42", in: app)
+        task.tap()
+        let comment = element("comment-71", in: app)
+        XCTAssertLessThanOrEqual(task.frame.maxX, comment.frame.minX)
+        picture("pad-tasks")
+        element("tab-Waiting", in: app).tap()
+        let alert = element("screen-alert-Dewdrop", in: app)
+        alert.tap()
+        let live = element("sample-screen", in: app)
+        XCTAssertLessThanOrEqual(alert.frame.maxX, live.frame.minX)
+        picture("pad-waiting")
+    }
+
+    @MainActor
+    func testListSurvivesDetailAndResize() async throws {
+        let app = launch("resize")
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            app.terminate()
+        }
+        try await rotate(app, wide: false)
+        _ = element("agent-Dewdrop", in: app)
+        app.buttons["Search"].tap()
+        let search = app.textFields.firstMatch
+        type("e", into: search, in: app)
+        let last = app.descendants(matching: .any).matching(identifier: "agent-Press").firstMatch
+        for _ in 0..<10 {
+            if last.exists && last.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(last.exists && last.isHittable)
+        last.tap()
+        _ = element("chat-title-Press", in: app)
+        try await rotate(app, wide: true)
+        XCTAssertTrue(last.isHittable)
+        try await rotate(app, wide: false)
+        element("back-to-list", in: app).tap()
+        XCTAssertEqual((search.value as? String)?.lowercased(), "e")
+        XCTAssertTrue(last.isHittable)
+    }
+
+    @MainActor
+    func testResizeAndSend() async throws {
+        let app = launch("exercise-resize")
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            app.terminate()
+        }
+        try await rotate(app, wide: true)
+        element("agent-Dewdrop", in: app).tap()
+        let field = element("composer", in: app)
+        type("Dawn", into: field, in: app)
+        app.typeKey(.return, modifierFlags: .shift)
+        app.typeText("Dusk")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        try await rotate(app, wide: false)
+        let back = element("back-to-list", in: app)
+        XCTAssertEqual(field.value as? String, "Dawn\nDusk")
+        XCTAssertLessThan(field.frame.width, 390)
+        picture("pad-narrow")
+        back.tap()
+        element("agent-Dewdrop", in: app).tap()
+        try await rotate(app, wide: true)
+        XCTAssertTrue(element("agent-Dewdrop", in: app).isHittable)
+        XCTAssertEqual(field.value as? String, "Dawn\nDusk")
+        field.tap()
+        app.typeKey(.return, modifierFlags: [])
+        // ExerciseHub drops the first response. It publishes the message
+        // only after seeing the identical client ID and content on retry.
+        try await rotate(app, wide: false)
+        let sent = element("message-35", in: app)
+        XCTAssertTrue(sent.label.contains("Dawn") && sent.label.contains("Dusk"))
+        XCTAssertFalse(app.descendants(matching: .any)["message-36"].exists)
     }
 }

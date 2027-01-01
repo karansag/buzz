@@ -22,13 +22,20 @@ def check(app, build):
     require(info.get("CFBundleVersion") == build, "build number")
     require(info.get("CFBundleDisplayName") == "Buzz", "display name")
     require(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], "device platform")
-    require(info.get("UIDeviceFamily") == [1], "iPhone only")
+    require(info.get("UIDeviceFamily") == [1, 2], "iPhone and iPad")
     require(info.get("ITSAppUsesNonExemptEncryption") is False, "encryption declaration")
     require(isinstance(info.get("UILaunchScreen"), dict), "launch screen")
     expected = {"UIInterfaceOrientation" + s for s in ("Portrait", "LandscapeLeft", "LandscapeRight")}
     require(expected <= set(info.get("UISupportedInterfaceOrientations", [])), "phone orientations")
-    icon = info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})
-    require(icon.get("CFBundleIconName") == "AppIcon" and (app / "Assets.car").is_file(), "app icon")
+    require(expected | {"UIInterfaceOrientationPortraitUpsideDown"} ==
+            set(info.get("UISupportedInterfaceOrientations~ipad", [])), "iPad orientations")
+    require(not info.get("UIRequiresFullScreen"), "iPad window support")
+    require(info.get("UIApplicationSceneManifest", {}).get("UIApplicationSupportsMultipleScenes") is False,
+            "one scene per draft store")
+    require((app / "Assets.car").is_file(), "asset catalog")
+    for field in ("CFBundleIcons", "CFBundleIcons~ipad"):
+        icon = info.get(field, {}).get("CFBundlePrimaryIcon", {})
+        require(icon.get("CFBundleIconName") == "AppIcon", field)
     require(not any(app.rglob("*.xctest")), "test bundle in app")
     manifest = app / "PrivacyInfo.xcprivacy"
     require(manifest.is_file(), "missing privacy manifest")
@@ -43,7 +50,7 @@ def main():
     check(app, sys.argv[2])
     subprocess.run(["xcrun", "lipo", str(app / "Buzz"), "-verify_arch", "arm64"], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("Verified the archived iPhone app, version, icon and privacy manifest.")
+    print("Verified the archived iPhone and iPad app, version, icon and privacy manifest.")
 
 
 if __name__ == "__main__":

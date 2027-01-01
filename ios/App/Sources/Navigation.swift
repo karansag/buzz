@@ -36,6 +36,22 @@ struct Home: View {
     }
 
     var body: some View {
+        Group {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                TabletHome(hub: hub, tab: tab) { lists }
+            } else {
+                lists
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            typing = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            typing = false
+        }
+    }
+
+    private var lists: some View {
         TabView(selection: $tab) {
             Tab("Agents", systemImage: "person.2", value: SectionTab.agents) {
                 stack {
@@ -54,12 +70,6 @@ struct Home: View {
                 stack { TasksView(hub: hub) }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            typing = true
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            typing = false
-        }
     }
 
     private func stack<Root: View>(@ViewBuilder _ root: () -> Root) -> some View {
@@ -67,11 +77,7 @@ struct Home: View {
             root()
                 .safeAreaInset(edge: .bottom, spacing: 0) { if !typing { tabs } }
                 .navigationDestination(for: Route.self) { route in
-                    switch route {
-                    case .chat(let agent): ChatView(hub: hub, agent: agent)
-                    case .thread(let id): ThreadView(hub: hub, id: id)
-                    case .screen(let agent): Terminal(hub: hub, agent: agent)
-                    }
+                    route.detail(hub)
                 }
         }
         .toolbar(.hidden, for: .tabBar)
@@ -114,5 +120,100 @@ struct Home: View {
         .padding(.vertical, 6)
         .background(palette.bg2)
         .overlay(alignment: .top) { palette.line.frame(height: 1) }
+    }
+}
+
+extension Route {
+    @ViewBuilder func detail(_ hub: Hub) -> some View {
+        switch self {
+        case .chat(let agent): ChatView(hub: hub, agent: agent)
+        case .thread(let id): ThreadView(hub: hub, id: id)
+        case .screen(let agent): Terminal(hub: hub, agent: agent)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var sidebarSelection: Binding<Route?>? = nil
+}
+
+struct SidebarLink<Label: View>: View {
+    let value: Route
+    @ViewBuilder let label: () -> Label
+    @Environment(\.sidebarSelection) private var selection
+    @Environment(\.buzz) private var palette
+
+    var body: some View {
+        if let selection {
+            let selected = selection.wrappedValue == value
+            Button {
+                selection.wrappedValue = value
+            } label: {
+                label().contentShape(Rectangle())
+            }
+            .listRowBackground(selected ? palette.panel : palette.bg)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            NavigationLink(value: value, label: label)
+        }
+    }
+}
+
+/// Change widths in place. Replacing a chat while the keyboard is up
+/// would resign its field and close its live updates during a resize.
+private struct TabletHome<Lists: View>: View {
+    let hub: Hub
+    let tab: SectionTab
+    @ViewBuilder let lists: () -> Lists
+    @Environment(\.buzz) private var palette
+    @State private var selected: [SectionTab: Route] = [:]
+
+    var body: some View {
+        GeometryReader { space in
+            let width = space.size.width
+            let split = width >= 720
+            let sidebar = split ? min(440, max(340, width * 0.38)) : width
+            let selection = Binding<Route?>(
+                get: { selected[tab] },
+                set: { selected[tab] = $0 })
+            HStack(spacing: 0) {
+                let showingList = split || selection.wrappedValue == nil
+                lists()
+                    .environment(\.sidebarSelection, selection)
+                    .environment(\.horizontalSizeClass, .compact)
+                    .frame(width: sidebar)
+                    .frame(width: showingList ? sidebar : 0)
+                    .clipped()
+                    .opacity(showingList ? 1 : 0)
+                    .allowsHitTesting(showingList)
+                    .accessibilityHidden(!showingList)
+                    .disabled(!showingList)
+                if split { palette.line.frame(width: 1) }
+                if let route = selection.wrappedValue {
+                    NavigationStack {
+                        route.detail(hub)
+                            .toolbar {
+                                if !split {
+                                    ToolbarItem(placement: .topBarLeading) {
+                                        Button(tab.rawValue, systemImage: "chevron.backward") {
+                                            selection.wrappedValue = nil
+                                        }
+                                        .accessibilityIdentifier("back-to-list")
+                                    }
+                                }
+                            }
+                            .navigationDestination(for: Route.self) { next in next.detail(hub) }
+                    }
+                    .id(route)
+                    .frame(maxWidth: .infinity)
+                } else if split {
+                    ContentUnavailableView(
+                        tab == .tasks ? "Choose a task" : (tab == .agents ? "Choose an agent" : "Choose a conversation"),
+                        systemImage: tab.symbol)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(palette.bg)
+                }
+            }
+        }
     }
 }

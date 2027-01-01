@@ -1,4 +1,4 @@
-# Buzz for iPhone
+# Buzz for iPhone and iPad
 
 The app targets iOS 26. The SwiftUI views use the local [BuzzKit](../BuzzKit)
 package. From this directory on a Mac with Xcode and XcodeGen installed, run
@@ -8,8 +8,14 @@ xcodegen generate
 open Buzz.xcodeproj
 ```
 
-Choose the Buzz scheme and an iPhone simulator. Make project changes in
+Choose the Buzz scheme and an iPhone or iPad simulator. Make project changes in
 `project.yml` and regenerate. Leave the generated project out of Git.
+
+On iPad, a window at least 720 points wide shows the list and the selected
+chat, task or screen together. Narrow the window to show just the detail.
+The back button returns to the list. In a message or comment field on a
+hardware keyboard, Return sends, Shift-Return adds a line and Escape leaves
+the field with the draft intact.
 
 ## Try it without a hub
 
