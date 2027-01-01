@@ -28,19 +28,19 @@ struct QuestionCard: View {
             if card.questions.isEmpty {
                 Label(card.askedAgain ? "Asked again · earlier draft" : "Earlier draft", systemImage: "pencil").font(.caption.bold())
                 Text("This reply still goes to the earlier message.").font(.footnote)
-                if !card.originalText.isEmpty { Text(card.originalText).textSelection(.enabled) }
+                if !card.originalText.isEmpty { MessageText(card.originalText).textSelection(.enabled) }
             }
             ForEach(card.questions) { question in
                 if question.maybeAnswered {
                     Label("Possibly answered", systemImage: "questionmark.bubble").font(.caption.bold())
                 }
-                Text(question.text).textSelection(.enabled).accessibilityIdentifier("question-\(card.messageID)")
+                MessageText(question.text).textSelection(.enabled).accessibilityIdentifier("question-\(card.messageID)")
                 if let reason = question.reason, !reason.isEmpty {
                     Text(reason).font(.footnote).foregroundStyle(palette.textDim)
                 }
             }
             if !card.questions.isEmpty, !card.originalText.isEmpty, !card.questions.contains(where: { $0.text == card.originalText }) {
-                DisclosureGroup("Whole message") { Text(card.originalText).textSelection(.enabled) }
+                DisclosureGroup("Whole message") { MessageText(card.originalText).textSelection(.enabled) }
             }
             ForEach(hub.outbox.items(for: card.id).filter { $0.destination == card.id }) { PendingRow(hub: hub, item: $0) }
             if hub.agent(card.agent) != nil {

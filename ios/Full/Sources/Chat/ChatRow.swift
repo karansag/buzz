@@ -20,11 +20,11 @@ struct ChatRow: View {
                     .font(.caption).foregroundStyle(palette.textDim)
             }
             if let reply = message.replyTo {
-                Label(reply.text, systemImage: "arrowshape.turn.up.left")
+                Label(MessageText.line(reply.text), systemImage: "arrowshape.turn.up.left")
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
             // Its links and the button of a code block stay apart for VoiceOver.
-            MessageText(text: message.text, hub: hub)
+            MessageText(message.text)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(mine ? "You" : message.sender)
             if !message.attachments.isEmpty {
@@ -40,6 +40,9 @@ struct ChatRow: View {
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(mine ? palette.accent.opacity(0.14) : palette.panel, in: RoundedRectangle(cornerRadius: 10))
         .overlay { if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) } }
+        .contextMenu {
+            Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
+        }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .accessibilityElement(children: .contain)

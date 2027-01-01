@@ -27,11 +27,17 @@ targets:
         name: Shared
         includes:
           - Bee.swift
+          - CodeColors.js
+          - CodeColors.swift
           - Components.swift
           - ConnectView.swift
           - ExerciseHub.swift
           - Labels.swift
+          - MessageText.swift
+          - MicButton.swift
+          - Microphone.swift
           - SampleData.swift
+          - SavedSound.swift
           - ScreenView.swift
           - Sending.swift
           - Theme.swift

@@ -38,15 +38,25 @@ struct FullApp: App {
         #endif
         isActive = phase == .active
         if isActive {
-            if hub == nil, let saved = try? HubAddress(address) { hub = Hub(saved) }
+            if hub == nil, let saved = try? HubAddress(address) { hub = open(saved) }
             hub?.start()
         } else if phase == .background, let hub {
             let lease = BackgroundTime()
             Task {
-                if !isActive { await hub.pause() }
+                if !isActive {
+                    await hub.pause()
+                    // The words of a recording, if they come in time.
+                    await hub.dictation.finish()
+                }
                 lease.finish()
             }
         }
+    }
+
+    private func open(_ address: HubAddress) -> Hub {
+        let hub = Hub(address)
+        hub.dictation.recorder = Microphone()
+        return hub
     }
 
     func connect(_ text: String) async throws {
@@ -56,7 +66,7 @@ struct FullApp: App {
         await hub?.pause()
         address = candidate.url.absoluteString
         UserDefaults.standard.set(address, forKey: "hubAddress")
-        let next = Hub(candidate)
+        let next = open(candidate)
         hub = next
         if isActive { next.start() }
     }

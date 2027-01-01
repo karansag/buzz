@@ -17,7 +17,7 @@ struct TaskPanel: View {
                         Text(task.title).font(.headline).accessibilityIdentifier("task-panel-\(id)")
                         Text([task.status.label, task.assignee].compactMap(\.self).joined(separator: " · "))
                             .font(.subheadline).foregroundStyle(palette.textDim)
-                        if let text = task.details { Text(text).textSelection(.enabled) }
+                        if let text = task.details { MessageText(text).textSelection(.enabled) }
                     } else {
                         Text("This task is not in the hub's current list.").foregroundStyle(palette.textDim)
                     }

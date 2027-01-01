@@ -6,6 +6,8 @@
 	<string>Buzz Full</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Buzz records what you say while you dictate a message. Your own hub writes it down. Nothing is recorded at other times.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
