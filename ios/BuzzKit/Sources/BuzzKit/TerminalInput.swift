@@ -99,8 +99,9 @@ import Observation
             return false
         }
         guard await type(["text": text], what: "The line") else { return false }
-        // Only what went: the owner may have typed on meanwhile.
-        if line == text { line = "" }
+        // Only what went: the field stays on, so the owner may have typed on
+        // meanwhile. When they changed the front, the line stays as it is.
+        if line.hasPrefix(text) { line.removeFirst(text.count) }
         return true
     }
 

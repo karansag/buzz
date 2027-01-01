@@ -147,8 +147,8 @@ private struct TeamForm: View {
                 Task {
                     let outcome = await hub.save(edit, of: team)
                     if outcome.kind == .done {
-                        hub.keptWords.forget("team \(team.id) name")
-                        hub.keptWords.forget("team \(team.id) objective")
+                        hub.keptWords.forget("team \(team.id) name", sent: edit.name)
+                        hub.keptWords.forget("team \(team.id) objective", sent: edit.objective)
                     }
                     result = outcome
                     saving = false

@@ -95,7 +95,7 @@ private struct NoteEditor: View {
         Task {
             let outcome = await hub.setOwnerNote(value, for: agent.id)
             // Kept until the hub has it; after a no or an unclear answer the words stay.
-            if outcome.kind == .done { hub.keptWords.forget(key) }
+            if outcome.kind == .done { hub.keptWords.forget(key, sent: value) }
             result = outcome
             saving = false
         }

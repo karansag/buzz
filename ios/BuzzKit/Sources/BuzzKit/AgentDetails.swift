@@ -238,23 +238,39 @@ extension Hub {
 
 /// Words the owner writes in a form, such as a note or a team's objective.
 /// They outlive the form's view (a row that scrolls away, a sheet that
-/// closes, a window that turns) until the hub has them. In memory only.
+/// closes, a window that turns) and the app, on this device, until the hub
+/// has them. The terminal line is not kept here: it can be a password.
 @MainActor @Observable public final class KeptWords {
-    private var words: [String: String] = [:]
+    private var words: [String: String]
+    @ObservationIgnored private let storage: Storage
+    static let file = "words.json"
+
+    init(_ storage: Storage) {
+        self.storage = storage
+        words = storage.read(Self.file) ?? [:]
+    }
 
     /// What the owner wrote, or the saved value while they wrote nothing else.
     public subscript(key: String, saved saved: String) -> String {
         get { words[key] ?? saved }
-        set { words[key] = newValue == saved ? nil : newValue }
+        set { change(key, newValue == saved ? nil : newValue) }
     }
 
     /// The owner wrote something that is not saved.
     public func isChanged(_ key: String) -> Bool { words[key] != nil }
 
-    /// The hub has them now.
-    public func forget(_ key: String) { words[key] = nil }
+    /// The hub has `sent` now. Words written after it stay.
+    public func forget(_ key: String, sent: String) {
+        if words[key] == sent { change(key, nil) }
+    }
+
+    private func change(_ key: String, _ value: String?) {
+        guard words[key] != value else { return }
+        words[key] = value
+        try? storage.write(words, Self.file)
+    }
 }
 
 extension Hub {
-    public var keptWords: KeptWords { part("kept words") { KeptWords() } }
+    public var keptWords: KeptWords { part("kept words") { KeptWords(storage.within("overview")) } }
 }
