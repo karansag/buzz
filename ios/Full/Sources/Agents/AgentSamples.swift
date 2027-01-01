@@ -22,7 +22,7 @@
             agents.append(thistle)
             machines = [Machine(name: "meadow-box", isLocal: true, harnesses: ["claude", "codex", "pi", "agy"]),
                         Machine(name: "barn-box", isConnected: false, isOutdated: true, lastSeen: .now - 7200)]
-            tasks.append(BuzzTask(id: 39, title: "Sort the seed packets by month", note: "Sorted, with a list of the gaps.",
+            tasks.append(BuzzTask(id: 71, title: "Sort the seed packets by month", note: "Sorted, with a list of the gaps.",
                                   assignee: "Seedling", teamID: 101, status: .done, updated: .now - 1800))
         }
     }

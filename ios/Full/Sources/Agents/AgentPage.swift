@@ -7,6 +7,7 @@ struct AgentPage: View {
     let name: String
     @Environment(\.buzz) private var palette
     @State private var showsDetails = false
+    @State private var result: ControlResult?
 
     var body: some View {
         let agent = hub.agent(name)
@@ -26,10 +27,11 @@ struct AgentPage: View {
                             .accessibilityIdentifier("open-terminal")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        AgentMenu(hub: hub, agent: agent) { showsDetails = true }
+                        AgentMenu(hub: hub, agent: agent, result: $result) { showsDetails = true }
                     }
                 }
             }
+            .resultAlert($result)
             .sheet(isPresented: $showsDetails) {
                 if let agent { AgentDetails(hub: hub, agent: agent).buzzTheme(palette) }
             }

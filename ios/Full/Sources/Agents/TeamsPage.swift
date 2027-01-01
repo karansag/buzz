@@ -7,6 +7,7 @@ struct TeamsPage: View {
     let hub: Hub
     @State private var newName = ""
     @State private var removing: TeamRemoval?
+    @State private var retiring: [String]?
     @State private var result: ControlResult?
     @State private var busy = false
     @Environment(\.dismiss) private var dismiss
@@ -36,6 +37,18 @@ struct TeamsPage: View {
                     }
                     .moveDisabled(busy)
                 }
+                let stopped = [(String?.none, hub.offlineAgents(in: nil))] + teams.map { (Optional($0.name), hub.offlineAgents(in: $0.id)) }
+                if stopped.contains(where: { !$0.1.isEmpty }) {
+                    Section("Stopped agents") {
+                        ForEach(stopped.filter { !$0.1.isEmpty }, id: \.1) { team, names in
+                            Button("Retire \(names.count) stopped \(team.map { "in \($0)" } ?? "in no team")…", role: .destructive) {
+                                retiring = names
+                            }
+                            .accessibilityIdentifier("retire-stopped-\(team ?? "none")")
+                        }
+                    }
+                    .buzzRow(palette)
+                }
                 Section("New team") {
                     TextField("Name", text: $newName)
                         .submitLabel(.done)
@@ -61,6 +74,11 @@ struct TeamsPage: View {
                 Button("Remove", role: .destructive) { run { await hub.remove(removal) } }
                 Button("Cancel", role: .cancel) {}
             } message: { Text($0.question) }
+            .confirmationDialog("Retire stopped agents?", isPresented: presence(of: $retiring), titleVisibility: .visible,
+                                presenting: retiring) { names in
+                Button("Retire \(names.count)", role: .destructive) { run { await hub.retire(names) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(Hub.retireQuestion($0)) }
             .resultAlert($result)
         }
     }
@@ -81,7 +99,8 @@ struct TeamsPage: View {
         Task {
             let outcome = await work()
             busy = false
-            if outcome.kind != .done { result = outcome }
+            // A retire says which tasks were reopened: always shown.
+            if outcome.kind != .done || !outcome.reopenedTasks.isEmpty || outcome.text.hasPrefix("Retired") { result = outcome }
         }
     }
 }
@@ -101,22 +120,37 @@ private struct TeamForm: View {
         _edit = State(initialValue: TeamEdit(team))
     }
 
+    private func kept(_ field: String, saved: String) -> Binding<String> {
+        let key = "team \(team.id) \(field)"
+        return Binding(get: { hub.keptWords[key, saved: saved] }, set: { hub.keptWords[key, saved: saved] = $0 })
+    }
+
     var body: some View {
         let members = (hub.snapshot?.agents ?? []).filter { $0.teamID == team.id }.map(\.id)
+        let name = kept("name", saved: team.name)
+        let objective = kept("objective", saved: "")
         Form {
-            TextField("Name", text: $edit.name)
+            TextField("Name", text: name)
             Picker("Queen", selection: $edit.queen) {
                 Text("No queen").tag(String?.none)
                 ForEach(members, id: \.self) { Text($0).tag(String?.some($0)) }
             }
             if edit.queen != team.queen && edit.queen != nil {
-                TextField("What the team is for, for the new queen", text: $edit.objective, axis: .vertical)
+                TextField("What the team is for, for the new queen", text: objective, axis: .vertical)
                     .lineLimit(2...6)
             }
             Button("Save") {
                 saving = true
+                var edit = edit
+                edit.name = name.wrappedValue
+                edit.objective = objective.wrappedValue
                 Task {
-                    result = await hub.save(edit, of: team)
+                    let outcome = await hub.save(edit, of: team)
+                    if outcome.kind == .done {
+                        hub.keptWords.forget("team \(team.id) name")
+                        hub.keptWords.forget("team \(team.id) objective")
+                    }
+                    result = outcome
                     saving = false
                 }
             }
