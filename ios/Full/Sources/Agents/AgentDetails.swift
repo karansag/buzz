@@ -35,6 +35,7 @@ struct AgentDetails: View {
                     Section("Your note") { NoteEditor(hub: hub, agent: agent) }
                     Section("Model") { ModelEditor(hub: hub, agent: agent) }
                     Section("Status lines") { KeptLines(hub: hub, agent: agent.id) }
+                    AgentTasks(hub: hub, name: agent.id)
                 }
                 .listRowBackground(palette.panel)
             }

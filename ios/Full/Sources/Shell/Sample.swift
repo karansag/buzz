@@ -14,7 +14,7 @@
             if name.hasPrefix("exercise") {
                 _hub = State(initialValue: Hub(
                     try! HubAddress("https://hub.example"),
-                    folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: ExerciseHub(name)))
+                    folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: name == "exercise-tasks" ? TaskExercise() : ExerciseHub(name)))
             } else {
                 var data = SampleData.snapshot
                 data.supervisor = "Daybreak"
@@ -35,7 +35,7 @@
             case "agents": Navigator(.agents)
             case "terminal": Navigator(.agents, path: [.chat("Dewdrop"), .screen("Dewdrop")])
             case "chats": Navigator(.chats)
-            case "tasks": Navigator(.tasks)
+            case "tasks", "exercise-tasks": Navigator(.tasks)
             default: Navigator(.overview)
             }
             _navigator = State(initialValue: start)
