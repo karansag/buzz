@@ -1,0 +1,345 @@
+#+title: The full Buzz app for iPhone and iPad: list, layout and parts
+
+Status: the plan, approved 2027-01-01. It was made by reading =web/src= and the hub's routes at
+=11f1a92=. Nothing in it has run on a device yet. The simple app in =ios/App=
+stays as it is. The full app is a second app next to it.
+
+* In short
+
+- The app copies the web page with native lists, sheets, menus and search. It
+  uses the page's requests and the page's rules. The hub gets no new code.
+- The web page has no live connection (no WebSocket). It asks every 2 seconds.
+  This is also true for the terminal. The app does the same.
+- *Left out*: team boards (the owner removes them, also from the web page), the
+  temporary shell, and everything that is only for a mouse, for
+  the Mac app or for a page that reloads.
+- *Not possible with the hub as it is*: a notification while the app is closed.
+  See [[#care][What needs care]].
+- Four parts can be built at the same time after the base: see [[#parts][The parts]].
+
+* The list
+
+"When": *in* = first full version, *later* = after the owner has compared the
+two apps, *out* = not planned. "Part" is the part that builds it (see below).
+"Device" in the request column means that nothing is sent.
+
+** The frame of the app
+
+| Screen or action                                   | Request                                    | Native form                                        | When  | Part |
+|----------------------------------------------------+--------------------------------------------+----------------------------------------------------+-------+------|
+| Connect to a hub                                   | =GET /waiting?limit=1= (as the simple app) | Form with the address                              | in    | Base |
+| State, every 2 s, only what changed                | =GET /api/state=                           | =Hub= in BuzzKit                                   | in    | Base |
+| Connection lost, age of the data                   | Device                                     | Bar at the top                                     | in    | Base |
+| Pages: overview, chats, tasks                      | Device                                     | iPad: side list. iPhone: tab bar                   | in    | Base |
+| Agents by team, folded teams, unread               | State                                      | Side list with sections that fold                  | in    | Base |
+| Agent tiles in place of team lists                 | State                                      | Grid                                               | later | C    |
+| Filter agents by harness                           | Device                                     | Menu in the list                                   | in    | C    |
+| Find an agent or team                              | Device                                     | Search field of the list; Cmd+K                    | in    | Base |
+| Supervisor at hand on each page                    | State                                      | First row of the side list                         | in    | Base |
+| Agents that are stuck, on each page                | State                                      | Number at Overview; cards in overview              | in    | Base |
+| Keyboard: pages, agents, search                    | Device                                     | Menus and =keyboardShortcut= (Cmd held shows them) | in    | Base |
+| Keyboard: Return sends, Shift+Return is a new line | Device                                     | =onKeyPress= in the text field                     | in    | B    |
+| Keyboard: hold to dictate                          | Device                                     | iOS cannot do this well with a hold                | out   |      |
+| Theme, hub address                                 | Device                                     | Settings sheet                                     | in    | Base |
+| Low data: ask less often, pictures on a tap        | Device                                     | Switch in settings                                 | in    | D    |
+| Bee designs (11 kinds)                             | Device                                     | The one design that the simple app has             | later | D    |
+| Weekly usage                                       | =GET /api/usage-summary= every 120 s       | Gauges at the end of the side list                 | in    | D    |
+| "Restart needed" line                              | State                                      | Line in settings                                   | in    | D    |
+| "Page was updated, reload"                         | -                                          | An app has no page to reload                       | out   |      |
+| Temporary shell (#1354)                            | -                                          | Left out by the task                               | out   |      |
+
+** Overview
+
+| Screen or action                           | Request                            | Native form                                     | When  | Part |
+|--------------------------------------------+------------------------------------+-------------------------------------------------+-------+------|
+| Cards: screen asks, question, stuck, error | State                              | List of cards, same order, first 10             | in    | Base |
+| Answer a question                          | =POST /owner/send= with =reply_to= | Text field in the card, through the outbox      | in    | Base |
+| A card in use keeps its text and place     | Device                             | =AnswerCard= in BuzzKit has this already        | in    | Base |
+| No answer needed                           | =POST /waiting/ID/close=           | Swipe and button. Off while the field has words | in    | Base |
+| Put back                                   | =POST /waiting/ID/reopen=          | Button in "closed"                              | in    | C    |
+| "I know" on an error; put aside            | Device                             | Swipe                                           | in    | C    |
+| Show the screen in the card                | =GET /api/peek/NAME=               | Opens below the card                            | in    | C    |
+| Finished since the last visit, "seen"      | State                              | Section                                         | in    | C    |
+| Closed by the brief; chats that end here   | State                              | Sections that fold                              | in    | C    |
+| Machines away or on old Buzz               | State                              | Section                                         | in    | C    |
+| The small hive (combs)                     | State                              | A drawing; the side list shows the same facts   | later | C    |
+| Compact idle agents: on, limits            | =GET=, =PUT /idle-compact=         | Settings page with switch and steppers          | in    | C    |
+| Help for stuck agents: on, off             | =GET=, =PUT /unblock=              | Switch in the same page                         | in    | C    |
+
+** Agent page
+
+| Screen or action                          | Request                                                           | Native form                                                | When  | Part |
+|-------------------------------------------+-------------------------------------------------------------------+------------------------------------------------------------+-------+------|
+| Name, crown, state, model, context, error | State                                                             | Title; details in a sheet                                  | in    | Base |
+| Status line and earlier ones              | =GET /api/summaries?user==                                        | In the details sheet                                       | in    | C    |
+| Owner note                                | =PUT /agents/NAME/owner-note=                                     | Field in the details sheet, 1000 characters                | in    | C    |
+| Team members, next and previous           | State                                                             | Menu in the title; Cmd+Option+arrows                       | in    | C    |
+| Tasks of the agent                        | State                                                             | Section in the details sheet                               | in    | A    |
+| Stop                                      | =POST /agents/NAME/stop=                                          | Menu, red, *asks first* with the page's words              | in    | C    |
+| Resume; go back to the earlier harness    | =POST /agents/NAME/resume=                                        | Menu. Going back *asks first*                              | in    | C    |
+| Retire (one, or all that are offline)     | =POST /agents/NAME/retire=, =POST /recipients/retire=             | Menu, red, *asks first*                                    | in    | C    |
+| Compact                                   | =POST /agents/NAME/terminal= {text}                               | Menu, *asks first*                                         | in    | C    |
+| Restart                                   | =POST /agents/NAME/restart=, first =dry_run=                      | Sheet: first the plan, then the button                     | in    | C    |
+| Switch harness                            | =POST /agents/NAME/switch=, first =dry_run=                       | Sheet: plan, then the button with the plan's =fingerprint= | in    | C    |
+| Change model                              | =POST /agents/NAME/switch-model= or =/model=                      | Picker in the details sheet                                | in    | C    |
+| New agent                                 | =GET /api/spawn-options=, =POST /agents/spawn=                    | Sheet with pickers                                         | in    | C    |
+| Move to a team                            | =POST /agents/NAME/team=                                          | Menu. Warns if the agent is a queen (the page does not)    | in    | C    |
+| Drag an agent to a team                   | same                                                              | The menu does this; drag on the iPad                       | later | C    |
+| New, edit, order, remove team             | =POST /teams=, =PATCH=, =DELETE /teams/ID=, =POST /teams/reorder= | Sheet; edit mode of the list. Removing *asks first*        | in    | C    |
+| Copy the tmux command of the pane         | Device                                                            | Of no use on a phone                                       | out   |      |
+
+** Chat
+
+| Screen or action                          | Request                                                | Native form                                               | When  | Part |
+|-------------------------------------------+--------------------------------------------------------+-----------------------------------------------------------+-------+------|
+| Messages, earlier ones, state of delivery | =GET /api/agents/NAME/messages=                        | =Chat= in BuzzKit and bubbles                             | in    | Base |
+| Send; unsent texts; try again; take back  | =POST /owner/send=, =POST /owner/cancel=               | Outbox in BuzzKit                                         | in    | Base |
+| Cancel a held message                     | =POST /api/messages/ID/cancel=                         | Menu on the message                                       | in    | Base |
+| Text: tables, lists, code, links          | -                                                      | Own small parser in BuzzKit, tested on Linux              | in    | B    |
+| Code colours                              | -                                                      | Simple colours for diff first                             | later | B    |
+| Math                                      | -                                                      | LaTeX as written first. Drawing needs KaTeX in a web view | later | B    |
+| =#123= opens the task                     | =GET /tasks/ids=                                       | Link inside the app                                       | in    | B    |
+| Reply, quote, copy                        | goes with the send                                     | Menu on the message; swipe to reply                       | in    | B    |
+| Quoted message: jump to it                | =GET /messages?id==, or =around=ID=                    | Tap on the quote                                          | in    | B    |
+| Pin, pin list                             | =POST /api/messages/ID/pin=                            | Menu; pins at the top of the chat                         | in    | B    |
+| Mark seen; send now                       | =POST /api/messages/ID/seen=, =terminal= {send_queued} | Menu on the waiting message                               | in    | B    |
+| Attach photo, file, paste, drop           | =POST /attachments= (raw bytes)                        | Photo picker, file picker, paste, drag on the iPad        | in    | B    |
+| See pictures and files                    | =GET /attachments/NAME= and =/thumb=                   | Picture in the bubble; full size with Quick Look          | in    | B    |
+| Search in the chat                        | =GET /api/agents/NAME/messages/search=                 | =searchable=, up and down in the matches                  | in    | B    |
+| Chats between the agent and others        | same as messages, =scope=peers=                        | Switch in the chat's menu                                 | in    | B    |
+| Chats page: with me, queens, pins, search | =GET /api/chats?q=&queens==                            | List with search                                          | in    | B    |
+| Chats page: between all agents            | =GET /messages?limit=4000=                             | A big download for a phone                                | later | B    |
+| Reading mode with larger text             | Device                                                 | iOS has its own text size; full screen on the iPad        | later | B    |
+| Retired agents and services, read only    | same as messages                                       | Same page without a text field                            | in    | B    |
+
+** Terminal
+
+| Screen or action                         | Request                             | Native form                                                     | When | Part |
+|------------------------------------------+-------------------------------------+-----------------------------------------------------------------+------+------|
+| Screen, every 2 s                        | =GET /api/peek/NAME=                | =LiveScreen= in BuzzKit, pinch to zoom                          | in   | C    |
+| Type a line                              | =POST /agents/NAME/terminal= {text} | Field below the screen with its own colour and the agent's name | in   | C    |
+| Keys: Esc, arrows, Enter, Tab, 0-9, y, n | same, {key}                         | Row of keys above the keyboard                                  | in   | C    |
+| Keys of the harness (Ctrl+C and others)  | same, {key}                         | Same row, red, 2 s lock after Ctrl+C                            | in   | C    |
+| Each key of a hardware keyboard at once  | -                                   | The hub has no request for free keys                            | out  |      |
+
+** Tasks
+
+| Screen or action                         | Request                                           | Native form                                       | When | Part |
+|------------------------------------------+---------------------------------------------------+---------------------------------------------------+------+------|
+| All tasks: search, filters, order        | =GET /tasks?compact=true=, =GET /tasks/text?ids== | List with =searchable=, filter menu, by team      | in   | A    |
+| One task with its thread                 | =GET /tasks/ID=, =GET /tasks/ID/comments=         | =TaskThread= in BuzzKit                           | in   | A    |
+| Comment, and who gets it                 | =POST /tasks/ID/comments=                         | Text field with a menu of readers; outbox         | in   | A    |
+| New task, with files                     | =POST /tasks=, =POST /attachments=                | Sheet. *Never sent again by itself*               | in   | A    |
+| Edit title and text                      | =PATCH /tasks/ID=                                 | Sheet. Stops if the task changed meanwhile        | in   | A    |
+| Assign, start, complete, reopen          | =PATCH /tasks/ID=                                 | Menu and swipe. "Complete" asks for a note        | in   | A    |
+| Ask for an update (ping)                 | =POST /tasks/ID/ping=                             | Button on a task in progress                      | in   | A    |
+| Trash a task                             | =DELETE /tasks/ID=                                | Menu, red, *asks first*: it cannot come back      | in   | A    |
+| Team board: the columns                  | -                                                 | Left out: removed. The team filter of Tasks stays | out  |      |
+| Team board: the forum                    | -                                                 | Left out: removed                                 | out  |      |
+| Link to a comment                        | Device                                            | Copies the page's address                         | in   | A    |
+| Set dependencies, restore from the trash | -                                                 | The page has neither                              | out  |      |
+
+** Voice, website tabs, notifications
+
+| Screen or action                          | Request                             | Native form                                    | When  | Part |
+|-------------------------------------------+-------------------------------------+------------------------------------------------+-------+------|
+| What voice can do                         | =GET /voice=                        | Hides the buttons when it is off               | in    | D    |
+| Dictate into a text field                 | =POST /voice/transcribe= (m4a)      | Mic button in the composer, 120 s at most      | in    | D    |
+| Kept recordings: play, try again, delete  | Device, then the same request       | Rows above the composer. Deleting *asks first* | in    | D    |
+| Read a message aloud                      | =POST /voice/speak=                 | Menu on the message                            | in    | D    |
+| Read new messages by itself; choose voice | Device, same request                | Switch for each agent                          | later | D    |
+| Walkie-talkie                             | as above, and =POST /voice/summary= | Full screen with one large button              | later | D    |
+| Website tabs                              | the page =/#/alone/NAME=            | Closed web view, see below                     | in    | D    |
+| Alert while the app is open               | State (messages with =notify=)      | Banner inside the app                          | in    | D    |
+| Number on the app's icon                  | State                               | Set when the app leaves the front; can be old  | later | D    |
+| Alert while the app is closed             | -                                   | Needs new hub code and Apple push              | out   |      |
+
+* The layout
+
+The same views serve both devices. The width decides, not the device: an iPad
+in a narrow split screen looks like an iPhone. One object (=Navigator=) holds
+the page and the path, so turning the iPad or making it narrow keeps the place.
+
+*Wide (iPad):* a side list and a detail.
+
+#+begin_example
++----------------------+--------------------------------------+---------------+
+| Supervisor           |  dewdrop   claude   41 %      [...]   | Task #42      |
+| Overview          3  |                                      | (inspector,   |
+| Chats                |   messages                           |  opens when a |
+| Tasks                |                                      |  task is      |
+| Website tabs         |                                      |               |
+| -- Field notes ----- |                                      |               |
+|   dewdrop        *   |                                      |               |
+|   seedling           |  [+] Message dewdrop      [mic] [^]  |               |
+| usage   settings     |                                      |               |
++----------------------+--------------------------------------+---------------+
+#+end_example
+
+*Narrow (iPhone):* a tab bar with Overview, Agents, Chats, Tasks and More. Each
+tab has its own path. "More" has website tabs, usage and settings. A
+task opens as a sheet over the chat, as the window does on the web page. It is
+the same SwiftUI =inspector=: iOS shows it as a sheet when there is no room.
+
+| Web page                        | Wide                            | Narrow              |
+|---------------------------------+---------------------------------+---------------------|
+| Overview =#/=                   | Side list: Overview             | Tab Overview        |
+| Side list of agents             | Side list, sections by team     | Tab Agents          |
+| Agent =#/agent/NAME=            | Detail: chat                    | Opens from Agents   |
+| Agent's details, note, controls | Sheet and menu in the title bar | same                |
+| Terminal                        | Detail, over the whole width    | Opens from the chat |
+| Chats =#/chats=                 | Side list: Chats                | Tab Chats           |
+| Tasks =#/tasks=                 | Side list: Tasks                | Tab Tasks           |
+| Task window                     | Inspector at the right          | Sheet               |
+| Website tab                     | Covers the whole window         | same, from More     |
+| Settings, help                  | Sheet                           | More                |
+
+* What needs care
+:PROPERTIES:
+:CUSTOM_ID: care
+:END:
+
+** Typing into a terminal
+
+- The hub does not check what is on the screen when the owner types
+  (=input_guard.py=: for "owner" it lets all through). So a line can answer a
+  menu, or run in a plain shell. The page has the same risk.
+- The terminal request has no id for "the same text again". If the answer is
+  lost, the line may have been typed. So: never send it again by itself. Say
+  "Check the screen first".
+- The terminal field must not look like the chat field. It has another colour
+  and the agent's name, and it never takes the chat's draft.
+- Smart quotes, smart dashes, correction, capitals and suggestions are off in
+  it. iOS would change =--= and the quotes, and the line runs as it is.
+- What is typed there can be a password. It is never kept as a draft, never in
+  the outbox, never in a log or an error text, and gone when the page closes.
+- No key goes out while the app moves to the back or the connection is away.
+
+** Website tabs (the wall of #1358)
+
+A tab shows a page of another service. The wall keeps that page from acting as
+the owner. It has two halves: the hub's rule (a sandbox), and the frame in
+Buzz's own page with the checks around it.
+
+- The app loads only Buzz's page for one tab, =/#/alone/NAME=. So both halves
+  stay as they are. The app never asks for the secret address of the tab and
+  never loads it: without the frame, the checks of the second half are gone.
+- *It stands alone.* A tab covers the whole window, also on the iPad: no side
+  list, no search field, no keyboard command that opens one. The page's guard
+  for the cursor cannot see native fields. So the web view leaves the screen
+  before any native field or sheet opens.
+- *No script from the app.* The outer page acts as the owner. The app adds no
+  user script and no message channel, and never calls =evaluateJavaScript= or a
+  relative of it. WebKit may run such a call as if the owner had pressed
+  something, and the page lets a tab act only after a press. We have not tested
+  this in the app's web view; we treat it as true.
+- *The main frame:* only =https=, the hub's own host, =/#/alone/NAME=, and NAME is
+  a tab in the state. A change after the =#= may not ask the app first, so the
+  app also watches the web view's address. Anything else closes the view.
+- *The frame inside* goes to the tab's secret address. The app lets it load. The
+  address never goes to Safari, a log, an error text or a saved state.
+- *A new window* never makes a second web view. It opens in Safari only after a
+  tap on a link, only for =http= and =https=, and never for the hub's own address.
+  Links to other apps (phone, mail, App Store) are refused.
+- *Camera, microphone and downloads* are refused. The app may use the microphone
+  for voice, and a tab must not gain from it.
+- The tab's settings live in the web view's own lasting store.
+- trogon reviews this part alone. Nothing of it is tested. It may show that the
+  page needs a fix for the keyboard on iOS.
+
+** Voice
+
+- One recording goes out as a whole. It is not a stream. The hub can take m4a.
+- The hub does one recording at a time. Status 429 means "wait", not "failed".
+- A recording is saved on the device while the owner speaks. Its words are
+  saved before they are sent, so that one recording never becomes two messages.
+- Recording and playing at once cut recordings short in Safari (#1056). The app
+  stops all sound first.
+- Needs =NSMicrophoneUsageDescription=. The words are made by the hub's own
+  service. Reading aloud uses xAI through the hub, as on the page.
+
+** Attachments
+
+- 10 MB for each file, 10 for each message, raw bytes, one request each.
+- Photos from an iPhone are HEIC. The hub knows PNG, JPEG, GIF and WebP as
+  pictures. So the app makes a JPEG first.
+- Every picture from the photo library or the clipboard loses the place where it
+  was taken, also a JPEG. What the owner picks as a file goes as it is; the app
+  says so at that button.
+- The hub deletes an upload after 24 hours if no message uses it. So the app
+  keeps its own copy until the message is delivered, and uploads again if the
+  hub says "unknown attachment".
+- The message's files must go into the outbox item, because the hub refuses the
+  same id with other files. This changes =Outbox.swift=, which the simple app
+  uses too. Part B does it, with the tests for both.
+
+** Notifications
+
+The hub has no push. iOS stops an app soon after it leaves the front. So this
+app can tell the owner only while it is open. Real push needs code in the hub,
+a key from Apple, and a decision by the owner. Background refresh runs when iOS
+likes, often hours apart, so it must not be sold as an alert.
+
+** Controls that stop or change an agent
+
+- No such request has an id. After a lost answer the app says "not confirmed",
+  looks at the state again, and sends nothing by itself. This is also true for
+  a new task and a new agent.
+- Restart and switch show the hub's plan first. For a switch the hub itself
+  refuses an old plan (=fingerprint=). For a restart it cannot: so the app asks
+  for the plan once more just before the restart, and stops if it changed.
+- A change of a team sends only the fields that changed. Sending the same queen
+  again makes the hub send the queen's start message again.
+
+** Two apps on one device
+
+Each app has its own drafts, outbox and read marks. A text that waits in one is
+not in the other, so nothing goes out twice. Unread dots can differ.
+
+* The parts
+:PROPERTIES:
+:CUSTOM_ID: parts
+:END:
+
+The full app is in its own folder =ios/Full= with its own =project.yml=. So it
+makes its own Xcode project, and =ios/App= does not change (#1379 works there
+now). It reads =Theme=, =WebThemes= and =Bee= from =ios/App/Sources=.
+
+*Base* (gannet, first, one commit). It has what every part needs, so that no
+part has to change a shared file later:
+
+- =ios/Full/project.yml=, the app, =Navigator=, side list, tab bar, settings
+- Overview with questions and answers, agent page with chat
+- One placeholder view for each screen of parts A to D, already in the
+  navigation. A part fills its own file.
+- BuzzKit reads *all* fields of the state that the list needs, and gives one
+  function for a request. Each part adds its requests in its own new file.
+- One sample hub with invented data. Each part adds its own sample file.
+- Tests and pictures: one test file and one list of pictures for each part
+
+| Part | What                                              | Files in =ios/Full/Sources=         | New files in =BuzzKit=                                                              |
+|------+---------------------------------------------------+-------------------------------------+-------------------------------------------------------------------------------------|
+| A    | Tasks, task thread                                | =Tasks/=                            | =TaskActions=, =TaskSearch=                                                         |
+| B    | Chat: text, files, pins, search; chats page       | =Chat/=, =Chats/=                   | =Markdown=, =Attachments=, =ChatSearch=, =Pins=; changes =Outbox=, =Drafts=, =Chat= |
+| C    | Agent controls, terminal, teams, rest of overview | =Agents/=, =Terminal/=, =Overview/= | =AgentActions=, =Teams=, =TerminalInput=, =Visits=                                  |
+| D    | Voice, website tabs, usage, alerts in the app     | =Voice/=, =Web/=, =Usage/=          | =Voice=, =Recordings=, =Usage=                                                      |
+
+- vole takes A, gannet takes B after the base, a new agent takes C. D comes
+  after that.
+- A and C can start with BuzzKit now, before the base is done: requests, models
+  and their tests run on Linux and need no view.
+- *Where parts meet:* A shows text with B's =MessageText=. Until B is done the
+  base gives a simple one with the same name. B gives the composer two empty
+  places: one for files, one for D's mic. A uses B's upload for a new task, so
+  files in a new task come after B.
+- Order of landing: base, then each part when it is cleared. Each part rebases
+  on master. =ios.yml= gets one more job for the full app, in the base.
+
+* Open points
+
+- *Name and ID* are proposals: "Buzz Full" on the home screen and
+  =org.karansag.buzz.full=. Nothing is registered with Apple.
+- The check of an address uses =GET /waiting?limit=1=. The web page does not
+  make this request, but the simple app does. I keep it.
+- The test with a real hub is only possible after TestFlight. The simulator has
+  no Tailscale and uses invented data.
