@@ -28,6 +28,7 @@ final class Texts: XCTestCase {
     @MainActor
     func testEveryForm() {
         let app = launch("text")
+        continueAfterFailure = true // One run shows all faults.
         defer { app.terminate() }
         let words = find(app.descendants(matching: .any)["message-1300"].firstMatch)
         let data = find(app.descendants(matching: .any)["message-1301"].firstMatch)
@@ -37,8 +38,15 @@ final class Texts: XCTestCase {
 
         // The table moves sideways, and the page does not.
         let note = find(data.staticTexts["Note"].firstMatch), before = note.frame.minX, edge = data.frame.minX
-        data.staticTexts["12.5"].firstMatch.swipeLeft()
-        XCTAssertLessThan(note.frame.minX, before - 20)
+        // Else the table fits, and has no reason to move.
+        let long = data.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Dry since noon'")).firstMatch
+        XCTAssertGreaterThan(long.frame.maxX, data.frame.maxX + 20, "The table is not wide enough: \(long.frame), the message \(data.frame)")
+        // A swipe on such a small cell is very short, so drag as far as a finger does.
+        let cell = data.staticTexts["12.5"].firstMatch
+        XCTAssertTrue(cell.isHittable, "Something covers the table: \(cell.frame) in \(app.frame)")
+        let start = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -130, dy: 0)))
+        XCTAssertLessThan(note.frame.minX, before - 20, "The table stays: \(note.frame), the message \(data.frame)")
         XCTAssertEqual(data.frame.minX, edge, accuracy: 1)
 
         find(data.buttons["Copy this code"].firstMatch).tap()
