@@ -4,7 +4,8 @@ import XCTest
 final class PadTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        try await MainActor.run { try XCTSkipUnless(isPad, "only on the iPad") }
+        let pad = await isPad
+        try XCTSkipUnless(pad, "only on the iPad")
     }
 
     @MainActor
@@ -71,7 +72,8 @@ final class PadTests: XCTestCase {
 final class PhoneTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        try await MainActor.run { try XCTSkipIf(isPad, "only on the iPhone") }
+        let pad = await isPad
+        try XCTSkipIf(pad, "only on the iPhone")
     }
 
     @MainActor

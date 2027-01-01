@@ -31,6 +31,7 @@
             }
             let start: Navigator = switch name {
             case "chat", "light-chat", "exercise-chat": Navigator(.agents, path: [.chat("Dewdrop")])
+            case "text": Navigator(.agents, path: [.chat("Seedling")])
             case "agents": Navigator(.agents)
             case "chats": Navigator(.chats)
             case "tasks": Navigator(.tasks)

@@ -2,9 +2,9 @@ import UIKit
 import XCTest
 
 /// What the tests of all parts use. Each part has its own test file.
-extension XCTestCase {
-    @MainActor var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+@MainActor var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
+extension XCTestCase {
     /// Start with invented data (Sources/Shell/Sample.swift).
     @MainActor func launch(_ sample: String) -> XCUIApplication {
         continueAfterFailure = false
