@@ -113,6 +113,24 @@ final class PhoneTests: XCTestCase {
 
 /// The same on both.
 final class SharedTests: XCTestCase {
+    /// The arrow beside a team's name folds its agents away, and brings them back.
+    @MainActor
+    func testFoldATeam() async throws {
+        let app = launch("overview")
+        defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
+        if isPad { try await turn(app, wide: true) } else { app.tabBars.buttons["Agents"].tap() }
+        let agent = element("agent-Wisp", in: app)
+        let team = app.staticTexts["Illustrations"].firstMatch
+        XCTAssertTrue(team.exists)
+        let arrow = team.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: agent.frame.maxX - 14 - team.frame.minX, dy: team.frame.height / 2))
+        let places = "places: team \(team.frame), agent \(agent.frame), arrow \(arrow.screenPoint)"
+        arrow.tap()
+        XCTAssertTrue(agent.waitForNonExistence(timeout: 12), "The team stays open. \(places)")
+        arrow.tap()
+        element("agent-Wisp", in: app)
+    }
+
     @MainActor
     func testAnswer() {
         let app = launch("exercise")
