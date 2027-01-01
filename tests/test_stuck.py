@@ -436,7 +436,7 @@ def test_each_reason_in_plain_words(reason, said):
 
 
 @pytest.mark.parametrize("reason", [
-    "held: recipient offline: node karans-mbp is not connected", "held: recipient offline: pane %5 is a bare shell (agent not running)",
+    "held: recipient offline: node willow-mbp is not connected", "held: recipient offline: pane %5 is a bare shell (agent not running)",
     "held: otter is being started, replaced or stopped"])
 def test_away(reason):
     assert stuck.away(reason)

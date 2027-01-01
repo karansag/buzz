@@ -471,11 +471,11 @@ def test_join_verifies_the_token_names_this_node(monkeypatch, tmp_path, capsys, 
 
 def test_a_hostname_derived_node_name_is_remembered(monkeypatch):
     # macOS renames the host with the network; agents must keep one node name.
-    monkeypatch.setattr(config.socket, "gethostname", lambda: "Karans-MBP.local")
-    assert config.load().node == "karans-mbp"
-    monkeypatch.setattr(config.socket, "gethostname", lambda: "Karans-MacBook-Pro.local")
-    assert config.load().node == "karans-mbp"
-    assert 'node = "karans-mbp"' in config.config_path().read_text()
+    monkeypatch.setattr(config.socket, "gethostname", lambda: "Willow-MBP.local")
+    assert config.load().node == "willow-mbp"
+    monkeypatch.setattr(config.socket, "gethostname", lambda: "Willow-MacBook-Pro.local")
+    assert config.load().node == "willow-mbp"
+    assert 'node = "willow-mbp"' in config.config_path().read_text()
 
 
 def test_remembering_the_name_keeps_the_file_and_ignores_env_overrides(monkeypatch):

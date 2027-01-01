@@ -461,7 +461,7 @@ for (const width of [390,1440]) {
       const preview=stoat.locator('.quick-switch-summary');
       assert.equal(await preview.innerText(),'📌 note: '+note);
       assert.equal(await preview.getAttribute('title'),'📌 note: '+note);
-      assert.match(await stoat.locator('small').first().innerText(),/agent-swarm · karans-linux · working/);
+      assert.match(await stoat.locator('small').first().innerText(),/agent-swarm · willow-linux · working/);
       const clipped=await preview.evaluate(el=>{
         const s=getComputedStyle(el);
         return{whiteSpace:s.whiteSpace,overflow:s.overflow,textOverflow:s.textOverflow,clipped:el.scrollWidth>el.clientWidth};

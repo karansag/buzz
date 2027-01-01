@@ -14,26 +14,26 @@ for (const [width, theme] of [[1280, 'honey'], [390, 'solarized-light']]) {
     const { page, errors } = await openPage(browser, { viewport: { width, height: 800 }, hasTouch: touch, isMobile: touch });
     await page.addInitScript(t => localStorage.setItem('agent-swarm:theme', t), theme);
     const state = fixture();
-    const mac = state.nodes.find(n => n.name === 'karans-mbp');
+    const mac = state.nodes.find(n => n.name === 'willow-mbp');
     const [onMac, onHub] = state.recipients.filter(r => r.pane_alive);
-    onMac.node = 'karans-mbp'; onHub.node = 'karans-linux';
+    onMac.node = 'willow-mbp'; onHub.node = 'willow-linux';
     mac.outdated = true;
     await mock(page, state);
     try {
       const line = page.locator('.old-buzz');
       await page.goto(base + '#/');
-      await page.getByText('Buzz on karans-mbp is out of date', { exact: true }).waitFor();
+      await page.getByText('Buzz on willow-mbp is out of date', { exact: true }).waitFor();
       assert.equal(await line.count(), 1);
       assert.match(await line.getAttribute('title'), /Update Buzz there and restart its buzz-node/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
 
       await page.goto(base + `#/agent/${onMac.user_id}`);
-      await page.getByText('Buzz on karans-mbp is out of date', { exact: true }).waitFor();
+      await page.getByText('Buzz on willow-mbp is out of date', { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
       assert.equal(await page.locator('.who').getByRole('button', { name: /update/i }).count(), 0);
       // Offline, it is what the node ran when it was last here.
       mac.connected = false;
-      await page.getByText('Buzz on karans-mbp was out of date when last connected').waitFor();
+      await page.getByText('Buzz on willow-mbp was out of date when last connected').waitFor();
       // Updated, the line goes by itself.
       Object.assign(mac, { connected: true, outdated: false });
       await line.waitFor({ state: 'detached' });

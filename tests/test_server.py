@@ -551,14 +551,14 @@ def test_peek_unknown_agent_404(client):
 
 def test_a_message_is_never_pasted_into_a_workspace_trust_prompt(client, monkeypatch):
     # Claude's trust prompt defaults to "No, exit": a pasted message's Enter would end the agent.
-    screen = "Accessing workspace:\n/home/karan\n❯ No, exit\n  Yes, I trust this folder\n"
+    screen = "Accessing workspace:\n/home/k\n❯ No, exit\n  Yes, I trust this folder\n"
     monkeypatch.setattr(tmux, "capture_pane", lambda pane, colors=False: (screen, None))
     user = register(client, "0:1.0")
     before = len(client._calls)
     r = client.post("/owner/send", json={"recipient": user, "content": "hello"})
     body = r.json()
     assert body["ok"] is False and body["status"] == "held"
-    assert "waiting at Claude's workspace trust prompt for /home/karan" in body["delivery_error"]
+    assert "waiting at Claude's workspace trust prompt for /home/k" in body["delivery_error"]
     assert len(client._calls) == before  # nothing reached the pane
     msgs = client.get("/messages", params={"user": user}).json()["messages"]
     assert msgs[0]["status"] == "held"
@@ -1175,12 +1175,12 @@ def test_spawn_starts_in_the_machines_start_folders(client, monkeypatch):
     assert client._spawn_cwds[-1] is None
     assert client.get("/api/state").json()["nodes"][0]["spawn_dirs"] == []
 
-    monkeypatch.setenv("AGENT_SWARM_SPAWN_DIRS", "~/agents,~/oa/marin")
-    assert client.get("/api/state").json()["nodes"][0]["spawn_dirs"] == ["~/agents", "~/oa/marin"]
+    monkeypatch.setenv("AGENT_SWARM_SPAWN_DIRS", "~/agents,~/work/orchard")
+    assert client.get("/api/state").json()["nodes"][0]["spawn_dirs"] == ["~/agents", "~/work/orchard"]
     # The first is the default; another listed one can be picked.
     assert client.post("/agents/spawn", json={"flavor": "claude"}).json()["cwd"] == "~/agents"
-    assert client.post("/agents/spawn", json={"flavor": "claude", "cwd": "~/oa/marin"}).json()["cwd"] == "~/oa/marin"
-    assert client._spawn_cwds[-2:] == ["~/agents", "~/oa/marin"]
+    assert client.post("/agents/spawn", json={"flavor": "claude", "cwd": "~/work/orchard"}).json()["cwd"] == "~/work/orchard"
+    assert client._spawn_cwds[-2:] == ["~/agents", "~/work/orchard"]
     # Any other folder is refused before a window is made.
     r = client.post("/agents/spawn", json={"flavor": "claude", "cwd": "/"})
     assert r.status_code == 422 and "not a start folder" in r.json()["detail"]["error"]

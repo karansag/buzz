@@ -1121,7 +1121,6 @@ for (const width of [390, 1280]) {
       if (width < 500) assert.ok(exit.height >= 44, `exit ${exit.height}px tall`);
       const head = await page.locator(".thread-head").evaluate(el => el.scrollWidth <= el.clientWidth + 1);
       assert.ok(head, "the thread header does not overflow");
-      await page.screenshot({ path: `/mnt/evo-ssd/fast-scratch/task-1054/walkie-${width}.png` }).catch(() => {});
       assert.deepEqual(errors, []);
     } finally { await page.close(); }
   });

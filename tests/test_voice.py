@@ -312,7 +312,7 @@ def test_voice_is_owner_only(hub, upstream, keyed, route, monkeypatch, tmp_path)
     app = server.create_app(tmp_path / "other.sqlite", monitor=False)
     stranger = TestClient(app, client=("127.0.0.1", 40000),
                           headers={"Tailscale-User-Login": "stranger@example.com",
-                                   "X-Forwarded-For": "100.87.6.39"})
+                                   "X-Forwarded-For": "100.64.0.7"})
     assert getattr(stranger, method)(path, **kw).status_code == 403
     assert upstream["calls"] == []
 

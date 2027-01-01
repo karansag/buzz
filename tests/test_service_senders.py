@@ -64,8 +64,8 @@ def test_service_credential_only_sends_to_owner(hub):
 
 def test_current_queen_can_register_service_on_remote_node(hub):
     admin = owner(hub)
-    node = remote(hub, enrol(hub, "raspberrypi"))
-    identity = {"node": "raspberrypi", "tmux_pane": "%1"}
+    node = remote(hub, enrol(hub, "garden-pi"))
+    identity = {"node": "garden-pi", "tmux_pane": "%1"}
     registered = node.post("/register", json=identity).json()["user_id"]
     assert node.post("/register", json={**identity, "requested_user": "svc:wifi-watch"}).status_code == 400
     assert node.post(service_credentials.DELIVERY_PATH, json={
@@ -127,7 +127,7 @@ def test_cli_provision_and_send_without_pane(monkeypatch, tmp_path, fake_hub, ca
     monkeypatch.delenv("AGENT_SWARM_CONFIG")
     monkeypatch.delenv("TMUX", raising=False)
     monkeypatch.delenv("TMUX_PANE", raising=False)
-    config.write("https://hub.example", "unrelated-node-credential", "raspberrypi")
+    config.write("https://hub.example", "unrelated-node-credential", "garden-pi")
 
     def must_not_find_pane(*args):
         raise AssertionError("service commands must not resolve a pane")

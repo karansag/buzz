@@ -210,13 +210,13 @@ test('the first message to an agent clears the composer', async () => {
   });
   try {
     // hoopoe has no conversation with the owner yet: the page shows a lone composer.
-    await page.goto(base + '#/agent/hoopoe-codex-gpt5-karanslinux');
+    await page.goto(base + '#/agent/hoopoe-codex-gpt5-willowlinux');
     const box = page.locator('.thread .composer textarea').first();
     await box.fill('first line\n\nsecond paragraph');
     await box.press('Enter');
     await page.waitForFunction(() => document.querySelector('.thread .composer [role=status]')?.textContent === 'delivered');
     assert.equal(await page.locator('.thread .composer textarea').first().inputValue(), '');
-    assert.equal(await page.evaluate(() => localStorage.getItem('agent-swarm:draft:hoopoe-codex-gpt5-karanslinux:thread')), null);
+    assert.equal(await page.evaluate(() => localStorage.getItem('agent-swarm:draft:hoopoe-codex-gpt5-willowlinux:thread')), null);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

@@ -132,7 +132,7 @@ def pick(taken: set[str], rng: random.Random | None = None) -> str:
 
     Handles are bare pool names; what an agent is and where it runs are
     columns on its row, not parts of its name. A handle issued by an earlier
-    version, such as "otter-opus" or "otter-codex-gpt5-karanslinux", reserves
+    version, such as "otter-opus" or "otter-codex-gpt5-willowlinux", reserves
     bare "otter" for as long as it exists so the two never coexist. When every
     pool name is taken, a numeric suffix is appended.
     """

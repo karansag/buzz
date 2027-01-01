@@ -159,20 +159,20 @@ test("hub rejection and launch failure stay in the switch dialog", async () => {
     ]);
 
     const agent = state.recipients.find(row => row.user_id === "stoat");
-    agent.node = "karans-mbp";
+    agent.node = "willow-mbp";
     await page.reload();
     await controls.getByRole("button", { name: "more", exact: true }).click();
     await trigger.waitFor();
     assert.equal(await trigger.isDisabled(), false);
-    agent.no_switch = "node karans-mbp runs an older Buzz that cannot switch harnesses; update Buzz on karans-mbp";
+    agent.no_switch = "node willow-mbp runs an older Buzz that cannot switch harnesses; update Buzz on willow-mbp";
     await page.reload();
     await controls.getByRole("button", { name: "more", exact: true }).click();
     await trigger.waitFor();
     assert.equal(await trigger.isDisabled(), true);
-    assert.match(await trigger.getAttribute("title"), /update Buzz on karans-mbp/);
+    assert.match(await trigger.getAttribute("title"), /update Buzz on willow-mbp/);
     // The reason shows as text beside the button, and the button looks off.
     const why = page.locator(".agent-action-why");
-    assert.match(await why.textContent(), /node karans-mbp runs an older Buzz that cannot switch harnesses; update Buzz on karans-mbp\./);
+    assert.match(await why.textContent(), /node willow-mbp runs an older Buzz that cannot switch harnesses; update Buzz on willow-mbp\./);
     assert.equal(await trigger.getAttribute("aria-describedby"), await why.getAttribute("id"));
     const look = await trigger.evaluate(e => { const c = getComputedStyle(e); return [Number(c.opacity), c.cursor]; });
     assert.ok(look[0] < 0.6, `opacity ${look[0]}`);

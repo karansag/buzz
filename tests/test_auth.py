@@ -190,7 +190,7 @@ def test_nodes_me_tells_a_caller_what_it_is(hub):
 def proxied(app, login=None, peer="127.0.0.1"):
     """A request the way Tailscale Serve forwards it: from loopback, with
     forwarding headers and, for a tailnet user, its identity."""
-    headers = {"X-Forwarded-For": "100.87.6.39", "X-Forwarded-Proto": "https"}
+    headers = {"X-Forwarded-For": "100.64.0.7", "X-Forwarded-Proto": "https"}
     if login:
         headers["Tailscale-User-Login"] = login
     return TestClient(app, client=(peer, 40000), headers=headers)
@@ -257,7 +257,7 @@ def test_a_node_token_keeps_its_scope_through_the_proxy(named_hub):
     token = enrol(hub, "macbook")
     c = TestClient(
         hub, client=("127.0.0.1", 40000),
-        headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": "100.87.6.39",
+        headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": "100.64.0.7",
                  "Tailscale-User-Login": "owner@example.com"},
     )
     assert c.get("/nodes/me").json() == {"kind": "node", "node": "macbook"}
@@ -287,7 +287,7 @@ def test_notifications_require_auth_and_use_the_registered_node_identity(hub):
 LOCAL = "http://127.0.0.1:8765"
 SERVED = "https://box.meadow.ts.net:8445"
 LOGIN = {"Tailscale-User-Login": "owner@example.com"}
-SERVE = {**LOGIN, "X-Forwarded-For": "100.87.6.39", "X-Forwarded-Proto": "https"}
+SERVE = {**LOGIN, "X-Forwarded-For": "100.64.0.7", "X-Forwarded-Proto": "https"}
 
 
 def ask(app, method, url, headers=(), peer="127.0.0.1", path="/tasks"):

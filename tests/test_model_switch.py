@@ -26,7 +26,7 @@ def codex_cache(tmp_path, monkeypatch):
 # --- reading the model off the screen -------------------------------------
 
 def test_claude_model_comes_from_status_line_or_banner():
-    status = "❯ \n──────\n  /home/karan/x  [Sonnet 5.5 | wk:95%]\n  ⏵⏵ auto mode on\n"
+    status = "❯ \n──────\n  /home/k/x  [Sonnet 5.5 | wk:95%]\n  ⏵⏵ auto mode on\n"
     assert ms.screen_model("claude", status) == "claude-sonnet-5-5"
     banner = " ▐▛███▛█   Claude Code v2.1.325\n▝▜██████▀  Fable 5.2 · Claude Ultra\n❯ \n"
     assert ms.screen_model("claude", banner) == "claude-fable-5-2"
@@ -101,8 +101,8 @@ def test_codex_model_comes_from_its_status_line():
 def test_pi_model_comes_from_its_footer():
     reasoning = "~/agents (master)\n0.0%/1.0M (auto)          (openrouter) deepseek/deepseek-v4.1-flash • high\n"
     assert ms.screen_model("pi", reasoning) == "openrouter/deepseek/deepseek-v4.1-flash"
-    local = "0.0%/131k (auto)     (local-llama) /mnt/storage/ai/models/b.gguf\n"
-    assert ms.screen_model("pi", local) == "local-llama//mnt/storage/ai/models/b.gguf"
+    local = "0.0%/131k (auto)     (local-llama) /mnt/big/ai/models/b.gguf\n"
+    assert ms.screen_model("pi", local) == "local-llama//mnt/big/ai/models/b.gguf"
 
 
 def test_pi_in_a_narrow_pane_is_resolved_against_the_shortlist(tmp_path, monkeypatch):
@@ -110,16 +110,16 @@ def test_pi_in_a_narrow_pane_is_resolved_against_the_shortlist(tmp_path, monkeyp
     home.mkdir()
     (home / "settings.json").write_text(json.dumps({"enabledModels": [
         "openrouter/thinkingmachines/inkling-2-small:free",
-        "local-llama//mnt/storage/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ2_0.gguf",
-        "local-llama//mnt/storage/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ4.gguf",
+        "local-llama//mnt/big/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ2_0.gguf",
+        "local-llama//mnt/big/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ4.gguf",
     ]}))
     monkeypatch.setenv("PI_CODING_AGENT_DIR", str(home))
     no_provider = "~/oa (main)\n↑5.5M ↓389k $10.718 36.9%/1.0M (auto)      thinkingmachines/inkling-2-small:free • high\n"
     assert ms.screen_model("pi", no_provider) == "openrouter/thinkingmachines/inkling-2-small:free"
-    cut = "~/agents$\n↑16k 7.1%/131k (auto)  /mnt/storage/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ2_0.gg\n"
-    assert ms.screen_model("pi", cut) == "local-llama//mnt/storage/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ2_0.gguf"
+    cut = "~/agents$\n↑16k 7.1%/131k (auto)  /mnt/big/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ2_0.gg\n"
+    assert ms.screen_model("pi", cut) == "local-llama//mnt/big/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ2_0.gguf"
     # Cut so short that two entries fit: no guess.
-    ambiguous = "~/agents$\n↑16k 7.1%/131k (auto)  /mnt/storage/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ\n"
+    ambiguous = "~/agents$\n↑16k 7.1%/131k (auto)  /mnt/big/ai/models/bonsai/Ternary-Bonsai-2-27B-PQ\n"
     assert ms.screen_model("pi", ambiguous) is None
     unknown = "~/agents$\n7.1%/131k (auto)  someone/else\n"
     assert ms.screen_model("pi", unknown) is None

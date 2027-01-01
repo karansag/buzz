@@ -2249,7 +2249,7 @@ def main(argv: list[str] | None = None) -> int:
     join = sub.add_parser(
         "join", help="point this machine at a hub (writes ~/.agent-swarm/node.toml)"
     )
-    join.add_argument("hub", help="hub URL, e.g. http://karans-linux:8765")
+    join.add_argument("hub", help="hub URL, e.g. http://willow-linux:8765")
     join.add_argument("--token", help="this machine's token, from `buzz node-token` on the hub")
     join.add_argument("--node", help="this machine's node name (default: short hostname)")
     join.set_defaults(func=cmd_join)

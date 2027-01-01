@@ -27,7 +27,7 @@ test("highlighted code cannot inject markup", () => {
 });
 
 test("a code span holding one http(s) URL renders as a link in code style", () => {
-  const url = "https://applets.marina.oa.dev/a/a44709fe-6c3c-4b29-4bbf-b9602d5c2cf8/";
+  const url = "https://applets.garden.example.com/a/01234567-89ab-4cde-8f01-23456789abcd/";
   assert.equal(renderMarkdown(`Viewer: \`${url}\``),
     `<p>Viewer: <a href="${url}" target="_blank" rel="noopener noreferrer"><code>${url}</code></a></p>\n`);
   assert.match(renderMarkdown("`http://x.test/a?b=1&c=<2>`"),

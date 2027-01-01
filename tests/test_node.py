@@ -352,7 +352,7 @@ def test_daemon_session_says_hello_observes_and_answers_commands(tmp_path, monke
     ex = node.Executor(local, node.OpStore(tmp_path / "ops.sqlite"))
     monkeypatch.setattr(node, "harnesses_here", lambda: ["claude"])
     monkeypatch.setattr(node, "package_version", lambda: "0.1.0-test")
-    monkeypatch.setenv("AGENT_SWARM_SPAWN_DIRS", "~/agents, ~/marin")
+    monkeypatch.setenv("AGENT_SWARM_SPAWN_DIRS", "~/agents, ~/orchard")
     settings = config.Settings("http://hub:8765", "tok", "laptop")
     daemon = node.Daemon(settings, ex, interval=100)
     assert daemon.ws_url == "ws://hub:8765/nodes/ws"
@@ -380,7 +380,7 @@ def test_daemon_session_says_hello_observes_and_answers_commands(tmp_path, monke
     types = [f["type"] for f in ws.sent]
     assert types[0] == "hello"
     assert ws.sent[0]["node"] == "laptop" and ws.sent[0]["harnesses"] == ["claude"]
-    assert ws.sent[0]["spawn_dirs"] == ["~/agents", "~/marin"]
+    assert ws.sent[0]["spawn_dirs"] == ["~/agents", "~/orchard"]
     assert ws.sent[0]["tmux_server"] == "srv-1" and ws.sent[0]["protocol"] == protocol.PROTOCOL
     observe = next(f for f in ws.sent if f["type"] == "observe")
     assert observe["tmux_server"] == "srv-1" and set(observe["table"]) == {"%1", "%2"}

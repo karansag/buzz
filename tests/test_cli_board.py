@@ -182,11 +182,11 @@ def test_the_request_says_who_is_asking(board_hub, monkeypatch):
     # A loopback request with no actor fields is taken for the owner, which is
     # how a live post ended up authored by "owner" instead of the agent.
     monkeypatch.setattr(client, "_acting_fields",
-                        lambda: {"tmux_pane": "%0", "node": "karans-linux", "pane_in_tree": True})
+                        lambda: {"tmux_pane": "%0", "node": "willow-linux", "pane_in_tree": True})
     assert client.main(["board"]) == 0
-    assert board_hub.gets[0][1] == {"tmux_pane": "%0", "node": "karans-linux",
+    assert board_hub.gets[0][1] == {"tmux_pane": "%0", "node": "willow-linux",
                               "pane_in_tree": True, "mark": 1, "unread": 1}
     assert client.main(["board", "post", "hi"]) == 0
     assert board_hub.posts[0][1]["tmux_pane"] == "%0"
     client.main(["board", "show", "42"])
-    assert board_hub.gets[-1][1]["node"] == "karans-linux"
+    assert board_hub.gets[-1][1]["node"] == "willow-linux"

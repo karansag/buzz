@@ -593,7 +593,7 @@ def apply(steps: list[Step], stagger: float, register=None, wait: float = WAIT, 
 def find_agent(recipients: list[dict], name: str) -> tuple[dict | None, str | None]:
     """The hub row `name` means: its full handle, or the first part of one.
 
-    Handles read `smew` or `smew-claude-opus-karanslinux`; `smew` names the
+    Handles read `smew` or `smew-claude-opus-willowlinux`; `smew` names the
     latter when no other handle starts with `smew-`. Returns (row, None) or
     (None, why).
     """

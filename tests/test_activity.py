@@ -134,7 +134,7 @@ BADGER_PROSE = """\
 
 › Ask a follow-up question
 
-  gpt-5.6-sol medium · ~/marin · main"""
+  gpt-5.6-sol medium · ~/orchard · main"""
 
 CODEX_APPROVAL = """\
 • I need to run the test suite.
@@ -178,7 +178,7 @@ def test_claude_dialog_reports_its_question():
 
 
 def test_generic_prompts():
-    assert detail("generic", "[sudo] password for karan: ") == "[sudo] password for karan:"
+    assert detail("generic", "[sudo] password for sam: ") == "[sudo] password for sam:"
     assert detail("pi", "Overwrite file? [y/N]") == "Overwrite file? [y/N]"
     assert detail("generic", "set the password: in config.yaml first") is None
 

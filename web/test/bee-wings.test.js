@@ -55,7 +55,7 @@ test("each design distinguishes all five harnesses without colour and handles un
     const art = Object.keys(HARNESSES).map(h => drawing(n, h, "hub", "hub", false, false));
     assert.equal(new Set(art.map(s => s.replace(/bee-body-\d+/g, "body").replace(/#[a-f0-9]{6}/gi, ""))).size, 6, String(n));
     for (const flavor of [...Object.keys(HARNESSES), "constructor", "__proto__", "<svg onload=x>"]) {
-      for (const node of ["hub", "raspberrypi", "karans-mbp", "<script>"]) {
+      for (const node of ["hub", "garden-pi", "willow-mbp", "<script>"]) {
         const s = drawing(n, flavor, node, "hub", true, "oops");
         assert.ok(s.includes("<"));
         assert.doesNotMatch(s, /undefined|NaN|onload|script|oops/);

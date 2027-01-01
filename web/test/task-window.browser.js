@@ -145,7 +145,7 @@ test('who gets a comment: the kind goes to the hub, the button says how many, an
     assert.deepEqual(await to.locator('option').allInnerTexts(), ['stoat', 'this thread · 2', 'team agent-swarm · 3', 'nobody']);
     assert.equal(await to.inputValue(), 'assignee');
     for (const [kind, label, message] of [['thread', 'post to 2', /^Posted and sent to stoat, ferret\.$/],
-      ['team', 'post to 3', /^Posted and sent to stoat, numbat-claude-opus-karansmbp, hoopoe-codex-gpt5-karanslinux\.$/],
+      ['team', 'post to 3', /^Posted and sent to stoat, numbat-claude-opus-willowmbp, hoopoe-codex-gpt5-willowlinux\.$/],
       ['nobody', 'post', /^Posted\. Sent to nobody\.$/], ['assignee', 'post', /^Posted and sent to stoat\.$/]]) {
       await to.selectOption(kind);
       assert.equal(await post.innerText(), label);
@@ -159,7 +159,7 @@ test('who gets a comment: the kind goes to the hub, the button says how many, an
     assert.equal(new Set(posts.map(p => p.client_id)).size, 4);
     // The names under a comment are the stored ones.
     assert.deepEqual(await win.locator('.comment-readers').allInnerTexts(), ['to stoat, ferret',
-      'to stoat, numbat-claude-opus-karansmbp, hoopoe-codex-gpt5-karanslinux', 'to stoat']);
+      'to stoat, numbat-claude-opus-willowmbp, hoopoe-codex-gpt5-willowlinux', 'to stoat']);
     // Someone leaves the team: the number follows.
     state.teams[0].members = state.teams[0].members.slice(0, 2);
     state.version = 'smaller';

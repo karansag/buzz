@@ -105,7 +105,7 @@
   "rows": [
    "\u001b[38;2;238;238;238m\u001b[48;2;68;68;68m",
    "\u001b[1;2m› \u001b[0m\u001b[38;2;238;238;238m\u001b[48;2;68;68;68mRun these as two separate shell commands one after the other, nothing else: first \"sleep 8\", then \"touch /",
-   "  mnt/evo-ssd/fast-scratch/task-1141-logs/proj/zz\" with escalated permissions/approvals",
+   "  mnt/big-disk/some-build/task-1141-notes/proj/zz\" with escalated permissions/approvals",
    "",
    "\u001b[39m\u001b[49m",
    "\u001b[2m• \u001b[0mI’ll run \u001b[38;2;166;227;161msleep 8\u001b[39m, then request escalation for the \u001b[38;2;166;227;161mtouch\u001b[39m command.",

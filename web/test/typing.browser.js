@@ -70,7 +70,7 @@ test('the bubble follows the working status', async () => {
 
 test('nothing shows for an idle agent or an answered message', async () => {
   // hoopoe is idle with an unanswered message; stoat works but already answered.
-  const hoopoe = 'hoopoe-codex-gpt5-karanslinux';
+  const hoopoe = 'hoopoe-codex-gpt5-willowlinux';
   const { page, errors } = await open(1280, s => s.messages.push(owner(3, hoopoe)));
   try {
     await page.goto(base + '#/agent/' + hoopoe);

@@ -200,7 +200,7 @@ test('a long press on an agent at phone width opens its menu without opening its
 // (tests/test_teams.py), so only a queen's popup starts on the team.
 test("Alt+T and right-click start a queen's popup on her team and a member's on the member", async () => {
   const { page, errors, submitted } = await setup(1500);
-  const member = 'numbat-claude-opus-karansmbp';
+  const member = 'numbat-claude-opus-willowmbp';
   try {
     await page.goto(base + '#/agent/stoat');
     await page.locator('.focus-top').getByRole('button', { name: 'Create task for stoat' }).waitFor();

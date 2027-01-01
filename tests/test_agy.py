@@ -148,7 +148,7 @@ class FakeAgy:
     def capture(self, pane, tmux_server, colors=False):
         if self.running:
             return "  PONG\n" + footer(self.model, self.busy), None
-        return "karan@host:~/proj$ \n", None
+        return "sam@host:~/proj$ \n", None
 
     def snapshot(self):
         live = frozenset({"%9"}) if self.running else frozenset()

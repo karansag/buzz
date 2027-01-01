@@ -315,7 +315,7 @@ class Switch:
 
 
 def claude_project_dir(cwd: str) -> str:
-    """Claude's directory name for a working directory: /home/karan → -home-karan.
+    """Claude's directory name for a working directory: /home/k → -home-k.
 
     Claude Code turns every character that is not a letter or a digit into
     `-`, so `/a/my_repo.git` is `-a-my-repo-git`. A session written under any

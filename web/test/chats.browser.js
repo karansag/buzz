@@ -103,7 +103,7 @@ test('agent detail orders peer threads by latest timestamp and id, then promotes
 });
 test("between two agents, the page's agent sits on the right", async () => {
   const { page, state, errors } = await setup(1500, 900, false);
-  const peer = 'numbat-claude-opus-karansmbp';
+  const peer = 'numbat-claude-opus-willowmbp';
   state.messages.push(
     { id: 70, sender: 'stoat', recipient: peer, content: 'from stoat', ts: state.now, status: 'delivered', attachments: [] },
     { id: 71, sender: peer, recipient: 'stoat', content: 'from numbat', ts: state.now, status: 'delivered', attachments: [] },

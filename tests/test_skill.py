@@ -30,7 +30,7 @@ def test_pr_recap_is_harness_generic():
     keys = {line.split(":")[0] for line in front.strip().splitlines()}
     assert keys == {"name", "description"}
     # No hardcoded home or harness path: the skill resolves its own location.
-    assert "/home/karan" not in text and "/Users/" not in text
+    assert "/home/" not in text and "/Users/" not in text
     assert "$HOME/.agents/skills/pr-recap" in text
     assert "Read-only" in text
 

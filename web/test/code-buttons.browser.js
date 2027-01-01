@@ -8,7 +8,7 @@ import { openMocked } from "./fixtures/page.js";
 let browser, base;
 launch(started => ({ browser, base } = started));
 
-const LONG = `rsync -av --exclude='*.tmp' /mnt/evo-ssd/fast-scratch/some-task/ "/mnt/storage/karan runs/task/" && echo "done & <ok>"`;
+const LONG = `rsync -av --exclude='*.tmp' /mnt/fast/scratch/some-task/ "/mnt/big/old runs/task/" && echo "done & <ok>"`;
 const TWO = "cd ~/agent-swarm\n  git status --short";
 
 async function chat(width, { shell = true, touch = width < 1000, text } = {}) {

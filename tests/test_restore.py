@@ -338,7 +338,7 @@ def test_apply_registers_each_resumed_agent_once_its_harness_runs(isolated_tmux,
 # for, such as the home folder (whose trust it never saves).
 CLAUDE_TRUST_SCREEN = """\
  Accessing workspace:
- /home/karan
+ /home/k
  Quick safety check: Is this a project you created or one you trust?
  Claude Code'll be able to read, edit, and execute files here.
  ❯ No, exit
@@ -366,18 +366,18 @@ def test_apply_reports_an_agent_held_at_a_trust_prompt_and_still_registers_it(is
     # Registered, so the dashboard shows it waiting; the hub holds messages back.
     assert registered == ["a"]
     blocked = next(line for line in lines if line.startswith("BLOCKED a"))
-    assert "Claude's workspace trust prompt for /home/karan" in blocked
+    assert "Claude's workspace trust prompt for /home/k" in blocked
 
 
-def hub_row(handle="smew-claude-opus-karanslinux", **kw):
+def hub_row(handle="smew-claude-opus-willowlinux", **kw):
     return {"user_id": handle, "node": "here", "flavor": "claude", "agent_id": "sid-1",
             "model": None, "tmux_pane": "%5", "tmux_server": "srv", **kw}
 
 
 def test_find_agent_takes_a_full_handle_or_an_unambiguous_first_part():
     rows = [hub_row(), hub_row("smewlet"), hub_row("otter-codex-a"), hub_row("otter-codex-b"), hub_row("otter")]
-    assert restore.find_agent(rows, "smew")[0]["user_id"] == "smew-claude-opus-karanslinux"
-    assert restore.find_agent(rows, "smew-claude-opus-karanslinux")[0]["user_id"] == "smew-claude-opus-karanslinux"
+    assert restore.find_agent(rows, "smew")[0]["user_id"] == "smew-claude-opus-willowlinux"
+    assert restore.find_agent(rows, "smew-claude-opus-willowlinux")[0]["user_id"] == "smew-claude-opus-willowlinux"
     assert restore.find_agent(rows, "otter")[0]["user_id"] == "otter"  # exact beats a prefix
     assert restore.find_agent(rows, "otter-codex") == (None, "otter-codex could mean otter-codex-a, otter-codex-b; give the full handle")
     assert restore.find_agent(rows, "smewl") == (None, "no agent named smewl")
@@ -404,16 +404,16 @@ def test_plan_one_resumes_into_its_own_pane_once_it_is_back_at_a_shell(tmp_path)
     # The folder the session ran in (from the snapshot), not where the shell is now.
     assert steps[0].target == "%5"
     assert steps[0].shown.startswith("cd /work/dir && claude --resume sid-1")
-    assert steps[0].agent["handle"] == "smew-claude-opus-karanslinux"
+    assert steps[0].agent["handle"] == "smew-claude-opus-willowlinux"
 
 
 def test_plan_one_refuses_what_it_must_not_touch(tmp_path):
     write_snapshot(tmp_path)
     plan = lambda r, live=(), running=frozenset(): restore.plan_one(r, list(live), "here", "srv", set(running), tmp_path)
     assert plan(hub_row(), [live_pane(command="vim")]) == ([], "its pane %5 is running vim; restore leaves it alone")
-    assert plan(hub_row(), running={"sid-1"})[1].startswith("smew-claude-opus-karanslinux is already running")
-    assert plan(hub_row(node="mac"))[1] == "smew-claude-opus-karanslinux runs on mac; run restore there"
-    assert plan(hub_row(agent_id=None))[1] == "smew-claude-opus-karanslinux has no saved session to resume"
+    assert plan(hub_row(), running={"sid-1"})[1].startswith("smew-claude-opus-willowlinux is already running")
+    assert plan(hub_row(node="mac"))[1] == "smew-claude-opus-willowlinux runs on mac; run restore there"
+    assert plan(hub_row(agent_id=None))[1] == "smew-claude-opus-willowlinux has no saved session to resume"
     assert plan(hub_row(flavor="generic"))[1] == "no resume command for generic"
     steps, why = restore.plan_one(hub_row(), [], "here", "srv", set(), tmp_path / "none")
     assert steps == [] and "knows its folder" in why

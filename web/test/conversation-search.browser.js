@@ -195,8 +195,8 @@ test('a peer link opens agent chats and a hole between different peer conversati
     if (id === hit.id) return hit;
     const peer = id >= 1400;
     return {
-      id, sender: peer ? (id % 2 ? 'stoat' : 'numbat-claude-opus-karansmbp') : (id % 2 ? 'ferret' : 'stoat'),
-      recipient: peer ? (id % 2 ? 'numbat-claude-opus-karansmbp' : 'stoat') : (id % 2 ? 'stoat' : 'ferret'),
+      id, sender: peer ? (id % 2 ? 'stoat' : 'numbat-claude-opus-willowmbp') : (id % 2 ? 'ferret' : 'stoat'),
+      recipient: peer ? (id % 2 ? 'numbat-claude-opus-willowmbp' : 'stoat') : (id % 2 ? 'stoat' : 'ferret'),
       content: `message ${id}`, ts: state.now - 7000 + i, status: 'delivered', attachments: [],
     };
   });

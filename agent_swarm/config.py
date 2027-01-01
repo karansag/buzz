@@ -199,7 +199,7 @@ def hostname() -> str:
 
 def _node_name(raw: str) -> str:
     # The hub stores node names the way it stores handles, lowercase, so a
-    # machine whose hostname has capitals (macOS: "Karans-MBP") must report
+    # machine whose hostname has capitals (macOS: "Willow-MBP") must report
     # itself the same way or it won't match its own enrolment.
     return raw.strip().lower()
 
@@ -218,7 +218,7 @@ def _remember_node(file: dict, node: str) -> str:
     """Save a hostname-derived node name the first time it is worked out.
 
     Agents are identified by pane and node, and macOS changes the hostname
-    with the network (Karans-MBP one day, Karans-MacBook-Pro the next), so a
+    with the network (Willow-MBP one day, Willow-MacBook-Pro the next), so a
     name re-read from the hostname on every command can drift away from the
     registrations and leave every agent on the machine unable to send. Only
     the file's own values are written back, never environment overrides; if

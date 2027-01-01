@@ -580,7 +580,7 @@ class FakeAgy:
     def capture(self, pane, tmux_server, colors=False):
         if self.running:
             return f"─────\n>\n─────\n? for shortcuts{' ' * 40}{self.model}\n", None
-        return "karan@host:~$ \n", None
+        return "sam@host:~$ \n", None
 
     def snapshot(self):
         return nodes.PaneSnapshot(None, frozenset({"%9"}), frozenset({"%9"}) if self.running else frozenset(), {})

@@ -212,7 +212,7 @@ def test_a_transcript_is_read_only_for_an_agent_registered_and_running_there(far
     mac = far.mac
     rows = mac.executor.recipients()
     row = next(r for r in rows if r["user_id"] == "puffin")
-    change = {"another session": {"agent_id": "fake-session-2"}, "another machine": {"node": "raspberrypi"},
+    change = {"another session": {"agent_id": "fake-session-2"}, "another machine": {"node": "garden-pi"},
               "another pane": {"tmux_pane": "%7"}}.get(case)
     if change:
         mac.executor.recipients = lambda: [{**row, **change}]

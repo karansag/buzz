@@ -268,7 +268,7 @@ for (const anchoring of [true, false]) test(`the card in hand keeps its place an
 });
 
 test('at 390px a long name leaves a finished task most of its row', async () => {
-  const name = 'retired-20261229-smew-claude-opus-karanslinux';
+  const name = 'retired-20261229-smew-claude-opus-willowlinux';
   const { page, errors } = await open(390, { change: state => {
     for (const t of state.tasks) if (t.status === 'done') t.assignee = name;
   } });

@@ -13,7 +13,7 @@ const setup = (width, height, touch = true) => openMocked(browser, width, height
 test('team strip and Alt+] / Alt+[ switch teammates, keeping the draft and the cursor', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   state.messages.push(
-    { id: 3, sender: 'numbat-claude-opus-karansmbp', recipient: 'stoat', content: 'peer note', ts: state.now, status: 'delivered', attachments: [] });
+    { id: 3, sender: 'numbat-claude-opus-willowmbp', recipient: 'stoat', content: 'peer note', ts: state.now, status: 'delivered', attachments: [] });
   try {
     await page.goto(base + '#/agent/stoat');
     await page.waitForSelector('.team-strip');
@@ -23,10 +23,10 @@ test('team strip and Alt+] / Alt+[ switch teammates, keeping the draft and the c
     await box.fill('draft for stoat');
     await box.focus();
     await page.keyboard.press('Alt+BracketRight');
-    await page.waitForFunction(() => location.hash === '#/agent/hoopoe-codex-gpt5-karanslinux');
+    await page.waitForFunction(() => location.hash === '#/agent/hoopoe-codex-gpt5-willowlinux');
     // A changed URL can still have the previous agent's focused composer.
     // Wait for the destination page before sending the next shortcut.
-    await page.waitForFunction(() => document.querySelector('.fhead .nm')?.textContent.startsWith('hoopoe-codex-gpt5-karanslinux'));
+    await page.waitForFunction(() => document.querySelector('.fhead .nm')?.textContent.startsWith('hoopoe-codex-gpt5-willowlinux'));
     await page.waitForFunction(() => !!document.activeElement?.closest('.thread .composer'));
     await page.keyboard.press('Alt+BracketLeft');
     await page.waitForFunction(() => location.hash === '#/agent/stoat');
@@ -34,7 +34,7 @@ test('team strip and Alt+] / Alt+[ switch teammates, keeping the draft and the c
     // A conversation between two agents links to the other agent's page.
     await page.getByRole('button', {name:'Show agent chats', exact:true}).click();
     await page.locator('.thread-goto').click();
-    await page.waitForFunction(() => location.hash === '#/agent/numbat-claude-opus-karansmbp');
+    await page.waitForFunction(() => location.hash === '#/agent/numbat-claude-opus-willowmbp');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -48,9 +48,9 @@ test('two quick Alt+] presses step two teammates', async () => {
     // so it was dropped (#542). Do not add a wait here; it would hide that.
     await page.keyboard.press('Alt+BracketRight');
     await page.keyboard.press('Alt+BracketRight');
-    await page.waitForFunction(() => location.hash === '#/agent/numbat-claude-opus-karansmbp');
+    await page.waitForFunction(() => location.hash === '#/agent/numbat-claude-opus-willowmbp');
     await page.waitForTimeout(300);
-    assert.equal(await page.evaluate(() => location.hash), '#/agent/numbat-claude-opus-karansmbp');
+    assert.equal(await page.evaluate(() => location.hash), '#/agent/numbat-claude-opus-willowmbp');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -58,8 +58,8 @@ for (const width of [390, 1500]) {
   test(`dragging sidebar teams persists their order at ${width}px`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
     state.teams[0].name = 'payments';
-    state.recipients.find(r => r.user_id === 'numbat-claude-opus-karansmbp').team_id = 2;
-    state.teams.push({ id: 2, name: 'research', queen: 'numbat-claude-opus-karansmbp', members: ['numbat-claude-opus-karansmbp'] });
+    state.recipients.find(r => r.user_id === 'numbat-claude-opus-willowmbp').team_id = 2;
+    state.teams.push({ id: 2, name: 'research', queen: 'numbat-claude-opus-willowmbp', members: ['numbat-claude-opus-willowmbp'] });
     const reorders = [];
     await page.route('**/teams/reorder', route => {
       const body = route.request().postDataJSON();
@@ -161,7 +161,7 @@ for (const width of [390, 1500]) {
   test(`a team queen wears a crown in every list and picker: ${width}`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
     const roster = width < 500 ? '#overview-agents' : '#agent-sidebar';
-    const numbat = 'numbat-claude-opus-karansmbp';
+    const numbat = 'numbat-claude-opus-willowmbp';
     // A second team with no queen: the roster says so instead of staying silent.
     state.teams.push({ id: 2, name: 'leaderless', queen: null, members: ['jerboa'] });
     state.recipients.find(r => r.user_id === 'jerboa').team_id = 2;
@@ -248,7 +248,7 @@ for (const width of [390, 1500]) {
 for (const width of [390, 1500]) {
   test(`the crown follows team data: promotion, clearing and an offline queen: ${width}`, async () => {
     const { page, state, errors } = await setup(width, 900, width < 500);
-    const numbat = 'numbat-claude-opus-karansmbp';
+    const numbat = 'numbat-claude-opus-willowmbp';
     const crownCount = (scope) => page.locator(`${scope} .crown:not(.supervisor)`).count();
     try {
       await page.goto(base + '#/agent/stoat');

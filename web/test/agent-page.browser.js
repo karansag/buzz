@@ -74,7 +74,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
 }
 test('offline agents show per team and can be retired, there or from their page', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
-  const ghost = { user_id: 'old-ghost', node: 'karans-linux', flavor: 'claude', pane_alive: false, team_id: 1, registered_at: state.now - 9000, summaries: [] };
+  const ghost = { user_id: 'old-ghost', node: 'willow-linux', flavor: 'claude', pane_alive: false, team_id: 1, registered_at: state.now - 9000, summaries: [] };
   state.recipients.push(ghost);
   const asked = [];
   await page.route('**/recipients/retire', async r => {
@@ -186,7 +186,7 @@ test('detail stop confirms, handles failure, retries, and keeps history on the p
     assert.equal(calls, 0);
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'stop agent');
     await stop.click();
-    assert.match(await answer(page), /stoat on karans-linux/);
+    assert.match(await answer(page), /stoat on willow-linux/);
     await page.getByText('Stop not confirmed. Check the agent\'s status before retrying.', { exact: true }).waitFor();
     assert.equal(await stop.isEnabled(), true);
     await stop.click();
@@ -251,7 +251,7 @@ test('compact and stop ask in the page: Esc cancels, Enter confirms, errors show
     const stop = page.locator('.fhead').getByRole('button', { name: 'stop agent', exact: true });
     await stop.click();
     await dialog.waitFor();
-    assert.match(await dialog.locator('.page-dialog-message').textContent(), /^Stop stoat on karans-linux\? /);
+    assert.match(await dialog.locator('.page-dialog-message').textContent(), /^Stop stoat on willow-linux\? /);
     await page.keyboard.press('Enter');
     await page.getByText('Agent stopped. Messages and tasks are kept.', { exact: true }).waitFor();
     assert.deepEqual(stops, ['POST']);
@@ -522,8 +522,8 @@ for (const platform of ['MacIntel','Linux x86_64']) {
 }
 test('the spawn form offers each machine its own start folders and sends the pick', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
-  state.nodes[0].spawn_dirs = ['~/agents', '~/oa/marin'];
-  state.nodes[1].spawn_dirs = ['~/agents', '~/marin'];
+  state.nodes[0].spawn_dirs = ['~/agents', '~/work/orchard'];
+  state.nodes[1].spawn_dirs = ['~/agents', '~/orchard'];
   await page.route('**/api/spawn-options', r => r.fulfill({ json: { harnesses: [
     { flavor: 'claude', models: [] }, { flavor: 'codex', models: [] }] } }));
   const sent = [];
@@ -534,27 +534,27 @@ test('the spawn form offers each machine its own start folders and sends the pic
     const form = page.locator('#agent-sidebar form.spawn');
     const folder = form.locator('select[title="start folder"]');
     await folder.waitFor();
-    assert.deepEqual(await folder.locator('option').allTextContents(), ['~/agents', '~/oa/marin']);
-    await folder.selectOption('~/oa/marin');
+    assert.deepEqual(await folder.locator('option').allTextContents(), ['~/agents', '~/work/orchard']);
+    await folder.selectOption('~/work/orchard');
     await form.locator('button[type=submit]').click();
     for (let i = 0; i < 20 && sent.length < 1; i++) await page.waitForTimeout(50);
-    await form.locator('select[title="machine"]').selectOption('karans-mbp');
-    // ~/oa/marin is not a Mac folder, so the pick falls back to the Mac's first.
-    assert.deepEqual(await folder.locator('option').allTextContents(), ['~/agents', '~/marin']);
+    await form.locator('select[title="machine"]').selectOption('willow-mbp');
+    // ~/work/orchard is not a Mac folder, so the pick falls back to the Mac's first.
+    assert.deepEqual(await folder.locator('option').allTextContents(), ['~/agents', '~/orchard']);
     assert.equal(await folder.inputValue(), '~/agents');
     await form.locator('button[type=submit]').click();
     await form.locator('button[type=submit]', { hasText: 'spawn agent' }).waitFor();
     for (let i = 0; i < 20 && sent.length < 2; i++) await page.waitForTimeout(50);
-    assert.equal(sent[0].cwd, '~/oa/marin');
+    assert.equal(sent[0].cwd, '~/work/orchard');
     // The default model sends no model, and there is no permission choice to send.
     assert.equal(sent[0].model, null);
     assert.ok(!('permissions' in sent[0]));
     assert.equal(sent[0].node, undefined);
-    assert.deepEqual([sent[1].node, sent[1].cwd], ['karans-mbp', '~/agents']);
+    assert.deepEqual([sent[1].node, sent[1].cwd], ['willow-mbp', '~/agents']);
     // A machine that lists none shows no folder choice and sends none.
     state.nodes[1].spawn_dirs = [];
     await page.reload();
-    await form.locator('select[title="machine"]').selectOption('karans-mbp');
+    await form.locator('select[title="machine"]').selectOption('willow-mbp');
     assert.equal(await folder.count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -564,9 +564,9 @@ test('the spawn form offers Rex where a Rex server answers and says why not else
   await page.route('**/api/spawn-options', r => r.fulfill({ json: {
     harnesses: [{ flavor: 'claude', models: [] }],
     terminals: {
-      'karans-linux': [{ name: 'tmux', available: true, reason: null },
+      'willow-linux': [{ name: 'tmux', available: true, reason: null },
         { name: 'rex', available: false, reason: 'no Rex server answers' }],
-      'karans-mbp': [{ name: 'tmux', available: true, reason: null },
+      'willow-mbp': [{ name: 'tmux', available: true, reason: null },
         { name: 'rex', available: true, reason: null }],
     } } }));
   const sent = [];
@@ -585,14 +585,14 @@ test('the spawn form offers Rex where a Rex server answers and says why not else
     for (let i = 0; i < 20 && sent.length < 1; i++) await page.waitForTimeout(50);
     // tmux, the default, sends no terminal.
     assert.ok(!('terminal' in sent[0]));
-    await form.locator('select[title="machine"]').selectOption('karans-mbp');
+    await form.locator('select[title="machine"]').selectOption('willow-mbp');
     assert.equal(await rex.isDisabled(), false);
     assert.equal(await rex.textContent(), 'Rex');
     await term.selectOption('rex');
     await form.locator('button[type=submit]', { hasText: 'spawn agent' }).waitFor();
     await form.locator('button[type=submit]').click();
     for (let i = 0; i < 20 && sent.length < 2; i++) await page.waitForTimeout(50);
-    assert.deepEqual([sent[1].node, sent[1].terminal], ['karans-mbp', 'rex']);
+    assert.deepEqual([sent[1].node, sent[1].terminal], ['willow-mbp', 'rex']);
     // Back on a machine where Rex cannot start one, the pick falls back to tmux.
     await form.locator('select[title="machine"]').selectOption('');
     assert.equal(await term.inputValue(), 'tmux');
@@ -605,7 +605,7 @@ test('a Rex pick survives Rex going away on the same machine and blocks the spaw
   let rexHere = { name: 'rex', available: true, reason: null };
   await page.route('**/api/spawn-options', r => r.fulfill({ json: {
     harnesses: [{ flavor: 'claude', models: [] }],
-    terminals: { 'karans-linux': [{ name: 'tmux', available: true, reason: null }, rexHere] } } }));
+    terminals: { 'willow-linux': [{ name: 'tmux', available: true, reason: null }, rexHere] } } }));
   const sent = [];
   await page.route('**/agents/spawn', r => { sent.push(r.request().postDataJSON());
     r.fulfill({ json: { ok: true, user_id: 'newbie', tmux_pane: '%9', launch: 'ok' } }); });
@@ -741,7 +741,7 @@ test('sidebar chip and tile tooltips prefer owner note and fall back to current 
     await chip.waitFor();
     await chip.hover();
     const title=await chip.getAttribute('title');
-    assert.match(title,/stoat · karans-linux · Codex · working/);
+    assert.match(title,/stoat · willow-linux · Codex · working/);
     assert.match(title,/📌 note: Pinned integration plan/);
     assert.doesNotMatch(title,/Current runtime fallback|old owner history/);
     const other=sidebar.locator(`.team-mate[href="#/agent/${names[1]}"]`);
@@ -854,7 +854,7 @@ for (const width of [390, 1280]) {
     const agent = state.recipients.find(r => r.user_id === 'stoat');
     agent.compact_command = '/compact';
     // Exercise a remote agent through the same hub endpoint.
-    agent.node = 'karans-mbp';
+    agent.node = 'willow-mbp';
     const requests = [];
     let activity = 'idle';
     let forcedError = false;
@@ -864,7 +864,7 @@ for (const width of [390, 1280]) {
       const payload = route.request().postDataJSON();
       requests.push(payload);
       if (activity === 'offline') {
-        return route.fulfill({ json: { ok: true, status: 'skipped', reason: 'cannot observe tmux on node karans-mbp' } });
+        return route.fulfill({ json: { ok: true, status: 'skipped', reason: 'cannot observe tmux on node willow-mbp' } });
       }
       if (activity === 'draft') {
         return route.fulfill({ json: { ok: true, status: 'skipped',
@@ -911,7 +911,7 @@ for (const width of [390, 1280]) {
 
       await restart.click();
       await apply.click();
-      await controls.getByRole('status').getByText('Restarted on karans-mbp in pane %100.').waitFor();
+      await controls.getByRole('status').getByText('Restarted on willow-mbp in pane %100.').waitFor();
       assert.deepEqual(requests.slice(1), [{ force: false, dry_run: true }, { force: false, dry_run: false }]);
 
       activity = 'draft';
@@ -1191,7 +1191,7 @@ for (const [width, touch] of [[390, true], [1440, false]]) test(`the tasks under
     assert.deepEqual([await line.getAttribute('aria-expanded'), await rows.count(), await history.count()], ['true', count.all, 1]);
     // Another agent starts closed; Back finds the first one open; a link closed.
     const go = hash => page.evaluate(h => { location.hash = h; }, hash);
-    await go('#/agent/hoopoe-codex-gpt5-karanslinux');
+    await go('#/agent/hoopoe-codex-gpt5-willowlinux');
     await page.locator('.nm', { hasText: 'hoopoe' }).waitFor();
     assert.equal(await rows.count(), 0);
     await page.goBack();

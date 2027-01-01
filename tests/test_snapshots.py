@@ -31,6 +31,7 @@ SNAPSHOT = {
 @pytest.fixture()
 def hub_and_node(tmp_path, monkeypatch):
     """A hub, its owner client, and a token for a machine called macbook."""
+    monkeypatch.setattr(config.socket, "gethostname", lambda: "willow-linux")
     monkeypatch.setattr(tmux, "server_id", lambda: "hub-srv")
     monkeypatch.setattr(tmux, "pane_table", lambda: {})
     monkeypatch.setattr(tmux, "resolve_pane", lambda target: (target, target))
@@ -88,7 +89,7 @@ def test_snapshot_bodies_are_checked(hub_and_node):
 
 def test_the_owner_posts_and_reads_the_hubs_own_snapshot(hub_and_node):
     owner, _ = hub_and_node
-    local = {**SNAPSHOT, "node": "karans-linux"}
+    local = {**SNAPSHOT, "node": "willow-linux"}
     assert owner.post("/nodes/snapshot", json={"snapshot": local}).status_code == 200
     # Without a node, the owner gets the hub machine's copy.
     assert owner.get("/nodes/snapshot").json() == local
