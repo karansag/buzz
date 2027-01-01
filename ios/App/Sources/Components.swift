@@ -14,21 +14,28 @@ struct Composer: View {
     @Binding var text: String
     let send: () -> Void
     @FocusState private var focused: Bool
+    @State private var editor = TabletField.Handle()
 
     var body: some View {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(alignment: .bottom, spacing: 6) {
-            TextField(
-                prompt, text: $text, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
-            )
-            .focused($focused)
-            .lineLimit(1...6)
+            Group {
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    TabletField(text: $text, prompt: prompt, palette: palette, handle: editor, send: send)
+                } else {
+                    TextField(
+                        prompt, text: $text, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
+                    )
+                    .focused($focused)
+                    .lineLimit(1...6)
+                }
+            }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .inputSurface(palette, radius: 12)
             .accessibilityIdentifier("composer")
             Button {
-                send()
+                if let view = editor.view { view.submit() } else { send() }
                 if text.isEmpty { focused = false }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")

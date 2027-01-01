@@ -1,4 +1,4 @@
-# Buzz for iPhone
+# Buzz for iPhone and iPad
 
 [Install Buzz through TestFlight or Xcode](iPhone.org)
 
@@ -6,6 +6,12 @@
 - `App`: the SwiftUI views on top of it.
 
 The phone reaches the hub as Safari does: over the `https://` address that `tailscale serve` gives it. Tailscale says who is asking; the app has no login and no token.
+
+On iPad, Return sends, Shift+Return adds a line and Escape leaves the draft
+in the field. **Real hardware keyboard untested.** The tests run with the
+simulator’s hardware keyboard turned off, so they do not press real keys.
+They exercise the editor handler directly
+and use the software keyboard and send arrow for the full conversation.
 
 ## Requests
 

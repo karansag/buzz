@@ -1,0 +1,58 @@
+import SwiftUI
+import UIKit
+import XCTest
+
+// The simulator's software keyboard does not reliably generate UIPress
+// events. Exercise the same editor and HID handler used by pressesBegan.
+private final class ProbeEditor: TabletEditor {
+    var leftField = false
+    var composing = false
+
+    override func resignFirstResponder() -> Bool {
+        leftField = true
+        return true
+    }
+
+    override var markedTextRange: UITextRange? {
+        composing ? textRange(from: beginningOfDocument, to: endOfDocument) : nil
+    }
+}
+
+@MainActor private final class TestDraft {
+    var draft = "Dawn"
+    var sent: [String] = []
+}
+
+extension Tablet {
+    @MainActor
+    func testEditorKeys() {
+        let editor = ProbeEditor()
+        editor.delegate = editor
+        let state = TestDraft()
+        editor.draft = Binding(get: { state.draft }, set: { state.draft = $0 })
+        editor.send = {
+            state.sent.append(state.draft)
+            state.draft = ""
+        }
+        editor.text = state.draft
+        editor.selectedRange = NSRange(location: 4, length: 0)
+        editor.composing = true
+        XCTAssertNotNil(editor.markedTextRange)
+        XCTAssertFalse(editor.handleKey(.keyboardReturnOrEnter, flags: []))
+        XCTAssertFalse(editor.handleKey(.keyboardEscape, flags: []))
+        XCTAssertFalse(editor.leftField)
+        editor.composing = false
+        XCTAssertFalse(editor.handleKey(.keyboardReturnOrEnter, flags: .command))
+        XCTAssertTrue(editor.handleKey(.keyboardReturnOrEnter, flags: .shift))
+        XCTAssertEqual(editor.text, "Dawn\n")
+        XCTAssertEqual(state.draft, "Dawn\n")
+        XCTAssertTrue(editor.handleKey(.keyboardEscape, flags: []))
+        XCTAssertTrue(editor.leftField)
+        XCTAssertEqual(state.draft, "Dawn\n")
+        XCTAssertTrue(state.sent.isEmpty)
+        XCTAssertTrue(editor.handleKey(.keyboardReturnOrEnter, flags: []))
+        XCTAssertTrue(editor.text.isEmpty && state.draft.isEmpty)
+        XCTAssertTrue(editor.handleKey(.keyboardReturnOrEnter, flags: []))
+        XCTAssertEqual(state.sent, ["Dawn\n"])
+    }
+}
