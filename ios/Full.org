@@ -257,6 +257,8 @@ Buzz's own page with the checks around it.
   stops all sound first.
 - Needs =NSMicrophoneUsageDescription=. The words are made by the hub's own
   service. Reading aloud uses xAI through the hub, as on the page.
+- Known: two windows on the iPad share one hub. When both show the same chat,
+  closing one stops a recording or a reading in the other. No words are lost.
 
 ** Attachments
 
