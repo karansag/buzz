@@ -87,6 +87,20 @@ final class PhoneTests: XCTestCase {
         try XCTSkipIf(pad, "only on the iPhone")
     }
 
+    /// The bar of tabs floats over the list. The last row must come out from under it.
+    @MainActor
+    func testLastRowAboveTheTabs() {
+        let app = launch("overview")
+        defer { app.terminate() }
+        element("alert-Dewdrop", in: app)
+        for _ in 0..<5 { app.swipeUp() }
+        let bar = app.tabBars.firstMatch
+        guard let row = app.cells.allElementsBoundByIndex.last else { return XCTFail("No rows") }
+        XCTAssertGreaterThan(row.frame.maxY, app.frame.midY, "The list is too short to tell")
+        XCTAssertLessThanOrEqual(row.frame.maxY, bar.frame.minY, "places: row \(row.frame), bar \(bar.frame)")
+        picture("phone-overview-end")
+    }
+
     @MainActor
     func testTabsAndTheirPaths() {
         let app = launch("overview")
