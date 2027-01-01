@@ -18,8 +18,11 @@ private struct SendingSheet<Fields: View>: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let problem { Notice(message: problem).accessibilityIdentifier("task-problem") }
-                fields()
+                Group {
+                    if let problem { Notice(message: problem).accessibilityIdentifier("task-problem") }
+                    fields()
+                }
+                .listRowBackground(palette.panel)
             }
             .disabled(isSending)
             .buzzTitle(title)

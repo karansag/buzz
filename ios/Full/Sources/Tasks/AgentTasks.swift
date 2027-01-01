@@ -26,5 +26,6 @@ struct AgentTasks: View {
                 }
                 .sheet(isPresented: $isAdding) { NewTaskSheet(hub: hub, place: .agent(name)) { _ in }.buzzTheme(palette) }
         }
+        .listRowBackground(palette.panel)
     }
 }
