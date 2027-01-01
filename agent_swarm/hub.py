@@ -231,14 +231,16 @@ class ActorFields(BaseModel):
 
 
 def protocol_brief(
-    user_id: str, peers: list[dict], owner_note: str | None = None, on_team: bool = False
+    user_id: str, peers: list[dict], owner_note: str | None = None, on_team: bool = False,
+    asks_queen_of: int | None = None, leads: bool = False,
 ) -> str:
     """A one-shot primer the agent sees in its register response.
 
     Tells the agent what inbound messages look like so a line appearing in
     its prompt doesn't get mistaken for user input. The paragraph about teams
     and their boards is only for agents that are on a team; the supervisor
-    sentence applies to everyone.
+    sentence applies to everyone. `asks_queen_of` is a worker's team, whose
+    queen gets its questions; `leads` says that the agent is a queen.
     """
 
     def _peer_line(p: dict) -> str:
@@ -273,6 +275,24 @@ def protocol_brief(
         "interrupting anyone. "
         if on_team else ""
     )
+    if asks_queen_of is not None:
+        decisions = (
+            f"For a decision you need, ask your queen: `buzz send --to-queen {asks_queen_of} --message \"...\"`. "
+            "The queen asks the owner what only the owner can decide. Ask the owner yourself only when you answer "
+            "the owner's own message: `--to owner --reply-to <message-id> --asks \"One question?\"`.\n"
+        )
+        blocking = ""
+    else:
+        decisions = (
+            "For a decision you need, add --asks \"One question?\" to buzz send --to owner or buzz notify; "
+            "to reword one that is still open, add --replaces ID. Skip offers.\n"
+        )
+        blocking = ", or a decision blocking you"
+    if leads:
+        decisions += (
+            "Your team's questions for the owner come to you first. Answer them, and pass on only what the owner "
+            "must decide, with the background in your own message.\n"
+        )
     return (
         f"You are registered as '{user_id}'.\n"
         f"{owner_note_line}"
@@ -296,11 +316,9 @@ def protocol_brief(
         "message to a file and send it with `--message \"$(cat file)\"` so pipes "
         "and quotes survive the shell. To show a picture, add `--attach PATH` "
         "(repeatable; hub machine only); Markdown images do not render.\n"
-        "For a decision you need, add --asks \"One question?\" to buzz send --to owner or buzz notify; "
-        "to reword one that is still open, add --replaces ID. Skip offers.\n"
+        f"{decisions}"
         "Use `buzz notify \"text\"` (optional `--context`) only for something "
-        "the owner is waiting on: a long job finished or failed, or a decision "
-        "blocking you. Never use it for progress updates. Limit: one per five "
+        f"the owner is waiting on: a long job finished or failed{blocking}. Never use it for progress updates. Limit: one per five "
         "minutes and six per UTC day per agent; if refused, send a normal "
         "message instead.\n"
         "\n"
@@ -1601,6 +1619,7 @@ class Hub:
         reply_original: dict | None = None,
         owner_reply_reminder: bool = True,
         owner_seen: int | None = None,
+        asks: str | None = None,
     ) -> tuple[int, str, str | None]:
         """Store a message as held, then deliver the agent's queue up to it.
 
@@ -1620,7 +1639,7 @@ class Hub:
                 delivery_error=HELD_QUEUED, attachments=files, client_id=client_id, reply_to=reply_to,
                 reminder=owner_reply_reminder, owner_seen=owner_seen,
                 lineage=(db.get_recipient(self.conn, recipient["user_id"]) or recipient).get("lineage"),
-                sender_lineage=lineage, sender_session=session,
+                sender_lineage=lineage, sender_session=session, asks=asks,
             )
         except db.DuplicateMessage as dup:
             self.require_same(dup.existing, recipient["user_id"], content, context, files, reply_to)
@@ -1962,6 +1981,9 @@ class Hub:
                 except sqlite3.Error:
                     log.exception("could not read board hint for %s", user_id)
             suffix = "\n\n" + hint[1] if hint else ""
+            if db.questions.for_owner(self.conn, row["id"]):
+                suffix = (f"\n\n(Buzz gives you this question for the owner. Answer {sender}, or ask the "
+                          "owner with the background in your own message.)" + suffix)
             content = tmux.quoted(row["content"]) if service_credentials.is_service(sender) else row["content"]
             body = tmux.format_message(sender, row.get("context"), reply_note + content + suffix,
                                        owner_reply_reminder=reminder)

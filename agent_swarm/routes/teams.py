@@ -77,7 +77,7 @@ def _queen_prompt(team: dict, objective: str, previous_queen: str | None = None)
         "You are the owner's coordination point for this team until the owner "
         "ends or changes the role. Now tell each teammate, with context "
         "queen-status: you coordinate this team for this objective, their task "
-        "coordination goes through you, and they should read the team board "
+        "coordination and their questions for the owner go through you, and they should read the team board "
         "with `buzz board` at task boundaries.\n\n"
         "Split the objective into concrete tasks. Create and assign them with "
         "buzz task-create and buzz task-update; record ordering with "
@@ -93,7 +93,9 @@ def _queen_prompt(team: dict, objective: str, previous_queen: str | None = None)
         "worktree and record it on the task. Track progress, dependencies, "
         "stopped agents, commits, tests, and integration; integrate one branch "
         "at a time. Keep the owner informed of material progress and decisions, "
-        "and ask before changing scope or the definition of done. Coordinate "
+        "and ask before changing scope or the definition of done. A question that "
+        "a teammate has for the owner comes to you first: answer it, and pass on "
+        "only what the owner must decide, with the background. Coordinate "
         f"only your own team.\n\n{ROLE_FOOTER} replace or demote you at any time."
     )
 

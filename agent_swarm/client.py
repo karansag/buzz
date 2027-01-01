@@ -1934,7 +1934,8 @@ def main(argv: list[str] | None = None) -> int:
     ntf.add_argument("--as-service", metavar="NAME", help="use a service credential")
     ntf.set_defaults(func=cmd_notify)
     for command in (snd, ntf):
-        command.add_argument("--asks", help="one decision needed from the owner, not an offer")
+        command.add_argument("--asks", help="one decision needed from the owner, not an offer. A team member's goes to its queen, "
+                             "unless it answers the owner (send --reply-to)")
         command.add_argument("--replaces", type=int, metavar="ID",
                              help="with --asks: your open question that this one asks again in other words")
     token = sub.add_parser("waiting-token", help="owner only, create or rotate the local brief credential")

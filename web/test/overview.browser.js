@@ -341,6 +341,25 @@ test('nothing waits: the page says so, and machines that are fine take no room',
   } finally { await page.close(); }
 });
 
+test('a question that the hub does not list is no card and no line; it is in the chat', async () => {
+  // What a worker writes that its queen gets to answer: the page does not look for question marks itself.
+  const words = 'Run 6 is done. Shall I start run 7?';
+  const { page, errors } = await open(390, { change: state => {
+    state.waiting = state.waiting.filter(w => w.user_id !== 'bravo-3');
+    state.messages.push({ id: 905, sender: 'bravo-3', recipient: 'owner', ts: now - 30, status: 'delivered', content: words, context: null, attachments: [] });
+  } });
+  try {
+    assert.deepEqual(await page.locator('.need-name').allTextContents(), ['alpha-2', 'owl', 'alpha-1', 'bravo-2', 'charlie-2']);
+    await page.locator('.need-rest summary').click();
+    assert.match(await page.locator('.need-rest').innerText(), /2 more chats end[\s\S]*fox/);
+    assert.ok(!(await page.locator('.need-rest').innerText()).includes('bravo-3'));
+    assert.ok(!(await page.locator('body').innerText()).includes('Shall I start run 7?'));
+    await page.goto(`${base}#/agent/bravo-3`);
+    await page.getByText(words).first().waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await page.close(); }
+});
+
 test('a machine that is away has a line, also without agents', async () => {
   const { page } = await open();
   try { assert.deepEqual(await page.locator('.machine-lines li').allTextContents(), ['attic is away, last here 2h ago · 0 agents']); } finally { await page.close(); }

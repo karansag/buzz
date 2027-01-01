@@ -13,10 +13,9 @@ import re
 import sqlite3
 import time
 
-from . import decisions, scan
+from . import decisions, questions, scan
 
 SNIPPET = 300
-_MARKED: dict[str, float] = {}  # by database file; it never changes
 # What can hold a "?" without asking: code, addresses, quoted lines.
 _NOT_SPOKEN = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`|https?://\S+|^\s*>.*$", re.S | re.M)
 
@@ -59,29 +58,17 @@ def waiting(conn: sqlite3.Connection) -> list[dict]:
             + [e for e in listed if e["maybe_answered"]] + closed)
 
 
-def _marked_since(conn: sqlite3.Connection) -> float:
-    """When the hub began to mark what the owner wrote (`owner_seen`). Before
-    that, nothing tells the owner's messages from the hub's own in their name."""
-    path = conn.execute("PRAGMA database_list").fetchone()["file"]
-    if path not in _MARKED:
-        row = conn.execute(
-            "SELECT ts FROM messages INDEXED BY idx_messages_sender_recipient_ts "
-            "WHERE sender='owner' AND owner_seen IS NOT NULL ORDER BY id LIMIT 1").fetchone()
-        if not row:
-            return float("inf")
-        _MARKED[path] = row["ts"]
-    return _MARKED[path]
-
-
 def unanswered(conn: sqlite3.Connection) -> list[dict]:
     """One entry per registered agent whose chat ends with its own message,
     newest first: `why` is "question" (all of it) or "last" (the start of it).
 
     A notification that asks still waits when the agent wrote on after it.
-    Messages on the list of questions, open or settled, are not in it.
+    Messages on the list of questions, open or settled, are not in it. Of a
+    worker, only its answers to the owner and the hub's alerts are; a question
+    in such an answer waits, whatever the worker wrote after it.
     """
     found = []
-    marked = _marked_since(conn)
+    marked = questions.marked_since(conn)
     listed = lambda mid: conn.execute("SELECT 1 FROM waiting_entries WHERE message_id=?", (mid,)).fetchone() is not None
     for (user,) in conn.execute("SELECT user_id FROM recipients WHERE user_id<>'owner'").fetchall():
         # A message that never reached the agent is no answer, and a ping or a
@@ -102,13 +89,20 @@ def unanswered(conn: sqlite3.Connection) -> list[dict]:
             if not row:
                 break
         rows = conn.execute(
-            "SELECT id, ts, content, context, notify, attachments FROM messages INDEXED BY idx_messages_recipient_sender_ts "
+            "SELECT id, ts, content, context, notify, reply_to, attachments FROM messages INDEXED BY idx_messages_recipient_sender_ts "
             "WHERE recipient='owner' AND sender=? AND ts>=? AND (ts, id)>(?, ?) ORDER BY ts DESC, id DESC LIMIT 50",
             (user, since[0], *since)).fetchall()
         if not rows or listed(rows[0]["id"]):
             continue
-        asked = next((r for i, r in enumerate(rows) if (i == 0 or r["notify"]) and asks(r["content"]) and not listed(r["id"])), None)
+        worker = questions.queen_of(conn, user)
+        answers = questions.answers(conn, user, rows) if worker else set()
+        shown = lambda r: not worker or r["id"] in answers or r["context"] in questions.ALERTS
+        asked = next((r for i, r in enumerate(rows) if (i == 0 or r["notify"] or r["id"] in answers)
+                      and shown(r) and asks(r["content"]) and not listed(r["id"])), None)
+        if not asked and not shown(rows[0]):
+            continue
         message = dict(asked or rows[0])
+        del message["reply_to"]
         message["attachments"] = json.loads(message["attachments"] or "[]")
         if not asked:
             message["content"] = message["content"][:SNIPPET]

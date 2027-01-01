@@ -118,6 +118,9 @@ def record_message(
     raised instead of recording a second message. A failed message keeps
     its client id; sending it again queues that row again (held.hold_failed).
     WithdrawnMessage is raised for one the owner discarded before it arrived.
+
+    `asks` is the sender's question for the owner. Only a message to the owner
+    puts it on the list; a worker's goes to its queen (db.questions).
     """
     if status not in MESSAGE_STATUSES:
         raise ValueError(f"invalid message status: {status}")
@@ -159,7 +162,7 @@ def record_message(
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)
-    if asks:
+    if asks and recipient == "owner":
         decisions.marked(conn, cur.lastrowid, sender, asks, now, notify=bool(notify), replaces=replaces)
     return int(cur.lastrowid)
 

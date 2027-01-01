@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from agent_swarm import client as cli, db, service_credentials
 from agent_swarm.db import scan, services
-from tests.test_decisions import ask, answer, items
+from tests.test_decisions import anyone_asks_the_owner, ask, answer, items  # noqa: F401
 from tests.test_supervisor_admin import swarm, GALAGO, HERON  # noqa: F401
 
 TOKEN = scan.PREFIX + "q" * 43

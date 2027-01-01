@@ -168,6 +168,13 @@ AGAIN = "asked again in message "
 _AGAIN = f"o.state='not_needed' AND o.close_reason='{AGAIN}'||o.reply_message_id"
 
 
+def again(conn, sender, question, replaces):
+    """The agent's open questions that this one asks again."""
+    return [r for r in conn.execute(
+        "SELECT * FROM waiting_entries WHERE source_agent=? AND state='open' ORDER BY id", (sender,))
+        if r["id"] == replaces or same(r["action_needed"]) == same(question)]
+
+
 def marked(conn, mid, sender, question, ts, notify=False, replaces=None):
     """Put a sent question on the list, in the place of the agent's open ones
     with the same text and of the one that it names."""
@@ -176,9 +183,7 @@ def marked(conn, mid, sender, question, ts, notify=False, replaces=None):
     conn.execute("SAVEPOINT question")
     try:
         question = plain(question)
-        old = [r for r in conn.execute(
-            "SELECT * FROM waiting_entries WHERE source_agent=? AND state='open' ORDER BY id", (sender,))
-            if r["id"] == replaces or same(r["action_needed"]) == same(question)]
+        old = again(conn, sender, question, replaces)
         for row in old:
             change(conn, row["id"], row["version"], "not_needed", sender, reason=f"{AGAIN}{mid}", reply=mid)
         # A task's question stays one: with its link, and closed with the task.

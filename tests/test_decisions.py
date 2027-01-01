@@ -5,10 +5,16 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from agent_swarm import client as cli, db
-from agent_swarm.db import decisions
+from agent_swarm.db import decisions, questions
 from tests.test_supervisor_admin import swarm, acting, HERON, GALAGO, MOLE  # noqa: F401
 
 VOLE = acting("0:1.0")
+
+
+@pytest.fixture(autouse=True)
+def anyone_asks_the_owner(monkeypatch):
+    """How the list works, whoever asks. Who may: test_worker_questions.py."""
+    monkeypatch.setattr(questions, "queen_of", lambda conn, agent: None)
 
 
 def ask(c, text="Start run 7?", **kw):

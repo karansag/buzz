@@ -631,6 +631,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 if db.held.held_count(hub.conn, user_id) or user_id in db.held.first_pending(hub.conn):
                     hub.wake_drain(user_id)
         peers = [r for r in hub.annotated_recipients() if r["user_id"] != user_id]
+        worker = db.questions.queen_of(hub.conn, user_id)
         return {
             "ok": True,
             "user_id": user_id,
@@ -652,6 +653,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "protocol_brief": protocol_brief(
                 user_id, peers, registered.get("owner_note") if registered else None,
                 on_team=bool(registered and registered.get("team_id") is not None),
+                asks_queen_of=worker and worker["team_id"],
+                leads=any(t["queen"] == user_id for t in db.list_teams(hub.conn)),
             ),
         }
 

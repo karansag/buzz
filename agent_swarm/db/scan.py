@@ -6,8 +6,8 @@ import hashlib
 import json
 import time
 
-from .. import deaths, service_credentials, stuck
-from . import decisions as entries
+from .. import service_credentials
+from . import decisions as entries, questions
 from .connection import _writes
 from .nodes import hash_token
 
@@ -99,6 +99,9 @@ def _found(conn, op, through):
         r["origin"] != "brief" or r["owner_reopened"] or r["closed_by"] not in (None, BRIEF) for r in rows
     ):
         raise entries.Conflict("new keys blocked for this source")
+    if (questions.queen_of(conn, msg["sender"]) and msg["context"] not in questions.ALERTS
+            and not questions.answers_owner(conn, msg["sender"], msg["id"])):
+        return None  # a worker asks its queen: no card, and the rest of the batch counts
     ident = entries.insert(
         conn,
         agent=msg["sender"],
@@ -122,14 +125,12 @@ def _settle(conn, op, through, group):
     _editable(row, op.version)
     msg, _ = _source(conn, row["message_id"], through)
     if group == "resolved":
-        # Monitor notices appear in the agent's own chat under its name.
-        # Treat these contexts as reserved, even if an agent chose one.
         evidence = conn.execute(
             "SELECT m.sender FROM messages m JOIN recipients r ON r.user_id=m.sender "
             "WHERE m.id=? AND m.sender NOT IN ('owner','hub') AND m.recipient='owner' "
             "AND (m.context IS NULL OR m.context NOT IN (?,?,?)) "
             "AND m.status='delivered' AND m.id>? AND m.ts>? AND m.rev<=?",
-            (op.resolution_message_id, "attention", deaths.CONTEXT, stuck.CONTEXT, msg["id"], msg["ts"], through),
+            (op.resolution_message_id, *questions.ALERTS, msg["id"], msg["ts"], through),
         ).fetchone()
         if not evidence or evidence["sender"].startswith(service_credentials.HANDLE_PREFIX):
             raise entries.Conflict("need a later delivered agent message to the owner within this scan")
@@ -180,7 +181,7 @@ def submit(conn, token, batch):
                     ident = _found(conn, op, batch.through)
                 else:
                     ident = _settle(conn, op, batch.through, group)
-                if ident in touched:
+                if ident is not None and ident in touched:
                     raise entries.Conflict("entry repeated in this batch")
                 touched.add(ident)
             except entries.Conflict as exc:

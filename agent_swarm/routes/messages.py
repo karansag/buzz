@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -13,7 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db, service_credentials
 from .waiting import Id, offer
-from ..db import decisions, messages as message_store, services
+from ..db import decisions, messages as message_store, questions, services
+from ..db.waiting import asks as ends_with_question
 from ..hub import ActorFields, HELD_QUEUED, Hub, OWNER, Replayed, read_json
 
 log = logging.getLogger(__name__)
@@ -169,6 +171,13 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if not row or tuple(row) != (asks, notify):
             raise decisions.Conflict("client id already used with another question or send type")
 
+    def reply_hint(sender):
+        """How a worker answers what the owner wrote in the last day, if anything."""
+        last = questions.owners_last(hub.conn, sender)
+        if last and time.time() - last["ts"] < 86400:
+            return (f"If this answers the owner's message {last['id']}, send it again with buzz send --to owner "
+                    f"--reply-to {last['id']}")
+
     def hints(sender, content, asks, mid, replaces=None):
         lines, more = [], {}
         if asks is not None and not hub.conn.execute(
@@ -181,7 +190,14 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 lines.append(f"Message delivered. Question not added: limit {decisions.MAX_OPEN}. Close settled ones with buzz waiting.")
         elif asks and offer(asks):
             lines.append("Use --asks for a decision you need, not a courtesy offer.")
-        if not asks and content.rstrip().endswith("?"):
+        worker = questions.queen_of(hub.conn, sender)
+        if not asks and worker and not questions.answers_owner(hub.conn, sender, mid):
+            if ends_with_question(content):
+                lines.append("The owner's list does not show this question. Ask your queen: "
+                             f'buzz send --to-queen {worker["team_id"]} --message "..."')
+                if line := reply_hint(sender):
+                    lines.append(line + ".")
+        elif not asks and content.rstrip().endswith("?"):
             lines.append('For a decision, add --asks "One question?" to send or notify.')
         gone = decisions.replaced(hub.conn, mid) if asks else {}
         # The same short words can be another decision, and only the agent knows.
@@ -196,6 +212,72 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         elif hint := decisions.hint(hub.conn, sender):
             lines.append(hint)
         return {**({"hint": " ".join(lines)} if lines else {}), **more}
+
+    def ask_queen(sender, req, client_id=None, original=None) -> tuple[dict | None, str]:
+        """Give a worker's question for the owner to its queen: (the answer to
+        the worker, ""). (None, why) when the owner gets it, as do all other messages.
+
+        A repeated client id goes where the first attempt went.
+        """
+        if not (req.asks or "").strip():
+            return None, ""
+        files, reply_to = getattr(req, "attachments", []), original and original["id"]
+        content = _checked_content(with_question(req.content, req.asks), files)
+        if "\0" in content:
+            raise HTTPException(status_code=422, detail="message text must contain no NUL characters")
+        context = f"question for the owner from {sender}" + (f" · {req.context}" if req.context else "")
+        if earlier := client_id and db.message_by_client_id(hub.conn, sender, client_id):
+            if earlier["recipient"] == OWNER:
+                return None, ""
+            check_question(earlier["id"], req.asks, False)
+            queen = earlier["recipient"]
+            hub.require_same(earlier, earlier.get("requested_recipient") or queen, content, context, files, reply_to)
+            mid, status, err = hub.replayed(earlier)
+        else:
+            worker = questions.queen_of(hub.conn, sender)
+            if (not worker or questions.answers_owner(hub.conn, sender, reply_to=reply_to)
+                    or decisions.again(hub.conn, sender, req.asks, req.replaces)):
+                return None, ""
+            queen = worker["queen"]
+            row = db.get_recipient(hub.conn, queen)
+            node = hub.node_of(row)
+            if reason := hub.offline(row, node, hub.try_snapshot(node, fresh=True)):
+                return None, (f"This went to the owner: your queen {queen} cannot be reached "
+                              f"({reason.removeprefix('recipient offline: ')}).")
+            mid, status, err = hub.enqueue(sender, row, context, content, files, client_id, original, asks=req.asks)
+            if status == "held" and (row := db.get_recipient(hub.conn, queen)):
+                node = hub.node_of(row)
+                if reason := hub.offline(row, node, hub.try_snapshot(node, fresh=True)):
+                    # It stopped since the check. If the hub types it right now, wait for how that ends.
+                    db.held.cancel(hub.conn, mid)
+                    mid, status, err = hub.replayed(hub.withdrawn(mid))
+                    if status == "cancelled":  # by the hub, not by the owner
+                        db.set_message_status(hub.conn, mid, status, err := reason)
+        if status in ("failed", "cancelled"):
+            said = [f"NOT delivered to your queen {queen}, and the owner did not get it. Send it again."]
+        else:
+            said = [f"Your queen {queen} has this question, not the owner. {queen} answers you or asks the owner; "
+                    f"ask {queen} if you need to ask again."]
+            if status == "unknown":
+                said = [f"This went to your queen {queen}, not to the owner, but Buzz does not know if it arrived. Ask {queen}."]
+            elif status != "delivered":
+                said.append(f"It is not typed for {queen} yet (see delivery_error); do not send it again.")
+            if line := reply_hint(sender):
+                said.append(f"{line}, and tell {queen} that it is settled.")
+        if req.replaces is not None:
+            said.append(f"Question {req.replaces} was not replaced: it is not an open question of your own.")
+        return {"ok": status == "delivered", "status": status, "message_id": mid, "delivery_error": err,
+                "recipient": queen, "hint": " ".join(said)}, ""
+
+    def own_context(context):
+        """The hub's alerts, in an agent's name, go past its queen: no agent may send one."""
+        if context in questions.ALERTS:
+            raise HTTPException(status_code=422, detail=f"nothing was sent: only the hub uses the context {context!r}. "
+                                                        "Send it again with another --context, or without one")
+
+    def to_owner(result: dict, why: str) -> dict:
+        """The answer to the sender, with the reason why its queen did not get the question."""
+        return {**result, "hint": f"{why} {result.get('hint', '')}".strip()} if why else result
 
     def _notify(sender: str, content: str, context: str | None, asks=None, client_id=None, replaces=None):
         if not content.strip() or "\0" in content:
@@ -217,8 +299,12 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                client_id: str | None = Header(None, alias="X-Buzz-Client-Id", min_length=1, max_length=100)):
         node = hub.claimed_node(request, req.node)
         sender = hub.caller(node, req.tmux_pane, req.agent_id, req.pane_verified, req.pane_in_tree, req.harness)
+        own_context(req.context)
+        asked, why = ask_queen(sender, req, client_id)
+        if asked:
+            return asked
         result = _notify(sender, req.content, req.context, req.asks, client_id, req.replaces)
-        return {**result, **hints(sender, req.content, req.asks, result["message_id"], req.replaces)}
+        return to_owner({**result, **hints(sender, req.content, req.asks, result["message_id"], req.replaces)}, why)
 
     @app.post("/service-senders/{name}/token")
     def register_service(name: str, req: ServiceRegistration, request: Request):
@@ -347,6 +433,10 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         if target.startswith(service_credentials.HANDLE_PREFIX):
             raise HTTPException(status_code=403, detail=SERVICE_CANNOT_READ)
         if target == OWNER:
+            own_context(req.context)
+            asked, why = ask_queen(sender, req, client_id, original)
+            if asked:
+                return asked
             # Messages to the human are recorded for the dashboard, not
             # injected into a pane.
             try:
@@ -358,8 +448,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
                 mid = dup.existing["id"]
                 check_question(mid, req.asks, False)
                 hub.require_same(dup.existing, OWNER, content, req.context, files, req.reply_to)
-            return {"ok": True, "status": "delivered", "message_id": mid,
-                    "delivered_to_pane": None, "delivery_error": None, **hints(sender, content, req.asks, mid, req.replaces)}
+            return to_owner({"ok": True, "status": "delivered", "message_id": mid, "delivered_to_pane": None,
+                             "delivery_error": None, **hints(sender, content, req.asks, mid, req.replaces)}, why)
         recipient = db.get_recipient(hub.conn, target)
         try:
             if recipient is None:
