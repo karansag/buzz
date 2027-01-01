@@ -235,7 +235,7 @@ import Testing
         note.words = "the dusk visits"
         try storage.write(note, note.id + ".json")
         var draft = hub.drafts[stoat]
-        draft.heard = note.id
+        draft.heard = [note.id]
         hub.drafts[stoat] = draft
         hub = open(.still)
         #expect(hub.drafts[stoat] == Draft("the dusk visits") && hub.dictation.recordings.isEmpty && files.isEmpty && sent.count == 1)
@@ -257,6 +257,7 @@ import Testing
         voice.stop()
         await eventually("in the field") { hub.drafts[stoat].text == "the dusk visits" }
         #expect(hub.drafts.problem != nil && voice.recordings.count == 1 && files.count == 2) // the sound stays
+        #expect(!voice.isBusy(for: stoat)) // the words are in the field, so it can be sent
         try FileManager.default.removeItem(at: drafts)
         voice.wake()
         #expect(hub.drafts[stoat] == Draft("the dusk visits") && hub.drafts.problem == nil && files.isEmpty)
@@ -271,6 +272,27 @@ import Testing
         try hub.send(stoat)
         voice.wake()
         #expect(hub.drafts[stoat] == Draft() && files.isEmpty && sent.count == 2)
+        await hub.pause()
+    }
+
+    /// Two for one field, and the draft cannot be saved: both sounds stay.
+    @Test func twoThatCannotBeSaved() async throws {
+        var hub = open(.still)
+        let drafts = folder.url.appending(path: "drafts")
+        await eventually("live") { hub.connection == .live }
+        try Data().write(to: drafts)
+        for _ in 0..<2 { await hub.dictation.start(for: stoat); hub.dictation.stop() }
+        await eventually("both in the field") { hub.drafts[stoat].text == "the dusk visits the dusk visits" }
+        hub.dictation.wake()
+        #expect(hub.drafts.problem != nil && hub.dictation.recordings.count == 2 && files.count == 4)
+        await hub.pause()
+
+        // Typing saves the draft, and the app ends before the sounds are deleted.
+        try FileManager.default.removeItem(at: drafts)
+        hub.drafts[stoat].text += "!"
+        #expect(hub.drafts.problem == nil && files.count == 4)
+        hub = open(.still)
+        #expect(hub.drafts[stoat] == Draft("the dusk visits the dusk visits!") && files.isEmpty && sent.count == 2)
         await hub.pause()
     }
 

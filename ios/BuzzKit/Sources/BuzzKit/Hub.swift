@@ -249,7 +249,10 @@ import Observation
         }
         dictation.question = { [weak self] place in self?.answerCards.first { $0.id == place }?.questions.first?.message.asQuote }
         dictation.place = { [weak self] recording, words in self?.put(words, of: recording) ?? false }
-        dictation.forget = { [weak self] in if self?.drafts[$0.destination].heard == $0.id { self?.drafts[$0.destination].heard = nil } }
+        dictation.forget = { [weak self] in
+            guard let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
+            drafts[$0.destination].heard = heard.isEmpty ? nil : heard
+        }
         outbox.onSent = { [weak self] item, note in
             guard let self else { return }
             if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }

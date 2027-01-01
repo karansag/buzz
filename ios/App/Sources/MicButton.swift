@@ -84,7 +84,7 @@ struct DictationNotes: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("recording")
             .confirmationDialog(
-                "Delete this recording?", isPresented: Binding(get: { deleting == recording }, set: { if !$0 { deleting = nil } }),
+                "Delete this recording?", isPresented: Binding(get: { deleting?.id == recording.id }, set: { if !$0 { deleting = nil } }),
                 titleVisibility: .visible
             ) {
                 Button("Delete recording", role: .destructive) { dictation.delete(recording) }

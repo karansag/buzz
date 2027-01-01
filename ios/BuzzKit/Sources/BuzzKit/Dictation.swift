@@ -43,7 +43,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     public enum State: String, Sendable, Codable { case recording, waiting, failed }
 
     /// Its first try is not over: the words come in a moment.
-    public var isFresh: Bool { state == .waiting && tries == 0 }
+    public var isFresh: Bool { state == .waiting && tries == 0 && words == nil }
 }
 
 /// Speak instead of type, as in web/src/voice.js. The owner taps, speaks and
@@ -445,16 +445,17 @@ extension Hub {
     func put(_ words: String, of recording: Recording) -> Bool {
         let destination = recording.destination
         var draft = drafts[destination]
-        if draft.heard != recording.id {
-            // They were in this draft, and the owner has sent or changed it since.
-            if dictation.unsaved.contains(recording.id) { return true }
+        // `unsaved`: they were in it, and the owner has sent the text since.
+        if draft.heard?.contains(recording.id) == true || dictation.unsaved.contains(recording.id) {
+            drafts.saveAgain(destination)
+        } else {
             let next = Dictation.insert(words, into: draft.text, at: dictation.cursors[destination])
             draft.text = next.text
-            draft.heard = recording.id
+            draft.heard = (draft.heard ?? []).union([recording.id])
             draft.replyTo = draft.replyTo ?? recording.quote
             drafts[destination] = draft
             dictation.didPlace(recording, cursor: next.cursor)
-        } else if drafts.problem != nil { drafts.saveAgain(destination) }
+        }
         return drafts.problem == nil
     }
 }
