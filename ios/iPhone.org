@@ -10,7 +10,7 @@ GitHub supplies the Mac. For a free account and your own Mac, see
 
 1. In [[https://developer.apple.com/account/][Apple Developer]] accept any outstanding agreements. Under Certificates,
    Identifiers & Profiles → Identifiers, register an explicit App ID for
-   =org.agent-swarm.Buzz=. Use the existing one if it belongs to your team.
+   =org.karansag.buzz=. Use the existing one if it belongs to your team.
    If Apple says it belongs to another team, stop and change the Buzz app
    target's =PRODUCT_BUNDLE_IDENTIFIER= in [[file:App/project.yml][project.yml]] before proceeding.
 2. In [[https://appstoreconnect.apple.com/][App Store Connect]] → Apps → + → New App, choose iOS, a unique store

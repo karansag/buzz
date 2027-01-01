@@ -17,7 +17,7 @@ targets:
       - package: BuzzKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.agent-swarm.Buzz
+        PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzz
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
@@ -35,7 +35,7 @@ targets:
       - target: Buzz
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.agent-swarm.BuzzUITests
+        PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzzUITests
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
