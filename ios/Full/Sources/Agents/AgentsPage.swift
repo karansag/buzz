@@ -31,6 +31,7 @@ struct MorePage: View {
     var body: some View {
         List {
             WebTabRows(hub: hub)
+            UsageSection(hub: hub)
             Section {
                 SettingsButton()
             }

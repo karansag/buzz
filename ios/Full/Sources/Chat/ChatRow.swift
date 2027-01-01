@@ -36,6 +36,7 @@ struct ChatRow: View {
                 if let reason = message.statusReason { Text(reason).font(.caption) }
             }
             if mine, message.status == .held { cancel }
+            ReadAloudButton(hub: hub, message: message)
         }
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(mine ? palette.accent.opacity(0.14) : palette.panel, in: RoundedRectangle(cornerRadius: 10))

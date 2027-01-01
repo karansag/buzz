@@ -32,6 +32,7 @@ struct SideList: View {
                 WebTabRows(hub: hub)
             }
             AgentSections(hub: hub, search: search) { Navigator.Place.agent($0) }
+            if search.isEmpty { UsageSection(hub: hub) }
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
