@@ -22,6 +22,10 @@
                 data.agents[1].facts.ownerNote = "Ask before changing the gauge"
                 data.agents[0].activity.contextPercent = 41
                 data.agents[4].activity.error = "The model is overloaded"
+                // Each part adds its own in its own file.
+                data.addTaskSamples()
+                data.addChatSamples()
+                data.addAgentSamples()
                 _hub = State(initialValue: Hub.preview(
                     data, unread: ["Dewdrop": 1, "Daybreak": 1], comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]))
             }

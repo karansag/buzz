@@ -79,6 +79,8 @@ struct WebTabRows: View {
 struct AgentSections<Value: Hashable>: View {
     let hub: Hub
     let search: String
+    /// A filter beside the search.
+    var isShown: (Agent) -> Bool = { _ in true }
     let value: (String) -> Value
     @AppStorage("folded-teams") private var folded = ""
 
@@ -94,7 +96,7 @@ struct AgentSections<Value: Hashable>: View {
         let words = search.lowercased().split(separator: " ")
         func found(_ agent: Agent, _ team: String) -> Bool {
             let all = [agent.id, team, agent.machine, agent.harness, agent.model ?? "", agent.facts.ownerNote ?? ""].joined(separator: " ").lowercased()
-            return words.allSatisfy { all.contains($0) }
+            return isShown(agent) && words.allSatisfy { all.contains($0) }
         }
         var rest = snapshot.agents.filter { agent in !snapshot.teams.contains { $0.id == agent.teamID } }
         var groups = snapshot.teams.map { team in
