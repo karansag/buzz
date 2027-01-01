@@ -25,6 +25,8 @@ def check(app, build):
     require(info.get("UIDeviceFamily") == [1], "iPhone only")
     require(info.get("ITSAppUsesNonExemptEncryption") is False, "encryption declaration")
     require(isinstance(info.get("UILaunchScreen"), dict), "launch screen")
+    # Without this text iOS ends the app at the first tap on the microphone.
+    require(str(info.get("NSMicrophoneUsageDescription", "")).strip(), "microphone text")
     expected = {"UIInterfaceOrientation" + s for s in ("Portrait", "LandscapeLeft", "LandscapeRight")}
     require(expected <= set(info.get("UISupportedInterfaceOrientations", [])), "phone orientations")
     icon = info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})

@@ -1,3 +1,4 @@
+import BuzzKit
 import SwiftUI
 
 extension View {
@@ -12,14 +13,20 @@ struct Composer: View {
     @Environment(\.buzz) private var palette
     let prompt: String
     @Binding var text: String
+    /// For the microphone, and where its words go.
+    var dictation: Dictation?
+    var destination: Destination?
     let send: () -> Void
     @FocusState private var focused: Bool
+    @State private var selection: TextSelection?
 
     var body: some View {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // Words on their way belong to this text.
+        let waits = destination.map { dictation?.isBusy(for: $0) == true } ?? false
         HStack(alignment: .bottom, spacing: 6) {
             TextField(
-                prompt, text: $text, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
+                prompt, text: $text, selection: $selection, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
             )
             .focused($focused)
             .lineLimit(1...6)
@@ -27,9 +34,24 @@ struct Composer: View {
             .padding(.vertical, 10)
             .inputSurface(palette, radius: 12)
             .accessibilityIdentifier("composer")
+            .onChange(of: selection) { _, next in
+                // Without the focus there is no cursor: the last one stays.
+                guard let destination, case .selection(let range)? = next?.indices, range.upperBound <= text.endIndex else { return }
+                dictation?.cursors[destination] = range.upperBound.utf16Offset(in: text)
+            }
+            .onChange(of: dictation?.placed) { _, words in
+                guard focused, let words, words.destination == destination, words.cursor <= text.utf16.count else { return }
+                selection = TextSelection(insertionPoint: String.Index(utf16Offset: words.cursor, in: text))
+            }
+            if let dictation, let destination, dictation.isOffered { MicButton(dictation: dictation, destination: destination) }
             Button {
+                // A cursor may not point into a text that is gone.
+                selection = nil
                 send()
-                if text.isEmpty { focused = false }
+                if text.isEmpty {
+                    focused = false
+                    if let destination { dictation?.cursors[destination] = nil }
+                }
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 33))
@@ -38,8 +60,8 @@ struct Composer: View {
             .accessibilityLabel("Send")
             .accessibilityIdentifier("send")
             .buttonStyle(.borderless)
-            .disabled(empty)
-            .opacity(empty ? 0.45 : 1)
+            .disabled(empty || waits)
+            .opacity(empty || waits ? 0.45 : 1)
         }
     }
 }

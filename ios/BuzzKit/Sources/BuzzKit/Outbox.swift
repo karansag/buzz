@@ -305,4 +305,7 @@ struct Timing: Sendable {
     /// Before a text goes out again. The last repeats.
     var retries: [Duration] = [2, 5, 15, 30, 60].map { .seconds($0) }
     var sendsByItself: TimeInterval = 3600
+    /// Before a recording goes out again that the hub had no time for.
+    var hubBusy: Duration = .seconds(2)
+    var longestRecording: Duration = .seconds(Dictation.longest)
 }

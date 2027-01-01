@@ -39,6 +39,8 @@ public struct Draft: Hashable, Sendable, Codable {
     /// Who gets a comment. Nil: the hub's own choice, which is the assignee,
     /// or for a reply its author.
     public var readers: CommentReaders?
+    /// The recordings whose words are in it, until they are deleted.
+    var heard: Set<String>?
 
     public init(_ text: String = "", replyTo: Message.Quote? = nil, readers: CommentReaders? = nil) {
         self.text = text
@@ -70,18 +72,24 @@ public struct Draft: Hashable, Sendable, Codable {
         all.filter { !$0.value.isBlank }.keys.sorted { $0.fileName < $1.fileName }
     }
 
+    /// A text that could not be saved the last time.
+    func saveAgain(_ destination: Destination) { if problem != nil { save(destination) } }
+
+    private func save(_ destination: Destination) {
+        do {
+            if let draft = all[destination] {
+                try storage.write(Saved(destination: destination, draft: draft), destination.fileName)
+            } else { try storage.remove(destination.fileName) }
+            if problem != nil { problem = nil }
+        } catch { problem = error.localizedDescription }
+    }
+
     public subscript(destination: Destination) -> Draft {
         get { all[destination] ?? Draft() }
         set {
             guard newValue != self[destination] else { return }
-            let empty = newValue == Draft()
-            all[destination] = empty ? nil : newValue
-            do {
-                if empty { try storage.remove(destination.fileName) } else {
-                    try storage.write(Saved(destination: destination, draft: newValue), destination.fileName)
-                }
-                if problem != nil { problem = nil }
-            } catch { problem = error.localizedDescription }
+            all[destination] = newValue == Draft() ? nil : newValue
+            save(destination)
         }
     }
 

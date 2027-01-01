@@ -141,7 +141,7 @@ actor HubClient {
 
     // MARK: -
 
-    private func raw(_ request: HubRequest) async throws -> HubReply {
+    func raw(_ request: HubRequest) async throws -> HubReply {
         try Task.checkCancellation()
         do { return try await transport.send(request, to: address) } catch {
             try Task.checkCancellation()
@@ -149,7 +149,7 @@ actor HubClient {
         }
     }
 
-    private func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
+    func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
         let reply = try await raw(HubRequest(path: path))
         guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
         guard let value = try? JSONDecoder.buzz.decode(type, from: reply.body) else { throw HubError.notBuzz(status: reply.status) }

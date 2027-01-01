@@ -9,6 +9,7 @@ POST /_test changes how it behaves, with any of these:
   {"say": ["stoat", "text", "Question?"]}  that agent writes to the owner; the question is optional
   {"comment": [ID, "stoat", "text"]} that agent comments on a task
   {"gone": "stoat"}                  its terminal is gone; {"back": "stoat"}
+  {"deaf": 1}                        speech to text fails that many times
 GET /_test shows what was typed and how many requests came, by path.
 """
 
@@ -21,13 +22,47 @@ import signal
 import socket
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 folder = Path(tempfile.mkdtemp(prefix="buzzkit-hub-"))
 atexit.register(shutil.rmtree, folder, ignore_errors=True)
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # else nothing is cleaned up
+
+how = {"lose": 0, "refuse": False, "deaf": 0}
+
+
+class Whisper(BaseHTTPRequestHandler):
+    """Stands in for the speech server. It "hears" what file came."""
+
+    def answer(self, status, body=b""):
+        self.send_response(status)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer(200)
+
+    def do_POST(self):
+        form = self.rfile.read(int(self.headers["content-length"]))
+        head, _, rest = form.partition(b'name="file"')[2].partition(b"\r\n\r\n")
+        sound = rest.rpartition(b"\r\n--")[0]
+        if how["deaf"] > 0:
+            how["deaf"] -= 1
+            return self.answer(500)
+        name = head.partition(b'filename="')[2].partition(b'"')[0].decode()
+        self.answer(200, json.dumps({"text": f" heard {name}, {len(sound)} bytes "}).encode())
+
+    def log_message(self, *args):
+        pass
+
+
+whisper = ThreadingHTTPServer(("127.0.0.1", 0), Whisper)
+threading.Thread(target=whisper.serve_forever, daemon=True).start()
 
 # Before importing Buzz: nothing may reach the user's settings or terminals.
 for name in list(os.environ):
@@ -39,6 +74,7 @@ for name in list(os.environ):
 os.environ.update(HOME=str(folder), TMUX_TMPDIR=str(folder), PATH=f"{folder}/bin:{os.environ['PATH']}",
                   AGENT_SWARM_CONFIG=str(folder / "none.toml"), AGENT_SWARM_NODE_HOME=str(folder / "node"),
                   AGENT_SWARM_NODE="testnode", AGENT_SWARM_REX=str(folder / "none"),
+                  AGENT_SWARM_WHISPER_URL=f"http://127.0.0.1:{whisper.server_port}/v1/audio/transcriptions",
                   AGENT_SWARM_XAI_KEY_FILE=str(folder / "none"), AGENT_SWARM_SUMMARY_URL="http://127.0.0.1:9")
 
 import uvicorn  # noqa: E402
@@ -51,7 +87,6 @@ PEOPLE = ["stoat", "ferret", "otter", "tapir"]
 panes = {f"%{i + 1}": name for i, name in enumerate(PEOPLE)}
 pane_of = {name: pane for pane, name in panes.items()}
 gone, typed, seen = set(), [], collections.Counter()
-how = {"lose": 0, "refuse": False}
 
 
 def table():
