@@ -18,11 +18,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzz
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: AppInfo.plist
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         CURRENT_PROJECT_VERSION: 1
         MARKETING_VERSION: "1.0"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -30,13 +29,15 @@ targets:
   BuzzUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources:
+      - path: UITests
+      - path: Sources/TabletEditor.swift
     dependencies:
       - target: Buzz
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzzUITests
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Buzz

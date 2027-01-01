@@ -40,6 +40,8 @@ targets:
           - SavedSound.swift
           - ScreenView.swift
           - Sending.swift
+          - TabletEditor.swift
+          - TabletField.swift
           - Theme.swift
           - Transcript.swift
           - WebThemes.swift

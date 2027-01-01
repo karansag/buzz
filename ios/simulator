@@ -80,9 +80,13 @@ download() {
     timeout -k 5 90 gh run download "$run" -R "$repo" -D "$out" || return 1
     shopt -s nullglob
     local folder
+    local -a files
     for folder in "$out"/*/; do
-        mv -n -- "$folder"*.png "$out/"
-        rmdir -- "$folder"
+        files=("$folder"*.png)
+        if (( ${#files[@]} )); then
+            mv -n -- "${files[@]}" "$out/" || return 1
+        fi
+        rmdir -- "$folder" || return 1
     done
     pictures=("$out"/*.png)
 }
