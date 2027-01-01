@@ -8,12 +8,6 @@ struct AgentsPage: View {
     @Environment(\.buzz) private var palette
     @State private var search = ""
     @State private var harness: Harness?
-    @State private var sheet: Sheet?
-
-    private enum Sheet: String, Identifiable {
-        case newAgent, teams
-        var id: String { rawValue }
-    }
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -27,44 +21,9 @@ struct AgentsPage: View {
         .buzzTitle("Agents")
         .buzzPage(palette)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) { HarnessFilter(agents: hub.snapshot?.agents ?? [], harness: $harness) }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu("Add", systemImage: "plus") {
-                    Button("New agent…", systemImage: "person.badge.plus") { sheet = .newAgent }
-                    Button("Teams…", systemImage: "person.3") { sheet = .teams }
-                }
-                .accessibilityIdentifier("agents-add")
-            }
+            ToolbarItem(placement: .topBarTrailing) { AgentListMenu(hub: hub, filter: $harness) }
             ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
         }
-        .sheet(item: $sheet) { which in
-            Group {
-                switch which {
-                case .newAgent: NewAgentSheet(hub: hub)
-                case .teams: TeamsPage(hub: hub)
-                }
-            }
-            .buzzTheme(palette)
-        }
-    }
-}
-
-/// Show the agents of one harness only.
-struct HarnessFilter: View {
-    let agents: [Agent]
-    @Binding var harness: Harness?
-
-    var body: some View {
-        Menu {
-            Picker("Harness", selection: $harness) {
-                Text("All harnesses").tag(Harness?.none)
-                ForEach(Harness.choices(agents)) { Text($0.label).tag(Harness?.some($0)) }
-            }
-        } label: {
-            Label(harness?.label ?? "All harnesses",
-                  systemImage: harness == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-        }
-        .accessibilityIdentifier("harness-filter")
     }
 }
 
