@@ -147,3 +147,19 @@ struct ThreadView: View {
         }
     }
 }
+
+extension View {
+    /// A "#12" in the texts of this page opens the task on top of it.
+    func opensTasks(_ hub: Hub) -> some View { modifier(OpensTasks(hub: hub)) }
+}
+
+private struct OpensTasks: ViewModifier {
+    let hub: Hub
+    @State private var task: Int?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { task = $0 })
+            .navigationDestination(item: $task) { ThreadView(hub: hub, id: $0) }
+    }
+}

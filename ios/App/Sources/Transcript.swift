@@ -89,10 +89,10 @@ struct Bubble: View {
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
             if simple {
-                MessageText(text).font(.system(.body))
+                MessageText(text)
                     .accessibilityLabel(chat ? "\(by): \(MessageText.line(text))" : MessageText.line(text))
             } else {
-                MessageText(text).font(.system(.body))
+                MessageText(text)
             }
             if attachmentCount > 0 {
                 Label("Attachments available on the web (\(attachmentCount))", systemImage: "paperclip")

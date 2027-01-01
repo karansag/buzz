@@ -27,6 +27,7 @@ struct MessageText: View {
         Group {
             if blocks.count == 1 { BlockView(block: blocks[0]) } else { BlockStack(blocks: blocks) }
         }
+        .font(.system(.body)) // The app's own font has a fixed width, which is for code here.
         .environment(\.openURL, OpenURLAction { url in
             if let task = TaskLink.id(url) { openTask?.open(task); return .handled }
             // The parser makes no other links. This stays true if it ever does.
@@ -213,12 +214,14 @@ private struct CodeBlock: View {
     let language: String?
     @State private var copied = false
     @State private var parts: [CodeColors.Part]?
+    /// For the button, behind the longest line.
+    @ScaledMetric(relativeTo: .caption) private var room: CGFloat = 34
     @Environment(\.buzz) private var palette
 
     var body: some View {
         ScrollView(.horizontal) {
             Text(parts.map(palette.colored) ?? AttributedString(code)).font(.system(.callout, design: .monospaced)).fixedSize()
-                .padding(9).padding(.trailing, 34)
+                .padding(9).padding(.trailing, room)
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .background(palette.bg, in: RoundedRectangle(cornerRadius: 7))
@@ -239,21 +242,5 @@ private struct CodeBlock: View {
             try? await Task.sleep(for: .seconds(2))
             copied = false
         }
-    }
-}
-
-extension View {
-    /// A "#12" in the texts of this page opens the task on top of it.
-    func opensTasks(_ hub: Hub) -> some View { modifier(OpensTasks(hub: hub)) }
-}
-
-private struct OpensTasks: ViewModifier {
-    let hub: Hub
-    @State private var task: Int?
-
-    func body(content: Content) -> some View {
-        content
-            .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { task = $0 })
-            .navigationDestination(item: $task) { ThreadView(hub: hub, id: $0) }
     }
 }

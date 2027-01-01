@@ -83,6 +83,9 @@ final class Texts: XCTestCase {
         let long = app.descendants(matching: .any)["message-1280"].firstMatch
         for _ in 0..<12 where !long.exists { app.swipeDown(velocity: .fast) }
         XCTAssertTrue(long.exists)
+        // It is made before it is in view.
+        for _ in 0..<4 where long.frame.maxY < app.frame.midY { app.swipeDown(velocity: .slow) }
+        XCTAssertGreaterThan(long.frame.maxY, app.frame.midY)
         picture("long-text")
     }
 }
