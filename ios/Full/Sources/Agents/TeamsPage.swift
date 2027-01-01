@@ -37,14 +37,15 @@ struct TeamsPage: View {
                     }
                     .moveDisabled(busy)
                 }
-                let stopped = [(String?.none, hub.offlineAgents(in: nil))] + teams.map { (Optional($0.name), hub.offlineAgents(in: $0.id)) }
-                if stopped.contains(where: { !$0.1.isEmpty }) {
+                let stopped = ([Stopped(team: nil, names: hub.offlineAgents(in: nil))]
+                    + teams.map { Stopped(team: $0.name, names: hub.offlineAgents(in: $0.id)) }).filter { !$0.names.isEmpty }
+                if !stopped.isEmpty {
                     Section("Stopped agents") {
-                        ForEach(stopped.filter { !$0.1.isEmpty }, id: \.1) { team, names in
-                            Button("Retire \(names.count) stopped \(team.map { "in \($0)" } ?? "in no team")…", role: .destructive) {
-                                retiring = names
+                        ForEach(stopped) { group in
+                            Button("Retire \(group.names.count) stopped \(group.team.map { "in \($0)" } ?? "in no team")…", role: .destructive) {
+                                retiring = group.names
                             }
-                            .accessibilityIdentifier("retire-stopped-\(team ?? "none")")
+                            .accessibilityIdentifier("retire-stopped-\(group.team ?? "none")")
                         }
                     }
                     .buzzRow(palette)
@@ -105,6 +106,13 @@ struct TeamsPage: View {
     }
 }
 
+/// The stopped agents of one team, or of no team.
+private struct Stopped: Identifiable {
+    let team: String?
+    let names: [String]
+    var id: String { team ?? "" }
+}
+
 /// One team's name and queen. Only what changed is sent.
 private struct TeamForm: View {
     let hub: Hub
@@ -141,9 +149,10 @@ private struct TeamForm: View {
             }
             Button("Save") {
                 saving = true
-                var edit = edit
-                edit.name = name.wrappedValue
-                edit.objective = objective.wrappedValue
+                var next = edit
+                next.name = name.wrappedValue
+                next.objective = objective.wrappedValue
+                let edit = next
                 Task {
                     let outcome = await hub.save(edit, of: team)
                     if outcome.kind == .done {
