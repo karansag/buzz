@@ -13,7 +13,6 @@ import { useViewKeys } from "./view-keys.js";
 import { startTheme } from "./theme.js";
 import { pollMs, useLowBandwidth } from "./low-bandwidth.js";
 import { applyState, haveHeader } from "./state-delta.js";
-import { openLinksInSafari } from "./safari-links.js";
 import { platformModifier, focusHash, harnessStyle } from "./shared.js";
 import { COMPACT_LAYOUT, useMedia } from "./use-media.js";
 import { Overview } from "./overview.js";
@@ -627,7 +626,6 @@ function App() {
 
 startTheme();
 startPlaces();
-openLinksInSafari();
 // Buzz has no service worker. One that a tab's page left here, from before the
 // tabs had a sandbox, could still answer for the hub.
 navigator.serviceWorker?.getRegistrations().then(all => all.forEach(r => r.unregister()), () => {});
