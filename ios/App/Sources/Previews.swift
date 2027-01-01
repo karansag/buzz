@@ -23,11 +23,17 @@
             switch name {
             case "connect":
                 ConnectView { _ in }
+            case "resize":
+                GeometryReader { size in
+                    Home(hub: hub, changeHub: {})
+                        .frame(width: size.size.width > 900 ? size.size.width : 390)
+                        .frame(maxWidth: .infinity)
+                }
             case "large":
                 Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
-            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-silent":
+            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-silent", "exercise-resize":
                 Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
@@ -83,6 +89,14 @@
             Group {
                 if hub.snapshot == nil {
                     ProgressView()
+                } else if name == "exercise-resize" {
+                    // Exercise the same live hierarchy on either side of the
+                    // split threshold without depending on Stage Manager.
+                    GeometryReader { size in
+                        Home(hub: hub, changeHub: {})
+                            .frame(width: size.size.width > 900 ? size.size.width : 390)
+                            .frame(maxWidth: .infinity)
+                    }
                 } else if ["exercise-chat", "exercise-voice", "exercise-silent"].contains(name) {
                     SampleChat(hub: hub)
                 } else if name == "exercise-thread" {

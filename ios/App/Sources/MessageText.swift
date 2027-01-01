@@ -239,6 +239,10 @@ private struct CodeBlock: View {
         .task(id: code) { parts = await CodeColors.shared.parts(of: code, language: language) }
         .task(id: copied) {
             guard copied else { return }
+            #if DEBUG
+                // A slow simulator can take longer than two seconds to read the label.
+                if CommandLine.arguments.contains("-buzz-sample") { return }
+            #endif
             try? await Task.sleep(for: .seconds(2))
             copied = false
         }

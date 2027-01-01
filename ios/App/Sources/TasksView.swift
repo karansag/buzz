@@ -39,14 +39,16 @@ struct TasksView: View {
                 }
             }
             ForEach(shown) { task in
-                NavigationLink(value: Route.thread(task.id)) {
+                SidebarLink(value: Route.thread(task.id)) {
                     TaskRow(task: task)
                 }
                 .accessibilityIdentifier("task-\(task.id)")
                 .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                 .buzzRow(palette)
+                .id(task.id)
             }
         }
+        .modifier(RevealSelection(tab: .tasks))
         .listStyle(.plain)
         .buzzTitle("Tasks")
         .buzzPage(palette)

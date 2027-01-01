@@ -37,6 +37,7 @@ struct AgentsView: View {
                 if !others.isEmpty { teamRows("Other conversations", others) }
             }
         }
+        .modifier(RevealSelection(tab: .agents))
         .listStyle(.plain)
         // Pin the list before the scroll threshold, then through deceleration.
         // A new row must not move the target of a tap to another agent.
@@ -78,12 +79,13 @@ struct AgentsView: View {
 
     private func agents(_ rows: [ChatSummary]) -> some View {
         ForEach(rows) { row in
-            NavigationLink(value: Route.chat(row.name)) {
+            SidebarLink(value: Route.chat(row.name)) {
                 AgentRow(row: row, queen: hub.snapshot?.teams.contains { $0.queen == row.name } == true)
             }
             .buttonStyle(RowPress(id: row.name, pressed: $pressed))
             .accessibilityIdentifier("agent-\(row.name)")
             .buzzRow(palette)
+            .id(row.name)
         }
     }
 }
