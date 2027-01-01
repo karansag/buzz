@@ -95,6 +95,22 @@ import Testing
         #expect(fake.requests("/agents/spawn").count == 6)
     }
 
+    @Test func wordsOutliveTheApp() async {
+        let folder = Folder()
+        let first = hub(fake, folder: folder.url)
+        first.keptWords["note stoat", saved: ""] = "half a thou"
+        // iOS ends the app in the back; the next start has the words.
+        let next = hub(fake, folder: folder.url)
+        #expect(next.keptWords["note stoat", saved: ""] == "half a thou")
+        // Only what was sent goes: words typed on during the save stay.
+        next.keptWords["note stoat", saved: ""] = "half a thought, more"
+        next.keptWords.forget("note stoat", sent: "half a thou")
+        #expect(next.keptWords["note stoat", saved: "half a thou"] == "half a thought, more")
+        next.keptWords.forget("note stoat", sent: "half a thought, more")
+        #expect(!next.keptWords.isChanged("note stoat"))
+        #expect(hub(fake, folder: folder.url).keptWords["note stoat", saved: "x"] == "x")
+    }
+
     @Test func wordsOutliveTheirForm() async {
         let hub = await hubWithAgents()
         let kept = hub.keptWords
@@ -106,7 +122,7 @@ import Testing
         kept["note stoat", saved: "old"] = "old"
         #expect(!kept.isChanged("note stoat"))
         kept["note stoat", saved: "old"] = "new"
-        kept.forget("note stoat")
+        kept.forget("note stoat", sent: "new")
         #expect(kept["note stoat", saved: "new"] == "new" && !kept.isChanged("note stoat"))
     }
 

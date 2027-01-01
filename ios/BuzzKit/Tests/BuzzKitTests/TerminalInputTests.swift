@@ -92,6 +92,31 @@ import Testing
         await hub.pause()
     }
 
+    @Test func whatIsTypedMeanwhileStays() async throws {
+        let hub = await live()
+        let input = hub.terminal(of: "stoat")
+        fake.on("/agents/stoat/terminal") { _ in
+            try await Task.sleep(for: .milliseconds(100))
+            return .json(["ok": true, "user_id": "stoat"])
+        }
+        input.line = "make test"
+        async let sent = input.sendLine()
+        try await Task.sleep(for: .milliseconds(30))
+        input.line += "l"
+        #expect(await input.sendLine() == false) // the first is on its way
+        #expect(await sent)
+        #expect(input.line == "l")
+        // The owner changed the front meanwhile: the line stays as it is.
+        input.line = "make test"
+        async let again = input.sendLine()
+        try await Task.sleep(for: .milliseconds(30))
+        input.line = "make check"
+        #expect(await again)
+        #expect(input.line == "make check")
+        #expect(typed().map { $0["text"] as? String } == ["make test", "make test"])
+        await hub.pause()
+    }
+
     @Test func theLineIsGoneWhenTheLastViewCloses() async {
         let hub = await live()
         let input = hub.terminal(of: "stoat")
