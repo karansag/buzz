@@ -16,9 +16,18 @@ public struct Snapshot: Sendable, Codable, Equatable {
     public var questions: [Question]
     /// The agent the owner asks about all others.
     public var supervisor: String?
-
-    // Optional so snapshots saved before the app read this section still load.
-    fileprivate var stuck: [Blockage]?
+    /// What else is on the hub's list: closed questions, and chats that end
+    /// with an agent's message.
+    public var resting: [Question] = []
+    /// The newest pin first.
+    public var pins: [Message] = []
+    public var machines: [Machine] = []
+    public var retired: [RetiredAgent] = []
+    /// The names of the website tabs.
+    public var tabs: [String] = []
+    /// The hub runs older code than what was landed then.
+    public var needsRestartSince: Date?
+    fileprivate var stuck: [Blockage] = []
 
     public struct ScreenAlert: Identifiable, Equatable, Sendable {
         public let id: String
@@ -27,7 +36,7 @@ public struct Snapshot: Sendable, Codable, Equatable {
     }
 
     public var screenAlerts: [ScreenAlert] {
-        let blocked = stuck ?? []
+        let blocked = stuck
         let names = Set(blocked.map(\.user_id))
         let prompts = agents.filter { $0.status == .needsAttention && !names.contains($0.id) }
             .sorted { ($0.activity.since ?? .distantPast) < ($1.activity.since ?? .distantPast) }
@@ -49,6 +58,22 @@ public struct Snapshot: Sendable, Codable, Equatable {
         self.taskCounts = taskCounts ?? Dictionary(grouping: tasks, by: \.status).mapValues(\.count)
         self.questions = questions
         self.supervisor = supervisor
+    }
+}
+
+extension Snapshot {
+    /// The app keeps the last state. One from before an update has fewer parts.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(date: try c.decode(Date.self, forKey: .date), agents: c.list(.agents), teams: c.list(.teams), messages: c.list(.messages),
+                  tasks: c.list(.tasks), taskCounts: c.maybe(.taskCounts) ?? [:], questions: c.list(.questions), supervisor: c.maybe(.supervisor))
+        resting = c.list(.resting)
+        pins = c.list(.pins)
+        machines = c.list(.machines)
+        retired = c.list(.retired)
+        tabs = c.list(.tabs)
+        needsRestartSince = c.maybe(.needsRestartSince)
+        stuck = c.list(.stuck)
     }
 }
 
@@ -110,7 +135,15 @@ struct StateMemory: Sendable {
             next.taskCounts = Dictionary(answer.taskCounts.map { (BuzzTask.Status(rawValue: $0.key) ?? .other, $0.value) }, uniquingKeysWith: +)
         }
         if answer.sections.contains("stuck") { next.stuck = answer.stuck }
-        if answer.sections.contains("waiting") { next.questions = answer.waiting.filter(\.isOpen) }
+        if answer.sections.contains("waiting") {
+            next.questions = answer.waiting.filter(\.isOpen)
+            next.resting = answer.waiting.filter { !$0.isOpen }
+        }
+        if answer.sections.contains("pins") { next.pins = answer.pins }
+        if answer.sections.contains("nodes") { next.machines = answer.machines }
+        if answer.sections.contains("retired_agents") { next.retired = answer.retired }
+        if answer.sections.contains("tabs") { next.tabs = answer.tabs }
+        next.needsRestartSince = answer.needsRestartSince
         if answer.sections.contains("supervisor") { next.supervisor = answer.supervisor }
         snapshot = next
         boot = answer.boot
@@ -152,6 +185,7 @@ struct StateMemory: Sendable {
         var agents: [Agent], activity: [String: Agent.Activity], teams: [Team], messages: [Message], tasks: [BuzzTask]
         var stuck: [Blockage]
         var taskCounts: [String: Int], waiting: [Question], supervisor: String?
+        var pins: [Message], machines: [Machine], retired: [RetiredAgent], tabs: [String], needsRestartSince: Date?
 
         struct Key: CodingKey {
             var stringValue: String
@@ -178,6 +212,11 @@ struct StateMemory: Sendable {
             stuck = c.list(Key("stuck"))
             waiting = c.list(Key("waiting"))
             supervisor = c.maybe(Key("supervisor"), Supervisor.self)?.user_id
+            pins = c.list(Key("pins"))
+            machines = c.list(Key("nodes"))
+            retired = c.list(Key("retired_agents"))
+            tabs = c.list(Key("tabs"))
+            needsRestartSince = c.maybe(Key("restart_since"))
         }
     }
 }

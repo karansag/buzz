@@ -18,6 +18,9 @@ public enum HubError: Error, Hashable, Sendable {
     /// The hub said no, in these words.
     case refused(status: Int, String)
 
+    /// The hub itself does not know if it happened. Its reason, when it gave one.
+    case notConfirmed(String?)
+
     /// The hub gave no clear answer, so it may have done what was asked.
     public var isUnclear: Bool {
         if case .refused(let status, _) = self { return [408, 425, 429].contains(status) || status >= 500 }
@@ -76,6 +79,7 @@ extension HubError: LocalizedError {
         case .notBuzz(502), .notBuzz(503), .notBuzz(504): "The hub's machine answers, but Buzz does not run there."
         case .notBuzz(let status): "This address answers, but not as Buzz (HTTP \(status))."
         case .refused(_, let words): words
+        case .notConfirmed(let words): "Not confirmed." + (words.map { " " + $0 } ?? "")
         }
     }
 }

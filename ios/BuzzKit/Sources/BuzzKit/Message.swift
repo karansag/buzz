@@ -19,6 +19,7 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
     /// The message this one answers.
     public var replyTo: Quote?
     public var clientID: String?
+    public var facts = Facts()
     /// Grows with every change of any message.
     var revision: Int
 
@@ -88,6 +89,7 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
                   statusReason: c.maybe(status == .held ? .heldReason : .deliveryError), attachments: c.list(.attachments),
                   replyTo: quote, clientID: c.maybe(.clientID))
         revision = c.maybe(.revision) ?? 0
+        facts = try Facts(from: decoder)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -105,6 +107,7 @@ public struct Message: Identifiable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(replyTo?.id, forKey: .replyTo)
         try c.encodeIfPresent(replyTo.map { Preview(sender: $0.sender, content: $0.text) }, forKey: .quote)
         try c.encode(revision, forKey: .revision)
+        try facts.encode(to: encoder)
     }
 }
 
@@ -131,7 +134,18 @@ public struct Question: Identifiable, Hashable, Sendable, Codable {
     var entry: Int?
     var version: Int?
     var why: String
-    var isClosed: Bool
+    public internal(set) var isClosed: Bool
+    /// The message with which the hub's nightly brief settled it.
+    public var settledBy: Evidence?
+
+    public struct Evidence: Hashable, Sendable, Codable {
+        public var id: Int
+        /// Nil: that message is gone.
+        public var sender: String?
+        public var date: Date?
+
+        enum CodingKeys: String, CodingKey { case id, sender, date = "ts" }
+    }
 
     /// The hub's list also has closed questions, and chats that merely end
     /// with an agent's message.
@@ -153,7 +167,7 @@ public struct Question: Identifiable, Hashable, Sendable, Codable {
 
     enum CodingKeys: String, CodingKey {
         case entry = "id", version, agent = "user_id", text = "question", message, reason, taskIDs = "task_ids"
-        case maybeAnswered = "maybe_answered", why, isClosed = "closed"
+        case maybeAnswered = "maybe_answered", why, isClosed = "closed", settledBy = "resolution"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -171,6 +185,7 @@ public struct Question: Identifiable, Hashable, Sendable, Codable {
         version = c.maybe(.version)
         why = c.maybe(.why) ?? "asked"
         isClosed = c.flag(.isClosed)
+        settledBy = c.maybe(.settledBy)
     }
 }
 
