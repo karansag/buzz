@@ -24,6 +24,17 @@ struct BuzzTheme: Identifiable, Sendable {
     let danger: Color
     let termBg: Color
     let termFg: Color
+    let ok: Color
+    let codeKeyword: Color
+    let codeNumber: Color
+    let codeAttr: Color
+    let codeMeta: Color
+    let codeAdd: Color
+    let codeDel: Color
+    let mdCode: Color
+    let mdStrong: Color
+    let mdLink: Color
+    let mdTh: Color
 
     static let all: [Self] = [
         Self(id: "honey", name: "Honey", light: false,
@@ -33,7 +44,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0x16120c), well: Color(hex: 0x0d0b07), typed: Color(hex: 0xcfe3b8),
              dotWorking: Color(hex: 0x8fbf6f), dotAttention: Color(hex: 0xf2a93b), dotIdle: Color(hex: 0xa89878),
              dotStopped: Color(hex: 0xe06c55), alert: Color(hex: 0xe06c55), danger: Color(hex: 0xff9c91),
-             termBg: Color(hex: 0x16120c), termFg: Color(hex: 0xe8dcc4)),
+             termBg: Color(hex: 0x16120c), termFg: Color(hex: 0xe8dcc4), ok: Color(hex: 0x8fbf6f),
+             codeKeyword: Color(hex: 0xe48a6a), codeNumber: Color(hex: 0xf2c14e), codeAttr: Color(hex: 0x9cc8f0),
+             codeMeta: Color(hex: 0x6fa8dc), codeAdd: Color(hex: 0x8fbf6f), codeDel: Color(hex: 0xe06c55),
+             mdCode: Color(hex: 0xa6e3a1), mdStrong: Color(hex: 0xff87af), mdLink: Color(hex: 0xf2a93b),
+             mdTh: Color(hex: 0xfff7e6)),
         Self(id: "blue", name: "Blue", light: false,
              bg: Color(hex: 0x0d1520), bg2: Color(hex: 0x121c2a), panel: Color(hex: 0x162334),
              panel2: Color(hex: 0x1b2b3f), line: Color(hex: 0x2a3d56), accent: Color(hex: 0x6cb6ff),
@@ -41,7 +56,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0x0d1520), well: Color(hex: 0x080e16), typed: Color(hex: 0xc4e0f5),
              dotWorking: Color(hex: 0x94f0ba), dotAttention: Color(hex: 0xe0a800), dotIdle: Color(hex: 0x98a7ae),
              dotStopped: Color(hex: 0xe72323), alert: Color(hex: 0xec7565), danger: Color(hex: 0xff9c91),
-             termBg: Color(hex: 0x080e16), termFg: Color(hex: 0xd5e0ec)),
+             termBg: Color(hex: 0x080e16), termFg: Color(hex: 0xd5e0ec), ok: Color(hex: 0x7fc98a),
+             codeKeyword: Color(hex: 0xe8967a), codeNumber: Color(hex: 0xf2c14e), codeAttr: Color(hex: 0x9cc8f0),
+             codeMeta: Color(hex: 0x8ab4e8), codeAdd: Color(hex: 0x7fc98a), codeDel: Color(hex: 0xec7565),
+             mdCode: Color(hex: 0xa6e3a1), mdStrong: Color(hex: 0xff9ec0), mdLink: Color(hex: 0x6cb6ff),
+             mdTh: Color(hex: 0xf3f8ff)),
         Self(id: "graphite", name: "Graphite", light: false,
              bg: Color(hex: 0x141415), bg2: Color(hex: 0x1a1a1c), panel: Color(hex: 0x212123),
              panel2: Color(hex: 0x29292c), line: Color(hex: 0x38383d), accent: Color(hex: 0xc9ccd3),
@@ -49,7 +68,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0x141415), well: Color(hex: 0x0c0c0d), typed: Color(hex: 0xdfe6da),
              dotWorking: Color(hex: 0x94f0ba), dotAttention: Color(hex: 0xe0a800), dotIdle: Color(hex: 0x98a7ae),
              dotStopped: Color(hex: 0xe72323), alert: Color(hex: 0xe87662), danger: Color(hex: 0xff9c91),
-             termBg: Color(hex: 0x0c0c0d), termFg: Color(hex: 0xd8d8dc)),
+             termBg: Color(hex: 0x0c0c0d), termFg: Color(hex: 0xd8d8dc), ok: Color(hex: 0x8dc47c),
+             codeKeyword: Color(hex: 0xe48a6a), codeNumber: Color(hex: 0xf2c14e), codeAttr: Color(hex: 0x9cc8f0),
+             codeMeta: Color(hex: 0x8ab4e8), codeAdd: Color(hex: 0x8dc47c), codeDel: Color(hex: 0xe87662),
+             mdCode: Color(hex: 0xa6e3a1), mdStrong: Color(hex: 0xff9ec0), mdLink: Color(hex: 0xc9ccd3),
+             mdTh: Color(hex: 0xffffff)),
         Self(id: "green", name: "Green", light: false,
              bg: Color(hex: 0x0e1711), bg2: Color(hex: 0x131e16), panel: Color(hex: 0x18261c),
              panel2: Color(hex: 0x1f3024), line: Color(hex: 0x304836), accent: Color(hex: 0x86b86a),
@@ -57,7 +80,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0x0e1711), well: Color(hex: 0x09100b), typed: Color(hex: 0xd3e6c0),
              dotWorking: Color(hex: 0x94f0ba), dotAttention: Color(hex: 0xe0a800), dotIdle: Color(hex: 0x98a7ae),
              dotStopped: Color(hex: 0xe72323), alert: Color(hex: 0xff8798), danger: Color(hex: 0xffaab4),
-             termBg: Color(hex: 0x09100b), termFg: Color(hex: 0xd9e3d2)),
+             termBg: Color(hex: 0x09100b), termFg: Color(hex: 0xd9e3d2), ok: Color(hex: 0x7be6d0),
+             codeKeyword: Color(hex: 0xe8967a), codeNumber: Color(hex: 0xf2c14e), codeAttr: Color(hex: 0x9cc8f0),
+             codeMeta: Color(hex: 0x8ab4e8), codeAdd: Color(hex: 0x7be6d0), codeDel: Color(hex: 0xff8798),
+             mdCode: Color(hex: 0xa9d4ee), mdStrong: Color(hex: 0xd7b4f5), mdLink: Color(hex: 0x86b86a),
+             mdTh: Color(hex: 0xf5fbee)),
         Self(id: "red", name: "Red", light: false,
              bg: Color(hex: 0x1a0f10), bg2: Color(hex: 0x221416), panel: Color(hex: 0x2b191b),
              panel2: Color(hex: 0x362022), line: Color(hex: 0x4e2e30), accent: Color(hex: 0xe97263),
@@ -65,7 +92,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0x1a0f10), well: Color(hex: 0x120a0b), typed: Color(hex: 0xf0d3c4),
              dotWorking: Color(hex: 0x94f0ba), dotAttention: Color(hex: 0xe0a800), dotIdle: Color(hex: 0x98a7ae),
              dotStopped: Color(hex: 0xd9268f), alert: Color(hex: 0xff86c4), danger: Color(hex: 0xffa8d5),
-             termBg: Color(hex: 0x120a0b), termFg: Color(hex: 0xead9d5)),
+             termBg: Color(hex: 0x120a0b), termFg: Color(hex: 0xead9d5), ok: Color(hex: 0x9ee29a),
+             codeKeyword: Color(hex: 0xf0a07c), codeNumber: Color(hex: 0xf2c14e), codeAttr: Color(hex: 0x9cc8f0),
+             codeMeta: Color(hex: 0x8ab4e8), codeAdd: Color(hex: 0x9ee29a), codeDel: Color(hex: 0xff86c4),
+             mdCode: Color(hex: 0xa6e3a1), mdStrong: Color(hex: 0xcdb9fa), mdLink: Color(hex: 0xe97263),
+             mdTh: Color(hex: 0xfff4f1)),
         Self(id: "solarized-dark", name: "Solarized dark", light: false,
              bg: Color(hex: 0x002b36), bg2: Color(hex: 0x03303c), panel: Color(hex: 0x073642),
              panel2: Color(hex: 0x0b3e4b), line: Color(hex: 0x1f5361), accent: Color(hex: 0xedbf45),
@@ -73,7 +104,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0x002b36), well: Color(hex: 0x001f27), typed: Color(hex: 0xd5dfc0),
              dotWorking: Color(hex: 0xbaf094), dotAttention: Color(hex: 0xe0a800), dotIdle: Color(hex: 0xb3b9bc),
              dotStopped: Color(hex: 0xdb6057), alert: Color(hex: 0xee8b88), danger: Color(hex: 0xff9c91),
-             termBg: Color(hex: 0x001f27), termFg: Color(hex: 0xd5d3c3)),
+             termBg: Color(hex: 0x001f27), termFg: Color(hex: 0xd5d3c3), ok: Color(hex: 0x9fb31a),
+             codeKeyword: Color(hex: 0xe6936d), codeNumber: Color(hex: 0xd9a514), codeAttr: Color(hex: 0x5aaeea),
+             codeMeta: Color(hex: 0x9ea3e2), codeAdd: Color(hex: 0x9fb31a), codeDel: Color(hex: 0xee8b88),
+             mdCode: Color(hex: 0x30b9af), mdStrong: Color(hex: 0xeda3ca), mdLink: Color(hex: 0xedbf45),
+             mdTh: Color(hex: 0xfdf6e3)),
         Self(id: "solarized-light", name: "Solarized light", light: true,
              bg: Color(hex: 0xfdf6e3), bg2: Color(hex: 0xf7f0db), panel: Color(hex: 0xeee8d5),
              panel2: Color(hex: 0xe8e1cb), line: Color(hex: 0xd3cab1), accent: Color(hex: 0x18639b),
@@ -81,7 +116,11 @@ struct BuzzTheme: Identifiable, Sendable {
              onAccent: Color(hex: 0xffffff), well: Color(hex: 0xfffaeb), typed: Color(hex: 0x35500f),
              dotWorking: Color(hex: 0x25936a), dotAttention: Color(hex: 0xcc5f00), dotIdle: Color(hex: 0x565e61),
              dotStopped: Color(hex: 0xb80a0a), alert: Color(hex: 0xb12f2b), danger: Color(hex: 0xb13028),
-             termBg: Color(hex: 0x001f27), termFg: Color(hex: 0xd5d3c3)),
+             termBg: Color(hex: 0x001f27), termFg: Color(hex: 0xd5d3c3), ok: Color(hex: 0x566600),
+             codeKeyword: Color(hex: 0xa73d0e), codeNumber: Color(hex: 0x7a5900), codeAttr: Color(hex: 0x18639b),
+             codeMeta: Color(hex: 0x5157ad), codeAdd: Color(hex: 0x3d4900), codeDel: Color(hex: 0x8c1d1a),
+             mdCode: Color(hex: 0x11544e), mdStrong: Color(hex: 0xaf286a), mdLink: Color(hex: 0x18639b),
+             mdTh: Color(hex: 0x1d3037)),
     ]
 
     static let bodies: [String: Color] = [

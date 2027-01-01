@@ -140,5 +140,55 @@
             }
             return data
         }()
+
+        /// Every form of Markdown, at the end of a long chat.
+        static let texts: Snapshot = {
+            var data = snapshot
+            data.messages.removeAll { $0.sender == "Seedling" }
+            let long = (1...40).map { "\($0). Gauge **\($0)** gave `\($0 * 3) mm` at *dawn*. See [the log](https://weather.example/\($0)) for the hour before." }
+                .joined(separator: "\n")
+            for i in 0..<300 {
+                let mine = i % 3 == 0
+                data.messages.append(Message(
+                    id: 1000 + i, from: mine ? Message.owner : "Seedling", to: mine ? "Seedling" : Message.owner,
+                    i == 280 ? "The full log:\n\n" + long + "\n\n" + code + "\n\n" + table : mine ? "And gauge \(i)?" : "Gauge \(i) is **clear**.\n\n- North: `\(i) mm`\n- West: dry",
+                    date: .now.addingTimeInterval(-60 * Double(400 - i))))
+            }
+            data.messages.append(Message(id: 1300, from: "Seedling", forms, date: .now.addingTimeInterval(-50)))
+            data.messages.append(Message(id: 1301, from: "Seedling", code + "\n\n" + table, date: .now.addingTimeInterval(-30)))
+            data.tasks[0].details = forms
+            data.questions = [Question(agent: "Seedling", text: "Which reading counts?\n\n1. The **dawn** one\n2. The `dusk` one\n\n" + table,
+                                       message: data.messages[data.messages.count - 1], taskIDs: [42], listed: 7)]
+            return data
+        }()
+        private static let forms = """
+            ## Rain at dawn
+            The **west gauge** is *fixed*, the ~~old~~ one is out. Set `unit=mm` and read [the station page](https://weather.example/meadow). It is for #41, so $\\bar{x} = 4.1$.
+
+            1. Read the gauge at six
+               - write it down
+               - empty it
+            2. Close the lid
+
+            > Shall we keep the old one?
+            """
+        private static let code = """
+            ```sh
+            gauge read --meadow west --unit mm --since yesterday --format table
+            for day in mon tue; do echo "$day"; done  # both
+            ```
+
+            ```diff
+            @@ -1 +1 @@
+            -unit: inch
+            +unit: mm
+            ```
+            """
+        private static let table = """
+            | Meadow | Mon | Tue | Note |
+            |---|--:|--:|---|
+            | North | 4.1 | 0.0 | Dry since noon, so the second reading was left out of the sum |
+            | West | 12.5 | **3.2** | |
+            """
     }
 #endif
