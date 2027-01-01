@@ -33,6 +33,7 @@
             case "chat", "light-chat", "exercise-chat", "exercise-voice", "exercise-files": Navigator(.agents, path: [.chat("Dewdrop")])
             case "text": Navigator(.agents, path: [.chat("Seedling")])
             case "agents": Navigator(.agents)
+            case "terminal": Navigator(.agents, path: [.chat("Dewdrop"), .screen("Dewdrop")])
             case "chats": Navigator(.chats)
             case "tasks": Navigator(.tasks)
             default: Navigator(.overview)

@@ -1,0 +1,52 @@
+import XCTest
+
+/// Part C: the agent controls, the terminal's field, teams and the rest of the overview.
+final class AgentTests: XCTestCase {
+    /// Stop asks first, with the hub's words, and Cancel sends nothing.
+    @MainActor
+    func testStopAsksFirst() {
+        let app = launch("chat")
+        defer { app.terminate() }
+        element("agent-menu", in: app).tap()
+        let stop = app.buttons["Stop…"].firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        stop.tap()
+        let question = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop Dewdrop on meadow-box?")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 5))
+        if isPad { picture("pad-stop-asks") } else { picture("phone-stop-asks") }
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(question.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+    }
+
+    /// The field types exactly what was typed: no capitals, no smart quotes.
+    @MainActor
+    func testTerminalField() {
+        let app = launch("terminal")
+        defer { app.terminate() }
+        element("key-C-c", in: app)
+        element("key-Escape", in: app)
+        let field = element("terminal-field", in: app)
+        type("echo \"it's\" -- ok", into: field, in: app)
+        XCTAssertEqual(field.value as? String, "echo \"it's\" -- ok")
+        if isPad { picture("pad-terminal") } else { picture("phone-terminal") }
+    }
+
+    /// What finished since the last visit, and "Seen" clears it. An error goes with "I know".
+    @MainActor
+    func testOverviewRest() {
+        let app = launch("overview")
+        defer { app.terminate() }
+        let error = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "error-")).firstMatch
+        XCTAssertTrue(error.waitForExistence(timeout: 12))
+        error.swipeLeft()
+        app.buttons["I know"].firstMatch.tap()
+        XCTAssertTrue(error.waitForNonExistence(timeout: 5))
+        let seen = app.buttons["finished-seen"].firstMatch
+        for _ in 0..<6 where !seen.isHittable { app.swipeUp() }
+        XCTAssertTrue(app.staticTexts["Machines"].exists)
+        if isPad { picture("pad-overview-rest") } else { picture("phone-overview-rest") }
+        seen.tap()
+        XCTAssertTrue(seen.waitForNonExistence(timeout: 5))
+    }
+}
