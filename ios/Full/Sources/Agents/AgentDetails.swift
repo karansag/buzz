@@ -12,28 +12,31 @@ struct AgentDetails: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    row("Status", agent.status.label)
-                    row("Error", agent.activity.error)
-                    row("Not running because", agent.isRunning ? nil : agent.offlineReason)
-                    row("Status line", agent.statusLine?.text)
-                    row("Conversation", agent.facts.conversationNote)
-                }
-                Section {
-                    row("Team", hub.team(agent.teamID)?.name)
-                    row("Harness", agent.harness)
-                    row("Model", [agent.model, agent.facts.effort].compactMap(\.self).joined(separator: ", "))
-                    row("Context", [agent.contextText, agent.activity.contextWindow.map { "of " + $0 }].compactMap(\.self).joined(separator: " "))
-                    row("Machine", agent.machine)
-                    row("Terminal", agent.facts.pane)
-                    row("Folder", agent.facts.folder)
-                    if let date = agent.facts.registered {
-                        LabeledContent("Here since") { Text(date, format: .dateTime.day().month().hour().minute()) }
+                Group {
+                    Section {
+                        row("Status", agent.status.label)
+                        row("Error", agent.activity.error)
+                        row("Not running because", agent.isRunning ? nil : agent.offlineReason)
+                        row("Status line", agent.statusLine?.text)
+                        row("Conversation", agent.facts.conversationNote)
                     }
+                    Section {
+                        row("Team", hub.team(agent.teamID)?.name)
+                        row("Harness", agent.harness)
+                        row("Model", [agent.model, agent.facts.effort].compactMap(\.self).joined(separator: ", "))
+                        row("Context", [agent.contextText, agent.activity.contextWindow.map { "of " + $0 }].compactMap(\.self).joined(separator: " "))
+                        row("Machine", agent.machine)
+                        row("Terminal", agent.facts.pane)
+                        row("Folder", agent.facts.folder)
+                        if let date = agent.facts.registered {
+                            LabeledContent("Here since") { Text(date, format: .dateTime.day().month().hour().minute()) }
+                        }
+                    }
+                    Section("Your note") { NoteEditor(hub: hub, agent: agent) }
+                    Section("Model") { ModelEditor(hub: hub, agent: agent) }
+                    Section("Status lines") { KeptLines(hub: hub, agent: agent.id) }
                 }
-                Section("Your note") { NoteEditor(hub: hub, agent: agent) }
-                Section("Model") { ModelEditor(hub: hub, agent: agent) }
-                Section("Status lines") { KeptLines(hub: hub, agent: agent.id) }
+                .listRowBackground(palette.panel)
             }
             .buzzTitle(agent.id)
             .buzzPage(palette)

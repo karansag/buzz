@@ -18,59 +18,62 @@ struct AutomationSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let problem { Text(problem).foregroundStyle(palette.danger).accessibilityIdentifier("automation-problem") }
-                if let compaction {
-                    Section {
-                        Toggle("Compact idle agents", isOn: Binding(get: { compaction.isOn }, set: { on in
-                            change { await hub.changeIdleCompaction(on: on) }
-                        }))
-                        .accessibilityIdentifier("idle-compaction")
-                        LabeledContent("At least tokens") {
-                            TextField("tokens", text: $minTokens).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                Group {
+                    if let problem { Text(problem).foregroundStyle(palette.danger).accessibilityIdentifier("automation-problem") }
+                    if let compaction {
+                        Section {
+                            Toggle("Compact idle agents", isOn: Binding(get: { compaction.isOn }, set: { on in
+                                change { await hub.changeIdleCompaction(on: on) }
+                            }))
+                            .accessibilityIdentifier("idle-compaction")
+                            LabeledContent("At least tokens") {
+                                TextField("tokens", text: $minTokens).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                            }
+                            LabeledContent("Idle minutes") {
+                                TextField("minutes", text: $idleMinutes).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                            }
+                            Button("Save") {
+                                change { await hub.changeIdleCompaction(minTokens: Int(minTokens), idleMinutes: Int(idleMinutes)) }
+                            }
+                            .disabled(Int(minTokens) == compaction.minTokens && Int(idleMinutes) == compaction.idleMinutes)
+                            ForEach(compaction.harnesses, id: \.flavor) { mode in
+                                LabeledContent(mode.flavor, value: mode.note)
+                            }
+                        } header: {
+                            Text("Idle compaction")
                         }
-                        LabeledContent("Idle minutes") {
-                            TextField("minutes", text: $idleMinutes).keyboardType(.numberPad).multilineTextAlignment(.trailing)
-                        }
-                        Button("Save") {
-                            change { await hub.changeIdleCompaction(minTokens: Int(minTokens), idleMinutes: Int(idleMinutes)) }
-                        }
-                        .disabled(Int(minTokens) == compaction.minTokens && Int(idleMinutes) == compaction.idleMinutes)
-                        ForEach(compaction.harnesses, id: \.flavor) { mode in
-                            LabeledContent(mode.flavor, value: mode.note)
-                        }
-                    } header: {
-                        Text("Idle compaction")
-                    }
-                    if !compaction.recent.isEmpty {
-                        Section("Recent compactions") {
-                            ForEach(compaction.recent) { attempt in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(attempt.agent) · \(attempt.result)")
-                                    if let detail = attempt.detail { Text(detail).font(.caption).foregroundStyle(palette.textDim) }
+                        if !compaction.recent.isEmpty {
+                            Section("Recent compactions") {
+                                ForEach(compaction.recent) { attempt in
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(attempt.agent) · \(attempt.result)")
+                                        if let detail = attempt.detail { Text(detail).font(.caption).foregroundStyle(palette.textDim) }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                if let help {
-                    Section {
-                        Toggle("Help stuck agents", isOn: Binding(get: { help.isOn }, set: { on in
-                            changeHelp(on)
-                        }))
-                        .accessibilityIdentifier("stuck-help")
-                        ForEach(help.looks) { look in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(look.agent).font(.system(.subheadline, design: .monospaced).bold())
-                                Text(look.question).font(.callout)
-                                if let rule = look.rule { Text(rule).font(.caption).foregroundStyle(palette.textDim) }
+                    if let help {
+                        Section {
+                            Toggle("Help stuck agents", isOn: Binding(get: { help.isOn }, set: { on in
+                                changeHelp(on)
+                            }))
+                            .accessibilityIdentifier("stuck-help")
+                            ForEach(help.looks) { look in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(look.agent).font(.system(.subheadline, design: .monospaced).bold())
+                                    Text(look.question).font(.callout)
+                                    if let rule = look.rule { Text(rule).font(.caption).foregroundStyle(palette.textDim) }
+                                }
+                                .accessibilityElement(children: .combine)
                             }
-                            .accessibilityElement(children: .combine)
+                        } header: {
+                            Text("Stuck agents")
                         }
-                    } header: {
-                        Text("Stuck agents")
                     }
+                    if compaction == nil && help == nil && problem == nil { ProgressView() }
                 }
-                if compaction == nil && help == nil && problem == nil { ProgressView() }
+                .listRowBackground(palette.panel)
             }
             .disabled(saving)
             .buzzTitle("Automation")
