@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// What an agent's terminal shows. `Hub.screen(of:)` gives it. It is read
-/// again every two seconds between `open` and `close`, while the app is in use.
+/// again every two seconds between `open` and `close`, unless low data is on.
 @MainActor @Observable public final class LiveScreen: Identifiable {
     public let agent: String
     public private(set) var text: ScreenText?
@@ -43,25 +43,33 @@ import Observation
         guard isOpen, loop == nil, hub?.isRunning == true else { return }
         loop = Task {
             while !Task.isCancelled {
-                await look()
+                await refresh()
+                if hub?.lowData == true { return }
                 try? await Task.sleep(for: pace)
             }
         }
     }
 
     func suspend() {
+        request += 1
         loop?.cancel()
         loop = nil
     }
 
-    private func look() async {
+    @ObservationIgnored private var request = 0
+
+    /// A tap can ask for a newer snapshot while an automatic read is in flight.
+    public func refresh() async {
+        guard isOpen, hub?.isRunning == true else { return }
+        request += 1
+        let current = request
         do {
             let capture = try await client.screen(of: agent)
-            guard !Task.isCancelled else { return }
+            guard current == request, !Task.isCancelled else { return }
             if let text = capture.text { show(ScreenText(text)) }
             problem = capture.text == nil ? capture.error ?? "The hub has no picture of this screen." : nil
         } catch {
-            if !Task.isCancelled { problem = HubError(error).localizedDescription }
+            if current == request, !Task.isCancelled { problem = HubError(error).localizedDescription }
         }
     }
 

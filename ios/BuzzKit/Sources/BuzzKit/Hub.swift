@@ -14,6 +14,17 @@ import Observation
     /// newest activity first.
     public private(set) var chats: [ChatSummary] = []
 
+    /// Poll the dashboard less often and read terminal snapshots on demand.
+    public var lowData = false {
+        didSet {
+            guard oldValue != lowData else { return }
+            for screen in screens.values {
+                screen.suspend()
+                if !lowData { screen.resume() }
+            }
+        }
+    }
+
     public let drafts: Drafts
     public let outbox: Outbox
     public let dictation: Dictation
@@ -70,7 +81,7 @@ import Observation
                 if Task.isCancelled { return }
                 if case .away = connection { misses += 1 } else { misses = 0 }
                 let wait = misses == 0 ? timing.state : timing.away[min(misses, timing.away.count) - 1]
-                try? await Task.sleep(for: wait)
+                try? await Task.sleep(for: lowData ? max(.seconds(10), wait) : wait)
             }
         }
         for screen in screens.values { screen.resume() }

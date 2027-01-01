@@ -30,12 +30,15 @@ struct Shell: View {
             }
         }
         .sheet(isPresented: $navigator.showsSettings) {
-            ConnectView(previous: address, connect: connect).buzzTheme(palette)
+            ConnectView(previous: address, connect: connect)
+                .safeAreaInset(edge: .bottom) { DataSettings(hub: hub) }
+                .buzzTheme(palette)
         }
         .fullScreenCover(isPresented: Binding(get: { navigator.web != nil }, set: { if !$0 { navigator.web = nil } })) {
             if let name = navigator.web { WebTabPage(hub: hub, name: name) { navigator.web = nil }.buzzTheme(palette) }
         }
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBar(hub: hub) }
+        .modifier(HubExtras(hub: hub))
         .environment(navigator)
         .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { navigator.task = $0 })
         .focusedSceneValue(navigator)
