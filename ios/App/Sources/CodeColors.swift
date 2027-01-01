@@ -11,8 +11,9 @@ actor CodeColors {
         let look: String
     }
 
-    /// Longer code stays plain: it would take long on a phone.
-    private static let longest = 30_000
+    /// Longer code stays plain: it would take long on a phone. Some rules need
+    /// seconds for one very long line.
+    private static let longest = 30_000, longestLine = 1000
     private var known: [String: [Part]?] = [:]
     private lazy var colors: JSValue? = {
         guard let file = Bundle.main.url(forResource: "CodeColors", withExtension: "js"),
@@ -26,7 +27,7 @@ actor CodeColors {
 
     /// Nil: the page shows this code without colours.
     func parts(of code: String, language: String?) -> [Part]? {
-        guard code.utf8.count <= Self.longest else { return nil }
+        guard code.utf8.count <= Self.longest, code.utf8.split(separator: 10).allSatisfy({ $0.count <= Self.longestLine }) else { return nil }
         let key = (language ?? "") + "\n" + code
         if let parts = known[key] { return parts }
         var parts: [Part]?
