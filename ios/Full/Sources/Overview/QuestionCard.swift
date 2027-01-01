@@ -62,7 +62,9 @@ struct QuestionCard: View {
     }
 
     @ViewBuilder private var links: some View {
-        NavigationLink("Open chat", value: Navigator.Route.chat(card.agent)).frame(minHeight: 44)
+        NavigationLink("Open chat", value: Navigator.Route.chat(card.agent))
+            .navigationLinkIndicatorVisibility(.hidden) // It would stand between the buttons.
+            .frame(minHeight: 44)
         ForEach(Set(card.questions.flatMap(\.taskIDs)).sorted(), id: \.self) { id in
             Button("Task #\(String(id))") { navigator.task = id }
                 .frame(minHeight: 44)
