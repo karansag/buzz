@@ -35,27 +35,36 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Buzz.xcarchive" \
             CURRENT_PROJECT_VERSION=123.4 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
           python3 ../check_archive.py "$RUNNER_TEMP/Buzz.xcarchive" 123.4
-      - name: Build and test the unsigned app
+      - name: Build the unsigned app and its tests
         working-directory: ios/App
         run: |
-          xcodebuild -version
-          xcodebuild test -project Buzz.xcodeproj -scheme Buzz \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' -skip-testing:BuzzUITests/Tablet \
-            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Buzz.xcresult" \
-            CODE_SIGNING_ALLOWED=NO
-      - name: Exercise iPad windows and keyboard
+          xcodebuild build-for-testing -project Buzz.xcodeproj -scheme Buzz \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO
+      - name: Test on an iPhone and an iPad
+        id: test
         working-directory: ios/App
         run: |
-          xcodebuild test -project Buzz.xcodeproj -scheme Buzz \
-            -destination 'platform=iOS Simulator,name=iPad (A16),OS=latest' -only-testing:BuzzUITests/Tablet \
-            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Pad.xcresult" \
-            CODE_SIGNING_ALLOWED=NO
+          red=0
+          for device in 'iPhone 17' 'iPad (A16)'; do
+            scope=-skip-testing:BuzzUITests/Tablet
+            if [[ "$device" == iPad* ]]; then scope=-only-testing:BuzzUITests/Tablet; fi
+            xcodebuild test-without-building "$scope" -project Buzz.xcodeproj -scheme Buzz \
+              -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
+              -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
+          done
+          exit $red
+      # After a red test, too: the pictures show what went wrong.
       - name: Export only the named sample pictures
+        if: success() || steps.test.outcome == 'failure'
         run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Buzz.xcresult" --output-path "$RUNNER_TEMP/images"
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Pad.xcresult" --output-path "$RUNNER_TEMP/tablet"
-          python3 ios/pictures.py "$RUNNER_TEMP/images" "$RUNNER_TEMP/tablet" "$RUNNER_TEMP/pictures"
+          red=0
+          for device in 'iPhone 17' 'iPad (A16)'; do
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$device.xcresult" --output-path "$RUNNER_TEMP/$device" || red=1
+          done
+          python3 -I ios/pictures.py "$RUNNER_TEMP/iPhone 17" "$RUNNER_TEMP/iPad (A16)" "$RUNNER_TEMP/pictures"
+          exit $red
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || steps.test.outcome == 'failure'
         with:
           name: sample-screens
           path: ${{ runner.temp }}/pictures/*.png

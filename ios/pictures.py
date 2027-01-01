@@ -6,7 +6,13 @@ import sys
 
 phone, tablet, output = map(Path, sys.argv[1:])
 output.mkdir()
-tests = {folder: json.loads((folder / "manifest.json").read_text()) for folder in (phone, tablet)}
+missing = []
+tests = {}
+for folder in (phone, tablet):
+    try:
+        tests[folder] = json.loads((folder / "manifest.json").read_text())
+    except (OSError, ValueError):
+        tests[folder] = []
 for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
                "light-agents", "light-chat", "keyboard", "large", "landscape",
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
@@ -20,8 +26,11 @@ for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "scree
         if a["suggestedHumanReadableName"].startswith((f"buzz-{screen}_", f"buzz-{screen}."))
     ]
     if len(matches) != 1:
-        sys.exit(f"error: expected one sample picture for {screen}, got {len(matches)}")
+        missing.append(f"{screen} ({len(matches)})")
+        continue
     image = (source / Path(matches[0]).name).read_bytes()
     if not image.startswith(b"\x89PNG\r\n\x1a\n"):
         sys.exit(f"error: invalid PNG for {screen}")
     (output / f"{screen}.png").write_bytes(image)
+if missing:
+    sys.exit("error: expected one sample picture each for: " + ", ".join(missing))
