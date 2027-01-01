@@ -18,6 +18,12 @@ public struct BuzzTask: Identifiable, Hashable, Sendable, Codable {
     public var dependsOn: [Int]
     public var commentCount: Int
     public var lastComment: Date?
+    public var attachments: [String]
+    /// The folder the work happens in.
+    public var worktree: String?
+    /// When the owner last asked for an update, and when the agent last wrote.
+    public var lastPing: Date?
+    public var lastReply: Date?
 
     public enum Status: String, Sendable, Codable, CaseIterable {
         case open, pickedUp = "picked_up", done
@@ -27,7 +33,8 @@ public struct BuzzTask: Identifiable, Hashable, Sendable, Codable {
 
     public init(id: Int, title: String, details: String? = nil, note: String? = nil, needsText: Bool = false, assignee: String? = nil,
                 teamID: Int? = nil, status: Status = .open, created: Date = .now, updated: Date = .now, dependsOn: [Int] = [],
-                commentCount: Int = 0, lastComment: Date? = nil) {
+                commentCount: Int = 0, lastComment: Date? = nil, attachments: [String] = [], worktree: String? = nil,
+                lastPing: Date? = nil, lastReply: Date? = nil) {
         self.id = id
         self.title = title
         self.details = details
@@ -41,12 +48,16 @@ public struct BuzzTask: Identifiable, Hashable, Sendable, Codable {
         self.dependsOn = dependsOn
         self.commentCount = commentCount
         self.lastComment = lastComment
+        self.attachments = attachments
+        self.worktree = worktree
+        self.lastPing = lastPing
+        self.lastReply = lastReply
     }
 
     enum CodingKeys: String, CodingKey {
         case id, title, details = "description", note, needsText = "needs_text", assignee, teamID = "team_id", status
         case created = "created_at", updated = "updated_at", dependsOn = "depends_on", commentCount = "comment_count"
-        case lastComment = "last_comment_at"
+        case lastComment = "last_comment_at", attachments, worktree, lastPing = "last_ping_at", lastReply = "last_reply_at"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -55,7 +66,8 @@ public struct BuzzTask: Identifiable, Hashable, Sendable, Codable {
         self.init(id: try c.decode(Int.self, forKey: .id), title: c.maybe(.title) ?? "", details: c.maybe(.details), note: c.maybe(.note),
                   needsText: c.flag(.needsText), assignee: c.maybe(.assignee), teamID: c.maybe(.teamID), status: c.maybe(.status) ?? .other,
                   created: created, updated: c.maybe(.updated) ?? created, dependsOn: c.list(.dependsOn),
-                  commentCount: c.maybe(.commentCount) ?? 0, lastComment: c.maybe(.lastComment))
+                  commentCount: c.maybe(.commentCount) ?? 0, lastComment: c.maybe(.lastComment), attachments: c.list(.attachments),
+                  worktree: c.maybe(.worktree), lastPing: c.maybe(.lastPing), lastReply: c.maybe(.lastReply))
     }
 }
 

@@ -141,6 +141,58 @@ actor HubClient {
 
     // MARK: -
 
+    /// Any other request. It gives the hub's answer, whatever its status;
+    /// it throws when no answer came. `change` also reads the usual ones.
+    func ask(_ method: String, _ path: String, _ body: (any Encodable & Sendable)? = nil, timeout: TimeInterval? = nil) async throws -> HubReply {
+        var request = HubRequest(method: method, path: path, timeout: timeout ?? (method == "GET" ? 15 : Self.sendTimeout))
+        if let body {
+            request.headers["Content-Type"] = "application/json"
+            request.body = try JSONEncoder.buzz.encode(body)
+        }
+        return try await raw(request)
+    }
+
+    /// Change something, once. It returns only when Buzz said that it is done.
+    /// Otherwise it throws the hub's reason, also when that came with a status
+    /// of 200. After an error with `isUnclear` it may have happened: look, and
+    /// do not ask again by yourself.
+    @discardableResult
+    func change(_ method: String, _ path: String, _ body: (any Encodable & Sendable)? = nil, timeout: TimeInterval? = nil) async throws -> HubReply {
+        let reply = try await ask(method, path, body, timeout: timeout)
+        let answer = try? JSONDecoder.buzz.decode(Answer.self, from: reply.body)
+        if let answer, answer.isUnclear { throw HubError.notConfirmed(answer.words) }
+        guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
+        guard let answer else { throw HubError.notBuzz(status: reply.status) }
+        if answer.ok == false { throw HubError.refused(status: reply.status, answer.words ?? "The hub did not do it.") }
+        return reply
+    }
+
+    /// The parts of an answer that say if it is done. A failure has them at
+    /// the top with a status of 200, else in `detail`.
+    private struct Answer: Decodable {
+        var ok: Bool?
+        var isUnclear: Bool
+        var words: String?
+
+        enum CodingKeys: CodingKey { case ok, status, error, detail, reason }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let inner = try? c.nestedContainer(keyedBy: CodingKeys.self, forKey: .detail)
+            ok = c.maybe(.ok)
+            // "superseded": another start of the same agent came in between.
+            let isOdd = ["unknown", "superseded"].contains(c.maybe(.status) ?? inner?.maybe(.status) ?? "")
+            isUnclear = isOdd && ok != true
+            let inError = try? c.nestedContainer(keyedBy: CodingKeys.self, forKey: .error)
+            var found: [String] = []
+            for (part, keys) in [(c, [.error, .reason, .detail]), (inner, [.error, .reason, .detail]), (inError, [.error, .detail])]
+                as [(KeyedDecodingContainer<CodingKeys>?, [CodingKeys])] {
+                for key in keys { if let text: String = part?.maybe(key), !text.isEmpty { found.append(text) } }
+            }
+            words = found.isEmpty ? nil : found.joined(separator: ": ")
+        }
+    }
+
     private func raw(_ request: HubRequest) async throws -> HubReply {
         try Task.checkCancellation()
         do { return try await transport.send(request, to: address) } catch {
@@ -149,7 +201,7 @@ actor HubClient {
         }
     }
 
-    private func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
+    func get<T: Decodable>(_ path: String, as type: T.Type) async throws -> T {
         let reply = try await raw(HubRequest(path: path))
         guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }
         guard let value = try? JSONDecoder.buzz.decode(type, from: reply.body) else { throw HubError.notBuzz(status: reply.status) }
@@ -164,7 +216,7 @@ actor HubClient {
     /// `.alphanumerics` has the letters of all languages; these are the ones a path may have.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
 
-    private static func escaped(_ name: String) -> String {
+    static func escaped(_ name: String) -> String {
         name.addingPercentEncoding(withAllowedCharacters: unreserved) ?? name
     }
 }

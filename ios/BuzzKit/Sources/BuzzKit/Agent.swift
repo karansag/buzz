@@ -15,6 +15,7 @@ public struct Agent: Identifiable, Hashable, Sendable, Codable {
     public var activity: Activity
     /// The line the agent last set with `buzz status`.
     public var statusLine: StatusLine?
+    public var facts = Facts()
 
     /// What to show: `stopped` when it does not run, else what the hub saw.
     public var status: Status { isRunning ? activity.status : .stopped }
@@ -32,6 +33,12 @@ public struct Agent: Identifiable, Hashable, Sendable, Codable {
         public var since: Date?
         /// How full the model's context is, 0 to 100.
         public var contextPercent: Double?
+        /// The size of the context as the harness writes it, for example "200k".
+        public var contextWindow: String?
+        /// The hub worked the percentage out; the harness does not show it.
+        public var contextIsEstimate = false
+        /// A message waits in the harness for the end of the turn.
+        public var hasQueued = false
 
         public init(_ status: Status = .unknown, detail: String? = nil, error: String? = nil, since: Date? = nil,
                     contextPercent: Double? = nil) {
@@ -42,13 +49,17 @@ public struct Agent: Identifiable, Hashable, Sendable, Codable {
             self.contextPercent = contextPercent
         }
 
-        enum CodingKeys: String, CodingKey { case status, detail, error, since, context }
-        struct Context: Codable { var percent: Double? }
+        enum CodingKeys: String, CodingKey { case status, detail, error, since, context, queued }
+        struct Context: Codable { var percent: Double?, window: String?, estimated: Bool? }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            let context = c.maybe(.context, Context.self)
             self.init(c.maybe(.status) ?? .unknown, detail: c.maybe(.detail), error: c.maybe(.error), since: c.maybe(.since),
-                      contextPercent: c.maybe(.context, Context.self)?.percent)
+                      contextPercent: context?.percent)
+            contextWindow = context?.window
+            contextIsEstimate = context?.estimated == true
+            hasQueued = c.flag(.queued)
         }
 
         public func encode(to encoder: any Encoder) throws {
@@ -57,7 +68,10 @@ public struct Agent: Identifiable, Hashable, Sendable, Codable {
             try c.encodeIfPresent(detail, forKey: .detail)
             try c.encodeIfPresent(error, forKey: .error)
             try c.encodeIfPresent(since, forKey: .since)
-            try c.encodeIfPresent(contextPercent.map { Context(percent: $0) }, forKey: .context)
+            if contextPercent != nil || contextWindow != nil {
+                try c.encode(Context(percent: contextPercent, window: contextWindow, estimated: contextIsEstimate), forKey: .context)
+            }
+            try c.encode(hasQueued, forKey: .queued)
         }
     }
 
@@ -97,6 +111,7 @@ public struct Agent: Identifiable, Hashable, Sendable, Codable {
                   model: c.maybe(.model), machine: c.maybe(.machine) ?? "", isRunning: c.flag(.isRunning),
                   offlineReason: c.maybe(.offlineReason), activity: c.maybe(.activity) ?? Activity(),
                   statusLine: c.list(.statusLines, of: StatusLine.self).first)
+        facts = try Facts(from: decoder)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -110,6 +125,7 @@ public struct Agent: Identifiable, Hashable, Sendable, Codable {
         try c.encodeIfPresent(offlineReason, forKey: .offlineReason)
         try c.encode(activity, forKey: .activity)
         try c.encode(statusLine.map { [$0] } ?? [], forKey: .statusLines)
+        try facts.encode(to: encoder)
     }
 }
 
