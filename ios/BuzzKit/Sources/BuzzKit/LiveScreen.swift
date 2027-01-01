@@ -14,7 +14,10 @@ import Observation
     @ObservationIgnored private weak var hub: Hub?
     @ObservationIgnored private let client: HubClient
     @ObservationIgnored private let pace: Duration
-    @ObservationIgnored private var isOpen = false
+    /// How many views show it. When an iPad turns, or with a second window, a
+    /// new view opens it before the old one closes it.
+    @ObservationIgnored private var views = 0
+    private var isOpen: Bool { views > 0 }
     @ObservationIgnored private var loop: Task<Void, Never>?
 
     nonisolated public var id: String { agent }
@@ -27,13 +30,13 @@ import Observation
     }
 
     public func open() {
-        isOpen = true
+        views += 1
         resume()
     }
 
     public func close() {
-        isOpen = false
-        suspend()
+        views = max(0, views - 1)
+        if !isOpen { suspend() }
     }
 
     func resume() {

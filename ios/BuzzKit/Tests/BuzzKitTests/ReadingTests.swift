@@ -133,6 +133,34 @@ private func say(_ id: Int, _ name: String = "stoat", rev: Int = 0) -> Message {
         await hub.pause()
     }
 
+    /// An iPad that turns: the new view opens it, then the old one closes it.
+    @Test func whatTwoViewsShowStaysOpenForTheSecond() async throws {
+        fake.on("/api/state") { _ in state() }
+        fake.on("/api/peek/stoat") { _ in .json(["text": "red"]) }
+        fake.on("/api/agents/stoat/messages") { _ in .json(["messages": [message(1)], "has_more": true]) }
+        serveThread(3)
+        let hub = hub(fake, .fast), screen = hub.screen(of: "stoat"), chat = hub.chat(with: "stoat"), thread = hub.thread(of: 7)
+        for _ in 0..<2 { screen.open(); await chat.open(); await thread.open() }
+        screen.close(); chat.close(); thread.close()
+        hub.start()
+        await eventually("the screen is read") { fake.requests("/api/peek").count >= 2 }
+        // A gap in the messages starts the chat anew, and it fills itself.
+        let pages = fake.requests("/api/agents/stoat/messages").count, parts = fake.requests("/tasks/7/comments").count
+        fake.on("/api/state") { _ in state(etag: "\"2\"", version: "v2", messages: [message(900)], tasks: [["id": 7, "title": "t", "last_comment_at": 99]]) }
+        await eventually("the chat fills itself") { fake.requests("/api/agents/stoat/messages").count > pages }
+        await eventually("the thread too") { fake.requests("/tasks/7/comments").count > parts }
+
+        screen.close(); chat.close(); thread.close()
+        screen.close() // once too often does no harm
+        try await Task.sleep(for: .milliseconds(40))
+        let count = fake.requests("/api/peek").count
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(fake.requests("/api/peek").count == count)
+        screen.open()
+        await eventually("and it opens again") { fake.requests("/api/peek").count > count }
+        await hub.pause()
+    }
+
     @Test func aPreviewUsesNoNetwork() async throws {
         let hub = Hub.preview(Snapshot(agents: [Agent(id: "stoat")], messages: [say(1)], tasks: [BuzzTask(id: 7, title: "t")]), unread: ["stoat": 3],
                               comments: [7: [BuzzKit.Comment(id: 1, author: "stoat", "x")]], screens: ["stoat": "hi"],

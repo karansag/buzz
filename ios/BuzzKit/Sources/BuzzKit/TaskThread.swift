@@ -19,7 +19,10 @@ import Observation
     @ObservationIgnored private let client: HubClient?
     @ObservationIgnored private let outbox: Outbox
     @ObservationIgnored private var quoted: [Int: Comment] = [:]
-    @ObservationIgnored private(set) var isOpen = false
+    /// How many views show it. When an iPad turns, or with a second window, a
+    /// new view opens it before the old one closes it.
+    @ObservationIgnored private var views = 0
+    var isOpen: Bool { views > 0 }
     @ObservationIgnored private var seen: Mark?
 
     private struct Mark: Equatable { var lastComment: Date?, assignee: String?, team: Int? }
@@ -41,11 +44,11 @@ import Observation
 
     /// The thread is on the screen. It stays current until `close`.
     public func open() async {
-        isOpen = true
+        views += 1
         await reload()
     }
 
-    public func close() { isOpen = false }
+    public func close() { views = max(0, views - 1) }
 
     /// Get what is new.
     public func reload() async {

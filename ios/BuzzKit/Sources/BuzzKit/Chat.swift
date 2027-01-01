@@ -15,7 +15,10 @@ import Observation
     @ObservationIgnored private let outbox: Outbox
     /// All messages of the hub up to this id are here, or are older than the first.
     @ObservationIgnored private var knownThrough = 0
-    @ObservationIgnored private var isOpen = false
+    /// How many views show it. When an iPad turns, or with a second window, a
+    /// new view opens it before the old one closes it.
+    @ObservationIgnored private var views = 0
+    private var isOpen: Bool { views > 0 }
 
     static let page = 60
     static let enough = 30
@@ -37,11 +40,11 @@ import Observation
 
     /// The chat is on the screen: load enough to fill it.
     public func open() async {
-        isOpen = true
+        views += 1
         if messages.count < Self.enough { await loadOlder() }
     }
 
-    public func close() { isOpen = false }
+    public func close() { views = max(0, views - 1) }
 
     public func loadOlder() async {
         guard hasOlder, !isLoading, let client else { return }
