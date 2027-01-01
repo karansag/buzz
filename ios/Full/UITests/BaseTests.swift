@@ -129,7 +129,7 @@ final class SharedTests: XCTestCase {
         type("Check the totals", into: element("composer", in: app), in: app)
         element("send", in: app).tap()
         let sent = element("message-35", in: app)
-        XCTAssertTrue(sent.label.contains("Check the totals"), sent.label)
+        XCTAssertTrue(sent.staticTexts["Check the totals"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["message-36"].exists)
     }
 }

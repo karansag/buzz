@@ -25,7 +25,7 @@ struct ChatPane: View {
                 Text("No messages yet").foregroundStyle(palette.textDim)
             }
             ForEach(messages.enumerated(), id: \.element.id) { index, message in
-                MessageRow(hub: hub, message: message, showTime: message.beginsGroup(after: index == 0 ? nil : messages[index - 1]))
+                ChatRow(hub: hub, message: message, showTime: message.beginsGroup(after: index == 0 ? nil : messages[index - 1]))
                     .onScrollVisibilityChange(threshold: 0.1) { visible in
                         if visible, message.id == chat.messages.last?.id { hub.markRead(name) }
                     }
