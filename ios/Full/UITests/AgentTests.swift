@@ -14,7 +14,9 @@ final class AgentTests: XCTestCase {
         let question = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Stop Dewdrop on meadow-box?")).firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 5))
         if isPad { picture("pad-stop-asks") } else { picture("phone-stop-asks") }
-        app.buttons["Cancel"].firstMatch.tap()
+        // iOS 26 shows the dialog as a popover without Cancel: a tap beside it closes it.
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap() }
         XCTAssertTrue(question.waitForNonExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
     }
