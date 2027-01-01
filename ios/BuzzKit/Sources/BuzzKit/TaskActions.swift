@@ -36,6 +36,29 @@ public struct NewTask: Hashable, Sendable, Codable {
     public var isEmpty: Bool { title.trimmed == nil && details.trimmed == nil && attachments.isEmpty && attempt == nil }
 }
 
+/// What the owner began to write about a task and has not sent: a note to
+/// complete it, or a new title and text. It is kept on the device.
+public struct TaskWords: Hashable, Sendable, Codable {
+    public var note: String?
+    public var edit: Edit?
+
+    public struct Edit: Hashable, Sendable, Codable {
+        /// The task as it was when the owner began.
+        public var original: BuzzTask
+        public var title: String, details: String
+
+        public init(_ original: BuzzTask) {
+            self.original = original
+            title = original.title
+            details = original.details ?? ""
+        }
+
+        public var isChanged: Bool { title != original.title || details != original.details ?? "" }
+    }
+
+    public init() {}
+}
+
 /// Where a new task is written. Each place has its own draft.
 public enum NewTaskPlace: Hashable, Sendable {
     case anywhere, agent(String), team(Int)
@@ -85,6 +108,7 @@ public enum NewTaskPlace: Hashable, Sendable {
     @ObservationIgnored private let client: HubClient
     @ObservationIgnored private let storage: Storage
     private var drafts: [NewTaskPlace: NewTask] = [:]
+    private var words: [Int: TaskWords] = [:]
     /// The last ping of each task that this device knows of.
     private var pings: [Int: Date] = [:]
     /// Tells the hub's other parts about a task as it is now, or that it is gone (nil).
@@ -182,6 +206,26 @@ public enum NewTaskPlace: Hashable, Sendable {
         } catch { throw .notSent(HubError(error)) }
     }
 
+    // MARK: Words not sent
+
+    public func words(for id: Int) -> TaskWords { words[id] ?? storage.read("words-\(id).json") ?? TaskWords() }
+
+    public func keep(_ next: TaskWords, for id: Int) throws(Problem) {
+        var next = next
+        if next.note?.trimmed == nil { next.note = nil }
+        if next.edit?.isChanged == false { next.edit = nil }
+        words[id] = next
+        do {
+            if next == TaskWords() { try storage.remove("words-\(id).json") } else { try storage.write(next, "words-\(id).json") }
+        } catch { throw .notSaved(error.localizedDescription) }
+    }
+
+    private func forget(of id: Int, _ empty: (inout TaskWords) -> Void) {
+        var next = words(for: id)
+        empty(&next)
+        try? keep(next, for: id)
+    }
+
     // MARK: Changes
 
     public func assign(_ task: BuzzTask, to target: TaskTarget) async throws(Problem) -> BuzzTask {
@@ -205,7 +249,10 @@ public enum NewTaskPlace: Hashable, Sendable {
             guard task.note?.trimmed != nil else { throw .needsNote }
             return try await change(task.id, ["status": .text("done")]) { $0.status == .done }
         }
-        return try await change(task.id, ["status": .text("done"), "note": .text(note)]) { $0.status == .done && $0.note == note }
+        let now = try await change(task.id, ["status": .text("done"), "note": .text(note)]) { $0.status == .done && $0.note == note }
+        // What was written since then stays.
+        if words(for: task.id).note?.trimmed == note { forget(of: task.id) { $0.note = nil } }
+        return now
     }
 
     public func reopen(_ task: BuzzTask) async throws(Problem) -> BuzzTask {
@@ -220,7 +267,7 @@ public enum NewTaskPlace: Hashable, Sendable {
         guard !original.needsText else { throw .refused("The text of this task is not loaded yet.") }
         let details = details.trimmed
         func isSaved(_ task: BuzzTask) -> Bool { task.title == title && task.details?.trimmed == details }
-        return try await alone(original.id) { [self] () async throws(Problem) in
+        let saved = try await alone(original.id) { [self] () async throws(Problem) in
             let now: BuzzTask
             do { now = try await client.task(original.id) } catch { throw Self.reading(HubError(error)) }
             onChange(now.id, now)
@@ -231,6 +278,8 @@ public enum NewTaskPlace: Hashable, Sendable {
             if now.details?.trimmed != details { fields["description"] = .of(details) }
             return try await patch(original.id, fields, isDone: isSaved)
         }
+        if let edit = words(for: original.id).edit, edit.title.trimmed == title, edit.details.trimmed == details { forget(of: original.id) { $0.edit = nil } }
+        return saved
     }
 
     /// Delete a task for ever. The view asks first.
@@ -250,6 +299,7 @@ public enum NewTaskPlace: Hashable, Sendable {
                     guard case .refused(404, _) = HubError(error) else { throw .notConfirmed(why) }
                 }
             }
+            forget(of: id) { $0 = TaskWords() }
             onChange(id, nil)
         }
     }
@@ -326,9 +376,11 @@ public enum NewTaskPlace: Hashable, Sendable {
         case done(HubReply), refused(Int, String), unclear(HubError)
 
         init(_ reply: HubReply) {
-            if (200..<300).contains(reply.status) { self = .done(reply); return }
-            let error = HubError(status: reply.status, body: reply.body)
-            if !error.isUnclear, case .refused(let status, let words) = error { self = .refused(status, words) } else { self = .unclear(error) }
+            // A 200 is not enough: a hotel's login page has that too.
+            do { self = .done(try HubClient.judge(reply)) } catch {
+                let error = HubError(error)
+                if !error.isUnclear, case .refused(let status, let words) = error { self = .refused(status, words) } else { self = .unclear(error) }
+            }
         }
     }
 

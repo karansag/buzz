@@ -9,7 +9,7 @@ private final class Desk: @unchecked Sendable {
     private var tasks: [Int: [String: Any]] = [:]
     private var clock = 100.0
     /// For the next write: do it or not, and answer or not.
-    enum Mood { case fine, losesAnswer, neverArrives, garbled, tooSlow }
+    enum Mood { case fine, losesAnswer, neverArrives, garbled, tooSlow, loginPage }
     private var mood = Mood.fine
     private var deaf = false
 
@@ -38,6 +38,7 @@ private final class Desk: @unchecked Sendable {
         let mood = mood
         self.mood = .fine
         if mood == .neverArrives { throw HubError.noAnswer }
+        if mood == .loginPage { return HubReply(status: 200, body: Data("<html>Room number".utf8)) }
         clock += 1
         let reply = write(request, parts)
         switch mood {
@@ -146,6 +147,47 @@ private func task(_ id: Int, _ status: String = "picked_up", _ more: [String: An
         #expect(await problem { _ = try await actions.edit(one, title: "b", details: "") } == .notSent(.noAnswer))
         #expect(await problem { _ = try await actions.create(NewTask(title: "d"), from: .team(3)) } == .notSent(.noAnswer))
         #expect(desk.writes.count == 6)
+    }
+
+    /// A hotel's network answers each request with 200 and its own page.
+    @Test func aLoginPageIsNoAnswer() async throws {
+        let desk = Desk(task(1)), hub = await open(desk), actions = hub.taskActions, one = hub.taskList.tasks[0]
+        for work in [{ try await actions.trash(one) }, { _ = try await actions.complete(one, note: "n") }, { _ = try await actions.ping(one) },
+                     { _ = try await actions.create(NewTask(title: "c"), from: .anywhere) }] as [() async throws -> Void] {
+            desk.next(.loginPage)
+            #expect(await problem(work) == .notConfirmed(.notBuzz(status: 200)))
+        }
+        #expect(hub.taskList.tasks.map(\.id) == [1] && desk.writes.count == 4)
+    }
+
+    @Test func wordsStayUntilTheHubHasThem() async throws {
+        let folder = Folder(), desk = Desk(task(1))
+        var hub = await open(desk, folder: folder.url)
+        let one = hub.taskList.tasks[0]
+        var words = TaskWords()
+        words.note = "Look."
+        words.edit = .init(one)
+        words.edit?.title = "New"
+        try hub.taskActions.keep(words, for: 1)
+        hub = await open(desk, folder: folder.url) // the app was closed
+        #expect(hub.taskActions.words(for: 1) == words && hub.taskActions.words(for: 2) == TaskWords())
+        desk.next(.neverArrives)
+        #expect(await problem { _ = try await hub.taskActions.complete(one, note: "Look.") } != nil)
+        #expect(hub.taskActions.words(for: 1) == words)
+        _ = try await hub.taskActions.edit(one, title: "New", details: "Text")
+        #expect(hub.taskActions.words(for: 1).edit == nil && hub.taskActions.words(for: 1).note == "Look.")
+        // Written on while it was sent: that stays.
+        words.edit = nil
+        words.note = "Look. And more."
+        try hub.taskActions.keep(words, for: 1)
+        _ = try await hub.taskActions.complete(one, note: "Look.")
+        #expect(hub.taskActions.words(for: 1).note == "Look. And more.")
+        _ = try await hub.taskActions.complete(one, note: " Look. And more.")
+        #expect(hub.taskActions.words(for: 1) == TaskWords())
+        #expect(await open(desk, folder: folder.url).taskActions.words(for: 1) == TaskWords())
+        try hub.taskActions.keep(words, for: 1)
+        try await hub.taskActions.trash(one)
+        #expect(hub.taskActions.words(for: 1) == TaskWords())
     }
 
     @Test func aNewTaskAfterALostAnswer() async throws {

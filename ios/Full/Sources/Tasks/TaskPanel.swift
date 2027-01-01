@@ -341,9 +341,7 @@ private struct CommentField: View {
             .accessibilityIdentifier("comment-readers")
             Composer(prompt: "Add a comment", text: $drafts[place].text) {
                 problem = nil
-                // It goes to those the owner saw here; the hub does not choose.
-                if thread.isLoaded { drafts[place].readers = chosen.kind }
-                do throws(Hub.SendProblem) { try hub.send(place) } catch {
+                do throws(Hub.SendProblem) { try hub.comment(on: task.id, to: chosen) } catch {
                     problem = switch error {
                     case .empty: "Enter some text first."
                     case .cannotRead: "This task cannot get comments."

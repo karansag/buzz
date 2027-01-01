@@ -9,6 +9,16 @@ public struct ReaderChoice: Identifiable, Hashable, Sendable {
     public var id: CommentReaders { kind }
 }
 
+extension Hub {
+    /// Send the draft of a task's comment to those the owner saw in the field,
+    /// whatever the draft says and also before the thread is loaded.
+    @discardableResult
+    public func comment(on task: Int, to choice: ReaderChoice) throws(SendProblem) -> OutgoingItem {
+        drafts[.task(task)].readers = choice.kind
+        return try send(.task(task))
+    }
+}
+
 extension TaskThread {
     /// Who a comment can go to, the usual one first (`choices` in
     /// web/src/task-thread.js). That is the assignee, who may be nobody; for a

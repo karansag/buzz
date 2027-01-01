@@ -44,6 +44,28 @@ final class TaskTests: XCTestCase {
         wait(for: [expectation(for: NSPredicate(format: "label BEGINSWITH 'Done'"), evaluatedWith: state)], timeout: 10)
     }
 
+    /// A change between the wide and the narrow layout closes a sheet. Turning
+    /// does not do that on these two devices, so the test also closes it.
+    @MainActor
+    func testTurningKeepsTheWords() async throws {
+        let app = launch("exercise-tasks")
+        defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
+        func note() -> XCUIElement {
+            let field = app.descendants(matching: .any).matching(identifier: "task-note").firstMatch
+            if !field.waitForExistence(timeout: 3) {
+                element("task-42", in: app).swipeLeft()
+                app.buttons["Complete"].firstMatch.tap()
+            }
+            return element("task-note", in: app)
+        }
+        type("Count them again", into: note(), in: app)
+        try await turn(app, wide: true)
+        XCTAssertEqual(note().value as? String, "Count them again")
+        // Closed and opened again.
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertEqual(note().value as? String, "Count them again")
+    }
+
     @MainActor
     func testNewTaskThroughALostAnswer() {
         let app = launch("exercise-tasks")

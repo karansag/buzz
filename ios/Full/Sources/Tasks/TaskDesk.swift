@@ -39,7 +39,7 @@ private struct DeskParts: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sheet(item: $desk.editing) { TaskEditor(hub: desk.hub, original: $0).buzzTheme(palette) }
+            .sheet(item: $desk.editing) { TaskEditor(hub: desk.hub, task: $0).buzzTheme(palette) }
             .sheet(item: $desk.completing) { NoteSheet(hub: desk.hub, task: $0).buzzTheme(palette) }
             .alert("Tasks", isPresented: Binding(get: { desk.words != nil }, set: { if !$0 { desk.words = nil } })) {
                 Button("OK") {}

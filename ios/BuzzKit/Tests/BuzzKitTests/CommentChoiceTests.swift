@@ -23,6 +23,17 @@ import Testing
         #expect(kinds([.thread: ["otter"]], author: "otter") == [.author, .nobody])
     }
 
+    /// Before the thread is loaded the field shows the assignee, so the assignee
+    /// gets it: not the whole team of a kept draft, and not whom the hub chooses.
+    @Test func aCommentGoesToThoseWhoAreShown() throws {
+        let hub = hub(Fake()), task = BuzzTask(id: 1, title: "", assignee: "stoat")
+        let shown = try #require(hub.thread(of: 1).choices(for: task, team: "Meadow").first)
+        for kept in [CommentReaders.team, nil] {
+            hub.drafts[.task(1)] = Draft("Hi", replyTo: .init(id: 9, sender: "otter", text: "x"), readers: kept)
+            #expect(try hub.comment(on: 1, to: shown).readers == .assignee)
+        }
+    }
+
     @Test func namesAndLabels() {
         let thread = hub(Fake()).thread(of: 1), task = BuzzTask(id: 1, title: "", assignee: "stoat")
         #expect(thread.choices(for: task, team: nil) == [ReaderChoice(kind: .assignee, label: "stoat", names: ["stoat"])]) // not loaded yet

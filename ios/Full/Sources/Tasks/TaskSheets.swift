@@ -1,16 +1,15 @@
 import BuzzKit
 import SwiftUI
 
-/// A sheet with fields and one button that sends them. It stays, with its
-/// words, until the hub has them.
+/// A sheet with fields and one button that sends them. `TaskActions` keeps the
+/// words until the hub has them, also when the sheet goes away: an iPad window
+/// that gets narrow closes it.
 private struct SendingSheet<Fields: View>: View {
     let title: String
     let verb: String
     let canSend: Bool
     let isSending: Bool
     let problem: String?
-    /// Words that a swipe would lose.
-    let isDirty: Bool
     let send: () -> Void
     @ViewBuilder let fields: () -> Fields
     @Environment(\.dismiss) private var dismiss
@@ -27,7 +26,7 @@ private struct SendingSheet<Fields: View>: View {
             .buzzPage(palette)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(isSending)
+                    Button("Close") { dismiss() }.disabled(isSending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if isSending {
@@ -41,7 +40,7 @@ private struct SendingSheet<Fields: View>: View {
                 }
             }
         }
-        .interactiveDismissDisabled(isSending || isDirty)
+        .interactiveDismissDisabled(isSending)
     }
 }
 
@@ -71,7 +70,7 @@ struct NewTaskSheet: View {
     }
 
     var body: some View {
-        SendingSheet(title: "New task", verb: "Create", canSend: draft.canSend, isSending: isSending, problem: problem, isDirty: false, send: send) {
+        SendingSheet(title: "New task", verb: "Create", canSend: draft.canSend, isSending: isSending, problem: problem, send: send) {
             if draft.attempt != nil, problem == nil {
                 Notice(message: "This task was sent once, and no answer came. “Create” first looks if it is there.")
             }
@@ -113,56 +112,62 @@ struct NewTaskSheet: View {
 /// The title and the text of a task.
 struct TaskEditor: View {
     let hub: Hub
-    @State private var original: BuzzTask
-    @State private var title: String
-    @State private var details: String
+    let id: Int
+    @State private var edit: TaskWords.Edit
     @State private var problem: String?
     @State private var newer: BuzzTask?
     @State private var isSending = false
     @Environment(\.dismiss) private var dismiss
 
-    init(hub: Hub, original: BuzzTask) {
+    init(hub: Hub, task: BuzzTask) {
         self.hub = hub
-        _original = State(initialValue: original)
-        _title = State(initialValue: original.title)
-        _details = State(initialValue: original.details ?? "")
+        id = task.id
+        _edit = State(initialValue: hub.taskActions.words(for: task.id).edit ?? .init(task))
     }
-
-    private var isDirty: Bool { title != original.title || details != original.details ?? "" }
 
     var body: some View {
         SendingSheet(
-            title: "Edit #\(String(original.id))", verb: "Save", canSend: isDirty && newer == nil && title.contains { !$0.isWhitespace },
-            isSending: isSending, problem: problem, isDirty: isDirty, send: send
+            title: "Edit #\(String(id))", verb: "Save", canSend: edit.isChanged && newer == nil && edit.title.contains { !$0.isWhitespace },
+            isSending: isSending, problem: problem, send: send
         ) {
             if let newer {
                 Section("The task as it is now") {
                     Text(newer.title).bold()
                     if let text = newer.details { Text(text) }
-                    Button("Keep my words and save over it") { take(newer, mine: true) }
-                    Button("Use these words", role: .destructive) { take(newer, mine: false) }
+                    Button("Keep my words and save over it") {
+                        edit.original = newer
+                        send()
+                    }
+                    Button("Use these words", role: .destructive) { start(newer) }
                 }
                 .textSelection(.enabled)
             }
-            Section("Title") { TextField("Title", text: $title, axis: .vertical).accessibilityIdentifier("edit-task-title") }
-            Section("Text") { TextField("Text", text: $details, axis: .vertical).lineLimit(6...).accessibilityIdentifier("edit-task-details") }
+            Section("Title") { TextField("Title", text: $edit.title, axis: .vertical).accessibilityIdentifier("edit-task-title") }
+            Section("Text") { TextField("Text", text: $edit.details, axis: .vertical).lineLimit(6...).accessibilityIdentifier("edit-task-details") }
+            if edit.isChanged, newer == nil { Button("Discard my changes", role: .destructive) { start(edit.original) } }
+        }
+        .onChange(of: edit) { _, next in
+            guard !isSending else { return }
+            var words = hub.taskActions.words(for: id)
+            words.edit = next
+            do { try hub.taskActions.keep(words, for: id) } catch { problem = error.localizedDescription }
         }
     }
 
-    private func take(_ task: BuzzTask, mine: Bool) {
-        original = task
+    private func start(_ task: BuzzTask) {
+        edit = .init(task)
         newer = nil
         problem = nil
-        if mine { send() } else { (title, details) = (task.title, task.details ?? "") }
     }
 
     private func send() {
         isSending = true
+        newer = nil
         problem = nil
         Task {
             defer { isSending = false }
             do {
-                _ = try await hub.taskActions.edit(original, title: title, details: details)
+                _ = try await hub.taskActions.edit(edit.original, title: edit.title, details: edit.details)
                 dismiss()
             } catch {
                 if case TaskActions.Problem.changed(let now) = error { newer = now }
@@ -176,15 +181,23 @@ struct TaskEditor: View {
 struct NoteSheet: View {
     let hub: Hub
     let task: BuzzTask
-    @State private var note = ""
+    @State private var note: String
     @State private var problem: String?
     @State private var isSending = false
     @FocusState private var writes: Bool
     @Environment(\.dismiss) private var dismiss
 
+    init(hub: Hub, task: BuzzTask) {
+        self.hub = hub
+        self.task = task
+        _note = State(initialValue: hub.taskActions.words(for: task.id).note ?? "")
+    }
+
     var body: some View {
-        let isBlank = note.allSatisfy(\.isWhitespace)
-        SendingSheet(title: "Complete #\(String(task.id))", verb: "Complete", canSend: !isBlank, isSending: isSending, problem: problem, isDirty: !isBlank, send: send) {
+        SendingSheet(
+            title: "Complete #\(String(task.id))", verb: "Complete", canSend: note.contains { !$0.isWhitespace },
+            isSending: isSending, problem: problem, send: send
+        ) {
             Section {
                 TextField("How to check the result, and where to look", text: $note, axis: .vertical)
                     .lineLimit(4...)
@@ -195,6 +208,11 @@ struct NoteSheet: View {
             }
         }
         .onAppear { writes = true }
+        .onChange(of: note) { _, next in
+            var words = hub.taskActions.words(for: task.id)
+            words.note = next
+            do { try hub.taskActions.keep(words, for: task.id) } catch { problem = error.localizedDescription }
+        }
     }
 
     private func send() {
