@@ -206,7 +206,8 @@ import Observation
     @ObservationIgnored let timing: Timing
     @ObservationIgnored let isPreview: Bool
     @ObservationIgnored private(set) var isRunning = false
-    @ObservationIgnored private let storage: Storage
+    /// This hub's own folder. Each part of BuzzKit takes a place in it with `within`.
+    @ObservationIgnored let storage: Storage
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
