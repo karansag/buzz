@@ -185,6 +185,11 @@ public struct TaskHit: Identifiable, Hashable, Sendable {
     /// The title and the names were not enough: a note or a description had the match.
     public var isDeeper: Bool
     public var id: Int { task.id }
+
+    public init(task: BuzzTask, isDeeper: Bool) {
+        self.task = task
+        self.isDeeper = isDeeper
+    }
 }
 
 /// What one filter finds.
