@@ -75,6 +75,17 @@ if grep -q '^=' <<<"$pushed"; then
     echo "Already pushed. Using run from $stamp." >&2
 fi
 echo "$url" >&2
+# One folder for each app. The names of their pictures differ.
+download() {
+    timeout -k 5 90 gh run download "$run" -R "$repo" -D "$out" || return 1
+    shopt -s nullglob
+    local folder
+    for folder in "$out"/*/; do
+        mv -n -- "$folder"*.png "$out/"
+        rmdir -- "$folder"
+    done
+    pictures=("$out"/*.png)
+}
 result=waiting
 while (( SECONDS - start < 3000 )); do
     result=$(api "actions/runs/$run" '.conclusion // "waiting"') || fail "cannot read run $url"
@@ -87,21 +98,16 @@ if [[ $result == waiting ]]; then
 fi
 if [[ $result != success ]]; then
     timeout -k 5 45 gh run view "$run" -R "$repo" --log-failed |
-        awk '/error:|::error|Test Case .*failed|fatal:|Failed to|timed out/ && ++n<=12 {print substr($0,1,350)}' > "$out/errors.txt" || :
+        awk '/error:|::error|Test Case .*failed|fatal:|Failed to|timed out|places:/ && ++n<=20 {print substr($0,1,350)}' > "$out/errors.txt" || :
     if [[ ! -s $out/errors.txt ]]; then
         api "actions/runs/$run/jobs" '.jobs[].steps[] | select(.conclusion=="failure") | .name' > "$out/errors.txt" || :
     fi
     cat "$out/errors.txt" >&2
-    fail "$result after $((SECONDS-start))s. Inspect $url"
+    pictures=()
+    download 2>/dev/null || :
+    fail "$result after $((SECONDS-start))s. ${#pictures[@]} pictures in $out. Inspect $url"
 fi
-# One folder for each app. The names of their pictures differ.
-timeout -k 5 90 gh run download "$run" -R "$repo" -D "$out" || fail "download failed for $url"
-shopt -s nullglob
-for folder in "$out"/*/; do
-    mv -n -- "$folder"*.png "$out/"
-    rmdir -- "$folder"
-done
-pictures=("$out"/*.png)
+download || fail "download failed for $url"
 (( ${#pictures[@]} )) || fail "no pictures in $out"
 for picture in "${pictures[@]}"; do
     [[ -s $picture ]] || fail "empty picture in $out"

@@ -19,12 +19,16 @@ for source in sources:
             if match and match[1] in wanted:
                 found.setdefault(match[1], []).append(source / Path(item["exportedFileName"]).name)
 output.mkdir()
+missing = []
 for name in sorted(wanted):
     files = found.get(name, [])
     if len(files) != 1:
-        sys.exit(f"error: expected one picture {name}, got {len(files)}")
+        missing.append(f"{name} ({len(files)})")
+        continue
     image = files[0].read_bytes()
     if not image.startswith(b"\x89PNG\r\n\x1a\n"):
         sys.exit(f"error: {name} is not a PNG")
     (output / f"full-{name}.png").write_bytes(image)
+if missing:
+    sys.exit("error: expected one picture each for: " + ", ".join(missing))
 print(f"{len(wanted)} pictures")
