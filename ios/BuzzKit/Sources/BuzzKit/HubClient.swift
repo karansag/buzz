@@ -158,7 +158,13 @@ actor HubClient {
     /// do not ask again by yourself.
     @discardableResult
     func change(_ method: String, _ path: String, _ body: (any Encodable & Sendable)? = nil, timeout: TimeInterval? = nil) async throws -> HubReply {
-        let reply = try await ask(method, path, body, timeout: timeout)
+        try Self.judge(await ask(method, path, body, timeout: timeout))
+    }
+
+    /// What `change` makes of an answer. For a request whose refusal has more
+    /// to tell than words: `ask`, look at the answer, then `judge` it.
+    @discardableResult
+    static func judge(_ reply: HubReply) throws -> HubReply {
         let answer = try? JSONDecoder.buzz.decode(Answer.self, from: reply.body)
         if let answer, answer.isUnclear { throw HubError.notConfirmed(answer.words) }
         guard (200..<300).contains(reply.status) else { throw HubError(status: reply.status, body: reply.body) }

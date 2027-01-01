@@ -92,6 +92,15 @@ private func read<T: Decodable>(_ json: String, as: T.Type = T.self) throws -> T
         #expect(fake.requests("/agents/stoat/terminal").count == 6) // each was sent once
     }
 
+    @MainActor @Test func aPartLivesAsLongAsTheHub() {
+        final class Controls {}
+        final class Other {}
+        let one = hub(Fake()), first = one.part("controls stoat") { Controls() }
+        #expect(one.part("controls stoat") { Controls() } === first)
+        #expect(one.part("controls otter") { Controls() } !== first && one.part("other stoat") { Other() } !== first)
+        #expect(hub(Fake()).part("controls stoat") { Controls() } !== first)
+    }
+
     @Test func aChangeIsDoneOnlyWhenBuzzSaysSo() async throws {
         let fake = Fake(), client = HubClient(here, transport: fake), path = "/agents/stoat/restart"
         func problem(_ reply: HubReply) async -> HubError? {

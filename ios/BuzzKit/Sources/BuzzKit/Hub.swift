@@ -215,6 +215,7 @@ import Observation
     @ObservationIgnored private var chatsByName: [String: Chat] = [:]
     @ObservationIgnored private var threads: [Int: TaskThread] = [:]
     @ObservationIgnored private var screens: [String: LiveScreen] = [:]
+    @ObservationIgnored private var parts: [String: AnyObject] = [:]
     /// The newest message of each chat.
     @ObservationIgnored private var latest: [String: Message] = [:]
     @ObservationIgnored private var marks = ReadMarks()
@@ -246,6 +247,16 @@ import Observation
             guard let self else { return }
             if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }
         }
+    }
+
+    /// An object that must live as long as the hub and not as long as a view,
+    /// such as an action on its way. Each file of BuzzKit can keep its own;
+    /// the key names it, for example "controls stoat".
+    func part<Part: AnyObject>(_ key: String, _ make: () -> Part) -> Part {
+        if let part = parts[key] as? Part { return part }
+        let part = make()
+        parts[key] = part
+        return part
     }
 
     static func isService(_ name: String) -> Bool { name.hasPrefix("svc:") }
