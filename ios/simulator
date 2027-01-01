@@ -94,8 +94,13 @@ if [[ $result != success ]]; then
     cat "$out/errors.txt" >&2
     fail "$result after $((SECONDS-start))s. Inspect $url"
 fi
-timeout -k 5 90 gh run download "$run" -R "$repo" -n sample-screens -D "$out" || fail "download failed for $url"
+# One folder for each app. The names of their pictures differ.
+timeout -k 5 90 gh run download "$run" -R "$repo" -D "$out" || fail "download failed for $url"
 shopt -s nullglob
+for folder in "$out"/*/; do
+    mv -n -- "$folder"*.png "$out/"
+    rmdir -- "$folder"
+done
 pictures=("$out"/*.png)
 (( ${#pictures[@]} )) || fail "no pictures in $out"
 for picture in "${pictures[@]}"; do

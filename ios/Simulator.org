@@ -37,3 +37,12 @@ after two days. Only pushes with changes under =ios/= start a new run.
   and logs out of the artifact.
 - The job generates =App/Buzz.xcodeproj= using the pinned XcodeGen release,
   then runs the Buzz scheme with signing disabled. It needs no Apple account.
+
+* The full app
+
+The job =full= does the same for =Full= on an iPhone and an iPad. Its pictures
+have names that start with =full-=.
+
+- A scene is a name in =Full/Sources/Shell/Sample.swift=.
+- A picture is a line =picture("name")= in a file of =Full/UITests=.
+  =Full/pictures.py= reads the names from there, so there is no other list.

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="honey" x2="0%" y2="100%">
+      <stop stop-color="#4a3424"/><stop offset="1" stop-color="#1d130d"/>
+    </linearGradient>
+    <clipPath id="body"><rect x="207" y="424" width="613" height="348" rx="174"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#honey)"/>
+  <g transform="rotate(-12 512 512)" fill="#ffb629">
+    <path d="M528 446C356 70 106 233 289 382Q364 441 528 446Z" fill="#fff8dd"/>
+    <path d="M549 441C514 173 756 158 691 319Q661 389 549 441Z" fill="#fff8dd"/>
+    <path d="M242 553L134 600L260 641Z"/>
+    <rect x="207" y="424" width="613" height="348" rx="174"/>
+    <path d="M414 424Q338 595 415 772M573 424Q497 595 574 772" clip-path="url(#body)" stroke="#30201a" stroke-width="76" fill="none"/>
+    <circle cx="699" cy="567" r="40" fill="#fff8dd"/>
+    <path d="M703 463Q761 376 809 388" stroke="#ffb629" stroke-width="28" fill="none"/>
+    <circle cx="815" cy="388" r="25"/>
+  </g>
+</svg>

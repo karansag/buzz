@@ -4,6 +4,7 @@
 
 - `BuzzKit`: a Swift package with everything that is not a view: the hub's data, the requests, drafts, and texts on their way. It has no packages from outside. It builds and is tested on Linux.
 - `App`: the SwiftUI views on top of it.
+- `Full`: a second app, for iPhone and iPad, close to the web page. [What it has and how it is split](Full.org).
 
 The phone reaches the hub as Safari does: over the `https://` address that `tailscale serve` gives it. Tailscale says who is asking; the app has no login and no token.
 
