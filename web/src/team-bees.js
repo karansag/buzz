@@ -9,7 +9,6 @@ import { stopAgentPrompt, STATE, agentStatus, Bee, ErrorMark, focusHash, agentSh
 import { api, setAgentTeam, stopRequest } from "./api.js";
 import { machineColor, machineName } from "./machines.js";
 import { AgentTiles } from "./agent-tiles.js";
-import { BoardLink, TeamTaskButton } from "./board.js";
 import { Crown } from "./queen.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
@@ -395,7 +394,6 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
           ${team.queen ? `♛ ${team.queen}` : "no queen"}</button>`}</span>
         <span class="team-bees-counts" title=${`${g.members.length} agents${busy ? `, ${busy} working` : ""}${attention ? `, ${attention} need you` : ""}`}>${g.members.length}${attention ? html` · <span class="attn">${attention}!</span>` : ""}</span>
         ${team && html`<span class="team-bees-actions">
-          <${BoardLink} team=${team} iconOnly />
           <${TeamTaskButton} team=${team} onCreateTask=${onCreateTask} />
           <button type="button" aria-haspopup="dialog" aria-label=${`Manage team ${g.name}`} title=${`Edit team ${g.name}`}
             onClick=${e => edit(e, false)}>
@@ -453,4 +451,10 @@ export function AgentsPanel({ state, refresh, harness, setHarness, unreadFor, fo
     ${menuFor && state.recipients.some(r => r.user_id === menuFor) && html`<${AgentMenu} key=${menuFor} user=${menuFor} state=${state} refresh=${refresh}
       focusUser=${focusUser} onCreateTask=${onCreateTask} onDone=${() => setMenuFor(null)} />`}
   </div>`;
+}
+
+function TeamTaskButton({ team, onCreateTask }) {
+  return html`<button type="button" class="team-task-button"
+      aria-label=${`Create task for ${team.name}`} aria-haspopup="dialog"
+      onClick=${e => { e.preventDefault(); e.stopPropagation(); onCreateTask({ team }); }}>+ task</button>`;
 }

@@ -89,11 +89,7 @@ def update_team(
 
 @_writes
 def delete_team(conn: sqlite3.Connection, team_id: int) -> bool:
-    """Remove a team; its members and tasks stay, on no team.
-
-    Board posts and read cursors are kept on purpose: the board of a deleted
-    team stays readable as an archive, and team ids are never reused.
-    """
+    """Remove a team; its members and tasks stay, on no team."""
     if get_team(conn, team_id) is None:
         return False
     conn.execute("UPDATE recipients SET team_id=NULL WHERE team_id=?", (team_id,))
@@ -101,16 +97,6 @@ def delete_team(conn: sqlite3.Connection, team_id: int) -> bool:
     conn.execute("DELETE FROM service_grants WHERE team_id=?", (team_id,))
     conn.execute("DELETE FROM teams WHERE id=?", (team_id,))
     return True
-
-
-def _init_board_read(conn, user_id, team_id):
-    if team_id is not None:
-        conn.execute(
-            "INSERT OR IGNORE INTO board_reads(user_id,team_id,last_read_id,last_hinted_id) "
-            "SELECT ?,?,baseline,baseline FROM (SELECT COALESCE(("
-            "SELECT id FROM board_posts WHERE team_id=? ORDER BY id DESC LIMIT 1 OFFSET 20"
-            "),0) AS baseline)", (user_id, team_id, team_id),
-        )
 
 
 @_writes
@@ -137,5 +123,4 @@ def set_agent_team(
     conn.execute(
         "UPDATE recipients SET team_id=? WHERE user_id=?", (team_id, user_id)
     )
-    _init_board_read(conn, user_id, team_id)
     return get_recipient(conn, user_id)

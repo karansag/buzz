@@ -166,7 +166,7 @@ for (const [width, height] of [[1280, 800], [390, 844]]) {
     };
     try {
       await land();
-      for (const hash of ['#/chats', '#/tasks', '#/board', '#/agent/ferret', '#/agent/stoat']) {
+      for (const hash of ['#/chats', '#/tasks', '#/agent/ferret', '#/agent/stoat']) {
         await page.evaluate(h => { location.hash = h; }, hash);
         await page.clock.runFor(300);
         await page.evaluate(() => scrollTo(0, 400)); // the header scrolls away, the line does not
@@ -209,19 +209,12 @@ async function asked({ page, hub, line }, what) {
 
 test('text that is not saved is asked about before the reload', async () => {
   const opened = await open(), { page, errors, line, land, reloaded } = opened;
-  await page.route(/\/teams\/1\/board(\?|$)/, r => r.fulfill({ json: { team: { id: 1, name: 'agent-swarm' }, posts: [], unread: 0 } }));
   try {
     await land();
     const team = page.getByPlaceholder('team name').first();
     await team.fill('Night sh');
     await asked(opened, 'team name');
     assert.equal(await team.inputValue(), 'Night sh');
-    await team.fill('');
-    await page.evaluate(() => { location.hash = '#/board?team=1&view=forum'; });
-    const body = page.locator('.board-composer textarea');
-    await body.fill('Not posted yet');
-    await asked(opened, 'board post');
-    assert.equal(await body.inputValue(), 'Not posted yet');
     await line.getByRole('button').click();
     // Not answer(): the dialog goes away with its page.
     await page.locator('dialog.page-dialog[open]').getByRole('button', { name: 'reload' }).click();

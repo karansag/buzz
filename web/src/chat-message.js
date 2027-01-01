@@ -1,6 +1,5 @@
 // The conversation and the expanded pin use the same message bubble.
 import { html } from "htm/preact";
-import { highlightBoardMentions } from "./board-mentions.js";
 import { AttachmentLink } from "./attachments.js";
 import { highlightSearch } from "./conversation-search.js";
 import { renderMarkdown } from "./markdown.js";
@@ -35,7 +34,7 @@ function waitingLabel(m) {
 const FIRST_IN_QUEUE = "held: not typed yet";
 
 export function ChatMessage({
-  m, now, messages, right, pinned, fresh, words = [], mentions,
+  m, now, messages, right, pinned, fresh, words = [],
   historyId, onContextMenu, children,
 }) {
   const markup = m.content && highlightSearch(renderMarkdown(shellNewlines(m.content)), words);
@@ -51,7 +50,7 @@ export function ChatMessage({
       <${ReplyPreview} message=${m} messages=${messages} />
       ${m.outbox?.recording && html`<div class="voice-note">🎤 voice message${m.outbox.recording.ms ? ` · ${recordingLength(m.outbox.recording)}` : ""}</div>`}
       ${m.content && html`<div class="md" dangerouslySetInnerHTML=${{
-        __html: highlightBoardMentions(markup, mentions),
+        __html: markup,
       }} />`}
       ${m.attachments?.length > 0 && html`<div class=${`msg-images ${m.content ? "" : "only"}`}>
         ${m.attachments.map(name => html`<${AttachmentLink} key=${name} name=${name} />`)}

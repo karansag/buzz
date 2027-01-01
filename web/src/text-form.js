@@ -1,4 +1,4 @@
-// The page's text forms: a new task, a comment, a board post, a note, an edit.
+// The page's text forms: a new task, a comment, a note, an edit.
 // One look (.text-field in styles.css) and one behaviour: a mic at each field,
 // hold Cmd+Shift+D to dictate, Enter submits, Shift + Enter makes a new line,
 // and a submit during a dictation waits for its words. The chat's composer

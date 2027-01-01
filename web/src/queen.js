@@ -1,6 +1,6 @@
 // Queens: a team's lead agent. The crown is the one marker for the role
 // everywhere an agent is listed - the roster, the tile grid, the agent
-// switcher, chat rows, team boards, pickers and the small hive - so being
+// switcher, chat rows, pickers and the small hive - so being
 // a queen never depends on sort order alone.
 import { html } from "htm/preact";
 

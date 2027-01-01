@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names } from './fixtures/mobile-state.js';
-import { openMocked, openTasks, answer, fit, sidebar, teamBoard } from './fixtures/page.js';
+import { openMocked, openTasks, answer, fit, sidebar } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -147,10 +147,10 @@ test('desktop: long team and queen names stay within the title row above the con
     assert.ok((await handle.boundingBox()).height >= 43.5, 'desktop reorder handle is clickable');
     const aligned = await summary.locator('.team-bees-actions').evaluate(row => {
       const controls = Array.from(row.children, el => el.getBoundingClientRect());
-      return controls.length === 3 && controls[0].left === row.getBoundingClientRect().left
+      return controls.length === 2 && controls[0].left === row.getBoundingClientRect().left
         && controls.every(r => r.y === controls[0].y && r.height === controls[0].height);
     });
-    assert.ok(aligned, 'all three actions share a left-aligned row and equal height');
+    assert.ok(aligned, 'both actions share a left-aligned row and equal height');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -214,12 +214,6 @@ for (const width of [390, 1500]) {
       assert.equal(await crownCount('.chat-row[href="#/agent/stoat"]'), 1);
       assert.equal(await page.locator('.chat-row .crown-word').count(), 0);
 
-      // The team's board: the assignee line and the assignee menus; the window for a new task.
-      await teamBoard(page, base, state);
-      const card = page.locator('.col.picked_up .tcard').first();
-      await card.waitFor();
-      assert.equal(await crownCount('.col.picked_up .tcard .meta'), 1);
-      assert.ok((await card.getByRole('combobox', { name: 'Assign task #73' }).locator('option').allTextContents()).includes(label()));
       await page.keyboard.press('Alt+KeyT');
       assert.ok((await page.locator('.task-composer select[aria-label="Task assignee"] option').allTextContents()).some(t => t.startsWith(label())));
       await page.keyboard.press('Escape');
@@ -389,7 +383,7 @@ for (const width of [390, 1500]) {
       await team.getByRole('button', { name: 'Manage team renamed crew', exact: true }).waitFor();
       assert.deepEqual(patches, [{ name: 'renamed crew' }]);
       assert.equal(state.teams[0].queen, 'stoat');
-      if (width > 500) await page.locator('.comb h3 a', { hasText: 'renamed crew' }).waitFor();
+      if (width > 500) await page.locator('.comb h3 span', { hasText: 'renamed crew' }).waitFor();
       if (width < 500) await page.getByRole('button', { name: 'Hide agents' }).click();
       await page.locator('.quick-switch-launchers').getByRole('button', { name: 'teams' }).click();
       const switcher = page.getByRole('dialog', { name: 'Switch team' });

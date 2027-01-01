@@ -34,18 +34,3 @@ def test_compact_list_preserves_fields_and_can_restore_all_text(client):
 @pytest.mark.parametrize("ids", ["", "0", "-1", "9" * 19, "a", "1,,2", "1," * 300 + "2"])
 def test_task_text_rejects_bad_or_unbounded_lists(client, ids):
     assert client.get("/tasks/text", params={"ids": ids}).status_code == 422
-
-
-def test_team_board_keeps_open_and_recent_done_with_total(client):
-    team = client.post("/teams", json={"name": "bees"}).json()["team"]["id"]
-    first = _create(client, "first", team)
-    active = _create(client, "pending", team)
-    second = _create(client, "second", team)
-    _close(client, second)
-    _close(client, first)
-    _close(client, _create(client, "elsewhere"))
-    path = f"/teams/{team}/tasks"
-    assert len(client.get(path).json()["tasks"]) == 3
-    board = client.get(path + "?done_limit=1").json()
-    assert board["done_count"] == 2
-    assert [t["id"] for t in board["tasks"]] == [active, first]

@@ -94,8 +94,7 @@ def foreign_website(request: Request, proxied: bool, sandboxed_tab: bool = False
         site, _, rest = origins[0].partition("://")
         if len(origins) > 1 or site not in _PORTS or _authority(rest, site) != address[1:]:
             return "another website sent this request"
-    # Reading a board with mark=1 moves the read mark.
-    elif (request.method not in ("GET", "HEAD", "OPTIONS") or "mark" in request.query_params) and (
+    elif request.method not in ("GET", "HEAD", "OPTIONS") and (
             request.headers.get("sec-fetch-site", "none") not in ("same-origin", "none")):
         return "another website sent this request"
     return None

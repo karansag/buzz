@@ -1,51 +1,18 @@
-// Tasks: a team's board, task cards, the window for a new task, and the
-// task rows on an agent's page.
-import { TaskTrash } from "./task-trash.js";
+// Creating a task and listing tasks on an agent's page.
 import { TaskStatusActions } from "./task-status.js";
 import { TaskPing, taskHolder } from "./task-ping.js";
 import { html } from "htm/preact";
-import { Fragment } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Dialog } from "./dialogs.js";
 import { TaskAssign } from "./task-assign.js";
 import { stamp, focusHash } from "./shared.js";
 import { api } from "./api.js";
 import { machineName } from "./machines.js";
-import { historyHash } from "./history.js";
 import { AttachmentList, AttachmentPicker, useAttachments } from "./attachments.js";
-import { Crown, queenSuffix, queenTeam, teamOption } from "./queen.js";
+import { queenSuffix, queenTeam, teamOption } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { TaskOpener, commentSummary } from "./task-details.js";
 import { ENTER_HINT, useTextForm } from "./text-form.js";
-
-function TaskCard({ t, agentIds, teams, blockers, refresh }) {
-  const holder = taskHolder(t, teams, agentIds);
-  const [showNote, setShowNote] = useState(false);
-  const when = stamp(t.created_at);
-  const blocked = blockers.length > 0 && t.status !== "done";
-  const deps = t.depends_on || [];
-  return html`<div class=${`tcard ${blocked ? "blocked" : ""}`}>
-    <div class="t"><${TaskOpener} task=${t} teams=${teams} holder=${holder}>${t.title}</${TaskOpener}></div>
-    <div class="meta"><span class="tid">#${t.id}</span> · <span title=${`created ${when.full}`}>created ${when.short}</span>${deps.length > 0 ? ` · after ${deps.map(d => `#${d}`).join(" ")}` : ""}${t.description ? ` · ${t.description}` : ""}${t.worktree ? ` · worktree ${t.worktree}` : ""}</div>
-    ${blocked && html`<div class="meta blocked-tag" title="dependencies not yet done">blocked by ${blockers.map(d => `#${d}`).join(" ")}</div>`}
-    <${AttachmentList} files=${t.attachments} />
-    ${t.assignee && html`<div class="meta">${t.status === "open" ? "assigned to" : t.status === "done" ? "done by" : "picked up by"} <a class="agent-link" href=${focusHash(t.assignee)}
-        title=${`Open ${t.assignee}`}>${t.assignee}</a><${Crown} teams=${teams} user=${t.assignee} /></div>`}
-    ${t.note && html`<div class="tnote">
-      <button type="button" class="tnote-toggle" onClick=${() => setShowNote(!showNote)}>${showNote ? "▾" : "▸"} how to verify</button>
-      ${showNote && html`<div class="tnote-body">${t.note}</div>`}
-    </div>`}
-    ${t.comment_count > 0 && html`<div class="meta tcomments" title=${`latest comment ${stamp(t.last_comment_at).full}`}>💬 ${commentSummary(t)}</div>`}
-    <div class="foot">
-      <${TaskTrash} task=${t} refresh=${refresh} />
-      <${TaskAssign} task=${t} teams=${teams} agentIds=${agentIds} refresh=${refresh} />
-      <${TaskPing} task=${t} holder=${holder} onPinged=${refresh} />
-      <${TaskStatusActions} task=${t} refresh=${refresh} />
-    </div>
-  </div>`;
-}
-
-const DONE_ON_BOARD = 10;
 
 // How long a create waits for the hub's whole answer. The form is locked
 // meanwhile, so a hub that never answers must not hold it for good.
@@ -55,7 +22,7 @@ const CREATE_TIMEOUT_MS = 20_000;
 // `onCreated` gets the task; it also takes this window away.
 export function TaskComposer({ state, refresh, user = "", team = null, onClose, onCreated }) {
   const dialog = useRef(null);
-  // Reuses the plain agent key so drafts from the old inline form carry over.
+  // Keep the existing keys for unsent drafts. "board" names the general new-task form.
   const draftKey = `agent-swarm:task-draft:${team ? `team:${team.id}` : user || "board"}`;
   const [draft] = useState(() => readJSON(draftKey) || {});
   const [title, setTitle] = useState(draft.title || "");
@@ -158,69 +125,6 @@ export function TaskComposer({ state, refresh, user = "", team = null, onClose, 
     </header>
     ${form}
   </${Dialog}>`;
-}
-
-function TeamBoard({ state, refresh, tasks, teamId, doneCount }) {
-  const agentIds = state.recipients.filter(r => r.pane_alive).map(r => r.user_id);
-  const teams = state.teams || [];
-  const byId = new Map(state.tasks.map(t => [t.id, t]));
-  const cols = [
-    ["open", "open"],
-    ["picked_up", "picked up"],
-    ["done", "done"],
-  ];
-  return html`<div>
-    <div class="board">
-      ${cols.map(([status, label]) => {
-        const all = tasks.filter(t => t.status === status);
-        // Done keeps growing forever; the board shows only the latest few and
-        // the history view holds the rest.
-        const count = status === "done" ? doneCount ?? all.length : all.length;
-        const items = status === "done"
-          ? [...all].sort((a, b) => b.updated_at - a.updated_at).slice(0, DONE_ON_BOARD)
-          : all;
-        return html`<div key=${status} class=${`col ${status}`}>
-          <div class="colhead">${label}<span class="n">${count}</span></div>
-          <div class="cards">
-            ${items.length === 0
-              ? html`<div class="colempty">none</div>`
-              : items.map(t => html`<${TaskCard} key=${t.id} t=${t}
-                  agentIds=${agentIds} teams=${teams}
-                  blockers=${(t.depends_on || []).filter(d => (byId.get(d) || {}).status !== "done")}
-                  refresh=${refresh} />`)}
-          </div>
-          ${status === "done" && all.length > 0 && html`<a class="col-more" href=${historyHash({ status: "done", teamId })}
-            title="Search this team's done tasks">${count > items.length ? `all ${count} done tasks →` : "search done tasks →"}</a>`}
-        </div>`;
-      })}
-    </div>
-  </div>`;
-}
-
-export function TeamTasks({ teamId, state, refresh }) {
-  const [board, setBoard] = useState(null);
-  const changes = JSON.stringify([state.task_counts, state.tasks.filter(t => t.team_id === teamId)]);
-  const [error, setError] = useState(false);
-  const [retry, setRetry] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    api(`/teams/${teamId}/tasks?done_limit=${DONE_ON_BOARD}`, { signal, cache: "no-store" }).then(({ ok, body }) => {
-      if (signal.aborted) return;
-      const valid = ok && Array.isArray(body?.tasks);
-      if (valid) setBoard({ tasks: body.tasks.filter(t => t.team_id === teamId), doneCount: body.done_count });
-      setError(!valid);
-    });
-    return () => controller.abort();
-  }, [teamId, state.boot, changes, retry]);
-
-  return html`<${Fragment}>
-    ${error && html`<div class="board-error" role="alert">Could not load team tasks.
-      <button type="button" class="mini" onClick=${() => setRetry(n => n + 1)}>retry</button>
-    </div>`}
-    ${board ? html`<${TeamBoard} state=${state} refresh=${refresh} tasks=${board.tasks} doneCount=${board.doneCount} teamId=${teamId} />`
-      : !error && html`<p class="board-status" role="status">Loading team tasks…</p>`}
-  </${Fragment}>`;
 }
 
 export function AgentTaskRow({ t, taskIds, agentIds, teams, refresh }) {

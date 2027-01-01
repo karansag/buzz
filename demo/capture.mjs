@@ -68,7 +68,7 @@ function makeState() {
         members: ['galago', 'stoat', 'heron'] },
       { id: 2, name: 'docs', queen: 'otter', objective: 'New docs site', members: ['otter', 'ferret'] },
     ],
-    supervisor: { user_id: 'gannet', objective: 'Watch the board and tell me what needs me' },
+    supervisor: { user_id: 'gannet', objective: 'Watch the tasks and tell me what needs me' },
     tasks: [
       { id: 41, title: 'Retry failed charges without double billing', assignee: 'galago', team_id: 1, status: 'picked_up', depends_on: [] },
       { id: 42, title: 'Idempotency keys on POST /orders', assignee: 'stoat', team_id: 1, status: 'picked_up', depends_on: [] },

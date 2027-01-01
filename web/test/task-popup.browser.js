@@ -29,15 +29,16 @@ const popup = (page, user) => page.getByRole('dialog', { name: `New task for ${u
 
 // Fills and sends the popup, then checks that the new task shows, and closes it.
 // `target` is where "Assign to" starts: the agent, or "t:<id>" for a team.
-async function create(page, user, title, id, target = user) {
+async function create(page, user, title, id, target = user, member = null) {
   const dialog = popup(page, user);
   const titleBox = dialog.getByRole('textbox', { name: 'Task title' });
   assert.equal(await titleBox.evaluate(el => el === document.activeElement), true);
   assert.equal(await dialog.getByRole('combobox', { name: 'Task assignee' }).inputValue(), target);
+  if (member) await dialog.getByRole('combobox', { name: 'Task assignee' }).selectOption(member);
   await titleBox.fill(title);
   await dialog.getByRole('button', { name: 'create task' }).click();
   await dialog.waitFor({ state: 'detached' });
-  const to = target.startsWith('t:') ? 'team agent-swarm (queen stoat)' : user;
+  const to = member ?? (target.startsWith('t:') ? 'team agent-swarm (queen stoat)' : user);
   const made = page.locator('dialog.task-details[open]');
   await made.getByRole('status').filter({ hasText: `Created task #${id} · assigned to ${to}.` }).waitFor();
   await made.getByRole('button', { name: 'close' }).click();
@@ -46,6 +47,39 @@ async function create(page, user, title, id, target = user) {
 }
 
 for (const width of [390, 1280]) {
+  test(`create team tasks from the agent list at ${width}px`, async () => {
+    const { page, state, errors, submitted } = await setup(width, width < 600);
+    try {
+      await page.goto(base + '#/');
+      const panel = await sidebar(page);
+      const group = panel.locator('details[data-team-id="1"]');
+      const button = group.getByRole('button', { name: 'Create task for agent-swarm' });
+      const dialog = popup(page, 'agent-swarm');
+      const open = async () => {
+        await button.click();
+        await dialog.waitFor();
+        assert.equal(await dialog.getByRole('textbox', { name: 'Task title' }).inputValue(), '');
+      };
+      await open();
+      assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'detached' });
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      assert.equal(await group.evaluate(el => el.open), true);
+      await open();
+      await create(page, 'agent-swarm', 'Task from the agent list', 101, 't:1');
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      await open();
+      const member = state.teams[0].members[1];
+      await create(page, 'agent-swarm', 'Task for a team member', 102, 't:1', member);
+      assert.deepEqual(submitted, [
+        { title: 'Task from the agent list', description: null, attachments: [], team_id: 1 },
+        { title: 'Task for a team member', description: null, attachments: [], team_id: 1, assignee: member },
+      ]);
+      assert.deepEqual(errors, []);
+    } finally { await page.close(); }
+  });
+
   test(`the agent page has no inline form or setting, removes the old key, and Alt+T opens the popup at ${width}px`, async () => {
     const { page, errors, submitted } = await setup(width, width < 600);
     try {

@@ -27,7 +27,7 @@ function VerificationForm({ taskId, complete, cancel }) {
   </form>`;
 }
 
-// One completion action across the board, agent page, and honeycomb detail.
+// One completion action on the agent page and in task history.
 // The server requires a verification note; ask for it only when the task lacks one.
 export function TaskStatusActions({ task, refresh }) {
   const [editing, setEditing] = useState(false);

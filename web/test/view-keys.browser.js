@@ -10,8 +10,8 @@ import { mockTabs, pressInTab } from './fixtures/tab.js';
 let browser, base;
 launch(started => ({ browser, base } = started));
 
-const TABS = ['usage', 'prs', 'system', 'services', 'iris'];
-const PLACES = ['#/', '#/agent/stoat', '#/chats', '#/tasks', '#/board', '#/tab/usage', '#/tab/prs', '#/tab/system', '#/tab/services'];
+const TABS = ['usage', 'prs', 'system', 'services', 'iris', 'news'];
+const PLACES = ['#/', '#/agent/stoat', '#/chats', '#/tasks', '#/tab/usage', '#/tab/prs', '#/tab/system', '#/tab/services', '#/tab/iris'];
 const at = page => page.evaluate(() => location.hash);
 const hash = (page, want) => page.waitForFunction(h => location.hash === h, want);
 const badges = page => page.locator('nav.views > a .view-place, .nav-more-button .view-place');
@@ -68,7 +68,7 @@ test('without an agent, 2 does nothing and the others keep their numbers', async
     assert.equal(await at(page), '#/');
     assert.equal(await page.evaluate(() => window.last.defaultPrevented), true);
     await page.keyboard.press('Control+Digit3'); await hash(page, '#/chats');
-    await page.keyboard.press('Control+Digit6'); await hash(page, '#/tab/usage');
+    await page.keyboard.press('Control+Digit5'); await hash(page, '#/tab/usage');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -120,7 +120,7 @@ test('the numbers show while the key is held, and move nothing', async () => {
     await page.keyboard.down('Control');
     assert.equal(await badges(page).count(), 0, 'not at once');
     await badges(page).first().waitFor();
-    assert.deepEqual(await badges(page).allTextContents(), ['1', '2', '3', '4', '5', '6–9']);
+    assert.deepEqual(await badges(page).allTextContents(), ['1', '2', '3', '4', '5–9']);
     assert.deepEqual(await places(), before);
     assert.ok(await badges(page).evaluateAll(all => all.every(e => {
       const r = e.getBoundingClientRect();
@@ -133,7 +133,7 @@ test('the numbers show while the key is held, and move nothing', async () => {
     await page.locator('.nav-more-button').click();
     await page.keyboard.down('Control');
     await page.locator('.nav-more-list .view-place').first().waitFor();
-    assert.deepEqual(await page.locator('.nav-more-list a').allTextContents(), ['usage6', 'prs7', 'system8', 'services9', 'iris']);
+    assert.deepEqual(await page.locator('.nav-more-list a').allTextContents(), ['usage5', 'prs6', 'system7', 'services8', 'iris9', 'news']);
     // Another key ends it, also while the first is still down.
     await page.keyboard.press('Digit3'); await hash(page, '#/chats');
     await badges(page).first().waitFor({ state: 'detached' });
@@ -164,7 +164,7 @@ test('from inside a tab: the numbers work, show, and go away with the key', asyn
     await page.frames()[1].evaluate(() => dispatchEvent(new Event('blur')));
     await badges(page).first().waitFor({ state: 'detached' });
     await page.keyboard.up('Control');
-    await pressInTab(page, 'Control+Digit7', () => hash(page, '#/tab/prs'));
+    await pressInTab(page, 'Control+Digit6', () => hash(page, '#/tab/prs'));
     await page.frameLocator('iframe.tab-frame[title=prs]').locator('#q').click();
     await pressInTab(page, 'Control+Digit1', () => hash(page, '#/'));
     assert.deepEqual(errors, []);

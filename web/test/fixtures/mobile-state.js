@@ -142,7 +142,6 @@ export async function mock(page,state=fixture()) {
      deliveries: readers.map(recipient => ({ok: true, status: 'delivered', recipient}))}});
  });
  await page.route('**/tasks?compact=true', r => r.fulfill({json: {tasks: state.tasks}}));
- await page.route(/\/teams\/\d+\/tasks\?done_limit=10$/, r => r.fulfill({json: {tasks: state.tasks.filter(t => t.team_id === Number(r.request().url().split('/').at(-2)))}}));
  await page.route('**/api/peek/**',r=>r.fulfill({json:{pane_label:'agent-swarm:0.1',text:'Reviewing mobile layouts\n'+('long_output_'.repeat(45))}}));
  await page.route('**/attachments/**',r => r.request().url().endsWith('.png')
    ? r.fulfill({body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#f2a93b"/></svg>',contentType:'image/svg+xml'})

@@ -20,7 +20,6 @@ import { AloneTab, TabView } from "./tabs.js";
 import { SHELL_ROUTE, ShellView } from "./shell.js";
 import { MoreMenu, Place } from "./nav-more.js";
 import { UsageSummary } from "./usage-summary.js";
-import { BOARD_ROUTE, BoardView, parseBoardRoute } from "./board.js";
 import { ALONE_ROUTE, TAB_ROUTE, stepView, tabHash } from "./views.js";
 import { HistoryView, HISTORY_ROUTE } from "./history.js";
 import { attentionReporter } from "./native.js";
@@ -32,7 +31,7 @@ import { useTeammateKeys, FocusView } from "./agent-page.js";
 import { setSwitchCarry } from "./thread.js";
 import { showNotice } from "./dialogs.js";
 import { heads, observe, messagesIn, onKept, outboxMessage, recover, standsFor, startOutbox, useOutbox } from "./outbox.js";
-import { TaskComposer, TeamTasks } from "./tasks.js";
+import { TaskComposer } from "./tasks.js";
 import { AgentsPanel } from "./team-bees.js";
 import { StuckAgents } from "./stuck.js";
 import { SupervisorPin, useSupervisorShortcut } from "./supervisor-pin.js";
@@ -125,9 +124,8 @@ function App() {
   const onHistory = route.startsWith(HISTORY_ROUTE);
   const onChats = route.startsWith(CHATS_ROUTE);
   const onTab = route.startsWith(TAB_ROUTE) ? decodeURIComponent(route.slice(TAB_ROUTE.length)) : null;
-  const boardRoute = parseBoardRoute(route);
   const onShell = route === SHELL_ROUTE;
-  const onOverview = !focusUser && !onHistory && !onChats && !onTab && !boardRoute && !onShell;
+  const onOverview = !focusUser && !onHistory && !onChats && !onTab && !onShell;
   // On a desktop the sidebar sits beside the page and its state is kept. On
   // a phone it slides over the page, so it starts closed on every load; the
   // overview there has the same list in the page, and that is what opens and
@@ -259,7 +257,6 @@ function App() {
     agentTab ? { href: agentTabHash, label: `Return to ${agentTab.user_id}`, on: !!focusUser } : null,
     { href: CHATS_ROUTE, label: "chats", on: onChats },
     { href: HISTORY_ROUTE, label: "task history", on: onHistory },
-    { href: BOARD_ROUTE, label: "boards", on: !!boardRoute },
     ...(state?.tabs || []).map(t => ({ href: tabHash(t), label: t, on: onTab === t })),
   ];
   const viewsRef = useRef(null);
@@ -307,15 +304,14 @@ function App() {
   // Back returns to the place the page had. A roster link may be several
   // screens down on a phone: bring a new view into sight. Polling and
   // task-history filters must not move it.
-  const boardKey = boardRoute ? `${boardRoute.team}:${boardRoute.post}:${boardRoute.view}` : null;
-  const previousView = useRef({ focusUser, onHistory, boardKey });
+  const previousView = useRef({ focusUser, onHistory });
   // As the page is drawn, not after: Back can come at once.
   useLayoutEffect(() => {
     if (!loaded) return;
     const before = previousView.current;
-    previousView.current = { focusUser, onHistory, boardKey };
+    previousView.current = { focusUser, onHistory };
     if (arrive()) return;
-    if ((before.focusUser !== focusUser || before.onHistory !== onHistory || before.boardKey !== boardKey) && compact)
+    if ((before.focusUser !== focusUser || before.onHistory !== onHistory) && compact)
       document.querySelector(".stage")?.scrollIntoView({ block: "start" });
   }, [route, loaded]);
 
@@ -530,11 +526,11 @@ function App() {
       m.id > since && m.sender === u && m.recipient === "owner");
   };
 
-  // Task history and boards stay in the bar on a wide screen; on a phone
-  // they join the hub's extra tabs (AGENT_SWARM_TABS) under "More", so the
+  // Task history stays in the bar on a wide screen; on a phone
+  // it joins the hub's extra tabs (AGENT_SWARM_TABS) under "More", so the
   // bar keeps to one row.
   const [overview, agentView, ...others] = views;
-  const inBar = others.splice(0, compact ? 1 : 3);
+  const inBar = others.splice(0, compact ? 1 : 2);
   if (others.length && state?.shell) others.push({ href: SHELL_ROUTE, label: "shell", on: onShell });
   const viewLink = v => html`<a key=${v.href} href=${v.href} class=${v.on ? "on" : ""} ...${v.keys}>${v.label}<${Place} n=${v.n} /></a>`;
   const header = html`<header class="top">
@@ -595,17 +591,12 @@ function App() {
           ? html`<${HistoryView} state=${state} refresh=${poll} />`
           : onChats
             ? html`<${ChatsView} state=${state} unreadFor=${unreadFor} refresh=${poll} />`
-            : boardRoute
-              ? html`<${BoardView} key=${boardRoute.team ?? "index"} teamId=${boardRoute.team} postId=${boardRoute.post}
-                  view=${boardRoute.view} teams=${state.teams || []} now=${state.now}
-                  tasksView=${html`<${TeamTasks} teamId=${boardRoute.team} state=${state} refresh=${poll} />`}
-                  onCreateTask=${setTaskTarget} />`
-              : onShell
-                ? html`<${ShellView} />`
-              : onTab !== null
-                ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
-                : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${setTaskTarget}
-                    listInPage=${listInPage} agentsPanel=${listInPage && listOpen && agentsPanel} />`}
+            : onShell
+              ? html`<${ShellView} />`
+            : onTab !== null
+              ? html`<${TabView} name=${onTab} tabs=${state.tabs || []} />`
+              : html`<${Overview} state=${state} refresh=${poll} outbox=${outbox} harness=${harness} onCreateTask=${setTaskTarget}
+                  listInPage=${listInPage} agentsPanel=${listInPage && listOpen && agentsPanel} />`}
     </div>
     </div>
     ${compact && drawerOpen && html`<div class="roster-backdrop" onClick=${closeRoster}

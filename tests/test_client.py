@@ -758,7 +758,6 @@ DISCONNECTED = {"detail": {"code": "node_disconnected", "node": "macbook",
 @pytest.mark.parametrize("args", [
     ["send", "--to", "owner", "--message", "report"],
     ["send", "--to", "owner", "--message", "reply", "--reply-to", "42"],
-    ["board", "reply", "--team", "7", "42", "agreed"],
     ["task-create", "new"],
     ["task-update", "7", "--status", "picked_up"],
     ["task-comment", "7", "--message", "report"],
@@ -777,8 +776,6 @@ def test_disconnected_write_keeps_one_id_and_identity(args, mac_clock, fake_hub)
     assert key and all(w["headers"]["X-Buzz-Client-Id"] == key for w in writes)
     assert all(w["json"] == writes[0]["json"] for w in writes)
     assert writes[0]["json"]["pane_in_tree"] and writes[0]["json"]["agent_id"] == "my-session"
-    if args[0] == "board":
-        assert writes[0]["json"]["client_id"] == key
 
 
 def test_whoami_and_send_share_the_minute(mac_clock, fake_hub, capsys):
@@ -822,18 +819,6 @@ def test_a_lost_write_answer_is_never_retried(args, paths, mac_clock, fake_hub, 
     assert "NOT sent" not in err and "may have been sent; check before you send it again" in err
 
 
-def test_board_timeout_then_disconnect_does_not_claim_the_post_was_lost(mac_clock, fake_hub, capsys):
-    def answer(method, path, kwargs):
-        if len(fake_hub.calls) == 1:
-            raise httpx.ReadTimeout("lost reply")
-        return 503, DISCONNECTED
-
-    fake_hub.handler = answer
-    assert client.main(["board", "reply", "--team", "7", "42", "thanks"]) == 1
-    err = capsys.readouterr().err
-    assert "NOT sent" not in err and "check the board" in err
-
-
 @pytest.mark.parametrize("args, local_timeout", [
     (["send", "--to", "owner", "--message", "x"], 10),
     (["task-create", "new"], 5),
@@ -863,31 +848,19 @@ def test_only_node_writes_allow_time_for_the_hub_to_resolve_the_pane(
     assert err.count("No answer yet, trying again") == 1 and "NOT sent" in err
 
 
-@pytest.mark.parametrize("board", [True, False], ids=["stdin", "attachment"])
 def test_a_slow_input_before_the_first_failure_does_not_use_the_retry_budget(
-        board, mac_clock, fake_hub, monkeypatch, tmp_path):
-    def read():
-        mac_clock[0] += 61
-        return "report"
-
+        mac_clock, fake_hub, tmp_path):
     def answer(method, path, kwargs):
         if path == "/whoami":
             return 200, {"user_id": "puffin"}
-        if path == "/recipients":
-            return 200, {"recipients": [{"user_id": "puffin", "team_id": 7}]}
         if path == "/attachments":
             mac_clock[0] += 61
             return 200, {"name": "attached"}
         return 200, {"ok": True, "id": 42}
 
     fake_hub.handler = answer
-    if board:
-        monkeypatch.setattr(client.sys, "stdin", SimpleNamespace(read=read))
-        assert client.main(["board", "post", "-"]) == 0
-        expected = ["/whoami", "/recipients", "/teams/7/board"]
-    else:
-        file = tmp_path / "report"
-        file.write_text("words")
-        assert client.main(["send", "--to", "owner", "--attach", str(file)]) == 0
-        expected = ["/whoami", "/attachments", "/send"]
+    file = tmp_path / "report"
+    file.write_text("words")
+    assert client.main(["send", "--to", "owner", "--attach", str(file)]) == 0
+    expected = ["/whoami", "/attachments", "/send"]
     assert [path for _, path, _ in fake_hub.calls] == expected and mac_clock[0] == 61

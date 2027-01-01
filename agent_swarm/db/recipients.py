@@ -205,7 +205,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
     )
     decisions.renamed(conn, old_id, new_id)
     # The destination may have earlier history with the same sender-scoped
-    # retry key. Keep both messages, as for board posts below.
+    # retry key. Keep both messages.
     conn.execute(
         "UPDATE messages SET client_id=NULL WHERE sender=? AND client_id IN "
         "(SELECT client_id FROM messages WHERE sender=? AND client_id IS NOT NULL)", (old_id, new_id),
@@ -228,22 +228,7 @@ def rename_recipient(conn: sqlite3.Connection, old_id: str, new_id: str) -> None
             "UPDATE meta SET value=? WHERE key=?", (json.dumps(supervisor), SUPERVISOR_KEY)
         )
 
-    # Two historical handles can have used the same sender-scoped retry key.
-    # Keep both posts when renaming into that history.
-    conn.execute(
-        "UPDATE board_posts SET client_id=NULL WHERE author=? AND client_id IN "
-        "(SELECT client_id FROM board_posts WHERE author=?)", (old_id, new_id),
-    )
-    conn.execute("UPDATE board_posts SET author=? WHERE author=?", (new_id, old_id))
     conn.execute("UPDATE task_comments SET author=? WHERE author=?", (new_id, old_id))
-    conn.execute(
-        "INSERT INTO board_reads SELECT ?,team_id,last_read_id,last_hinted_id FROM board_reads "
-        "WHERE user_id=? ON CONFLICT(user_id,team_id) DO UPDATE SET "
-        "last_read_id=MAX(board_reads.last_read_id,excluded.last_read_id), "
-        "last_hinted_id=MAX(board_reads.last_hinted_id,excluded.last_hinted_id)",
-        (new_id, old_id),
-    )
-    conn.execute("DELETE FROM board_reads WHERE user_id=?", (old_id,))
 
 
 def lookup_user_by_pane(

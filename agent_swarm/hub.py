@@ -17,7 +17,6 @@ import re
 import sqlite3
 import threading
 import time
-import weakref
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,7 +27,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import activity, agy_session, attachments, boards, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, service_credentials, stuck, tmux, unblock_monitor, undelivered
+from . import activity, agy_session, attachments, context_usage, db, deaths, digest, harnesses, idle_compact, input_guard, loaded_code, model_switch, nodes, occupant, rex, service_credentials, stuck, tmux, unblock_monitor, undelivered
 from .db import services
 from .tab_frames import TabFrames
 
@@ -238,7 +237,7 @@ def protocol_brief(
 
     Tells the agent what inbound messages look like so a line appearing in
     its prompt doesn't get mistaken for user input. The paragraph about teams
-    and their boards is only for agents that are on a team; the supervisor
+    is only for agents that are on a team; the supervisor
     sentence applies to everyone. `asks_queen_of` is a worker's team, whose
     queen gets its questions; `leads` says that the agent is a queen.
     """
@@ -270,9 +269,7 @@ def protocol_brief(
         "coordinates it. A task assigned to a team goes to its queen, who "
         "parcels it out. `buzz tasks --team <name or id>` lists a team's tasks. "
         "`buzz team [name]` shows each member's state and open tasks, and which "
-        "tasks are ready, blocked or stale. Each team has a board: `buzz board` "
-        "reads unread posts and `buzz board post` writes one without "
-        "interrupting anyone. "
+        "tasks are ready, blocked or stale. "
         if on_team else ""
     )
     if asks_queen_of is not None:
@@ -377,7 +374,6 @@ class Hub:
     def __init__(self, db_path: Path, monitor: bool = True):
         self.db_path = db_path
         self.conn = db.connect(db_path)
-        boards.clamp_cursors(self.conn)
         # Every machine whose tmux this server can drive. The local one is always
         # here; others come and go with their connection.
         self.attachments_root = Path(db_path).expanduser().resolve().parent / "attachments"
@@ -439,8 +435,6 @@ class Hub:
         # monitor nothing keeps snapshots recent, so every read looks again.
         self.snapshot_max_age = 2 * self.interval if monitor else 0.0
 
-        self.board_delivery_locks = weakref.WeakValueDictionary()
-        self.board_delivery_lock = threading.Lock()
         # One holder at a time types into an agent's pane: a message delivery, or
         # a model switch, which drives the harness's picker over several steps.
         # A message pasted into an open picker is dropped, and the Enter that
@@ -1438,14 +1432,6 @@ class Hub:
             return m["id"], "held", m.get("held_reason") or HELD_QUEUED
         return m["id"], m["status"], m.get("delivery_error")
 
-    def board_lock(self, user_id):
-        with self.board_delivery_lock:
-            lock = self.board_delivery_locks.get(user_id)
-            if lock is None:
-                lock = threading.Lock()
-                self.board_delivery_locks[user_id] = lock
-            return lock
-
     @staticmethod
     def same_agent(current: dict | None, row: dict) -> bool:
         return current is not None and all(
@@ -1972,47 +1958,32 @@ class Hub:
             self.conn, user_id, since=recipient["registered_at"],
             now=time.time(), idle_seconds=OWNER_REPLY_IDLE_SECONDS,
         )
-        team_id = recipient.get("team_id")
-        with self.board_lock(user_id) if team_id is not None else contextlib.nullcontext():
-            hint = None
-            if team_id is not None:
-                try:
-                    hint = boards.hint(self.conn, team_id, user_id)
-                except sqlite3.Error:
-                    log.exception("could not read board hint for %s", user_id)
-            suffix = "\n\n" + hint[1] if hint else ""
-            if db.questions.for_owner(self.conn, row["id"]):
-                suffix = (f"\n\n(Buzz gives you this question for the owner. Answer {sender}, or ask the "
-                          "owner with the background in your own message.)" + suffix)
-            content = tmux.quoted(row["content"]) if service_credentials.is_service(sender) else row["content"]
-            body = tmux.format_message(sender, row.get("context"), reply_note + content + suffix,
-                                       owner_reply_reminder=reminder)
-            if not db.held.note_typed(self.conn, row["id"], (recipient.get("message_prefix") or "") + body,
-                                      recipient.get("agent_id"), recipient.get("flavor")):
-                return "cancelled", None
-            try:
-                result = node.deliver(
-                    f"{row['id']}.{nodes.new_op_id()}",
-                    recipient["tmux_pane"],
-                    recipient.get("tmux_server"),
-                    body,
-                    attachments=row.get("attachments") or [],
-                    message_prefix=recipient.get("message_prefix"),
-                    submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
-                    flavor=recipient.get("flavor"),
-                    purpose="message",
-                    expect_argv=expect_argv,
-                )
-            except Exception as e:  # noqa: BLE001 - anything at all after dispatch is unknown
-                log.exception("delivery of message %d to %s raised", row["id"], user_id)
-                result = nodes.Result("unknown", f"{type(e).__name__}: {e}")
-            # An unknown paste may already be visible. Avoid a duplicate
-            # footer on the next message; a definite failure can try again.
-            if hint and result.status in {"ok", "unknown"}:
-                try:
-                    boards.mark_hint(self.conn, team_id, user_id, hint[0])
-                except sqlite3.Error:
-                    log.exception("could not record board hint for %s", user_id)
+        suffix = ""
+        if db.questions.for_owner(self.conn, row["id"]):
+            suffix = (f"\n\n(Buzz gives you this question for the owner. Answer {sender}, or ask the "
+                      "owner with the background in your own message.)")
+        content = tmux.quoted(row["content"]) if service_credentials.is_service(sender) else row["content"]
+        body = tmux.format_message(sender, row.get("context"), reply_note + content + suffix,
+                                   owner_reply_reminder=reminder)
+        if not db.held.note_typed(self.conn, row["id"], (recipient.get("message_prefix") or "") + body,
+                                  recipient.get("agent_id"), recipient.get("flavor")):
+            return "cancelled", None
+        try:
+            result = node.deliver(
+                f"{row['id']}.{nodes.new_op_id()}",
+                recipient["tmux_pane"],
+                recipient.get("tmux_server"),
+                body,
+                attachments=row.get("attachments") or [],
+                message_prefix=recipient.get("message_prefix"),
+                submit_key=recipient.get("submit_key") or harnesses.DEFAULT_SUBMIT_KEY,
+                flavor=recipient.get("flavor"),
+                purpose="message",
+                expect_argv=expect_argv,
+            )
+        except Exception as e:  # noqa: BLE001 - anything at all after dispatch is unknown
+            log.exception("delivery of message %d to %s raised", row["id"], user_id)
+            result = nodes.Result("unknown", f"{type(e).__name__}: {e}")
         return MESSAGE_STATUS[result.status], result.error
 
     def blocking_prompt_error(self, node: nodes.Node, recipient: dict) -> str | None:
@@ -2082,4 +2053,3 @@ class Hub:
                 else dict(UNKNOWN_ACTIVITY)
             )
         return recipients
-

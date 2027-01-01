@@ -1,6 +1,6 @@
 """Moving agents, teams, and tasks from one hub's database to another.
 
-A machine that ran its own agent-swarm has agents, teams, and a task board
+A machine that ran its own agent-swarm has agents, teams, and a task list
 of its own. `read` turns that database into a bundle: a plain dict, written
 as JSON, carried to the hub by hand. `plan` decides what the hub would do
 with it, and is pure, so the decisions can be shown before anything is
@@ -13,7 +13,7 @@ travel. Pane addresses are hints verified against the target node. An agent
 whose pane cannot be verified arrives as a reservation, an offline row
 holding its handle until it registers here through the node daemon. Imported messages are
 history: they are written as they were recorded, never delivered again,
-and tagged so that task numbers inside their text read as the old board's.
+and tagged so that task numbers inside their text read as the old hub's.
 """
 
 from __future__ import annotations
@@ -548,7 +548,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
         status = raw.get("status")
         messages.append({
             "sender": sender, "recipient": recipient,
-            # Marked as history: task numbers in the text are the old board's.
+            # Marked as history: task numbers in the text are the old hub's.
             "context": f"{raw['context']} · imported" if raw.get("context") else tag,
             "content": content,
             "ts": raw.get("ts") or time.time(),
@@ -571,7 +571,7 @@ def plan(bundle: dict, node: str, hub: dict, rng=None, snapshot=None) -> dict:
 
 
 def _check_cycles(tasks: list[dict]) -> None:
-    """Refuse a board whose tasks wait on each other.
+    """Refuse a bundle whose tasks wait on each other.
 
     Walked with an explicit stack: a bundle may carry thousands of tasks in
     one chain, which recursion could not follow.

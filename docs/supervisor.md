@@ -13,7 +13,7 @@ A supervisor is an ordinary agent in a tmux pane, given a role prompt by the own
 ## Commands
 
 ```bash
-buzz supervisor heron --objective "watch the task board and report blockers"
+buzz supervisor heron --objective "watch the task list and report blockers"
 buzz supervisor
 buzz supervisor --clear
 ```

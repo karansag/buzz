@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import uvicorn
 
-from agent_swarm import client, db, server
+from agent_swarm import db, server
 
 REPO = Path(server.__file__).parents[1]
 GRANT = ["service-grant", "review", "--team", "system"]
@@ -30,7 +30,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: run(
         [*tmux, *argv[1:]] if argv[0] == "tmux" else argv, **kwargs))
     app = server.create_app(tmp_path / "db.sqlite", monitor=False)
-    hub = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    # Leave pytest log capture in place for the rest of the suite.
+    hub = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_config=None, log_level="warning"))
     thread = threading.Thread(target=hub.run)
     thread.start()
     out = lambda *args: subprocess.run(["tmux", *args], capture_output=True, text=True, timeout=5).stdout.strip()  # noqa: E731
@@ -68,8 +69,7 @@ def test_a_borrowed_pane_is_not_the_owner(world, pane):
     for command in (GRANT, TOKEN):
         code, said = world.buzz(*command, TMUX_PANE=borrowed)
         assert code == 1 and f"inside pane {borrowed}" in said and "add --as-owner" in said, said
-    for command in (TASK, ["task-update", "1", "--status", "done", "--note", "x"], ["task-comment", "1", "--message", "x"],
-                    ["board", "--team", "1"]):
+    for command in (TASK, ["task-update", "1", "--status", "done", "--note", "x"], ["task-comment", "1", "--message", "x"]):
         code, said = world.buzz(*command, TMUX_PANE=borrowed)
         assert code == 1 and f"inside pane {borrowed}" in said and "If you are the owner, do this in the dashboard" in said, said
     assert db.list_tasks(world.app.state.hub.conn) == []
@@ -92,11 +92,3 @@ def test_the_owner_goes_on_as_before(world):
     # And without tmux a pane in the environment is still no proof.
     assert world.buzz("service-token", "fourth", "--register-hash", "e" * 64, TMUX_PANE="%1")[0] == 1
     assert world.buzz("task-create", "no", TMUX_PANE="%1")[0] == 1
-
-
-def test_the_team_view_shows_the_owners_unread_posts_only_to_the_owner(monkeypatch):
-    monkeypatch.setattr(client, "current_pane", lambda: "%98")
-    monkeypatch.setattr(client.tmux, "process_in_pane", lambda pane, pid=None: False)
-    assert client._board_scope_params() == {}
-    monkeypatch.setenv("TMUX_PANE", "%98")
-    assert client._board_scope_params()["pane_verified"] is False  # the hub leaves the board out

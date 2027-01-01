@@ -38,7 +38,7 @@ export function quietHint(t, now = nowSeconds()) {
 // `knownPingAt` is the latest ping a freshly read thread shows, which can be
 // newer than the polled task. `onPinged` runs after a ping that may have
 // been stored, to reload.
-// Times are read at each render (the board's poll re-renders), not passed
+// Times are read at each render (the dashboard poll re-renders), not passed
 // in: a dialog's `now` is fixed when it opens.
 export function TaskPing({ task: t, holder, knownPingAt, onPinged }) {
   const [busy, setBusy] = useState(false);

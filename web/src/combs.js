@@ -5,7 +5,6 @@ import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { agentHash } from "./agent-route.js";
 import { agentPreview } from "./agent-preview.js";
-import { boardHash } from "./board.js";
 import { machineName } from "./machines.js";
 import { Crown, isQueen } from "./queen.js";
 import { BeeKey, useBees } from "./bees.js";
@@ -85,7 +84,7 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
       ${combs.map(({ team, members }) => {
         const { places, height } = cells(members.length, width || 174), busy = members.filter(works).length;
         return html`<section class="comb" key=${team?.id ?? "none"} style=${`--hue:${hue(team?.name || "")}`}>
-          <h3>${team ? html`<a href=${boardHash(team.id)} title=${`Open ${team.name}'s board`}>${team.name}</a>` : html`<span>no team</span>`}
+          <h3><span>${team ? team.name : "no team"}</span>
             <span class="dim">${members.length}</span>${busy > 0 && html`<span class="comb-busy" title=${`${busy} work`}>● ${busy}</span>`}</h3>
           <div class="comb-cells" style=${`height:${height}px`}>${members.map((r, i) => {
             const mark = marks.get(r.user_id), on = works(r), place = places[i];

@@ -30,11 +30,12 @@ async function open({ width = 1280, height = 900, reducedMotion = 'reduce', chan
   for (const t of state.tasks) t.team_id ??= 1;
   change(state, task, c);
   Object.assign(task, { comment_count: state.comments[73].length, last_comment_at: state.comments[73].at(-1).created_at });
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   await mock(page, state);
   const posts = [];
   page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/tasks/73/comments')) posts.push(r.postDataJSON()); });
-  await page.goto(`${base}#/board?team=1`);
-  const opener = page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first();
+  await page.goto(`${base}#/tasks`);
+  const opener = page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) }).locator('.task-open').first();
   await opener.click();
   const win = page.locator('dialog.task-details'), comment = id => win.locator(`[data-comment-id="${id}"]`);
   await comment(1).waitFor();

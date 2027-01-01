@@ -19,7 +19,7 @@ test("an agent page or an empty hash counts as the overview", () => {
 });
 
 test("a view is open whatever it shows, and an empty hash is the overview", () => {
-  assert.ok(atView("#/board?team=8", "#/board"));
+  assert.ok(atView("#/tasks?q=8", "#/tasks"));
   assert.ok(atView("#/agent/stoat?m=7", "#/agent/stoat"));
   assert.ok(atView("", "#/"));
   assert.ok(!atView("#/agent/stoat-2", "#/agent/stoat"));

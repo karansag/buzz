@@ -129,9 +129,9 @@ for (const width of [390, 1500]) {
       // wait a loaded machine can read it a beat before the tabs render.
       await page.waitForSelector('nav.views a[href="#/tab/usage"]', { state: 'attached' });
       // The agent tab (latest owner conversation) sits between overview and
-      // chats. A phone keeps task history and boards under More too.
-      const bar = width < 500 ? ['overview', 'chats'] : ['overview', 'chats', 'task history', 'boards'];
-      const more = width < 500 ? ['task history', 'boards', 'usage', 'prs'] : ['usage', 'prs'];
+      // chats. A phone keeps task history under More too.
+      const bar = width < 500 ? ['overview', 'chats'] : ['overview', 'chats', 'task history'];
+      const more = width < 500 ? ['task history', 'usage', 'prs'] : ['usage', 'prs'];
       assert.deepEqual(await page.locator('nav.views > a:not(.agent-view-tab)').allTextContents(), bar);
       assert.deepEqual(await page.locator('.nav-more-list a').allTextContents(), more);
       assert.equal(await page.locator('nav.views a').nth(1).getAttribute('class'), 'agent-view-tab ');
@@ -167,7 +167,6 @@ test('Ctrl+Shift+[ / ] step through the header views, including extra tabs', asy
     };
     await go('Control+Shift+BracketRight', '#/chats');
     await go('Control+Shift+BracketRight', '#/tasks');
-    await go('Control+Shift+BracketRight', '#/board');
     await go('Control+Shift+BracketRight', '#/tab/usage');
     // From inside the tab's page too.
     await page.frameLocator('iframe.tab-frame').locator('#q').click();

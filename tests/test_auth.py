@@ -391,12 +391,3 @@ def test_no_other_website_can_show_an_answer_in_a_frame(hub):
                       (ask(hub, "GET", LOCAL, path="/tabs/none/"), 404), (ask(hub, "POST", LOCAL), 200), (ask(hub, "GET", "http://evil.example", path="/"), 403),
                       (ask(hub, "GET", LOCAL, peer="100.64.0.9", path="/"), 401), (remote(hub, token).get("/nodes/me"), 200)]:
         assert r.status_code == status and "frame-ancestors 'self'" in r.headers.get_list("content-security-policy")
-
-
-@pytest.mark.parametrize("site, status", [("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200), (None, 200)])
-def test_another_site_cannot_move_the_read_mark_of_a_board(hub, site, status):
-    me = owner(hub)
-    assert me.post("/teams", json={"name": "garden"}).status_code == 200
-    headers = {"Sec-Fetch-Site": site} if site else {}
-    assert me.get("/teams/garden/board?mark=1", headers=headers).status_code == status
-    assert me.get("/teams/garden/board", headers=headers).status_code == 200

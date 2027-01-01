@@ -47,7 +47,7 @@ def build(
     """The view as data plus text.
 
     `recipients` carry `alive`, `activity` and `summaries`, as the dashboard
-    gets them. `tasks` is the whole board, so dependencies outside the team
+    gets them. `tasks` is the whole task list, so dependencies outside the team
     can be looked up. `last_to_queen` and `last_sent` map a member to the
     time of the newest message it sent to the queen, and to anyone.
     With `since`, members and tasks that did not change after it are left out;

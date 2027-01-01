@@ -12,7 +12,6 @@ import { html } from "htm/preact";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { goBackTo, useKept } from "./place.js";
 import { STATE, agentStatus, Bee, MachineBadge, rel, mergeLines, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
-import { BoardLink } from "./board.js";
 import { historyHash } from "./history.js";
 import { stepTeammate, teammates } from "./teammates.js";
 import { Crown } from "./queen.js";
@@ -102,7 +101,6 @@ function TeamStrip({ crew, user, unreadFor }) {
   }, [user]);
   return html`<nav ref=${strip} class="team-strip" aria-label=${`Team ${crew.team.name}`}>
     <span class="team-strip-name">${crew.team.name}</span>
-    <${BoardLink} team=${crew.team} />
     ${crew.members.map(m => {
       const st = STATE[agentStatus(m)] || STATE.unknown;
       const here = m.user_id === user;
@@ -242,7 +240,7 @@ export function FocusView({ user, messageId = null, state, refresh, freshIds, un
   return html`<div class="agent-page">
     <div class="focus-top">
       <button type="button" class="focus-back" aria-label="back to overview" onClick=${() => goBackTo("#/")}>←<span class="focus-back-word"> back to overview</span></button>
-      ${newTask && html`<button type="button" class="team-board-link team-task-button" aria-haspopup="dialog"
+      ${newTask && html`<button type="button" class="team-task-button" aria-haspopup="dialog"
         aria-label=${`Create task for ${user}`} title="New task (Alt+T)" onClick=${newTask}>+ task</button>`}
       ${crew && html`<${TeamStrip} crew=${crew} user=${user} unreadFor=${unreadFor} />`}
     </div>

@@ -1,4 +1,4 @@
-// The page's text forms (text-form.js): a comment, a board post and reply, the
+// The page's text forms (text-form.js): a comment, the
 // note that completes a task, the owner's note and the edit of a task. The new
 // task form has its own tests (task-voice, task-hold).
 import assert from 'node:assert/strict';
@@ -15,18 +15,16 @@ launch(started => ({ browser, base } = started));
 const later = ms => new Promise(resolve => setTimeout(resolve, ms));
 const WORDS = 'spoken words';
 
-const card = page => page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) });
+const card = page => page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) });
 const openTask = async page => {
   await card(page).locator('.task-open').first().click();
   await page.locator('.task-details .task-thread-form').waitFor();
 };
 // Where each form is, the request it makes and the text in it.
 const FORMS = {
-  comment: { hash: '#/board?team=1', open: openTask, form: '.task-thread-form', box: 'Comment on task #73',
+  comment: { hash: '#/tasks', open: openTask, form: '.task-thread-form', box: 'Comment on task #73',
     sent: ['POST', /\/tasks\/73\/comments$/, b => b.body] },
-  'board post': { hash: '#/board?team=1&view=forum', form: '.board-composer', box: 'New post', sent: ['POST', /\/teams\/1\/board$/, b => b.body] },
-  'board reply': { hash: '#/board?team=1&post=7', form: '.board-composer', box: 'Reply', sent: ['POST', /\/teams\/1\/board$/, b => b.body] },
-  'verification note': { hash: '#/board?team=1', open: page => card(page).getByRole('button', { name: 'complete task' }).click(),
+  'verification note': { hash: '#/tasks', open: page => card(page).getByRole('button', { name: 'complete task' }).click(),
     form: '.task-verification', box: 'Verification note for task #73', sent: ['PATCH', /\/tasks\/73$/, b => b.note] },
   'your note': { hash: '#/agent/stoat', open: async page => {
     await page.locator('.agent-primary-controls').getByRole('button', { name: 'more', exact: true }).click();
@@ -48,13 +46,10 @@ async function open(name, { width = 1280, theme, note } = {}) {
   for (const task of state.tasks) task.team_id ??= 1;
   if (note) state.recipients.find(r => r.user_id === 'stoat').owner_note = note;
   const sent = [], control = { reply: null, words: async () => WORDS, spoken: 0 };
-  const post = { id: 7, team_id: 1, body: 'A post', author: 'stoat', created_at: state.now, subject: null, reply_to: null, preview: 'A post', mentions_me: false, replies: 0 };
   await mock(page, state);
   await page.route(/\/voice$/, r => r.fulfill({ json: { voices: ['eve'], default_voice: 'eve', max_text: 5000, max_audio_bytes: 10485760, stt: true, tts: true } }));
   await page.route('**/voice/transcribe', async r => { control.spoken++; const words = await control.words(); await r.fulfill(typeof words === 'string' ? { json: { text: words } } : words).catch(() => {}); });
   await page.route(/\/tasks\?compact=true$/, r => r.fulfill({ json: { tasks: state.tasks } }));
-  await page.route(/\/teams\/1\/board(\/7)?(\?.*)?$/, r => r.fulfill({ json: r.request().url().includes('/board/7') ? { post, replies: [] }
-    : { team_id: 1, name: 'agent-swarm', archived: false, posts: [post], has_older: false, has_newer: false, unread: 0 } }));
   await page.route(path, async r => {
     if (r.request().method() !== method) return r.fallback();
     sent.push(textOf(r.request().postDataJSON()));
@@ -199,7 +194,7 @@ for (const name of ['verification note', 'your note', 'task edit']) for (const p
 // page has it when the words come. The form takes the hold keys only if the
 // focus is put back into it.
 for (const words of [WORDS, '']) test(`the hold keys work after the mic button was clicked, ${words ? 'and the words follow each other' : 'also when nothing was said'}`, async () => {
-  const { page, errors, control, box, until, mic, stop, keys } = await open('board post');
+  const { page, errors, control, box, until, mic, stop, keys } = await open('comment');
   control.words = async () => words;
   try {
     await box.fill('Now please');

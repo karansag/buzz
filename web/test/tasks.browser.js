@@ -1,10 +1,10 @@
-// Tasks on a team's board, in the history and on an agent's page.
+// Tasks in task history and on an agent's page.
 // Run with `npm run test:browser` (see fixtures/browser.js).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
 import { names, now, threadPart } from './fixtures/mobile-state.js';
-import { openMocked, openTasks, fit, settled, sidebar, teamBoard } from './fixtures/page.js';
+import { openMocked, openTasks, fit, settled, sidebar } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -51,7 +51,7 @@ test('touch navigation, filtering and agent chips', async () => {
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('task completion has one note-aware action across board, agent page, and history', async () => {
+test('task completion has one note-aware action on the agent page and in history', async () => {
   const { page, state, errors } = await setup(390,844);
   const patches = [];
   await page.route('**/tasks/*', async route => {
@@ -64,31 +64,31 @@ test('task completion has one note-aware action across board, agent page, and hi
     await route.fulfill({ json: { ok: true, task } });
   });
   try {
-    await teamBoard(page, base, state);
-    const card = page.locator('.col.picked_up .tcard').first();
+    for (const t of state.tasks) t.team_id ??= 1;
+    await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
+    const card = page.locator('.trow.picked_up').first();
     await card.getByRole('button', { name: 'complete task' }).tap();
     assert.equal(patches.length, 0);
     await card.locator('.task-verification textarea').fill('Check the mobile dashboard at 390px.');
     await card.getByRole('button', { name: 'complete task' }).tap();
-    await page.waitForFunction(() => [...document.querySelectorAll('.col.done .tcard')]
+    await page.waitForFunction(() => [...document.querySelectorAll('.trow.done')]
       .some(e => e.textContent.includes('Make the dashboard mobile friendly')));
     assert.deepEqual(patches[0], { id: 73, status: 'done', note: 'Check the mobile dashboard at 390px.' });
-    const done = page.locator('.col.done .tcard').filter({ has: page.locator('.t', { hasText: 'Make the dashboard mobile friendly' }) });
+    const done = page.locator('.trow.done').filter({ has: page.locator('.t', { hasText: 'Make the dashboard mobile friendly' }) });
     assert.equal(await done.getByRole('combobox', { name: 'Assign task #73' }).isDisabled(), true);
     await done.getByRole('button', { name: 'reopen' }).tap();
-    await page.waitForFunction(() => [...document.querySelectorAll('.col.picked_up .tcard')]
+    await page.waitForFunction(() => [...document.querySelectorAll('.trow.picked_up')]
       .some(e => e.textContent.includes('Make the dashboard mobile friendly')));
     assert.deepEqual(patches[1], { id: 73, status: 'picked_up' });
-    const unassigned = page.locator('.col.open .tcard').filter({ hasText: 'Long path regression' });
+    const unassigned = page.locator('.trow.open').filter({ hasText: 'Long path regression' });
     await unassigned.getByRole('combobox', { name: 'Assign task #74' }).selectOption('stoat');
     await unassigned.getByRole('button', { name: 'start work' }).tap();
-    await page.waitForFunction(() => [...document.querySelectorAll('.col.picked_up .tcard')]
+    await page.waitForFunction(() => [...document.querySelectorAll('.trow.picked_up')]
       .some(e => e.textContent.includes('Long path regression')));
     assert.deepEqual(patches[2], { id: 74, assignee: 'stoat' });
     assert.deepEqual(patches[3], { id: 74, status: 'picked_up' });
 
-    await page.goto(base + '#/agent/stoat');
-    await openTasks(page);
     const row = page.locator('.trow').filter({ hasText: 'Make the dashboard mobile friendly' });
     await row.getByRole('button', { name: 'complete task' }).tap();
     await page.waitForFunction(() => [...document.querySelectorAll('.trow.done')]
@@ -99,10 +99,10 @@ test('task completion has one note-aware action across board, agent page, and hi
     await page.goto(base + '#/tasks');
     const tile = page.locator('.htile').filter({ hasText: 'Long path regression' });
     await tile.getByRole('button', { name: 'complete task' }).tap();
-    await tile.locator('.task-verification textarea').fill('Open the board and inspect task #74.');
+    await tile.locator('.task-verification textarea').fill('Open task history and inspect task #74.');
     await tile.getByRole('button', { name: 'complete task' }).tap();
     await tile.getByRole('button', { name: 'reopen' }).waitFor();
-    assert.deepEqual(patches[5], { id: 74, status: 'done', note: 'Open the board and inspect task #74.' });
+    assert.deepEqual(patches[5], { id: 74, status: 'done', note: 'Open task history and inspect task #74.' });
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -182,32 +182,11 @@ test('task history searches done tasks the polled state leaves out', async () =>
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('a task card shows its number as a chip, links to its assignee and shows the note on request', async () => {
-  const { page, state, errors } = await setup(1500, 900, false);
-  state.tasks[0].note = 'Open the page at 390px and check the task list.';
-  try {
-    await teamBoard(page, base, state);
-    const card = page.locator('.tcard', { hasText: 'Make the dashboard mobile friendly' }).first();
-    await card.waitFor();
-    // The task number is a honey chip, not dim meta text.
-    const number = card.locator('.meta .tid');
-    assert.equal(await number.innerText(), '#73');
-    assert.equal(await number.evaluate(el => getComputedStyle(el).color), 'rgb(242, 169, 59)');
-    const owner = card.locator('.meta', { hasText: 'picked up by' });
-    assert.equal(await owner.locator('a').innerText(), 'stoat');
-    assert.match(await owner.locator('a').getAttribute('href'), /#\/agent\/stoat$/);
-    assert.equal(await card.locator('.tnote-body').count(), 0);
-    await card.getByRole('button', { name: /how to verify/ }).click();
-    assert.equal(await card.locator('.tnote-body').innerText(), state.tasks[0].note);
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
 test('on a phone, every task list opens the task detail and links to the agent', async () => {
   const { page, state, errors } = await setup(390, 844);
   const task = state.tasks.find(t => t.id === 73);
   task.team_id = 1;
   await page.route(/^https?:\/\/[^/]+\/tasks\?compact=true$/, route => route.fulfill({ json: { tasks: state.tasks } }));
-  await page.route('**/teams/1/tasks?done_limit=10', route => route.fulfill({ json: { tasks: [task] } }));
   // Open #73 from the list, check the dialog, and close it with Escape.
   const openDetail = async (list) => {
     const opener = list.getByRole('button', { name: new RegExp(task.title) }).first();
@@ -224,14 +203,16 @@ test('on a phone, every task list opens the task detail and links to the agent',
     assert.equal(await opener.evaluate(el => el === document.activeElement), true);
   };
   try {
-    // A team's board.
-    await teamBoard(page, base, state);
-    const card = page.locator('.board .tcard', { hasText: task.title }).first();
-    await card.waitFor();
-    await settled(card);
+    // An agent's page: the row opens the detail, and a link next to the
+    // assignee select opens the agent; the select still assigns.
+    await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
+    const row = page.locator('.trow', { hasText: task.title });
+    await row.waitFor();
+    await settled(row);
     // At rest the title is underlined, and its label sits at the top of the
     // 44px tap target instead of being centred in it.
-    const look = await card.locator('.task-open').evaluate(button => {
+    const look = await row.locator('.task-open').evaluate(button => {
       const label = button.querySelector('.task-open-label');
       return { line: getComputedStyle(label).textDecorationLine, height: button.getBoundingClientRect().height,
         gap: label.getBoundingClientRect().top - button.getBoundingClientRect().top };
@@ -239,15 +220,6 @@ test('on a phone, every task list opens the task detail and links to the agent',
     assert.equal(look.line, 'underline');
     assert.ok(look.height >= 44);
     assert.ok(look.gap < 2);
-    await openDetail(card);
-    assert.equal(await card.getByRole('link', { name: 'stoat', exact: true }).count(), 1);
-
-    // An agent's page: the row opens the detail, and a link next to the
-    // assignee select opens the agent; the select still assigns.
-    await page.goto(base + '#/agent/stoat');
-    await openTasks(page);
-    const row = page.locator('.trow', { hasText: task.title });
-    await row.waitFor();
     assert.equal(await row.getByRole('button', { name: /#73/ }).count(), 1);
     await openDetail(row);
     const agent = row.getByRole('link', { name: 'open stoat →' });
@@ -266,7 +238,7 @@ test('on a phone, every task list opens the task detail and links to the agent',
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('a task thread shows Markdown comments, takes an owner comment, and the card counts it', async () => {
+test('a task thread shows Markdown comments, takes an owner comment, and the row counts it', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const task = state.tasks.find(t => t.id === 73);
   const at = Date.now() / 1000 - 600;
@@ -278,10 +250,12 @@ test('a task thread shows Markdown comments, takes an owner comment, and the car
   const posts = [];
   page.on('request', req => { if (req.method() === 'POST' && req.url().endsWith('/tasks/73/comments')) posts.push(req.postDataJSON()); });
   try {
-    await teamBoard(page, base, state);
-    const card = page.locator('.tcard', { hasText: task.title }).first();
+    for (const t of state.tasks) t.team_id ??= 1;
+    await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
+    const card = page.locator('.trow', { hasText: task.title }).first();
     await card.waitFor();
-    assert.equal(await card.locator('.tcomments').innerText(), '💬 2 comments · latest 10m ago');
+    assert.equal(await card.locator('.trow-comments').innerText(), '💬 2 comments · latest 10m ago');
     await card.getByRole('button', { name: new RegExp(task.title) }).click();
     const dialog = page.getByRole('dialog', { name: task.title });
     const items = dialog.locator('.task-comment');
@@ -319,8 +293,10 @@ test('a quiet picked-up task can be pinged for an update once, and an offline ho
       delivery: { ok: true, status: 'delivered', recipient: 'stoat', message_id: 5 } } });
   });
   try {
-    await teamBoard(page, base, state);
-    const card = page.locator('.tcard', { hasText: task.title }).first();
+    for (const t of state.tasks) t.team_id ??= 1;
+    await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
+    const card = page.locator('.trow', { hasText: task.title }).first();
     await card.waitFor();
     assert.equal(await card.locator('.task-quiet').innerText(), 'no update for 5h');
     const ping = card.getByRole('button', { name: 'ping for update' });
@@ -329,7 +305,7 @@ test('a quiet picked-up task can be pinged for an update once, and an offline ho
     assert.ok(await card.getByRole('button', { name: 'pinged just now' }).isDisabled());
     assert.deepEqual(pings, [73]);
 
-    const held = page.locator('.tcard', { hasText: 'Held by a stopped agent' }).first();
+    const held = page.locator('.trow', { hasText: 'Held by a stopped agent' }).first();
     const offline = held.getByRole('button', { name: 'stopped-agent offline' });
     await offline.waitFor();
     assert.ok(await offline.isDisabled());
@@ -345,7 +321,7 @@ test('a quiet picked-up task can be pinged for an update once, and an offline ho
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
-test('the task dialog knows what the card knows: an offline queen, and a ping a lost answer stored', async () => {
+test('the task dialog shows an offline queen, and a ping a lost answer stored', async () => {
   const { page, state, errors } = await setup(1500, 900, false);
   const wall = Date.now() / 1000;
   // A team task with no assignee reaches the team's queen; give it a stopped pane.
@@ -362,9 +338,9 @@ test('the task dialog knows what the card knows: an offline queen, and a ping a 
     return route.abort();
   });
   try {
-    await teamBoard(page, base, state);
-    const queenCard = page.locator('.tcard', { hasText: 'Team task with a stopped queen' }).first();
-    await queenCard.getByRole('button', { name: 'stopped-agent offline' }).waitFor();
+    await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
+    await page.goto(base + '#/tasks');
+    const queenCard = page.locator('.htile', { hasText: 'Team task with a stopped queen' }).first();
     await queenCard.getByRole('button', { name: /Team task with a stopped queen/ }).click();
     const queenDialog = page.getByRole('dialog', { name: 'Team task with a stopped queen' });
     const offline = queenDialog.getByRole('button', { name: 'stopped-agent offline' });
@@ -372,7 +348,7 @@ test('the task dialog knows what the card knows: an offline queen, and a ping a 
     assert.ok(await offline.isDisabled());
     await queenDialog.getByRole('button', { name: 'close' }).click();
 
-    const card = page.locator('.tcard', { hasText: task.title }).first();
+    const card = page.locator('.htile', { hasText: task.title }).first();
     await card.getByRole('button', { name: new RegExp(task.title) }).click();
     const dialog = page.getByRole('dialog', { name: task.title });
     await dialog.getByRole('button', { name: 'ping for update' }).click();
@@ -406,8 +382,10 @@ test('a comment whose outcome is unclear says so and reloads the thread before a
       deliveries: [{ ok: false, status: 'unknown', recipient: 'stoat', delivery_error: 'timed out' }] } });
   });
   try {
-    await teamBoard(page, base, state);
-    const card = page.locator('.tcard', { hasText: task.title }).first();
+    for (const t of state.tasks) t.team_id ??= 1;
+    await page.goto(base + '#/agent/stoat');
+    await openTasks(page);
+    const card = page.locator('.trow', { hasText: task.title }).first();
     await card.getByRole('button', { name: new RegExp(task.title) }).click();
     const dialog = page.getByRole('dialog', { name: task.title });
     await dialog.locator('.task-thread-empty', { hasText: 'No comments yet.' }).waitFor();

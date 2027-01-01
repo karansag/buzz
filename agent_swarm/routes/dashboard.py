@@ -18,17 +18,17 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .. import boards, db, stuck
+from .. import db, stuck
 from . import shell
 from ..db import unblock
-from ..hub import Hub, json_bytes, OWNER
+from ..hub import Hub, json_bytes
 from ..tab_frames import FRAME_SCRIPT, extra_tabs, known_tab, own_sources, tab_rights, with_frame_script
 
 PORTAL_PATH = Path(__file__).parent.parent / "portal.html"
 PORTAL_STATIC_PATH = Path(__file__).parent.parent / "static"
 
 # /api/state carries done tasks closed within this many seconds, and at least
-# this many of the newest done ones (the task board shows the latest few).
+# this many of the newest done ones.
 STATE_DONE_TASK_AGE = 24 * 3600
 STATE_MIN_DONE_TASKS = 20
 
@@ -234,8 +234,6 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         local = {"name": hub.fleet.local.name, "local": True, "connected": True,
                  "spawn_dirs": hub.fleet.local.spawn_dirs}
         teams = db.list_teams(hub.conn)
-        for team in teams:
-            team["board_unread"] = boards.unread_count(hub.conn, team["id"], OWNER)
         sections = {
             "recipients": recipients,
             "activity": activity,

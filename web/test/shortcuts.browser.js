@@ -211,7 +211,7 @@ test('Ctrl+/ opens the window from every view, focus mode and the full terminal,
     assert.equal(await line.inputValue(), '/model');
     assert.equal(await page.locator('html.terminal-full').count(), 1);
     await page.keyboard.press('Escape');
-    for (const at of ['#/', '#/chats', '#/tasks', '#/board']) {
+    for (const at of ['#/', '#/chats', '#/tasks']) {
       await page.evaluate(h => { location.hash = h; }, at);
       await page.locator('.stage > *:not(.empty)').first().waitFor();
       await page.evaluate(() => document.activeElement?.blur());

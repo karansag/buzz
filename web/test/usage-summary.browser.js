@@ -140,7 +140,7 @@ test("weekly usage refreshes about every two minutes or upon returning to the da
 
 // The bars, the connection, the settings and the clock.
 // An hour of two digits makes the clock, and with it the status, wider.
-for (const time of ["9:08:08 PM", "10:08:08 PM"]) for (const bars of [1, 3]) for (const sidebar of ["open", "closed"]) test(`${time}, ${bars} usage bar${bars > 1 ? "s" : ""}, sidebar ${sidebar}: the header's status ends the first line, or is at the left of the next one`, async () => {
+for (const time of ["9:08:08 PM", "10:08:08 PM"]) for (const bars of [1, 2, 3]) for (const sidebar of ["open", "closed"]) test(`${time}, ${bars} usage bar${bars > 1 ? "s" : ""}, sidebar ${sidebar}: the header's status ends the first line, or is at the left of the next one`, async () => {
   const { page, errors } = await setup(1400, { providers: providers.slice(0, bars) });
   try {
     await page.addInitScript(time => { Date.prototype.toLocaleTimeString = () => time; }, time);
@@ -150,7 +150,7 @@ for (const time of ["9:08:08 PM", "10:08:08 PM"]) for (const bars of [1, 3]) for
     if (sidebar === "closed") await page.locator(".roster-toggle").click();
     assert.equal(await page.locator("header.top .clock").textContent(), time);
     const seen = new Set();
-    // Small steps where the sidebar button has room before the status: with 3 bars, 10 px of widths or less.
+    // With three bars the status needs its own line when the sidebar button wraps.
     for (let width = 1010; width <= 2410; width += width < 1300 ? 5 : 25) {
       await page.setViewportSize({ width, height: 844 });
       const at = await page.evaluate(() => {
@@ -165,7 +165,7 @@ for (const time of ["9:08:08 PM", "10:08:08 PM"]) for (const bars of [1, 3]) for
       seen.add(at.first ? "first line" : at.after === null ? "its own line" : "behind the sidebar button");
     }
     assert.ok(seen.has("first line") && seen.has("its own line"), [...seen].join());
-    if (sidebar === "open") assert.ok(seen.has("behind the sidebar button"));
+    if (sidebar === "open" && bars < 3) assert.ok(seen.has("behind the sidebar button"));
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });

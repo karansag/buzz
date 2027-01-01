@@ -18,13 +18,10 @@ async function open(hash, { width = 390, change = () => {}, late = 0 } = {}) {
   const agents = state.recipients.map(r => r.user_id);
   state.messages = agents.map((id, i) => ({ id: 500 + i, sender: id, recipient: 'owner', content: `Report ${i}`, ts: now - i * 60, status: 'delivered', attachments: [] }));
   const tasks = Array.from({ length: 130 }, (_, i) => ({ id: 1000 - i, title: `Old task ${i}`, status: 'done', assignee: agents[i % 20], created_at: now - 9e5 - i, updated_at: now - 9e5 - i, depends_on: [], attachments: [] }));
-  const posts = Array.from({ length: 40 }, (_, i) => ({ id: 40 - i, author: agents[i % 20], subject: `Post ${40 - i}`, created_at: now - i * 60, reply_to: null, preview: `Post ${40 - i}`, mentions_me: false, replies: 0 }));
   change(state);
   await mock(page, state);
   const slow = json => async route => { if (late) await new Promise(r => setTimeout(r, late)); return route.fulfill({ json }).catch(() => {}); };
   await page.route(/^https?:\/\/[^/]+\/tasks\?compact=true$/, slow({ tasks }));
-  await page.route(/\/teams\/\d+\/board(\?.*)?$/, slow({ team_id: 1, name: 'alpha', archived: false, posts: [...posts].reverse(), has_older: false, has_newer: false, unread: 0 }));
-  await page.route(/\/teams\/\d+\/board\/\d+$/, slow({ post: { ...posts[0], team_id: 1, body: 'The whole post.' }, replies: [] }));
   await page.goto(base + hash);
   // Where a link stands in the window, once nothing moves any more.
   const top = async link => { await page.waitForTimeout(350); return (await link.boundingBox())?.y; };
@@ -37,7 +34,6 @@ const PAGES = [
   ['the end of the overview, below the finished tasks', '#/', page => page.getByRole('link', { name: 'older ones' })],
   ['the task history', '#/tasks', page => page.locator('.htile', { hasText: 'Old task 41' }).locator('.h-agent').first()],
   ['the chats', '#/chats', page => page.locator('.chat-row').nth(17)],
-  ['the forum of a team', '#/board?team=1&view=forum', page => page.locator('.board-preview-link', { hasText: 'Post 19' })],
 ];
 for (const width of [390, 1280]) for (const [name, hash, find] of PAGES) {
   if (width > 1000 && name.startsWith('the agents')) continue; // they stand in the sidebar
@@ -125,36 +121,6 @@ test('a return ends when the owner scrolls', async () => {
   } finally { await page.close(); }
 });
 
-test('Back finds the older posts of a forum that were loaded', async () => {
-  const { page, errors, top } = await open('#/');
-  try {
-    const post = id => ({ id, author: 'fox', subject: `Post ${id}`, created_at: now - 9000 + id, reply_to: null, preview: `Post ${id}`, mentions_me: false, replies: 0 });
-    await page.route(/\/teams\/1\/board\?/, r => {
-      const q = new URL(r.request().url()).searchParams, before = Number(q.get('before') || 91), after = Number(q.get('after') || 0);
-      const posts = Array.from({ length: 90 }, (_, i) => post(i + 1)).filter(p => p.id < before && p.id > after).slice(-30);
-      return r.fulfill({ json: { team_id: 1, name: 'alpha', archived: false, posts, has_older: !!posts.length && posts[0].id > 1, has_newer: false, unread: 0 } });
-    });
-    await page.evaluate(() => { location.hash = '#/board?team=1&view=forum'; });
-    for (const first of [61, 31]) {
-      await page.locator('.board-preview-link', { hasText: `Post ${first}` }).waitFor();
-      await page.getByRole('button', { name: 'load older posts' }).click();
-    }
-    const link = page.locator('.board-preview-link', { hasText: /^\s*Post 12\s*$/ });
-    await link.waitFor();
-    for (const way of ['Back', 'Back to feed']) {
-      await link.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
-      const from = await top(link);
-      await link.click();
-      const feed = page.getByRole('link', { name: 'Back to feed' });
-      await feed.waitFor();
-      if (way === 'Back') await page.goBack(); else await feed.click();
-      await link.waitFor();
-      assert.ok(Math.abs(await top(link) - from) < 3, way);
-    }
-    assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
 for (const scrolled of [0, 300]) test(`on a phone the chat stands where it was after Back, the window at ${scrolled}`, async () => {
   const { page, errors } = await openPage(browser, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   const state = fixture();
@@ -208,31 +174,5 @@ for (const width of [390, 1280]) test(`a linked message higher than the chat sho
     await page.waitForTimeout(300);
     assert.ok(Math.abs((await at(20)).middle) < 3);
     assert.deepEqual(errors, []);
-  } finally { await page.close(); }
-});
-
-test('Back to a forum whose older posts do not load asks for them once, and leaves the button', async () => {
-  const { page } = await open('#/');
-  try {
-    let asked = 0, broken = false;
-    await page.route(/\/teams\/1\/board\?/, r => {
-      const q = new URL(r.request().url()).searchParams, before = Number(q.get('before') || 61), after = Number(q.get('after') || 0);
-      if (broken && q.has('before')) { asked++; return r.fulfill({ status: 503, json: {} }); }
-      const posts = Array.from({ length: 60 }, (_, i) => ({ id: i + 1, author: 'fox', subject: `Post ${i + 1}`, created_at: now - 9000 + i, reply_to: null, preview: `Post ${i + 1}`, mentions_me: false, replies: 0 })).filter(p => p.id < before && p.id > after).slice(-30);
-      return r.fulfill({ json: { team_id: 1, name: 'alpha', archived: false, posts, has_older: !!posts.length && posts[0].id > 1, has_newer: false, unread: 0 } });
-    });
-    await page.evaluate(() => { location.hash = '#/board?team=1&view=forum'; });
-    const older = page.getByRole('button', { name: 'load older posts' });
-    await older.click();
-    await page.locator('.board-preview-link', { hasText: 'Post 12' }).click();
-    await page.getByRole('link', { name: 'Back to feed' }).waitFor();
-    broken = true;
-    await page.goBack();
-    await page.locator('.board-error').waitFor();
-    await page.waitForTimeout(1500);
-    assert.equal(asked, 1);
-    broken = false;
-    await older.click();
-    await page.locator('.board-preview-link', { hasText: 'Post 12' }).waitFor();
   } finally { await page.close(); }
 });

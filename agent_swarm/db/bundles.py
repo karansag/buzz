@@ -8,7 +8,6 @@ import time
 
 from .. import message_index, names
 from .connection import _reads, _writes
-from .teams import _init_board_read
 
 
 def _hub_state(conn: sqlite3.Connection) -> dict:
@@ -126,7 +125,6 @@ def apply_import(
                 "UPDATE recipients SET team_id=? WHERE user_id=?",
                 (team_ids[team["name"]], member),
             )
-            _init_board_read(conn, member, team_ids[team["name"]])
         if team["queen"]:
             conn.execute(
                 "UPDATE teams SET queen=? WHERE id=?", (team["queen"], team_ids[team["name"]])

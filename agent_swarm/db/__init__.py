@@ -70,7 +70,6 @@ from .tasks import (  # noqa: F401
     add_task_comment,
     add_task_ping,
     create_task,
-    board_tasks,
     current_tasks,
     task_texts,
     delete_task,
@@ -87,7 +86,6 @@ from .tasks import (  # noqa: F401
 )
 from .teams import (  # noqa: F401
     TeamNameConflict,
-    _init_board_read,
     _team_name,
     create_team,
     delete_team,

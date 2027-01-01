@@ -23,7 +23,7 @@ test('stuck agents: a line on every page but the overview, which has cards, unti
   const line = page.locator('.stuck li');
   await line.waitFor();
   assert.match((await line.textContent()).replace(/\s+/g, ' '), /tapir has not taken messages for 12 min: its screen shows something that Buzz does not know\. 3 waiting/);
-  for (const at of ['#/tasks', '#/board', '#/agent/ferret']) {
+  for (const at of ['#/tasks', '#/agent/ferret']) {
     await page.goto(base + at);
     assert.equal(await line.count(), 1, at);
   }

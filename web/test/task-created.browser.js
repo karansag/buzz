@@ -15,6 +15,7 @@ async function setup({ width = 1280, listed = true } = {}) {
   const { page, errors } = await openPage(browser, { viewport: { width, height: 844 }, hasTouch: touch, isMobile: touch, reducedMotion: 'reduce' });
   const state = fixture(), asked = [], posts = [];
   for (const t of state.tasks) t.team_id ??= 1;
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   await mock(page, state);
   await page.route(/\/tasks\/\d+$/, r => { asked.push(r.request().url()); return r.fulfill({ status: 404, json: { detail: { error: 'unknown task' } } }); });
   await page.route('**/tasks', r => {
@@ -58,7 +59,7 @@ test('the new task takes the place of the form, ready for a comment, and closing
     assert.deepEqual(await page.evaluate(() => [...window.__open]), [1]);
     assert.equal(await made.locator('h2').textContent(), 'Mend the hive');
     assert.equal(await made.locator('.task-details-text em').innerText(), 'north');
-    assert.equal(await made.locator('.task-facts a.agent-link').innerText(), 'agent-swarm');
+    assert.match(await made.locator('.task-facts').innerText(), /team agent-swarm/);
     assert.equal(await isFocused(box), true);
     await page.keyboard.type('And the south side.');
     await page.keyboard.press('Enter');
@@ -136,7 +137,7 @@ test('a new task that the page has not listed yet stays, and is asked for nowher
 });
 
 const openCard = async (page, id) => {
-  await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: `#${id}` }) }).locator('.task-open').first().click();
+  await page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: `#${id}` }) }).locator('.task-open').first().click();
   await page.locator('.task-details .task-thread-form').waitFor();
 };
 
@@ -145,7 +146,7 @@ test('text in a task window is kept for that task: closed, reloaded, done, with 
   try {
     state.comments[73] = [{ id: 1, task_id: 73, author: 'stoat', body: 'Which side?', created_at: state.now - 60, attachments: [], kind: 'comment' }];
     Object.assign(state.tasks.find(t => t.id === 73), { comment_count: 1, last_comment_at: state.now - 60 });
-    await page.goto(base + '#/board?team=1');
+    await page.goto(base + '#/tasks');
     await openCard(page, 73);
     await made.getByRole('button', { name: /reply/i }).first().click();
     await box.fill('The north side');
@@ -164,7 +165,7 @@ test('text in a task window is kept for that task: closed, reloaded, done, with 
     // The task is done meanwhile: its card moves.
     Object.assign(state.tasks.find(t => t.id === 73), { status: 'done', note: 'Look.', updated_at: state.now + 1 });
     state.version = 'done';
-    await page.locator('.col.done .tid', { hasText: '#73' }).waitFor({ state: 'attached' });
+    await page.locator('.htile.done .h-id', { hasText: '#73' }).waitFor({ state: 'attached' });
     if (!await made.count()) await openCard(page, 73);
     assert.equal(await box.inputValue(), 'The north side');
     await made.getByRole('button', { name: 'post', exact: true }).click();
@@ -186,7 +187,7 @@ test('closed while a comment is on its way: no draft is left once it is posted; 
   const until = async check => { for (let i = 0; i < 100 && !await check(); i++) await later(25); assert.ok(await check()); };
   const kept = () => page.evaluate(() => JSON.parse(localStorage.getItem('agent-swarm:comment-draft:73'))?.text ?? null);
   try {
-    await page.goto(base + '#/board?team=1');
+    await page.goto(base + '#/tasks');
     await openCard(page, 73);
     await box.fill('On its way');
     await box.press('Enter');

@@ -1,12 +1,11 @@
 // The task detail dialog, and the #id/title button that opens it. History
-// tiles, board cards and agent-page rows all open the same dialog.
+// tiles and agent-page rows all open the same dialog.
 import { html } from "htm/preact";
 import { Fragment, createContext } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api.js";
 import { AttachmentList } from "./attachments.js";
 import { parseTaskComment, taskHref } from "./markdown.js";
-import { boardHash } from "./board.js";
 import { Crown } from "./queen.js";
 import { Prose } from "./prose.js";
 import { Dialog, goTo, useBackCloses } from "./dialogs.js";
@@ -97,7 +96,7 @@ export function TaskDetails({ task: t, fields: f, re, now, close, agentLabel, ho
           ${t.assignee ? html`<span class="task-holder"><${AgentFace} name=${t.assignee} agents=${agents} />
               <a class="agent-link" href=${focusHash(t.assignee)}>${hl(agentLabel(t.assignee), re)}</a><${Crown} teams=${teams} user=${t.assignee} /></span>`
             : html`<span class="task-unassigned">unassigned</span>`}
-          ${f.team && html`<span>team <a class="agent-link" href=${boardHash(t.team_id)}>${hl(f.team, re)}</a></span>`}
+          ${f.team && html`<span>team ${hl(f.team, re)}</span>`}
           <span>created ${fmtDate(t.created_at)}</span>
           ${t.status === "done"
             ? html`<span title=${`last updated ${fmtDate(t.updated_at)}`}>closed ${fmtDate(t.updated_at)} · ${rel(t.updated_at, now)}</span>`

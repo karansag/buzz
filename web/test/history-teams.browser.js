@@ -20,7 +20,7 @@ function teamState() {
     created_at: now - 1000 + id, updated_at: now - 500 + id, depends_on: [], attachments: [], ...extra,
   });
   state.tasks = [
-    task(201, 'Fix board sync', 'picked_up', { assignee: 'stoat', team_id: 1 }),
+    task(201, 'Fix task sync', 'picked_up', { assignee: 'stoat', team_id: 1 }),
     task(202, 'Write team docs', 'open', { team_id: 1 }),
     ...[203, 204, 205, 206, 207, 208, 209, 210].map(id =>
       task(id, id === 204 ? 'Phone check' : `Old job ${id}`, 'done', { assignee: 'stoat', team_id: 1 })),
@@ -59,7 +59,7 @@ test('tasks start as one closed summary card per team, with Other last', async (
     assert.equal((await swarm.locator('.h-team-queen').textContent()).replace(/\s+/g, ''), '♛stoat');
     assert.equal((await swarm.locator('.h-team-counts').innerText()).replace(/\s+/g, ' '), '1 in progress 1 open 8 done');
     // In progress: the title and who holds it. Open and done ones are only counted.
-    assert.deepEqual(await swarm.locator('.h-team-working .task-open').allInnerTexts(), ['#201 Fix board sync']);
+    assert.deepEqual(await swarm.locator('.h-team-working .task-open').allInnerTexts(), ['#201 Fix task sync']);
     assert.match(await swarm.locator('.h-team-working .h-working-who').innerText(), /stoat$/);
     assert.equal((await section(page, 'reviews').locator('.h-team-working').innerText()).trim(), 'nothing in progress');
     // A removed team's task, an unassigned one and a teamless agent's one.
@@ -68,8 +68,8 @@ test('tasks start as one closed summary card per team, with Other last', async (
     assert.equal((await other.locator('.h-team-counts').innerText()).replace(/\s+/g, ' '), '1 in progress 2 open 0 done');
     assert.match(await other.locator('.h-team-working').innerText(), /#232 Solo hedgehog work[\s\S]*hedgehog/);
     // A working title opens the task, without opening the team.
-    await swarm.getByRole('button', { name: /Fix board sync/ }).click();
-    await page.getByRole('dialog', { name: 'Fix board sync' }).waitFor();
+    await swarm.getByRole('button', { name: /Fix task sync/ }).click();
+    await page.getByRole('dialog', { name: 'Fix task sync' }).waitFor();
     await page.keyboard.press('Escape');
     assert.equal(await toggle(page, 'agent-swarm').getAttribute('aria-expanded'), 'false');
     assert.deepEqual(errors, []);

@@ -112,23 +112,12 @@ def task_texts(conn: sqlite3.Connection, ids: list[int]) -> list[dict]:
     )]
 
 
-def board_tasks(conn: sqlite3.Connection, team_id: int, limit: int) -> tuple[list[dict], int]:
-    """The board shows every unfinished task and only the most recently closed ones."""
-    done = conn.execute(
-        "SELECT COUNT(*) FROM tasks WHERE team_id=? AND status='done'", (team_id,)
-    ).fetchone()[0]
-    rows = _tasks_where(conn, """team_id=? AND (status!='done' OR id IN (
-        SELECT id FROM tasks WHERE team_id=? AND status='done'
-        ORDER BY updated_at DESC, id DESC LIMIT ?))""", (team_id, team_id, limit))
-    return rows, done
-
-
 def current_tasks(conn: sqlite3.Connection, done_since: float, min_done: int) -> list[dict]:
     """Every unfinished task, plus the done ones a live view still needs.
 
     Done tasks are kept when they closed after `done_since`, when they are
     among the newest `min_done` closed, or when an unfinished task depends on
-    them (the board shows a dependency as blocking unless it is done). Older
+    them (the dashboard shows a dependency as blocking unless it is done). Older
     done tasks are history: GET /tasks has them all.
     """
     return _tasks_where(
@@ -224,7 +213,7 @@ def update_task(
         task["title"] = title
     if description is not _UNSET:
         task["description"] = description
-    # team_id is the team whose board the task is on; assignee is who works
+    # team_id is the team the task belongs to; assignee is who works
     # it. They are independent: handing a team's task to a member keeps it on
     # the team. A task with no team takes its assignee's team at assignment,
     # so later member moves and renames leave it where it is.

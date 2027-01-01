@@ -202,7 +202,7 @@ export function deliveryText(deliveries) {
 }
 
 // Loads the newest part of the thread, or the part around `target`, when the
-// window opens. It asks for what came after that when the board's poll reports a
+// window opens. It asks for what came after that when the dashboard poll reports a
 // newer comment, another assignee or team, or other agents (`people`), so
 // that the box names the agents the hub would.
 //

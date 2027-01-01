@@ -129,7 +129,7 @@ test("all chat views distinguish an HTTP failure from a successful empty list", 
   } finally { await page.close(); }
 });
 
-test("board, history, and agent page send the same task assignment patches", async () => {
+test("history and agent page send the same task assignment patches", async () => {
   const { page, errors } = await openPage(browser, { viewport: { width: 390, height: 840 }, hasTouch: true, isMobile: true });
   const state = await mock(page);
   const task = state.tasks.find(t => t.id === 74);
@@ -144,14 +144,7 @@ test("board, history, and agent page send the same task assignment patches", asy
 
   try {
     const assigned = (picker, to) => picker.locator(`option[value="${to}"]:checked`).waitFor({ state: "attached" });
-    await page.goto(base + "#/board?team=1");
-    const board = page.locator(".board").getByRole("combobox", { name: "Assign task #74" });
-    await board.selectOption("stoat");
-    await assigned(board, "stoat");
-    await board.selectOption("t:1");
-    await assigned(board, "t:1");
-
-    await page.evaluate(() => localStorage.setItem("agent-swarm.history.groupByTeam", "0"));
+    await page.addInitScript(() => localStorage.setItem("agent-swarm.history.groupByTeam", "0"));
     await page.goto(base + "#/tasks");
     const tile = page.locator(".htile").getByRole("combobox", { name: "Assign task #74" });
     // The menu is made on demand: one of every agent in each tile is slow.
@@ -180,7 +173,6 @@ test("board, history, and agent page send the same task assignment patches", asy
     await row.selectOption("");
     await row.waitFor({ state: "detached" });
     assert.deepEqual(patches, [
-      { assignee: "stoat" }, { team_id: 1, assignee: null },
       { assignee: "stoat" }, { team_id: 1, assignee: null },
       { assignee: null, team_id: null }, { team_id: 1, assignee: null },
       { assignee: "stoat" }, { assignee: null, team_id: null },

@@ -28,12 +28,13 @@ async function open({ width = 1280, height = 900, seen, link, before = async () 
   Object.assign(task, { team_id: 1, attachments: [], description: 'A long one.' });
   for (const t of state.tasks) t.team_id ??= 1;
   change(state, task);
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   await mock(page, state);
   await before(page);
   const gets = [];
   page.on('request', r => { if (r.method() === 'GET' && /\/tasks\/73\/comments/.test(r.url())) gets.push(new URL(r.url()).search); });
-  await page.goto(base + (link ? `#/tasks?q=%2373&comment=${link}` : '#/board?team=1'));
-  const opener = page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first();
+  await page.goto(base + (link ? `#/tasks?q=%2373&comment=${link}` : '#/tasks'));
+  const opener = page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) }).locator('.task-open').first();
   if (!link) await opener.click();
   const win = page.locator('dialog.task-details'), comment = id => win.locator(`[data-comment-id="${id}"]`);
   const ids = () => win.locator('[data-comment-id]').evaluateAll(all => all.map(el => Number(el.dataset.commentId)));

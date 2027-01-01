@@ -83,7 +83,7 @@ def render(
     """The digest as text plus the cursor to pass next time.
 
     `messages` are the rows newer than the cursor, oldest first. `tasks` is
-    the whole board (the digest picks out what changed and what is waiting).
+    the whole task list (the digest picks out what changed and what is waiting).
     """
     team_name = {t["id"]: t["name"] for t in (teams or [])}
     lines = []

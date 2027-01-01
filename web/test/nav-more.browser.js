@@ -43,7 +43,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
       assert.equal(await button(page).getAttribute('aria-expanded'), 'false');
       assert.equal(await list(page).isHidden(), true);
       // Every configured tab lands under More, in the hub's order.
-      const inMore = width < 500 ? ['task history', 'boards', ...TABS] : TABS;
+      const inMore = width < 500 ? ['task history', ...TABS] : TABS;
       assert.deepEqual(await list(page).locator('a').allTextContents(), inMore);
       for (const name of TABS) assert.equal(await page.locator(`nav.views > a[href="#/tab/${name}"]`).count(), 0);
 
@@ -69,7 +69,7 @@ for (const [width, touch] of [[390, true], [1500, false]]) {
   });
 }
 
-test('on a phone task history and boards open from More and light it up', async () => {
+test('on a phone task history opens from More and lights it up', async () => {
   const { page, errors } = await setup(390, true, []);
   try {
     await page.goto(base + '#/');
@@ -78,9 +78,6 @@ test('on a phone task history and boards open from More and light it up', async 
     await page.locator('.nav-more-current', { hasText: 'task history' }).waitFor();
     assert.equal(await list(page).isHidden(), true);
     assert.equal((await oneRow(page)).rows, 1);
-    await button(page).click();
-    await list(page).locator('a[href="#/board"]').click();
-    await page.locator('.nav-more-current', { hasText: 'boards' }).waitFor();
     await page.goto(base + '#/chats');
     await page.locator('.nav-more-button:not(.on)').waitFor();
     assert.equal(await button(page).textContent(), 'more▾');
@@ -92,7 +89,7 @@ test('a wide screen with no extra tabs has no More button', async () => {
   const { page, errors } = await setup(1500, false, []);
   try {
     await page.goto(base + '#/');
-    await page.locator('nav.views a[href="#/board"]').waitFor();
+    await page.locator('nav.views a[href="#/tasks"]').waitFor();
     assert.equal(await button(page).count(), 0);
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
@@ -130,7 +127,7 @@ test('More closes on an outside tap, Escape, tabbing away and a page change', as
     // Tabbing past the last entry closes it.
     await page.keyboard.press('Enter');
     await list(page).waitFor();
-    for (let i = 0; i < 2 + 5; i++) await page.keyboard.press('Tab');
+    for (let i = 0; i < 1 + TABS.length; i++) await page.keyboard.press('Tab');
     assert.equal(await page.evaluate(() => document.activeElement.getAttribute('href')), '#/tab/iris');
     await page.keyboard.press('Tab');
     await list(page).waitFor({ state: 'hidden' });

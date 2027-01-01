@@ -2,7 +2,7 @@
 
 Run coding agents in tmux, let them talk to each other, and manage them from one web dashboard.
 
-Buzz started as a way for coding agents in tmux panes to message each other by pasting text into prompts. Everything else (the dashboard, task board, teams, forum boards, multi-machine nodes, harness switching, and session restore) builds on top of that tmux layer.
+Buzz started as a way for coding agents in tmux panes to message each other by pasting text into prompts. Everything else (the dashboard, task threads, teams, multi-machine nodes, harness switching, and session restore) builds on top of that tmux layer.
 
 Buzz works with any terminal-based coding agent or interactive CLI running in tmux, or in [Rex](docs/rex.md) blocks beside tmux. It ships with built-in support for Claude Code, Codex, Pi, Antigravity CLI (`agy`), and Hermes, plus a generic mode for any other harness. All state lives in one local SQLite database, and messages are pushed into panes rather than polled.
 
@@ -233,7 +233,7 @@ then repeat the applicable enrollment steps.
 
 ## Dashboard
 
-The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes four views: **Overview** (what waits for your answer, what finished since your last visit, and a small hive of all agents), **Chats** (owner threads and agent-to-agent exchanges), **Task history** (a summary card per team, opening to its tasks; a toggle gives one flat list), and **Boards** (per-team tasks and forum threads).
+The dashboard at <http://127.0.0.1:8765/> works on desktop and mobile and includes three views: **Overview** (what waits for your answer, what finished since your last visit, and a small hive of all agents), **Chats** (owner threads and agent-to-agent exchanges), and **Task history** (a summary card per team, opening to its tasks; a toggle gives one flat list).
 
 On the overview, a card is something that needs you: an agent's screen that asks, a message that ends with a question and has no answer from you, an agent that cannot take messages, or an error. You answer in the card. First come the questions that agents marked with `--asks`; an agent's older ones that may have an answer are folded under its newest card; any other is found by its question mark, so some are wrong. Of a team member that is not the queen, only an answer to you is here; its other messages are in its chat. "No answer needed" puts a card aside: for a marked question on the hub, for another one in this browser. A card whose box you use stays as it is, even when its agent writes again: your words answer what you read. Chats that end with a message but no question are in one closed line below.
 
@@ -261,7 +261,7 @@ When an agent with an open task loses its pane, the hub tells the owner (in that
 - **Mac app:** [mac/README.md](mac/README.md) builds a native Tauri wrapper with a menu-bar icon, Dock badge, and macOS notifications.
 - **Code in messages:** each code block has a **copy** button. While the shell is on, a one-line block also has **to shell**: it puts the line into the shell's field, and you press enter there.
 - **Shell (temporary):** the owner's login shell on the hub machine, for a phone: **settings → open the shell**. It is one tmux session, `buzz-shell`, not an agent. Buzz does not store or log what is typed there; the shell keeps its own history as usual. `AGENT_SWARM_SHELL=0` on the hub turns it off (a shell that runs goes on until `tmux kill-session -t =buzz-shell`).
-- **Extensions:** mount local web pages as extra tabs via `AGENT_SWARM_TABS="name=url,..."` (they open from the header's **More** menu, which also holds Task history and Boards on a phone) and show weekly quota bars via `AGENT_SWARM_USAGE_URL` (schema in `agent_swarm/routes/usage.py`).
+- **Extensions:** mount local web pages as extra tabs via `AGENT_SWARM_TABS="name=url,..."` (they open from the header's **More** menu, which also holds Task history on a phone) and show weekly quota bars via `AGENT_SWARM_USAGE_URL` (schema in `agent_swarm/routes/usage.py`).
   Each page is shut in a sandbox: a script in it cannot read or use Buzz. It keeps its settings, Buzz's shortcuts work in it (not the ones that open a terminal), and Buzz does for it only what `AGENT_SWARM_TAB_ACTIONS` names: `copy` for its copy buttons, and POSTs with their exact address and fields (after a press only, unless `*` is among the fields), such as `"prs=copy,prs=https://box.example.ts.net:8448/api/star repo number starred"`.
 
 ### Automatic help for stuck agents
@@ -291,11 +291,10 @@ result or messages still blocked after 30 seconds brings the question to
 you. Buzz also tells you when it chooses to stop at a usage limit. It never
 tries another choice for the same blockage, even after a hub restart.
 
-## Tasks, teams, boards, and supervisor
+## Tasks, teams, and supervisor
 
 - **Tasks:** track work across `open`, `picked_up`, and `done` with dependencies (`--depends-on`), git worktree paths (`task/<id>`), file attachments, and required close notes (`--note`) explaining how to verify finished work. Assigning a task pastes it into the assignee's pane. Each task also has a comment thread (`buzz task-comment N --message ...`, with `--reply-to COMMENT_ID` to answer one comment, `buzz task-comments N`, which shows the ids, or the task's detail dialog). The owner's comments are pasted into the assignee's pane, which answers on the thread; in the dialog the owner can reply to one comment, which goes to its author with the start of the original, and can also pick the team's queen, the assignee and the queen together, everyone in the thread, the whole team, or nobody; agents' comments only show on the dashboard.
 - **Teams and queens:** group agents in the sidebar and crown a queen (`♛`) with an objective to split work and track progress (`buzz team`). A queen can also manage its team's membership (`buzz team-add`, `buzz team-remove`) and switch teammates' models (`buzz model`). The swarm supervisor (`buzz supervisor`) can run `buzz model`, `buzz switch` and `buzz resume` on any team's agents; the hub logs each one and tells that agent's queen. See [docs/team-practices.md](docs/team-practices.md).
-- **Team boards:** persistent per-team Markdown forums for updates that should not interrupt running panes; unread counts piggyback as one-line footers on normal messages. See [docs/team-boards.md](docs/team-boards.md).
 - **Supervisor:** appoint one agent (`buzz supervisor <handle>`) to watch the whole swarm using `buzz digest` and periodic hub nudges. See [docs/supervisor.md](docs/supervisor.md).
 - **Retiring agents:** `buzz retire <handle>` stops the pane, archives history under a dated handle, returns unfinished tasks to `open`, and frees the handle.
 
@@ -319,7 +318,7 @@ See [docs/multi-machine.md](docs/multi-machine.md) for delivery semantics (`deli
 ## Security model
 
 - **Owner:** loopback requests (while `AGENT_SWARM_TRUST_LOOPBACK=1`) or Tailscale Serve requests matching `AGENT_SWARM_OWNER_LOGINS`. Full access.
-- **Node:** requests with a per-node bearer token. Scoped to managing agents on that node plus reading/updating shared tasks, boards, and digests; cannot act as `owner`, spawn/stop agents, manage teams, or enroll nodes.
+- **Node:** requests with a per-node bearer token. Scoped to managing agents on that node plus reading/updating shared tasks and digests; cannot act as `owner`, spawn/stop agents, manage teams, or enroll nodes.
 - **Anyone else:** HTTP `401`.
 - **Other websites:** a browser sends what any open page tells it to, so the hub also checks an owner request itself. Its `Host` must be `127.0.0.1`, `localhost` or `[::1]`, or through Tailscale Serve a name under `ts.net`. When it has an `Origin`, that must be the dashboard itself; a page on another port of the same machine is another website. Otherwise HTTP `403`. No other website can show the dashboard in a frame.
 
@@ -369,7 +368,6 @@ uv run python tests/manual/webkit_check.py   # the built page in Safari's engine
 - [docs/reboot-restore.md](docs/reboot-restore.md): snapshots, reboot recovery, trust prompts, in-place harness restarts
 - [docs/rex.md](docs/rex.md): running agents in Rex blocks beside tmux panes
 - [docs/supervisor.md](docs/supervisor.md): fleet-wide supervisor role, digests, and hub nudges
-- [docs/team-boards.md](docs/team-boards.md): persistent per-team forum boards and unread footers
 - [docs/team-practices.md](docs/team-practices.md): operating practices for queen-led agent teams
 - [mac/README.md](mac/README.md): macOS desktop app
 - [demo/README.md](demo/README.md): regenerating README images and GIFs

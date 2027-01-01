@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { launch } from './fixtures/browser.js';
-import { openMocked, sidebar } from './fixtures/page.js';
+import { openMocked, sidebar, openTasks } from './fixtures/page.js';
 
 let browser, base;
 launch(started => ({ browser, base } = started));
@@ -25,8 +25,8 @@ const PLACES = [
   ['#/chats', press('between agents'), /./],
   ['#/tasks', null, /^Find an agent$/],
   ['#/tasks', press('Open task #73'), /^Who gets this comment$/],
-  ['#/board?team=1', null, /^Assign task #73$/],
-  ['#/board?team=1', press('complete task'), /^Verification note/],
+  ['#/agent/stoat', openTasks, /^Assign task #73$/],
+  ['#/agent/stoat', async page => { await openTasks(page); await press('complete task')(page); }, /^Verification note/],
   ['#/agent/stoat', null, /^Type into stoat's terminal$/],
   ['#/agent/stoat', press('Search conversation'), /^Search conversation history$/],
   ['#/agent/stoat', press("Switch this agent's model"), /^Model for stoat$/],
@@ -56,9 +56,6 @@ for (const [width, height] of [[393, 852], [820, 1180], [1366, 1024]]) {
           for (const field of ['input type=text', 'input type=number', 'textarea', 'select']) box.innerHTML += `<${field} name="${form} ${field}"></${field.split(' ')[0]}>`;
           document.querySelector('.stage').append(box);
         }), FORMS);
-        // Larger text makes no card wider than its column.
-        assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.col .tcard')].filter(e =>
-          e.getBoundingClientRect().right > e.closest('.col').getBoundingClientRect().right).map(e => `${e.offsetWidth} in ${e.closest('.col').offsetWidth}`)), [], hash);
         for (const [name, size] of await sizes(page)) seen.set(name, Math.min(size, seen.get(name) ?? size));
       } finally { await page.close(); }
     }));

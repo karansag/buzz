@@ -1,22 +1,14 @@
-"""Team, board, supervisor, and digest routes."""
+"""Team, supervisor, and digest routes."""
 
 from __future__ import annotations
 
 import time
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import boards, db, digest, team_view
-from ..hub import ActorFields, Hub, OWNER, read_json
-
-
-class BoardPostReq(ActorFields):
-    body: str
-    subject: str | None = Field(default=None, max_length=120)
-    reply_to: int | None = Field(default=None, gt=0, le=2**63 - 1)
-    client_id: str | None = Field(default=None, min_length=1, max_length=200)
+from .. import db, digest, team_view
+from ..hub import ActorFields, Hub, OWNER
 
 
 class TeamReorderReq(BaseModel):
@@ -77,18 +69,16 @@ def _queen_prompt(team: dict, objective: str, previous_queen: str | None = None)
         "You are the owner's coordination point for this team until the owner "
         "ends or changes the role. Now tell each teammate, with context "
         "queen-status: you coordinate this team for this objective, their task "
-        "coordination and their questions for the owner go through you, and they should read the team board "
-        "with `buzz board` at task boundaries.\n\n"
+        "coordination and their questions for the owner go through you.\n\n"
         "Split the objective into concrete tasks. Create and assign them with "
         "buzz task-create and buzz task-update; record ordering with "
-        "--depends-on <ids> so the task board shows the dependency graph. Tasks "
+        "--depends-on <ids> so the task list shows the dependency graph. Tasks "
         "the owner assigns to the team come to you: reassign or split them "
         "among teammates. Watch progress with `buzz team`: each member's state, "
         "status line and open tasks, which tasks are ready, blocked or stale, "
         "and who is free; `buzz team --since 2h` shows only what changed. Post "
-        "team-wide decisions, findings and shared context with `buzz board post` "
-        "instead of messaging each teammate, and point them at a post by number "
-        "(`buzz board show N`). Normally coordinate rather than implement. "
+        "decisions and findings on the task thread with `buzz task-comment`. "
+        "Normally coordinate rather than implement. "
         "Require repository workers to use branch task/<id> in a dedicated "
         "worktree and record it on the task. Track progress, dependencies, "
         "stopped agents, commits, tests, and integration; integrate one branch "
@@ -141,24 +131,14 @@ def _supervisor_prompt(user_id: str, objective: str, peers: list[dict]) -> str:
 
 def register_routes(app: FastAPI, hub: Hub) -> None:
     @app.get("/teams/{team_ref}/tasks")
-    def team_tasks(team_ref: str, done_limit: int | None = Query(None, ge=1, le=100)):
+    def team_tasks(team_ref: str):
         """The team's work: the tasks filed to the team, whoever now holds them."""
         team = hub.find_team(team_ref)
         info = {"id": team["id"], "name": team["name"], "queen": team["queen"]}
-        if done_limit is not None:
-            tasks, done = db.board_tasks(hub.conn, team["id"], done_limit)
-            return read_json({"team": info, "tasks": tasks, "done_count": done})
         return {"team": info, "tasks": team_view.team_tasks(team, db.list_tasks(hub.conn))}
 
-    def _board_summary_for(request, caller, team_id):
-        try:
-            actor = hub.actor(request, caller)
-            return boards.summary(hub.conn, team_id, actor)
-        except (HTTPException, boards.BoardError):
-            return None
-
     @app.get("/teams/{team_ref}/view")
-    def team_view_get(team_ref: str, request: Request, caller: ActorFields = Depends(),
+    def team_view_get(team_ref: str,
                       stale_hours: float = team_view.STALE_HOURS, since: float | None = None):
         """The team for its queen: each member's state, status line and open
         tasks; each open task's dependencies and whether it can move; and flags
@@ -166,69 +146,11 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         `since` (epoch seconds) keeps only members and tasks that changed after it."""
         team = hub.find_team(team_ref)
         members = team["members"]
-        view = team_view.build(
+        return team_view.build(
             time.time(), team, hub.recipients_with_activity(), db.list_tasks(hub.conn),
             db.last_sent(hub.conn, members, team["queen"]) if team["queen"] else {},
             db.last_sent(hub.conn, members), hub.fleet.local.name, stale_hours, since,
         )
-        if (stats := _board_summary_for(request, caller, team["id"])) is not None:
-            view["board"] = stats
-            view["text"] += "\n" + boards.summary_line(stats)
-        return view
-
-
-    def _board_team_id(ref: str, actor: str) -> int:
-        if ref.isascii() and ref.isdecimal():
-            digits = ref.lstrip("0")
-            if digits and len(digits) <= 19 and int(digits) < 2**63:
-                return int(digits)
-            raise HTTPException(status_code=404, detail={"error": "no such board"})
-        try:
-            return hub.find_team(ref)["id"]
-        except HTTPException as exc:
-            if exc.status_code != 404 and actor == OWNER:
-                raise
-            raise HTTPException(status_code=404, detail={"error": "no such board"}) from exc
-
-    def _board_call(fn, *args, **kwargs):
-        try:
-            return fn(hub.conn, *args, **kwargs)
-        except boards.BoardError as exc:
-            raise HTTPException(status_code=exc.status, detail={"error": exc.error}) from exc
-
-    @app.post("/teams/{team}/board", status_code=201)
-    def board_post(team: str, req: BoardPostReq, request: Request):
-        actor = hub.actor(request, req)
-        result, created = _board_call(
-            boards.post, _board_team_id(team, actor), actor,
-            body=req.body, subject=req.subject, reply_to=req.reply_to, client_id=req.client_id,
-        )
-        return JSONResponse(result, status_code=201 if created else 200)
-
-    @app.get("/teams/{team}/board")
-    def board_page(
-        team: str, request: Request, caller: ActorFields = Depends(),
-        after: int | None = Query(None, ge=0, le=2**63 - 1),
-        before: int | None = Query(None, ge=0, le=2**63 - 1),
-        unread: bool = False, mark: bool = False,
-        thread: int | None = Query(None, gt=0, le=2**63 - 1),
-        limit: int = Query(20, ge=1, le=50),
-    ):
-        """List previews. With mark=1, unread counts what remains after this page."""
-        actor = hub.actor(request, caller)
-        if sum((after is not None, before is not None, unread)) > 1:
-            raise HTTPException(status_code=422, detail={"error": "use one of after, before, or unread"})
-        return read_json(_board_call(
-            boards.page, _board_team_id(team, actor), actor,
-            after=after, before=before, unread=unread, thread=thread, limit=limit, mark=mark,
-        ))
-
-    @app.get("/teams/{team}/board/{post_id}")
-    def board_detail(team: str, post_id: int, request: Request, caller: ActorFields = Depends()):
-        actor = hub.actor(request, caller)
-        if not 0 < post_id < 2**63:
-            raise HTTPException(status_code=404, detail={"error": "no such board post"})
-        return read_json(_board_call(boards.detail, _board_team_id(team, actor), actor, post_id))
 
     @app.get("/teams")
     def teams_list(_: None = Depends(hub.require_owner)):
@@ -318,7 +240,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         promotion = None
         if kwargs.get("queen"):
             objective = (req.objective or "").strip() or (
-                "Coordinate your team to execute the shared task board."
+                "Coordinate your team to execute the shared tasks."
             )
             promotion = _role_prompt(
                 team["queen"], _queen_prompt(team, objective, old_queen if changed else None), "queen-promotion"
@@ -393,8 +315,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return {"ok": True, "was": row, "delivery": delivery}
 
     @app.get("/digest")
-    def digest_get(request: Request, caller: ActorFields = Depends(),
-                   after_message: int = 0, minutes: float = 60, team: str | None = None):
+    def digest_get(after_message: int = 0, minutes: float = 60, team: str | None = None):
         """What changed, as text an agent can read in one go.
 
         `after_message` is an exact cursor (message ids only go up); the last
@@ -417,13 +338,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             recipients = [r for r in recipients if r["user_id"] in members]
             tasks = team_view.team_tasks(found, tasks)
             msgs = [m for m in msgs if m["sender"] in members or m["recipient"] in members]
-        rendered = digest.render(
+        return digest.render(
             now, recipients, tasks, msgs,
             after_message, since_ts, sup["user_id"] if sup else None, db.list_teams(hub.conn),
         )
-        if team is not None and (stats := _board_summary_for(request, caller, found["id"])) is not None:
-            rendered["board"] = stats
-            # Keep the existing next-cursor marker as the last line.
-            text, sep, cursor = rendered["text"].rpartition("\n")
-            rendered["text"] = text + sep + boards.summary_line(stats) + "\n" + cursor
-        return rendered

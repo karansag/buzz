@@ -133,12 +133,12 @@ const PAGES = {
   } },
   shortcuts: { hash: '#/', ready: page => page.locator('.shortcuts-button').click() },
   settings: { hash: '#/', low: true, ready: page => page.locator('.settings-button').click() },
-  // Texts that take a fault or a full board to see, put on the page by hand.
-  'errors and mentions': { hash: '#/', ready: page => page.evaluate(() => {
+  // Texts that take a fault to see, put on the page by hand.
+  'errors': { hash: '#/', ready: page => page.evaluate(() => {
     const box = document.createElement('div');
-    box.innerHTML = `<div class="tcard"><span class="board-mention">@stoat mention</span> <span class="task-action-error">task error</span>
-      <span class="blocked-tag">blocked</span> <span class="agent-error">agent error</span></div>
-      <p class="walkie-note">walkie error</p><p class="board-error">board error</p>`;
+    box.innerHTML = `<div><span class="task-action-error">task error</span>
+      <span class="agent-error">agent error</span></div>
+      <p class="walkie-note">walkie error</p>`;
     document.querySelector('.stage').prepend(box);
   }) },
 };

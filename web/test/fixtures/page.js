@@ -42,11 +42,6 @@ export async function sidebar(page) {
 }
 // An agent's page has the tasks closed under the chat. This opens them.
 export const openTasks = page => page.locator('.agent-tasks-toggle[aria-expanded="false"]').click();
-// Team 1's board, with every task of the state on it.
-export async function teamBoard(page, base, state) {
-  for (const task of state.tasks) task.team_id ??= 1;
-  await page.goto(base + '#/board?team=1');
-}
 // Asserts that nothing overflows the window and every control is big enough to touch.
 export async function fit(page) {
   await page.locator('img').evaluateAll(images => Promise.all(images.map(img => {

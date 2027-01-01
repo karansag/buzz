@@ -56,10 +56,10 @@ export async function setAgentTeam(user, teamId) {
 export async function patchTask(id, patch) {
   const res = await api(`/tasks/${id}`, { method: "PATCH", json: patch });
   if (res.ok) return { ok: true };
-  return { ok: false, error: res.status ? res.error : "Update not confirmed. Refresh the board before retrying." };
+  return { ok: false, error: res.status ? res.error : "Update not confirmed. Refresh the page before retrying." };
 }
 
-// A task's team is whose board it is on; its assignee is who works it.
+// A task's team is the team it belongs to; its assignee is who works it.
 // Picking a member keeps the team. Picking a team hands the task to the team
 // (its queen parcels it out). Picking nothing clears both.
 export function assignTask(id, target) {

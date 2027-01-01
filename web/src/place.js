@@ -74,11 +74,6 @@ export function useKept(name, first) {
 }
 
 /** The app's own way back to a page: to its latest place. */
-export const backLink = hash => e => {
-  if (e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return; // a new tab
-  e.preventDefault();
-  goBackTo(hash);
-};
 export function goBackTo(hash) {
   asked = [...places.values()].filter(p => p.hash === hash).pop() ?? null;
   location.hash = hash;

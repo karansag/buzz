@@ -13,7 +13,7 @@ launch(started => ({ browser, base } = started));
 const LONG = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n');
 const TABLE = '| Harness | Key |\n|---|---|\n| Codex | Enter |\n| Claude Code | Ctrl+S |';
 
-async function open({ width = 1280, height = 900, theme, seen, from, hash = '#/board?team=1', change = () => {} } = {}) {
+async function open({ width = 1280, height = 900, theme, seen, from, hash = '#/tasks', change = () => {} } = {}) {
   const phone = width < 500;
   const { page, errors } = await openPage(browser, { viewport: { width, height }, hasTouch: phone, isMobile: phone, reducedMotion: 'reduce' });
   await page.addInitScript(({ theme, seen }) => {
@@ -32,13 +32,14 @@ async function open({ width = 1280, height = 900, theme, seen, from, hash = '#/b
   for (const t of state.tasks) t.team_id ??= 1;
   change(state, task);
   Object.assign(task, { comment_count: state.comments[73].length, last_comment_at: state.comments[73].at(-1)?.created_at ?? null });
+  await page.addInitScript(() => localStorage.setItem('agent-swarm.history.groupByTeam', '0'));
   await mock(page, state);
   await page.route(/\/tasks\/ids$/, r => r.fulfill({ json: { ids: state.tasks.map(t => t.id) } }));
   const posts = [];
   page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/tasks/73/comments')) posts.push(r.postDataJSON()); });
   if (from) await page.goto(base + from);
   await page.goto(base + hash);
-  if (hash.startsWith('#/board')) await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first().click();
+  if (hash === '#/tasks') await page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) }).locator('.task-open').first().click();
   const win = page.locator('dialog.task-details');
   await win.locator('.thread-bar h3').waitFor();
   const comment = id => win.locator(`[data-comment-id="${id}"]`);
@@ -72,7 +73,7 @@ test('the thread reads as a conversation: heads, sides, the new line, the latest
     assert.ok(Math.abs(bar.y - body.y) < 2, 'the bar stays at the top');
     // Seen now: the next look has no line.
     await page.reload();
-    await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first().click();
+    await page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) }).locator('.task-open').first().click();
     await comment(5).waitFor({ state: 'attached' });
     assert.equal(await win.locator('.thread-new').count(), 0);
     assert.deepEqual(errors, []);
@@ -96,14 +97,14 @@ test('a long comment is cut, except the newest, which also stays whole when anot
   } finally { await page.close(); }
 });
 
-test('agents, the team and tasks are links; a link to another page closes the window', async () => {
+test('agents and tasks are links; a link to another page closes the window', async () => {
   const { page, errors, win, comment } = await open();
   try {
     const refs = scope => scope.locator('a.agent-ref').evaluateAll(links => links.map(a => [a.textContent, a.getAttribute('href')]));
     assert.deepEqual(await refs(win.locator('.task-details-text')), [['stoat', '#/agent/stoat'], ['@ferret', '#/agent/ferret']]);
     assert.deepEqual(await refs(comment(4)), [['ferret', '#/agent/ferret'], ['hedgehog', '#/agent/hedgehog']]);
     assert.equal(await win.locator('.task-details-text a.task-ref').getAttribute('data-task-id'), '74');
-    assert.equal(await win.locator('.task-facts a', { hasText: 'agent-swarm' }).getAttribute('href'), '#/board?team=1');
+    assert.match(await win.locator('.task-facts').innerText(), /agent-swarm/);
     assert.equal(await win.locator('.task-comment-author').first().getAttribute('href'), '#/agent/stoat');
     // A task link opens that task over this one, and this one is still there after it.
     await win.locator('.task-details-text a.task-ref').click();
@@ -249,7 +250,7 @@ for (const how of ['slow', 'failed']) {
         if (how === 'failed') return r.fulfill({ status: 500, json: { detail: 'database is locked' } });
         await held; return r.fallback();
       });
-      await page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first().click();
+      await page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) }).locator('.task-open').first().click();
       await box.waitFor();
       assert.deepEqual(await to.locator('option').allInnerTexts(), ['stoat']);
       assert.equal(await post.innerText(), 'post');
@@ -329,7 +330,7 @@ test('Back closes the task window that is on top, and leaves the page as it is',
   const { page, errors, win } = await open({ width: 390, from: '#/chats' });
   try {
     const hash = () => page.evaluate(() => location.hash), left = n => page.waitForFunction(k => document.querySelectorAll('dialog.task-details').length === k, n);
-    const card = page.locator('.tcard').filter({ has: page.locator('.tid', { hasText: '#73' }) }).locator('.task-open').first();
+    const card = page.locator('.htile').filter({ has: page.locator('.h-id', { hasText: '#73' }) }).locator('.task-open').first();
     await win.locator('.task-details-text a.task-ref').tap(); // #74, over #73
     await left(2);
     await page.goBack();
@@ -337,7 +338,7 @@ test('Back closes the task window that is on top, and leaves the page as it is',
     assert.equal(await win.locator('.tid').first().textContent(), '#73');
     await page.goBack();
     await left(0);
-    assert.equal(await hash(), '#/board?team=1');
+    assert.equal(await hash(), '#/tasks');
     // Closed with its button it leaves nothing for Back.
     await card.tap();
     await win.getByRole('button', { name: 'close' }).tap();
@@ -366,7 +367,7 @@ test('Back after a task link that took the place of another task closes the wind
       await page.goBack();
       await page.waitForFunction(k => document.querySelectorAll('dialog.task-details').length === k, n);
     }
-    assert.equal(await hash(), '#/board?team=1');
+    assert.equal(await hash(), '#/tasks');
     assert.deepEqual(errors, []);
   } finally { await page.close(); }
 });
@@ -379,7 +380,7 @@ test('Back from a window that a link to a comment opened leaves both', async () 
     await page.evaluate(() => { location.hash = '#/tasks?q=%2373&comment=2'; });
     await win.waitFor();
     await page.goBack();
-    await page.waitForFunction(() => location.hash === '#/board?team=1' && !document.querySelector('dialog[open]'));
+    await page.waitForFunction(() => location.hash === '#/tasks' && !document.querySelector('dialog[open]'));
     await page.waitForTimeout(200);
     assert.equal(await win.count(), 0);
     assert.deepEqual(errors, []);
