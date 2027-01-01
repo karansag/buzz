@@ -134,8 +134,9 @@ def test_packaged_metadata(tmp_path):
     info = plistlib.loads((app / "AppInfo.plist").read_bytes())
     info.update(CFBundleIdentifier=project.split("PRODUCT_BUNDLE_IDENTIFIER: ")[1].splitlines()[0],
                 CFBundleShortVersionString=project.split("MARKETING_VERSION: ")[1].splitlines()[0].strip('"'),
-                CFBundleVersion="12.2", CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1],
+                CFBundleVersion="12.2", CFBundleSupportedPlatforms=["iPhoneOS"], UIDeviceFamily=[1, 2],
                 CFBundleIcons={"CFBundlePrimaryIcon": {"CFBundleIconName": "AppIcon"}})
+    info["CFBundleIcons~ipad"] = info["CFBundleIcons"]
     (tmp_path / "Assets.car").touch()
     manifest = tmp_path / "PrivacyInfo.xcprivacy"
     manifest.write_bytes((app / manifest.name).read_bytes())
@@ -144,7 +145,7 @@ def test_packaged_metadata(tmp_path):
     check_archive.check(tmp_path, "12.2")
     with pytest.raises(SystemExit, match="build number"):
         check_archive.check(tmp_path, "12.3")
-    for key in info.keys() - {"UISupportedInterfaceOrientations~ipad"}:
+    for key in info:
         plist.write_bytes(plistlib.dumps({k: v for k, v in info.items() if k != key}))
         with pytest.raises(SystemExit, match="Archive check failed"):
             check_archive.check(tmp_path, "12.2")

@@ -12,7 +12,7 @@ struct WaitingView: View {
             ForEach(alerts) { alert in
                 Group {
                     if alert.running {
-                        NavigationLink(value: Route.screen(alert.id)) {
+                        SidebarLink(value: Route.screen(alert.id)) {
                             screenPrompt(alert)
                         }
                         .accessibilityIdentifier("screen-alert-\(alert.id)")
@@ -105,9 +105,9 @@ private struct QuestionCard: View {
             }
             ScrollView(.horizontal) {
                 HStack(spacing: 14) {
-                    NavigationLink("Open chat", value: Route.chat(card.agent)).frame(minHeight: 44)
+                    SidebarLink(value: Route.chat(card.agent)) { Text("Open chat") }.frame(minHeight: 44)
                     ForEach(Set(card.questions.flatMap(\.taskIDs)).sorted(), id: \.self) { id in
-                        NavigationLink("Task #\(String(id))", value: Route.thread(id)).frame(minHeight: 44)
+                        SidebarLink(value: Route.thread(id)) { Text("Task #\(String(id))") }.frame(minHeight: 44)
                     }
                     if card.questions.count == 1, let only = card.questions.first, only.canClose {
                         CloseQuestion(hub: hub, question: only)
