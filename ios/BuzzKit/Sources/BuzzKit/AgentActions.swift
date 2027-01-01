@@ -324,10 +324,11 @@ public enum SwitchPlanning: Hashable, Sendable {
         busy = Self.doing[action.button] ?? "working…"
         result = nil
         let outcome = await carryOut(action, hub)
+        // Whatever the answer said: the list shows what is true now, before
+        // the buttons work again.
+        await hub.refresh()
         result = outcome
         busy = nil
-        // Whatever the answer said: the list shows what is true now.
-        await hub.refresh()
         return outcome
     }
 
@@ -365,11 +366,25 @@ public enum SwitchPlanning: Hashable, Sendable {
             }
         case .compact:
             guard let command = hub.agent(agent)?.facts.compactCommand else { return .refused("\(agent) has no compact command now.") }
+            // It types into the terminal, so the terminal's rules hold.
+            if let why = hub.terminal(of: agent).whyNot { return .refused(why) }
             struct Body: Encodable, Sendable { var text: String }
             struct Answer: Decodable {}
             return await run(hub, "POST", path + "/terminal", Body(text: command), what: "Compact",
                              failed: "Could not compact \(agent)") { (_: Answer) in .done("\(command) typed into \(agent)'s pane.") }
         case .restart(let plan):
+            // The hub has no fingerprint for a restart: look at its plan once
+            // more, and restart only the one the owner read.
+            switch await planRestart(force: plan.force) {
+            case .plan(let now):
+                guard case .restart(let fresh) = now.kind, fresh == plan else {
+                    var changed = ControlResult.refused("The plan changed meanwhile. Nothing was restarted. Read the new plan, then restart again.")
+                    changed.newPlan = now
+                    return changed
+                }
+            case .needsForce(let why), .cannot(let why):
+                return .refused("Nothing was restarted. \(why)")
+            }
             struct Body: Encodable, Sendable { var force: Bool, dry_run: Bool }
             struct Answer: Decodable { @Maybe var status: String?; @Maybe var node: String?; @Maybe var pane: String?; @Maybe var reason: String? }
             return await run(hub, "POST", path + "/restart", Body(force: plan.force, dry_run: false), what: "Restart",
@@ -434,7 +449,10 @@ public enum SwitchPlanning: Hashable, Sendable {
         } catch {
             let error = HubError(error)
             if error.isUnclear {
-                let reason = if case .notConfirmed(let words?) = error { " \(words)." } else { "" }
+                let reason: String = switch error {
+                case .notConfirmed(let words?), .refused(_, let words): " \(words)."
+                default: ""
+                }
                 return .notConfirmed("\(what) not confirmed.\(reason) Look at the agent before trying again.")
             }
             return .refused("\(failed): \(error.localizedDescription)")
@@ -489,11 +507,13 @@ extension Hub {
         guard !names.isEmpty else { return .refused("No agent to retire.") }
         let result = await retiring(Body(user_ids: names), as: Answer.self) { answer in
             var parts: [String] = []
-            if let retired = answer.retired, !retired.isEmpty { parts.append("Retired: \(retired.joined(separator: ", ")).") }
+            let retired = answer.retired ?? []
+            if !retired.isEmpty { parts.append("Retired: \(retired.joined(separator: ", ")).") }
             if let live = answer.kept_live, !live.isEmpty { parts.append("Still running, so not retired: \(live.joined(separator: ", ")).") }
+            if let unknown = answer.unknown, !unknown.isEmpty { parts.append("Not known to the hub: \(unknown.joined(separator: ", ")).") }
             for (name, why) in (answer.failures ?? [:]).sorted(by: { $0.key < $1.key }) { parts.append("Could not retire \(name): \(why).") }
-            let clean = (answer.kept_live ?? []).isEmpty && (answer.failures ?? [:]).isEmpty
-            return ControlResult(kind: clean ? .done : .refused, text: parts.isEmpty ? "Nothing was retired." : parts.joined(separator: " "))
+            // Done when some were retired, also when others were kept; the words name them.
+            return ControlResult(kind: retired.isEmpty ? .refused : .done, text: parts.isEmpty ? "Nothing was retired." : parts.joined(separator: " "))
         }
         await refresh()
         return result
@@ -540,4 +560,27 @@ func pathPart(_ name: String) -> String {
 extension Hub {
     /// The controls of one agent, the same object as long as the hub lives.
     public func controls(of agent: String) -> AgentControls { part("controls \(agent)") { AgentControls(agent, hub: self) } }
+}
+
+/// Requests that must not go out twice at once, by name, for as long as the hub lives.
+@MainActor @Observable final class Locks {
+    var held: Set<String> = []
+}
+
+extension Hub {
+    var locks: Locks { part("locks") { Locks() } }
+
+    /// Do `work` unless one with the same key is on its way; then say so and send nothing.
+    func once(_ key: String, busy: String, _ work: () async -> ControlResult) async -> ControlResult {
+        guard !locks.held.contains(key) else { return .refused(busy) }
+        locks.held.insert(key)
+        let result = await work()
+        locks.held.remove(key)
+        return result
+    }
+
+    /// A new agent is on its way: the start button waits.
+    public var isSpawning: Bool { locks.held.contains("spawn") }
+    /// A new team is on its way.
+    public var isCreatingTeam: Bool { locks.held.contains("new team") }
 }

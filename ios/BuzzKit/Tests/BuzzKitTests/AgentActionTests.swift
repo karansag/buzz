@@ -84,6 +84,9 @@ private func states(_ fake: Fake) -> Int { fake.requests("/api/state").count }
         #expect(await controls.perform(stop) == .refused("Could not stop stoat: node field-box is not connected"))
         fake.on("/agents/stoat/stop") { _ in .json(["detail": ["error": "could not stop tmux pane", "status": "unknown"]], status: 502) }
         #expect(await controls.perform(stop)?.kind == .notConfirmed)
+        fake.on("/agents/stoat/stop") { _ in .json(["detail": ["error": "could not stop tmux pane", "status": "failed", "detail": "pane busy"]], status: 500) }
+        let failed = await controls.perform(stop)
+        #expect(failed?.kind == .notConfirmed && failed?.text.contains("could not stop tmux pane: pane busy") == true)
         fake.on("/agents/stoat/stop") { _ in HubReply(status: 502, body: Data("<html>".utf8)) }
         #expect(await controls.perform(stop)?.kind == .notConfirmed)
         fake.on("/agents/stoat/stop") { _ in .json(["ok": true, "already_stopped": true]) }
@@ -104,6 +107,23 @@ private func states(_ fake: Fake) -> Int { fake.requests("/api/state").count }
         #expect(await controls.perform(stop) == nil)
         #expect(await first?.kind == .done)
         #expect(fake.requests("/agents/stoat/stop").count == 1)
+    }
+
+    @Test func theButtonsWaitForTheNewState() async throws {
+        let hub = await hubWithAgents(fake)
+        fake.on("/agents/stoat/stop") { _ in .json(["ok": true]) }
+        let controls = hub.controls(of: "stoat")
+        let stop = try #require(controls.ask(.stop))
+        let before = states(fake)
+        fake.on("/api/state") { _ in
+            try await Task.sleep(for: .milliseconds(150))
+            return state(agents: [agent("stoat", alive: false)])
+        }
+        async let done = controls.perform(stop)
+        while states(fake) == before { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(controls.busy != nil && controls.result == nil) // the state is being read again
+        _ = await done
+        #expect(controls.busy == nil && controls.ask(.stop) == nil)
     }
 
     @Test func anActionIsForItsOwnAgentOnly() async throws {
@@ -148,19 +168,28 @@ private func states(_ fake: Fake) -> Int { fake.requests("/api/state").count }
         #expect(Hub.retireQuestion(names).hasPrefix("Retire moss, wren? They leave the list and their teams."))
         fake.on("/recipients/retire") { _ in .json(["ok": true, "retired": ["moss"], "kept_live": ["wren"], "unknown": [], "failures": [:]]) }
         let result = await hub.retire(names)
-        #expect(result == ControlResult(kind: .refused, text: "Retired: moss. Still running, so not retired: wren."))
+        #expect(result == ControlResult(kind: .done, text: "Retired: moss. Still running, so not retired: wren."))
         #expect(fake.requests("/recipients/retire").first?.json["user_ids"] as? [String] == names)
+        fake.on("/recipients/retire") { _ in .json(["ok": true, "retired": [], "kept_live": [], "unknown": ["moss", "wren"], "failures": [:]]) }
+        #expect(await hub.retire(names) == ControlResult(kind: .refused, text: "Not known to the hub: moss, wren."))
         fake.on("/recipients/retire") { _ in throw URLError(.networkConnectionLost) }
         #expect(await hub.retire(names).kind == .notConfirmed)
-        #expect(fake.requests("/recipients/retire").count == 2)
+        #expect(fake.requests("/recipients/retire").count == 3)
     }
 
     @Test func compactTypesTheHarnesssCommand() async throws {
         let hub = await hubWithAgents(fake)
         fake.on("/agents/stoat/terminal") { _ in .json(["ok": true, "user_id": "stoat"]) }
         let stoat = hub.controls(of: "stoat")
-        #expect(await stoat.perform(try #require(stoat.ask(.compact)))?.kind == .done)
-        #expect(fake.requests("/agents/stoat/terminal").first?.json["text"] as? String == "/compact")
+        let compact = try #require(stoat.ask(.compact))
+        // In the back nothing is typed, as in the terminal.
+        #expect(await stoat.perform(compact) == .refused("Buzz is in the back. Nothing is typed."))
+        #expect(fake.requests("/agents/stoat/terminal").isEmpty)
+        hub.start()
+        await eventually("live") { hub.connection == .live }
+        #expect(await stoat.perform(compact)?.kind == .done)
+        #expect(fake.requests("/agents/stoat/terminal").map { $0.json["text"] as? String } == ["/compact"])
+        await hub.pause()
     }
 }
 
@@ -180,7 +209,8 @@ private func states(_ fake: Fake) -> Int { fake.requests("/api/state").count }
         #expect(fake.requests("/agents/stoat/restart").count == 1)
         #expect(await stoat.perform(action) == .done("Restarted on field-box in pane %7."))
         let sent = fake.requests("/agents/stoat/restart").map(\.json)
-        #expect(sent.map { $0["dry_run"] as? Bool } == [true, false] && sent.map { $0["force"] as? Bool } == [false, false])
+        // The plan is read once more just before the restart.
+        #expect(sent.map { $0["dry_run"] as? Bool } == [true, true, false] && sent.map { $0["force"] as? Bool } == [false, false, false])
     }
 
     @Test func aBusyAgentNeedsForce() async throws {
@@ -210,7 +240,28 @@ private func states(_ fake: Fake) -> Int { fake.requests("/api/state").count }
         let result = await stoat.perform(action)
         #expect(result?.kind == .notConfirmed)
         #expect(result?.text.contains("did not re-register") == true)
-        #expect(fake.requests("/agents/stoat/restart").count == 2)
+        #expect(fake.requests("/agents/stoat/restart").count == 3)
+    }
+
+    @Test func aPlanThatChangedIsNotRestarted() async throws {
+        let hub = await hubWithAgents(fake)
+        fake.on("/agents/stoat/restart") { _ in .json(["ok": true, "status": "planned", "node": "field-box", "pane": "%7", "launch": "claude --resume s1"]) }
+        let stoat = hub.controls(of: "stoat")
+        guard case .plan(let action) = await stoat.planRestart() else { Issue.record("no plan"); return }
+        fake.on("/agents/stoat/restart") { request in
+            request.json["dry_run"] as? Bool == true
+                ? .json(["ok": true, "status": "planned", "node": "field-box", "pane": "%9", "launch": "codex resume other"])
+                : .json(["ok": true, "status": "restarted"])
+        }
+        let result = try #require(await stoat.perform(action))
+        #expect(result.kind == .refused && result.text.hasPrefix("The plan changed meanwhile. Nothing was restarted."))
+        guard case .restart(let fresh)? = result.newPlan?.kind else { Issue.record("no new plan"); return }
+        #expect(fresh.pane == "%9" && fresh.launch == "codex resume other")
+        #expect(fake.requests("/agents/stoat/restart").allSatisfy { $0.json["dry_run"] as? Bool == true })
+        // The agent became busy meanwhile: nothing is restarted either.
+        fake.on("/agents/stoat/restart") { _ in .json(["ok": true, "status": "skipped", "forceable": true, "activity": "working"]) }
+        #expect(await stoat.perform(action)?.kind == .refused)
+        #expect(fake.requests("/agents/stoat/restart").allSatisfy { $0.json["dry_run"] as? Bool == true })
     }
 
     @Test func aSkipIsNoPlan() async {

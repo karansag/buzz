@@ -95,6 +95,20 @@ import Testing
         #expect(fake.requests("/agents/spawn").count == 6)
     }
 
+    @Test func twoQuickTapsStartOneAgent() async throws {
+        let hub = await hubWithAgents()
+        fake.on("/agents/spawn") { _ in
+            try await Task.sleep(for: .milliseconds(100))
+            return .json(["ok": true, "user_id": "finch", "launch": "ok", "pane_label": "work:9.1"])
+        }
+        async let first = hub.spawn(NewAgent())
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(hub.isSpawning)
+        #expect(await hub.spawn(NewAgent()) == .refused("A new agent is already starting. Wait for its answer."))
+        #expect(await first == .done("Started finch in work:9.1."))
+        #expect(fake.requests("/agents/spawn").count == 1 && !hub.isSpawning)
+    }
+
     @Test func whereANewAgentCannotStart() async {
         let hub = await hubWithAgents()
         #expect(hub.whyNoSpawn(on: nil, harness: "pi") == nil)

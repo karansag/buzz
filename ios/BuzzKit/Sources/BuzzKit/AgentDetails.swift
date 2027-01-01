@@ -181,6 +181,10 @@ extension Hub {
     /// a second window.
     public func spawn(_ new: NewAgent) async -> ControlResult {
         if let why = whyNoSpawn(on: new.machine, harness: new.harness) { return .refused(why) }
+        return await once("spawn", busy: "A new agent is already starting. Wait for its answer.") { await starting(new) }
+    }
+
+    private func starting(_ new: NewAgent) async -> ControlResult {
         struct Body: Encodable, Sendable {
             var flavor: String, model: String?, effort: String?, node: String?, cwd: String?, terminal: String
         }
