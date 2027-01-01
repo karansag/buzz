@@ -1,0 +1,55 @@
+"""Check the built iPhone app before offering it to App Store Connect."""
+
+from pathlib import Path
+import plistlib
+import re
+import subprocess
+import sys
+
+
+def require(ok, field):
+    if not ok:
+        raise SystemExit(f"Archive check failed: {field}")
+
+
+def check(app, build):
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    project = (Path(__file__).parent / "App/project.yml").read_text()
+    for field, setting in [("CFBundleIdentifier", "PRODUCT_BUNDLE_IDENTIFIER"),
+                           ("CFBundleShortVersionString", "MARKETING_VERSION")]:
+        match = re.search(rf'(?m)^ +{setting}: +"?([\w.-]+)"? *$', project)
+        require(match and info.get(field) == match[1], field)
+    require(info.get("CFBundleVersion") == build, "build number")
+    require(info.get("CFBundleDisplayName") == "Buzz", "display name")
+    require(info.get("CFBundleSupportedPlatforms") == ["iPhoneOS"], "device platform")
+    require(info.get("UIDeviceFamily") == [1], "iPhone only")
+    require(info.get("ITSAppUsesNonExemptEncryption") is False, "encryption declaration")
+    require(isinstance(info.get("UILaunchScreen"), dict), "launch screen")
+    expected = {"UIInterfaceOrientation" + s for s in ("Portrait", "LandscapeLeft", "LandscapeRight")}
+    require(expected <= set(info.get("UISupportedInterfaceOrientations", [])), "phone orientations")
+    icon = info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})
+    require(icon.get("CFBundleIconName") == "AppIcon" and (app / "Assets.car").is_file(), "app icon")
+    require(not any(app.rglob("*.xctest")), "test bundle in app")
+    manifest = app / "PrivacyInfo.xcprivacy"
+    require(manifest.is_file(), "missing privacy manifest")
+    privacy = plistlib.loads(manifest.read_bytes())
+    require(any(row.get("NSPrivacyAccessedAPIType") == "NSPrivacyAccessedAPICategoryUserDefaults"
+                and "CA92.1" in row.get("NSPrivacyAccessedAPITypeReasons", [])
+                for row in privacy.get("NSPrivacyAccessedAPITypes", [])), "UserDefaults reason")
+
+
+def main():
+    app = Path(sys.argv[1]) / "Products/Applications/Buzz.app"
+    check(app, sys.argv[2])
+    subprocess.run(["xcrun", "lipo", str(app / "Buzz"), "-verify_arch", "arm64"], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("Verified the archived iPhone app, version, icon and privacy manifest.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError:
+        sys.exit("Archive check failed: expected an arm64 executable.")
+    except Exception:
+        sys.exit("Archive check failed: cannot inspect the app or read its property lists.")

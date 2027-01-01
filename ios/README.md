@@ -1,6 +1,6 @@
 # Buzz for iPhone
 
-[Install Buzz on your iPhone with Xcode and a free Apple Account](iPhone.org)
+[Install Buzz through TestFlight or Xcode](iPhone.org)
 
 - `BuzzKit`: a Swift package with everything that is not a view: the hub's data, the requests, drafts, and texts on their way. It has no packages from outside. It builds and is tested on Linux.
 - `App`: the SwiftUI views on top of it.

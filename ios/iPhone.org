@@ -1,171 +1,104 @@
-#+title: Run Buzz on your iPhone from Xcode
+#+title: Install Buzz on an iPhone with TestFlight
 
-Use a Mac with Xcode that supports the iOS version on your phone, an iPhone
-running iOS 26 or later, a data cable and your own free Apple Account (Apple
-ID). You do the sign-in, pairing and signing yourself. You don't need to
-pay, submit an app or give anyone your credentials.
+You need iOS 26 or later. If someone has already invited you, go straight
+to [[#install][Install Buzz]]. To publish your own builds, you need an active Apple
+Developer Program membership and control of the GitHub repository.
+GitHub supplies the Mac. For a free account and your own Mac, see
+[[file:Xcode.org][Run Buzz from Xcode]] instead.
 
-* Quick start if the project is ready on your Mac
+* One-time setup for the account holder
 
-1. In Terminal run =open ~/buzz-iphone/ios/App/Buzz.xcodeproj=. You should
-   see the Buzz project. If Xcode asks to install components on first
-   launch, allow it and enter your Mac password when prompted. Wait for
-   installation to finish, then run the same command again. If the project
-   is missing, use the full steps below.
-2. In Xcode → Settings → Apple Accounts, sign in with your Apple Account.
-   Look for your name and “Personal Team”.
-3. Plug in your unlocked iPhone, trust your Mac and pick the phone beside
-   Buzz in Xcode. If asked, enable Developer Mode in Settings → Privacy &
-   Security on the phone, restart and confirm.
-4. In the project navigator click Buzz → Targets → Buzz → Signing &
-   Capabilities. Choose your Personal Team and automatic signing. Enter a
-   unique bundle identifier. When the signing errors clear, press Command-R.
-5. On the phone, turn on Tailscale. In “Connect to Buzz”, enter the same
-   HTTPS address you use in Safari and tap Connect. You should see Agents.
+1. In [[https://developer.apple.com/account/][Apple Developer]] accept any outstanding agreements. Under Certificates,
+   Identifiers & Profiles → Identifiers, register an explicit App ID for
+   =org.agent-swarm.Buzz=. Use the existing one if it belongs to your team.
+   If Apple says it belongs to another team, stop and change the Buzz app
+   target's =PRODUCT_BUNDLE_IDENTIFIER= in [[file:App/project.yml][project.yml]] before proceeding.
+2. In [[https://appstoreconnect.apple.com/][App Store Connect]] → Apps → + → New App, choose iOS, a unique store
+   name, primary language, that same Bundle ID and a unique SKU. Click
+   Create. The new app should appear under Apps. Its Home Screen name
+   will still be Buzz.
+3. In repository Settings → Environments, check that =testflight= is
+   restricted to the master branch and requires the owner to approve
+   every deployment. The owner must be able to approve their own run.
+   Keep the four secrets below in that environment only. Do not start
+   a run if those protections are missing.
+4. In App Store Connect → Users and Access → Integrations → App Store
+   Connect API, request access if necessary. Create a *team key* for
+   cloud signing. An Admin key has broad rights across the entire team,
+   including other apps. Only proceed if you accept that access. Keep
+   the key private and revoke it if exposed or no longer needed.
 
-Keep this project. With a free account you repeat Command-R after seven days.
+* Enter the four environment secrets on the phone
 
-* 1. Check that the phone can reach Buzz
+In Safari open repository Settings → Environments → testflight →
+Environment secrets → Add secret. Request Desktop Website if needed.
 
-Connect Tailscale on the phone. Open the hub's HTTPS address in Safari.
-You should see your agents. Keep that address for step 7. If the page
-won't load, check the Tailscale connection and the hub first.
+| Name            | Where to find the value                                    |
+|-----------------+-------------------------------------------------------------|
+| APPLE_TEAM_ID   | Apple Developer → Membership details → Team ID              |
+| ASC_ISSUER_ID   | App Store Connect API → Team Keys → Issuer ID               |
+| ASC_KEY_ID      | Key ID on the new team key's row                            |
+| ASC_KEY_P8      | Full private key text, including both boundary lines         |
 
-* 2. Prepare the project on the Mac
+Apple lets you download the key only once. Choose a private download
+location on your iPhone. Never send the key to an agent, a chat, a
+converter, a ticket or Buzz. Don't put it in a workflow input.
 
-Open Xcode and finish installing any components it asks for. If you
-already have a current checkout, go to its =ios/App= folder. Otherwise
-run these commands in Terminal.
+The following Files-only copying steps have not been verified on a
+physical iPhone. Try with harmless text first.
 
-#+begin_src sh
-git clone --depth 1 https://github.com/karansag/buzz.git ~/buzz-iphone
-cd ~/buzz-iphone/ios/App
-#+end_src
+1. In Files, find the Safari download. Under … → View Options, turn on
+   Show All Extensions. Hold the AuthKey file and choose Rename. Change
+   only the final =.p8= to =.txt= and confirm the new extension.
+2. Hold the file and choose Quick Look. Hold a word, choose Select All or
+   drag the selection handles from the first dash to the last dash, and
+   tap Copy. If Files won't select the text, stop and keep the file safe.
+3. Paste directly into the =ASC_KEY_P8= secret value in Safari and save.
+   Check that GitHub lists all four names. Copy harmless text to replace
+   the clipboard. Restore the file's =.p8= extension and store it securely.
 
-You should see =project.yml= and =Sources= when you run =ls=. Run the
-[[#generate][project generation commands below]] from this folder. Then check that
-Xcode can load the project.
+* Build and upload
 
-#+begin_src sh
-xcodebuild -list -project Buzz.xcodeproj
-#+end_src
+1. In GitHub → Actions → TestFlight → Run workflow, choose =master=.
+   Leave =sign_archive= off. Start the workflow.
+2. Open the run. Before approving, check the *exact commit* and its
+   review, including any changes to the workflow, scripts and project.
+   Only the owner approves under Review deployments → testflight.
+3. The run checks credential formats, builds a Release archive without
+   credentials, inspects the packaged app, then asks Apple to sign and
+   upload it. A green upload means Apple received it. Wait for processing
+   in App Store Connect → Apps → your app → TestFlight. No App Store
+   release is submitted.
 
-Look for the Buzz scheme and the Buzz and BuzzUITests targets. If a
-required plug-in fails to load, open Xcode, complete first-launch setup
-and retry the check. If the active developer directory points to Command
-Line Tools, select Xcode under Xcode → Settings → Locations → Command
-Line Tools and try again.
+If the upload fails, check TestFlight for the build before retrying.
+Only if Apple requires a signed archive, start a new reviewed run with
+=sign_archive= on. This gives Xcode signing access during compilation
+and may require a registered device for development provisioning. The
+first real upload is the test of cloud signing. A simulator pass cannot
+establish it. The public log shows only fixed categories for Xcode errors.
 
-Run =open Buzz.xcodeproj=. You should see Buzz in the navigator and the
-local BuzzKit package. Keep this project for next week's install.
+Each build uses the workflow run number followed by the attempt, such as
+=12.2=. Only the latest dispatch on master can be retried. To upload a
+newer commit, start a new run.
 
-* 3. Add your account
-
-In Xcode → Settings → Apple Accounts, add your Apple Account. Enter any
-verification code only into Apple's prompt. You should see your account
-and a team with your name and “Personal Team”. If Xcode asks to join a
-paid program, go back and check which team you selected.
-
-* 4. Pair the phone and enable Developer Mode
-
-Unlock your phone and connect it to the Mac. If asked, allow the accessory
-on the Mac and tap Trust on the phone if this is your Mac. Enter the
-passcode on the phone. In Xcode choose the Buzz scheme and click the run
-destination beside it. Select your phone by name. If missing, use Manage
-Devices to pair it. The phone should appear in the list, possibly with a
-message that Developer Mode is off.
-
-On the phone go to Settings → Privacy & Security → Developer Mode. This
-option appears after pairing starts. Read the warning about reduced
-security for development apps. If you choose to proceed, turn it on, tap
-Restart, unlock, confirm Enable or Turn On, and enter your passcode.
-Wait for Xcode to finish preparing the device. Your phone should now be
-available as the destination.
-
-* 5. Sign a personal copy
-
-Select the blue Buzz project in the navigator, then the *Buzz* app under
-Targets. Open Signing & Capabilities. Click Set Up Signing if present.
-Choose your Personal Team and a unique Bundle Identifier such as
-=com.example.buzz.myuniquesuffix=, replacing the last part with your own
-letters and digits. Click Set Up. If there is no setup sheet, enable
-Automatically manage signing and use the same fields in the pane.
-
-If Register appears for your phone, click it. You should see a development
-signing certificate and a managed provisioning profile with no red errors.
-If the identifier is taken, change the suffix. Keep the working identifier
-for future installs. Leave the UI test target alone.
-
-* 6. Install
-
-Check that the scheme says Buzz and the destination is your connected
-iPhone. Choose Product → Run (Command-R). You should see Build Succeeded,
-then the Buzz icon and “Connect to Buzz” on the phone. If iOS reports an
-untrusted developer, check Settings → General → VPN & Device Management
-on the phone and trust only your own developer identity, then run again.
-If signing fails, check the error under Signing & Capabilities before
-trying another build.
-
-* 7. Open the hub
-
-Paste the address from Safari into Hub address and tap Connect. The
-Agents, Waiting and Tasks tabs should appear. Compare the names with
-Safari. Opening a chat is enough to check the connection. Sending a
-message or closing a question here changes your real hub.
-
-Press Stop in Xcode, disconnect the cable and tap Buzz on the phone.
-You should see the saved hub again.
-
-* When the app stops launching
-
-Free personal provisioning expires after seven days. Reconnect the
-phone, open the same Buzz.xcodeproj, pick the same phone and use Command-R
-again. Keep the same team and bundle identifier. Avoid deleting the app,
-which can remove drafts and messages still waiting to send.
-
-* Update Buzz on the phone
-
-Close the project in Xcode. In Terminal, run the following commands,
-using your own checkout path if different.
-
-#+begin_src sh
-cd ~/buzz-iphone/ios/App && git pull --ff-only
-#+end_src
-
-If Git reports an error, stop and resolve it before continuing. If the
-update adds or removes files or changes =project.yml=, run the generation
-block below again. Regenerating resets local signing choices.
-
-Run =open Buzz.xcodeproj=. If you regenerated the project, select the
-same team and bundle identifier. Connect your phone, select it in Xcode
-and press Command-R to install the update.
-
-* Generate the project without installing XcodeGen
+* Install Buzz
 :PROPERTIES:
-:CUSTOM_ID: generate
+:CUSTOM_ID: install
 :END:
 
-From =ios/App=, paste the whole block into Terminal. It downloads the
-same XcodeGen release as the simulator build into a temporary folder and
-checks the archive before unpacking it. Nothing is added to your PATH.
+1. The account holder opens the app's TestFlight tab and creates an
+   Internal Testing group. Add the processed build and invite the
+   App Store Connect user who will test it, including yourself if needed.
+2. On the iPhone install Apple's TestFlight from the App Store. Open the
+   invitation on that phone, accept it and tap Install beside the app.
+   Look for Buzz on the Home Screen.
+3. Connect Tailscale and open the hub's HTTPS address in Safari. Once
+   you see your agents, open Buzz, enter the same address under Hub
+   address and tap Connect. Check Agents, Waiting and Tasks. Sending a
+   message or closing a question changes your real hub.
 
-#+begin_src sh
-(
-  set -eu
-  tmp=$(mktemp -d)
-  curl --fail --silent --show-error --location --retry 2 --max-time 60 \
-    https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$tmp/gen.zip"
-  echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $tmp/gen.zip" | shasum -a 256 -c -
-  unzip -q "$tmp/gen.zip" -d "$tmp"
-  "$tmp/xcodegen/bin/xcodegen" generate
-)
-#+end_src
+* References
 
-Look for =gen.zip: OK= and the path to =Buzz.xcodeproj=. If the checksum
-fails, stop. The remaining commands in the block will not run.
-
-* Apple's instructions
-
-- [[https://developer.apple.com/help/account/basics/about-your-developer-account/][Personal Team limits and expiry]]
-- [[https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/][Developer Mode and its security implications]]
-- [[https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices][Pairing, signing and running on a device]]
+- [[https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app][Create the app record]] and [[https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api][manage team API keys]]
+- [[https://developer.apple.com/help/account/certificates/cloud-managed-certificates][Cloud-managed certificates]] and [[https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers][internal TestFlight testers]]
+- [[https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments][GitHub environment protections]]

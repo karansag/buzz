@@ -1,0 +1,171 @@
+#+title: Run Buzz on your iPhone from Xcode
+
+Use a Mac with Xcode that supports the iOS version on your phone, an iPhone
+running iOS 26 or later, a data cable and your own free Apple Account (Apple
+ID). You do the sign-in, pairing and signing yourself. You don't need to
+pay, submit an app or give anyone your credentials.
+
+* Quick start if the project is ready on your Mac
+
+1. In Terminal run =open ~/buzz-iphone/ios/App/Buzz.xcodeproj=. You should
+   see the Buzz project. If Xcode asks to install components on first
+   launch, allow it and enter your Mac password when prompted. Wait for
+   installation to finish, then run the same command again. If the project
+   is missing, use the full steps below.
+2. In Xcode → Settings → Apple Accounts, sign in with your Apple Account.
+   Look for your name and “Personal Team”.
+3. Plug in your unlocked iPhone, trust your Mac and pick the phone beside
+   Buzz in Xcode. If asked, enable Developer Mode in Settings → Privacy &
+   Security on the phone, restart and confirm.
+4. In the project navigator click Buzz → Targets → Buzz → Signing &
+   Capabilities. Choose your Personal Team and automatic signing. Enter a
+   unique bundle identifier. When the signing errors clear, press Command-R.
+5. On the phone, turn on Tailscale. In “Connect to Buzz”, enter the same
+   HTTPS address you use in Safari and tap Connect. You should see Agents.
+
+Keep this project. With a free account you repeat Command-R after seven days.
+
+* 1. Check that the phone can reach Buzz
+
+Connect Tailscale on the phone. Open the hub's HTTPS address in Safari.
+You should see your agents. Keep that address for step 7. If the page
+won't load, check the Tailscale connection and the hub first.
+
+* 2. Prepare the project on the Mac
+
+Open Xcode and finish installing any components it asks for. If you
+already have a current checkout, go to its =ios/App= folder. Otherwise
+run these commands in Terminal.
+
+#+begin_src sh
+git clone --depth 1 https://github.com/karansag/buzz.git ~/buzz-iphone
+cd ~/buzz-iphone/ios/App
+#+end_src
+
+You should see =project.yml= and =Sources= when you run =ls=. Run the
+[[#generate][project generation commands below]] from this folder. Then check that
+Xcode can load the project.
+
+#+begin_src sh
+xcodebuild -list -project Buzz.xcodeproj
+#+end_src
+
+Look for the Buzz scheme and the Buzz and BuzzUITests targets. If a
+required plug-in fails to load, open Xcode, complete first-launch setup
+and retry the check. If the active developer directory points to Command
+Line Tools, select Xcode under Xcode → Settings → Locations → Command
+Line Tools and try again.
+
+Run =open Buzz.xcodeproj=. You should see Buzz in the navigator and the
+local BuzzKit package. Keep this project for next week's install.
+
+* 3. Add your account
+
+In Xcode → Settings → Apple Accounts, add your Apple Account. Enter any
+verification code only into Apple's prompt. You should see your account
+and a team with your name and “Personal Team”. If Xcode asks to join a
+paid program, go back and check which team you selected.
+
+* 4. Pair the phone and enable Developer Mode
+
+Unlock your phone and connect it to the Mac. If asked, allow the accessory
+on the Mac and tap Trust on the phone if this is your Mac. Enter the
+passcode on the phone. In Xcode choose the Buzz scheme and click the run
+destination beside it. Select your phone by name. If missing, use Manage
+Devices to pair it. The phone should appear in the list, possibly with a
+message that Developer Mode is off.
+
+On the phone go to Settings → Privacy & Security → Developer Mode. This
+option appears after pairing starts. Read the warning about reduced
+security for development apps. If you choose to proceed, turn it on, tap
+Restart, unlock, confirm Enable or Turn On, and enter your passcode.
+Wait for Xcode to finish preparing the device. Your phone should now be
+available as the destination.
+
+* 5. Sign a personal copy
+
+Select the blue Buzz project in the navigator, then the *Buzz* app under
+Targets. Open Signing & Capabilities. Click Set Up Signing if present.
+Choose your Personal Team and a unique Bundle Identifier such as
+=com.example.buzz.myuniquesuffix=, replacing the last part with your own
+letters and digits. Click Set Up. If there is no setup sheet, enable
+Automatically manage signing and use the same fields in the pane.
+
+If Register appears for your phone, click it. You should see a development
+signing certificate and a managed provisioning profile with no red errors.
+If the identifier is taken, change the suffix. Keep the working identifier
+for future installs. Leave the UI test target alone.
+
+* 6. Install
+
+Check that the scheme says Buzz and the destination is your connected
+iPhone. Choose Product → Run (Command-R). You should see Build Succeeded,
+then the Buzz icon and “Connect to Buzz” on the phone. If iOS reports an
+untrusted developer, check Settings → General → VPN & Device Management
+on the phone and trust only your own developer identity, then run again.
+If signing fails, check the error under Signing & Capabilities before
+trying another build.
+
+* 7. Open the hub
+
+Paste the address from Safari into Hub address and tap Connect. The
+Agents, Waiting and Tasks tabs should appear. Compare the names with
+Safari. Opening a chat is enough to check the connection. Sending a
+message or closing a question here changes your real hub.
+
+Press Stop in Xcode, disconnect the cable and tap Buzz on the phone.
+You should see the saved hub again.
+
+* When the app stops launching
+
+Free personal provisioning expires after seven days. Reconnect the
+phone, open the same Buzz.xcodeproj, pick the same phone and use Command-R
+again. Keep the same team and bundle identifier. Avoid deleting the app,
+which can remove drafts and messages still waiting to send.
+
+* Update Buzz on the phone
+
+Close the project in Xcode. In Terminal, run the following commands,
+using your own checkout path if different.
+
+#+begin_src sh
+cd ~/buzz-iphone/ios/App && git pull --ff-only
+#+end_src
+
+If Git reports an error, stop and resolve it before continuing. If the
+update adds or removes files or changes =project.yml=, run the generation
+block below again. Regenerating resets local signing choices.
+
+Run =open Buzz.xcodeproj=. If you regenerated the project, select the
+same team and bundle identifier. Connect your phone, select it in Xcode
+and press Command-R to install the update.
+
+* Generate the project without installing XcodeGen
+:PROPERTIES:
+:CUSTOM_ID: generate
+:END:
+
+From =ios/App=, paste the whole block into Terminal. It downloads the
+same XcodeGen release as the simulator build into a temporary folder and
+checks the archive before unpacking it. Nothing is added to your PATH.
+
+#+begin_src sh
+(
+  set -eu
+  tmp=$(mktemp -d)
+  curl --fail --silent --show-error --location --retry 2 --max-time 60 \
+    https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip -o "$tmp/gen.zip"
+  echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $tmp/gen.zip" | shasum -a 256 -c -
+  unzip -q "$tmp/gen.zip" -d "$tmp"
+  "$tmp/xcodegen/bin/xcodegen" generate
+)
+#+end_src
+
+Look for =gen.zip: OK= and the path to =Buzz.xcodeproj=. If the checksum
+fails, stop. The remaining commands in the block will not run.
+
+* Apple's instructions
+
+- [[https://developer.apple.com/help/account/basics/about-your-developer-account/][Personal Team limits and expiry]]
+- [[https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device/][Developer Mode and its security implications]]
+- [[https://developer.apple.com/documentation/xcode/running-your-app-on-simulated-or-physical-devices][Pairing, signing and running on a device]]
