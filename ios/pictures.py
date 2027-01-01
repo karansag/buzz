@@ -4,16 +4,18 @@ import json
 from pathlib import Path
 import sys
 
-source, output = map(Path, sys.argv[1:])
+phone, tablet, output = map(Path, sys.argv[1:])
 output.mkdir()
-tests = json.loads((source / "manifest.json").read_text())
+tests = {folder: json.loads((folder / "manifest.json").read_text()) for folder in (phone, tablet)}
 for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
                "light-agents", "light-chat", "keyboard", "large", "landscape",
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
-               "dictating", "dictated"):
+               "dictating", "dictated",
+               "pad-agents", "pad-tasks", "pad-waiting", "pad-narrow"):
+    source = tablet if screen.startswith("pad-") else phone
     matches = [
         a["exportedFileName"]
-        for test in tests
+        for test in tests[source]
         for a in test["attachments"]
         if a["suggestedHumanReadableName"].startswith((f"buzz-{screen}_", f"buzz-{screen}."))
     ]
