@@ -27,7 +27,7 @@
                 Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
-            case "exercise", "exercise-chat", "exercise-thread":
+            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-silent":
                 Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
@@ -83,7 +83,7 @@
             Group {
                 if hub.snapshot == nil {
                     ProgressView()
-                } else if name == "exercise-chat" {
+                } else if ["exercise-chat", "exercise-voice", "exercise-silent"].contains(name) {
                     SampleChat(hub: hub)
                 } else if name == "exercise-thread" {
                     NavigationStack { ThreadView(hub: hub, id: 42) }
@@ -91,7 +91,12 @@
                     Home(hub: hub, tab: .waiting, changeHub: {})
                 }
             }
-            .onAppear { hub.start() }
+            .onAppear {
+                let sound = SavedSound()
+                sound.isAllowed = name != "exercise-silent"
+                hub.dictation.recorder = sound
+                hub.start()
+            }
         }
     }
 

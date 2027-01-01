@@ -25,6 +25,8 @@ The app uses these and no others. All are the web page's own requests, and the h
 | `POST /tasks/ID/comments` | A comment | |
 | `POST /owner/cancel` | Take back a message that may have arrived | |
 | `POST /api/messages/ID/cancel` | Cancel a message that the hub holds | |
+| `GET /voice` | Can the hub write down speech? | When a message field is on the screen, at most once a minute |
+| `POST /voice/transcribe` | A recording, as AAC; the answer is its words | After each dictation, one at a time |
 | `POST /waiting/ID/close` | Close a question without an answer | |
 
 `/api/state` sends only what changed: the app names what it has in `If-None-Match` and `X-State-Have`, and mostly gets an empty 304.
@@ -35,6 +37,7 @@ The app uses these and no others. All are the web page's own requests, and the h
 - **"Not sent" is only said when the hub said so.** No answer, or one that is not clear, means "not known". Such a text goes out again by itself for an hour; after that the owner decides.
 - **Order:** texts to one agent, or to one thread, go one at a time. One that waits for the owner holds back the later ones.
 - **An answer** replies to the message that has the question, so that the hub can settle it.
+- **Dictation** never sends anything: the words go into the draft. The sound is a file from the first moment on, and it is deleted when its words are saved in the draft. It is an AAC stream and not m4a, which cannot be read when the app ends before the file is closed. "Busy" (429) means wait. Other failures are tried again, and the owner can try again or delete.
 - **A held message** (the agent is busy or not there) is at the hub, which types it later.
 - **Unread** counts on this device only.
 - **Fields can come and go.** A model reads each field on its own; only an id or a name must be there.
