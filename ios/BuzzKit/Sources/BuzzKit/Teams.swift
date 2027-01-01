@@ -88,8 +88,10 @@ extension Hub {
         struct Body: Encodable, Sendable { var name: String }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return .refused("A team needs a name.") }
-        return await teamChange("POST", "/teams", Body(name: name), done: "Team \(name) made.",
-                                unclear: "Team not confirmed. Look at the team list before trying again.", failed: "Could not make the team")
+        return await once("new team", busy: "A new team is already on its way. Wait for its answer.") {
+            await teamChange("POST", "/teams", Body(name: name), done: "Team \(name) made.",
+                             unclear: "Team not confirmed. Look at the team list before trying again.", failed: "Could not make the team")
+        }
     }
 
     /// Save the fields of the edit that changed; nothing when none did.

@@ -92,6 +92,29 @@ import Testing
         await hub.pause()
     }
 
+    @Test func theLineIsGoneWhenTheLastViewCloses() async {
+        let hub = await live()
+        let input = hub.terminal(of: "stoat")
+        input.open()
+        input.open() // a second window on the same agent
+        input.line = "hunter2"
+        input.close()
+        #expect(input.line == "hunter2")
+        input.close()
+        #expect(input.line.isEmpty && input.problem == nil)
+        input.close() // one close too many changes nothing
+        input.open()
+        input.line = "x"
+        input.close()
+        #expect(input.line.isEmpty && typed().isEmpty)
+        await hub.pause()
+    }
+
+    @Test func aPreviewShowsTheFieldInUse() {
+        let preview = Hub.preview(Snapshot(agents: [Agent(id: "stoat")]))
+        #expect(preview.terminal(of: "stoat").whyNot == nil)
+    }
+
     @Test func theKeysOfTheHarness() async {
         let hub = await live()
         let keys = hub.terminal(of: "stoat").keys

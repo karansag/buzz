@@ -81,6 +81,20 @@ import Testing
         #expect(await hub.createTeam("Hedge") == .refused("Could not make the team: a team named Hedge exists"))
     }
 
+    @Test func twoQuickTapsMakeOneTeam() async throws {
+        let hub = await hubWithTeams()
+        fake.on("/teams") { _ in
+            try await Task.sleep(for: .milliseconds(100))
+            return .json(["ok": true, "team": ["id": 4, "name": "Hedge"]])
+        }
+        async let first = hub.createTeam("Hedge")
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(hub.isCreatingTeam)
+        #expect(await hub.createTeam("Hedge").kind == .refused)
+        #expect(await first == .done("Team Hedge made."))
+        #expect(fake.requests("/teams").count == 1)
+    }
+
     @Test func movingAQueenWarnsFirst() async throws {
         let hub = await hubWithTeams()
         fake.on("/agents/stoat/team") { _ in .json(["ok": true]) }

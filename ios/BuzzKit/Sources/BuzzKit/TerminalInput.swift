@@ -11,8 +11,8 @@ import Observation
 //   have been typed: it is never sent again by itself. The owner checks the
 //   screen first.
 // - Nothing goes out while the app is in the back or the hub is away.
-// - The line is its own. It is kept in memory only, and never mixes with the
-//   chat's draft.
+// - The line is its own. It is kept in memory only, never mixes with the
+//   chat's draft, and is gone when the last view of it closes.
 
 /// The terminal's field and keys for one agent. `Hub.terminal(of:)` gives it.
 @MainActor @Observable public final class TerminalInput {
@@ -49,12 +49,27 @@ import Observation
     static let interrupt = "C-c"
 
     @ObservationIgnored private weak var hub: Hub?
+    /// How many views show this input now: two windows can show one agent.
+    @ObservationIgnored private var views = 0
     @ObservationIgnored var coolDown: Duration = .seconds(2)
     @ObservationIgnored private var coolTask: Task<Void, Never>?
 
     init(_ agent: String, hub: Hub) {
         self.agent = agent
         self.hub = hub
+    }
+
+    /// A view shows the field. Pair each with `close`.
+    public func open() { views += 1 }
+
+    /// A view that showed the field is gone. When it was the last one, what
+    /// was typed goes too: it can be a password.
+    public func close() {
+        views = max(0, views - 1)
+        guard views == 0 else { return }
+        line = ""
+        problem = nil
+        lastSent = nil
     }
 
     /// The menu keys, the answer keys, and the keys of the agent's harness.
@@ -67,7 +82,8 @@ import Observation
     /// Why nothing can be typed now. Nil: it can.
     public var whyNot: String? {
         guard let hub else { return "The hub is gone." }
-        guard hub.isRunning else { return "Buzz is in the back. Nothing is typed." }
+        // A preview has no network: it only shows the field as in use.
+        guard hub.isRunning || hub.isPreview else { return "Buzz is in the back. Nothing is typed." }
         guard case .live = hub.connection else { return "The hub is not connected. Nothing is typed." }
         guard let agent = hub.agent(agent), agent.isRunning else { return "The agent is not running." }
         return nil
