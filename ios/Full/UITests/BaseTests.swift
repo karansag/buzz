@@ -36,6 +36,17 @@ final class PadTests: XCTestCase {
         XCTAssertTrue(task.waitForNonExistence(timeout: 5))
     }
 
+    /// Without the terminal on top: this tells which of the two is slow after a turn.
+    @MainActor
+    func testTurningTheChat() async throws {
+        let app = launch("light-chat")
+        defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
+        try await turn(app, wide: true)
+        element("message-34", in: app)
+        try await turn(app, wide: false)
+        element("message-34", in: app)
+    }
+
     @MainActor
     func testTurningKeepsThePlace() async throws {
         let app = launch("light-chat")
