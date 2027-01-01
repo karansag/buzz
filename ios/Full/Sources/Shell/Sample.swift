@@ -1,0 +1,44 @@
+#if DEBUG
+    import BuzzKit
+    import SwiftUI
+
+    /// Invented data for the UI tests and pictures (`-buzz-sample NAME`). It
+    /// never reads a saved address and never falls back to a real hub.
+    struct Sample: View {
+        let name: String
+        @State private var hub: Hub
+        @State private var navigator: Navigator
+
+        init(name: String) {
+            self.name = name
+            if name.hasPrefix("exercise") {
+                _hub = State(initialValue: Hub(
+                    try! HubAddress("https://hub.example"),
+                    folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: ExerciseHub()))
+            } else {
+                var data = SampleData.snapshot
+                data.supervisor = "Daybreak"
+                data.tabs = ["garden"]
+                data.agents[1].facts.ownerNote = "Ask before changing the gauge"
+                data.agents[0].activity.contextPercent = 41
+                data.agents[4].activity.error = "The model is overloaded"
+                _hub = State(initialValue: Hub.preview(
+                    data, unread: ["Dewdrop": 1, "Daybreak": 1], comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]))
+            }
+            let start: Navigator = switch name {
+            case "chat", "light-chat", "exercise-chat": Navigator(.agents, path: [.chat("Dewdrop")])
+            case "agents": Navigator(.agents)
+            case "chats": Navigator(.chats)
+            case "tasks": Navigator(.tasks)
+            default: Navigator(.overview)
+            }
+            _navigator = State(initialValue: start)
+        }
+
+        var body: some View {
+            Shell(hub: hub, address: "https://hub.example", navigator: navigator) { _ in }
+                .buzzTheme(name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
+                .onAppear { hub.start() }
+        }
+    }
+#endif

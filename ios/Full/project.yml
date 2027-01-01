@@ -1,0 +1,71 @@
+# The full app for iPhone and iPad (../Full.org). Make the project with
+# ../generate.sh from this folder. Files of the simple app are read, not changed.
+name: BuzzFull
+options:
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  BuzzKit:
+    path: ../BuzzKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    GENERATE_INFOPLIST_FILE: YES
+    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "1.0"
+targets:
+  BuzzFull:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+      - path: ../App/PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: ../App/Sources
+        name: Shared
+        includes:
+          - Bee.swift
+          - Components.swift
+          - ConnectView.swift
+          - ExerciseHub.swift
+          - Labels.swift
+          - SampleData.swift
+          - ScreenView.swift
+          - Sending.swift
+          - Theme.swift
+          - Transcript.swift
+          - WebThemes.swift
+    dependencies:
+      - package: BuzzKit
+    settings:
+      base:
+        # A proposal. Nothing is registered with Apple.
+        PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzz.full
+        INFOPLIST_FILE: Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  BuzzFullUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: BuzzFull
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzz.fullUITests
+        TEST_TARGET_NAME: BuzzFull
+schemes:
+  BuzzFull:
+    build:
+      targets:
+        BuzzFull: all
+    run:
+      config: Debug
+    test:
+      preActions:
+        - name: Enable software keyboard
+          script: defaults write com.apple.iphonesimulator ConnectHardwareKeyboard -bool NO
+      targets:
+        - BuzzFullUITests
