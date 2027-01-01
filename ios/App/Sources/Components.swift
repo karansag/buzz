@@ -18,6 +18,7 @@ struct Composer: View {
     var destination: Destination?
     let send: () -> Void
     @FocusState private var focused: Bool
+    @State private var editor = TabletField.Handle()
     @State private var selection: TextSelection?
 
     var body: some View {
@@ -25,11 +26,18 @@ struct Composer: View {
         // Words on their way belong to this text.
         let waits = destination.map { dictation?.isBusy(for: $0) == true } ?? false
         HStack(alignment: .bottom, spacing: 6) {
-            TextField(
-                prompt, text: $text, selection: $selection, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
-            )
-            .focused($focused)
-            .lineLimit(1...6)
+            Group {
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    TabletField(text: $text, prompt: prompt, palette: palette, handle: editor,
+                                dictation: dictation, destination: destination, send: send)
+                } else {
+                    TextField(
+                        prompt, text: $text, selection: $selection, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
+                    )
+                    .focused($focused)
+                    .lineLimit(1...6)
+                }
+            }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .inputSurface(palette, radius: 12)
@@ -47,7 +55,7 @@ struct Composer: View {
             Button {
                 // A cursor may not point into a text that is gone.
                 selection = nil
-                send()
+                if let view = editor.view { view.submit() } else { send() }
                 if text.isEmpty {
                     focused = false
                     if let destination { dictation?.cursors[destination] = nil }
