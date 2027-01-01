@@ -98,7 +98,8 @@ import Observation
         if let under = flight {
             // It may have left before what the caller wants to see.
             await under.value
-            if let next = flight { await next.value; return }
+            // `under` itself can still stand there: its owner has not gone on yet.
+            if let next = flight, next != under { await next.value; return }
         }
         let mine = Task { await look() }
         flight = mine
