@@ -18,9 +18,12 @@ struct ChatRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if showTime {
-                Text(message.date, format: .dateTime.month(.abbreviated).day().hour().minute())
-                    .font(.caption).foregroundStyle(palette.textDim)
+            if showTime || hub.isPinned(message) {
+                HStack(spacing: 6) {
+                    if hub.isPinned(message) { Image(systemName: "pin.fill").foregroundStyle(palette.accent).accessibilityLabel("Pinned") }
+                    Text(message.date, format: .dateTime.month(.abbreviated).day().hour().minute())
+                }
+                .font(.caption).foregroundStyle(palette.textDim)
             }
             if let reply = message.replyTo { QuoteLine(reply: reply, open: opener(reply.id)) }
             // Its links and the button of a code block stay apart for VoiceOver.
@@ -36,11 +39,22 @@ struct ChatRow: View {
             }
             if mine, message.status == .held { cancel }
             ReadAloudButton(hub: hub, message: message)
+            if let problem { Notice(message: problem) }
         }
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(mine ? palette.accent.opacity(0.14) : palette.panel, in: RoundedRectangle(cornerRadius: 10))
         .overlay { if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) } }
-        .answering(canReply ? { answer($0) } : nil, copy: message.text, openReply: message.replyTo.flatMap { opener($0.id) })
+        .answering(canReply ? { answer($0) } : nil, copy: message.text, openReply: message.replyTo.flatMap { opener($0.id) }) {
+            let pinned = hub.isPinned(message)
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                problem = nil
+                Task {
+                    do { try await hub.setPinned(message, !pinned) } catch {
+                        problem = "Could not \(pinned ? "unpin" : "pin") the message. \(error.localizedDescription)"
+                    }
+                }
+            }
+        }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .accessibilityElement(children: .contain)
@@ -73,6 +87,5 @@ struct ChatRow: View {
                     }
                 }
             }
-        if let problem { Notice(message: problem) }
     }
 }

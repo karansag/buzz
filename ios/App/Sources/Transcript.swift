@@ -213,19 +213,24 @@ struct QuoteLine: View {
 extension View {
     /// Reply, Quote and Copy in the long-press menu, a swipe to the right,
     /// and the same as VoiceOver actions. `answer` nil: only Copy.
-    func answering(_ answer: ((_ quoting: Bool) -> Void)?, copy text: String, openReply: (() -> Void)? = nil) -> some View {
-        modifier(Answering(answer: answer, text: text, openReply: openReply))
+    /// `more`: further buttons, in both places.
+    func answering<More: View>(
+        _ answer: ((_ quoting: Bool) -> Void)?, copy text: String, openReply: (() -> Void)? = nil,
+        @ViewBuilder more: () -> More = { EmptyView() }
+    ) -> some View {
+        modifier(Answering(answer: answer, text: text, openReply: openReply, more: more()))
     }
 }
 
-private struct Answering: ViewModifier {
+private struct Answering<More: View>: ViewModifier {
     let answer: ((_ quoting: Bool) -> Void)?
     let text: String
     let openReply: (() -> Void)?
+    let more: More
     @Environment(\.buzz) private var palette
     /// Back to 0 by itself, also when the system breaks the drag off.
     @GestureState private var pull: CGFloat = 0
-    private static let enough: CGFloat = 64
+    private static var enough: CGFloat { 64 }
 
     /// A table, a code block or a formula moves sideways inside the message:
     /// pulling it back must not set a reply. The swipe is for plain texts.
@@ -244,6 +249,7 @@ private struct Answering: ViewModifier {
                     if !text.isEmpty { Button("Quote", systemImage: "text.quote") { answer(true) } }
                 }
                 if !text.isEmpty { Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
+                more
             }
             // As in Messages. Only a clearly sideways pull, so the list still scrolls.
             .offset(x: pull)
@@ -264,6 +270,7 @@ private struct Answering: ViewModifier {
                     if !text.isEmpty { Button("Quote") { answer(true) } }
                 }
                 if let openReply { Button("Show the message it answers", action: openReply) }
+                more
             }
     }
 }

@@ -35,6 +35,10 @@ struct ChatPane: View {
         }
         .contentMargins(.horizontal, margin, for: .scrollContent)
         .onGeometryChange(for: CGFloat.self) { max(0, ($0.size.width - 860) / 2) } action: { margin = $0 }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            let pins = hub.pins(with: name)
+            if !pins.isEmpty { PinStrip(hub: hub, pins: pins) }
+        }
         .task(id: name) { await chat.open() }
         .onDisappear { chat.close() }
         .safeAreaInset(edge: .bottom, spacing: 0) {

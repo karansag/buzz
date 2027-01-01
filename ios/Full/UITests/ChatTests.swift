@@ -54,4 +54,26 @@ final class ChatTests: XCTestCase {
         element("file-Image", in: app).tap()
         XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 20), "Quick Look did not open")
     }
+
+    /// The pins above a chat and on the page of all chats, and its search.
+    @MainActor
+    func testChatsAndPins() {
+        let app = launch("chats")
+        defer { app.terminate() }
+        element("pin-90", in: app)
+        element("chat-Dewdrop", in: app)
+        if isPad { picture("pad-chats") } else { picture("phone-chats") }
+
+        let field = app.searchFields["Search all your chats"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 12))
+        type("GAUGE", into: field, in: app)
+        let found = element("chat-Seedling", in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["chat-Dewdrop"].waitForNonExistence(timeout: 12))
+        if isPad { picture("pad-chats-search") } else { picture("phone-chats-search") }
+        found.tap()
+        element("pinned-90", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Pinned"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Unpin"].exists)
+        if isPad { picture("pad-pin") } else { picture("phone-pin") }
+    }
 }

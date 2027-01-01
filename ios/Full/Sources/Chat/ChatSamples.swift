@@ -25,6 +25,7 @@
 
                 I asked in PR #12.
                 """, date: .now.addingTimeInterval(-30)))
+            pins = messages.filter { [90, 33].contains($0.id) }.sorted { $0.id > $1.id }
         }
     }
 #endif
