@@ -8,12 +8,12 @@ struct AgentMenu: View {
     let hub: Hub
     let agent: Agent
     @Binding var showsPeers: Bool
+    /// Owned by the page: the menu goes away with a retired agent, the answer must not.
+    @Binding var result: ControlResult?
     let showDetails: () -> Void
     @State private var asking: AgentAction?
     @State private var moving: TeamMove?
     @State private var sheet: Sheet?
-    /// Owned by the page: the menu goes away with a retired agent, the answer must not.
-    @Binding var result: ControlResult?
     @Environment(\.buzz) private var palette
 
     private enum Sheet: String, Identifiable {
