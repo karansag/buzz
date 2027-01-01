@@ -1,0 +1,449 @@
+import Foundation
+import Observation
+
+/// Who a task is for.
+public enum TaskTarget: Hashable, Sendable, Codable {
+    case nobody, agent(String), team(Int)
+}
+
+/// A task the owner is writing. It is kept on the device until the hub has it.
+public struct NewTask: Hashable, Sendable, Codable {
+    public var title = ""
+    public var details = ""
+    public var target = TaskTarget.nobody
+    /// The team whose list it was made from: an agent's task then counts for it.
+    public var team: Int?
+    /// The names the hub gave to its uploaded files.
+    public var attachments: [String] = []
+    /// It went out once, and no answer came.
+    public fileprivate(set) var attempt: Attempt?
+
+    public struct Attempt: Hashable, Sendable, Codable {
+        var title: String, details: String?
+        /// The newest task before it went out. The hub never uses a number twice.
+        var after: Int
+    }
+
+    public init(title: String = "", details: String = "", target: TaskTarget = .nobody, team: Int? = nil, attachments: [String] = []) {
+        self.title = title
+        self.details = details
+        self.target = target
+        self.team = team
+        self.attachments = attachments
+    }
+
+    public var canSend: Bool { title.trimmed != nil }
+    public var isEmpty: Bool { title.trimmed == nil && details.trimmed == nil && attachments.isEmpty && attempt == nil }
+}
+
+/// Where a new task is written. Each place has its own draft.
+public enum NewTaskPlace: Hashable, Sendable {
+    case anywhere, agent(String), team(Int)
+
+    var fileName: String {
+        switch self {
+        case .anywhere: "any.json"
+        case .agent(let name): "agent-" + HubClient.escaped(name) + ".json"
+        case .team(let id): "team-\(id).json"
+        }
+    }
+}
+
+/// Everything the owner can do with a task, besides a comment.
+///
+/// None of these requests has an id, so the hub cannot see that one comes
+/// twice. Each goes out once. When its answer is lost, the task is read again:
+/// if it is as asked, the action counts as done, else as `notConfirmed`.
+/// A request does not stop when its view goes away.
+@MainActor @Observable public final class TaskActions {
+    /// The tasks with a request on the way: their buttons wait.
+    public private(set) var busy: Set<Int> = []
+    public private(set) var isCreating = false
+
+    public enum Problem: Error, Hashable, Sendable {
+        /// The one before is still on the way.
+        case busy
+        /// The hub could not be asked first. Nothing was sent.
+        case notSent(HubError)
+        /// The hub said no. Nothing changed.
+        case refused(String)
+        /// No clear answer, and the task is not as asked, or could not be
+        /// read. It may still happen. Look before doing it again.
+        case notConfirmed(HubError)
+        /// Completing a task takes a note: how to check the result.
+        case needsNote
+        /// Someone else changed the title or the text. Here is how they are now.
+        case changed(BuzzTask)
+        /// The new task of the last attempt is there after all, but the draft
+        /// has other words by now.
+        case madeBefore(BuzzTask)
+        case gone
+        /// This device could not save the draft. Nothing was sent.
+        case notSaved(String)
+    }
+
+    @ObservationIgnored private let client: HubClient
+    @ObservationIgnored private let storage: Storage
+    private var drafts: [NewTaskPlace: NewTask] = [:]
+    /// The last ping of each task that this device knows of.
+    private var pings: [Int: Date] = [:]
+    /// Tells the hub's other parts about a task as it is now, or that it is gone (nil).
+    @ObservationIgnored var onChange: (Int, BuzzTask?) -> Void = { _, _ in }
+
+    init(_ client: HubClient, storage: Storage) {
+        self.client = client
+        self.storage = storage
+    }
+
+    // MARK: A new task
+
+    public func draft(for place: NewTaskPlace) -> NewTask? {
+        if let draft = drafts[place] { return draft.isEmpty ? nil : draft }
+        return storage.read(place.fileName)
+    }
+
+    public func keep(_ draft: NewTask, for place: NewTaskPlace) throws(Problem) {
+        drafts[place] = draft
+        do {
+            if draft.isEmpty { try storage.remove(place.fileName) } else { try storage.write(draft, place.fileName) }
+        } catch { throw .notSaved(error.localizedDescription) }
+    }
+
+    /// Make the task of this draft, and forget the draft. With a draft whose
+    /// answer was lost, the hub is asked first if that task is there.
+    public func create(_ draft: NewTask, from place: NewTaskPlace) async throws(Problem) -> BuzzTask {
+        guard !isCreating else { throw .busy }
+        guard let title = draft.title.trimmed else { throw .refused("A task needs a title.") }
+        isCreating = true
+        defer { isCreating = false }
+        return try await finish { [self] () async throws(Problem) in
+            var draft = draft
+            let details = draft.details.trimmed
+            if let last = draft.attempt {
+                if let made = try await find(last) {
+                    draft.attempt = nil
+                    guard made.title == title, made.details?.trimmed == details else {
+                        try keep(draft, for: place)
+                        throw .madeBefore(made)
+                    }
+                    forget(place)
+                    onChange(made.id, made)
+                    return made
+                }
+            }
+            let attempt = NewTask.Attempt(title: title, details: details, after: try await newest())
+            draft.attempt = attempt
+            // Before it goes out: the app may end before the answer comes.
+            try keep(draft, for: place)
+
+            var fields: [String: Field] = ["title": .text(title), "description": .of(details), "attachments": .list(draft.attachments)]
+            switch draft.target {
+            case .nobody: if let team = draft.team { fields["team_id"] = .number(team) }
+            case .team(let id): fields["team_id"] = .number(id)
+            case .agent(let name):
+                fields["assignee"] = .text(name)
+                if let team = draft.team { fields["team_id"] = .number(team) }
+            }
+            var made: BuzzTask?
+            switch await send("POST", "/tasks", fields) {
+            case .done(let reply):
+                made = Self.task(in: reply)
+                if made == nil { made = try? await find(attempt) }
+                guard made != nil else { throw .notConfirmed(.notBuzz(status: reply.status)) }
+            case .refused(_, let words):
+                draft.attempt = nil
+                try? keep(draft, for: place)
+                throw .refused(words)
+            case .unclear(let why):
+                made = try? await find(attempt)
+                guard made != nil else { throw .notConfirmed(why) }
+            }
+            forget(place)
+            onChange(made!.id, made)
+            return made!
+        }
+    }
+
+    private func forget(_ place: NewTaskPlace) { try? keep(NewTask(), for: place) }
+
+    private func newest() async throws(Problem) -> Int {
+        struct Answer: Decodable { var ids: [Int] }
+        do { return try await client.get("/tasks/ids", as: Answer.self).ids.max() ?? 0 } catch { throw .notSent(HubError(error)) }
+    }
+
+    private func find(_ attempt: NewTask.Attempt) async throws(Problem) -> BuzzTask? {
+        do {
+            for task in try await client.allTasks() where task.id > attempt.after && task.title == attempt.title {
+                // A finished one comes without its text.
+                let whole = task.needsText ? try await client.task(task.id) : task
+                if whole.details?.trimmed == attempt.details { return whole }
+            }
+            return nil
+        } catch { throw .notSent(HubError(error)) }
+    }
+
+    // MARK: Changes
+
+    public func assign(_ task: BuzzTask, to target: TaskTarget) async throws(Problem) -> BuzzTask {
+        switch target {
+        // The hub keeps a task's team when it goes to an agent.
+        case .agent(let name): try await change(task.id, ["assignee": .text(name)]) { $0.assignee == name }
+        case .team(let id): try await change(task.id, ["team_id": .number(id), "assignee": .none]) { $0.teamID == id && $0.assignee == nil }
+        case .nobody: try await change(task.id, ["assignee": .none, "team_id": .none]) { $0.assignee == nil && $0.teamID == nil }
+        }
+    }
+
+    /// Mark an open task as picked up. Somebody must have it.
+    public func start(_ task: BuzzTask) async throws(Problem) -> BuzzTask {
+        guard task.hasHolder else { throw .refused("Assign this task first.") }
+        return try await change(task.id, ["status": .text("picked_up")]) { $0.status == .pickedUp }
+    }
+
+    /// A task that has a note keeps it, unless the owner writes another.
+    public func complete(_ task: BuzzTask, note: String? = nil) async throws(Problem) -> BuzzTask {
+        guard let note = note?.trimmed else {
+            guard task.note?.trimmed != nil else { throw .needsNote }
+            return try await change(task.id, ["status": .text("done")]) { $0.status == .done }
+        }
+        return try await change(task.id, ["status": .text("done"), "note": .text(note)]) { $0.status == .done && $0.note == note }
+    }
+
+    public func reopen(_ task: BuzzTask) async throws(Problem) -> BuzzTask {
+        let status: BuzzTask.Status = task.hasHolder ? .pickedUp : .open
+        return try await change(task.id, ["status": .text(status.rawValue)]) { $0.status == status }
+    }
+
+    /// Save a new title and text. `original` is the task as it was when the
+    /// owner began; if it has changed since, nothing is sent.
+    public func edit(_ original: BuzzTask, title: String, details: String) async throws(Problem) -> BuzzTask {
+        guard let title = title.trimmed else { throw .refused("A task needs a title.") }
+        guard !original.needsText else { throw .refused("The text of this task is not loaded yet.") }
+        let details = details.trimmed
+        func isSaved(_ task: BuzzTask) -> Bool { task.title == title && task.details?.trimmed == details }
+        return try await alone(original.id) { [self] () async throws(Problem) in
+            let now: BuzzTask
+            do { now = try await client.task(original.id) } catch { throw Self.reading(HubError(error)) }
+            onChange(now.id, now)
+            if isSaved(now) { return now }
+            guard now.title == original.title, now.details == original.details else { throw .changed(now) }
+            var fields: [String: Field] = [:]
+            if now.title != title { fields["title"] = .text(title) }
+            if now.details?.trimmed != details { fields["description"] = .of(details) }
+            return try await patch(original.id, fields, isDone: isSaved)
+        }
+    }
+
+    /// Delete a task for ever. The view asks first.
+    public func trash(_ task: BuzzTask) async throws(Problem) {
+        let id = task.id
+        try await alone(id) { [self] () async throws(Problem) in
+            switch await send("DELETE", "/tasks/\(id)") {
+            case .done: break
+            case .refused(404, _): break // it is gone
+            case .refused(_, let words): throw .refused(words)
+            case .unclear(let why):
+                do {
+                    let task = try await client.task(id)
+                    onChange(id, task)
+                    throw Problem.notConfirmed(why)
+                } catch {
+                    guard case .refused(404, _) = HubError(error) else { throw .notConfirmed(why) }
+                }
+            }
+            onChange(id, nil)
+        }
+    }
+
+    // MARK: Ping
+
+    public enum PingState: Hashable, Sendable {
+        /// Only a task in progress can be asked about.
+        case never
+        case nobody
+        case offline(String)
+        /// Asked at this time. The hub takes one in ten minutes.
+        case asked(Date)
+        case ready(String)
+    }
+
+    /// `thread` has the newest ping when the polled task does not show it yet.
+    public func pingState(of task: BuzzTask, in snapshot: Snapshot?, thread: TaskThread? = nil, at now: Date = .now) -> PingState {
+        guard task.status == .pickedUp else { return .never }
+        let last = [task.lastPing, pings[task.id], thread?.comments.last(where: \.isPing)?.date].compactMap(\.self).max()
+        if let last, now.timeIntervalSince(last) < Self.pingInterval { return .asked(last) }
+        guard let name = task.holder(in: snapshot?.teams ?? []) else { return .nobody }
+        if let agent = snapshot?.agents.first(where: { $0.id == name }), agent.status == .stopped { return .offline(name) }
+        return .ready(name)
+    }
+
+    static let pingInterval: TimeInterval = 600
+
+    /// Ask the task's holder to write on its thread how it goes. The answer
+    /// is a line to show, when there is something to know.
+    public func ping(_ task: BuzzTask) async throws(Problem) -> String? {
+        struct Answer: Decodable {
+            struct Delivery: Decodable { var ok: Bool, status: String?, recipient: String? }
+            var comment: Comment, delivery: Delivery
+        }
+        struct Recent: Decodable { struct Detail: Decodable { var last_ping_at: Date }; var detail: Detail }
+        let id = task.id
+        return try await alone(id) { [self] () async throws(Problem) in
+            @MainActor func unclear(_ why: HubError) async throws(Problem) -> String? {
+                guard let now = try? await client.task(id) else { throw .notConfirmed(why) }
+                onChange(id, now)
+                guard let ping = now.lastPing, ping > task.lastPing ?? .distantPast, ping > pings[id] ?? .distantPast else { throw .notConfirmed(why) }
+                pings[id] = ping
+                return "Asked, but it is not known if the agent got it."
+            }
+            let reply: HubReply
+            do { reply = try await client.ask("POST", "/tasks/\(id)/ping", [String: Field]()) } catch { return try await unclear(HubError(error)) }
+            switch Reply(reply) {
+            case .done:
+                guard let answer = try? JSONDecoder.buzz.decode(Answer.self, from: reply.body) else { return try await unclear(.notBuzz(status: reply.status)) }
+                pings[id] = answer.comment.date
+                let name = answer.delivery.recipient ?? "the agent"
+                if answer.delivery.ok { return nil }
+                return switch answer.delivery.status {
+                case "unknown": "Asked, but it is not known if \(name) got it."
+                case "held": "Saved. The hub delivers it when \(name) is ready."
+                default: "Saved on the thread, but not delivered to \(name)."
+                }
+            case .refused(_, let words): throw .refused(words)
+            case .unclear(let why):
+                // 429 is clear here: somebody asked less than ten minutes ago.
+                if reply.status == 429, let recent = try? JSONDecoder.buzz.decode(Recent.self, from: reply.body) {
+                    pings[id] = recent.detail.last_ping_at
+                    return "Somebody has asked a short time ago."
+                }
+                return try await unclear(why)
+            }
+        }
+    }
+
+    // MARK: -
+
+    private enum Reply {
+        case done(HubReply), refused(Int, String), unclear(HubError)
+
+        init(_ reply: HubReply) {
+            if (200..<300).contains(reply.status) { self = .done(reply); return }
+            let error = HubError(status: reply.status, body: reply.body)
+            if !error.isUnclear, case .refused(let status, let words) = error { self = .refused(status, words) } else { self = .unclear(error) }
+        }
+    }
+
+    private func send(_ method: String, _ path: String, _ fields: [String: Field]? = nil) async -> Reply {
+        do { return Reply(try await client.ask(method, path, fields)) } catch { return .unclear(HubError(error)) }
+    }
+
+    private func change(_ id: Int, _ fields: [String: Field], isDone: @escaping @MainActor (BuzzTask) -> Bool) async throws(Problem) -> BuzzTask {
+        try await alone(id) { [self] () async throws(Problem) in try await patch(id, fields, isDone: isDone) }
+    }
+
+    private func patch(_ id: Int, _ fields: [String: Field], isDone: @MainActor (BuzzTask) -> Bool) async throws(Problem) -> BuzzTask {
+        let why: HubError
+        switch await send("PATCH", "/tasks/\(id)", fields) {
+        case .done(let reply):
+            if let task = Self.task(in: reply) { onChange(id, task); return task }
+            why = .notBuzz(status: reply.status)
+        case .refused(404, let words) where words == "unknown task":
+            onChange(id, nil)
+            throw .gone
+        case .refused(_, let words): throw .refused(words)
+        case .unclear(let error): why = error
+        }
+        guard let now = try? await client.task(id) else { throw .notConfirmed(why) }
+        onChange(id, now)
+        guard isDone(now) else { throw .notConfirmed(why) }
+        return now
+    }
+
+    private static func reading(_ error: HubError) -> Problem {
+        if case .refused(404, _) = error { return .gone }
+        return .notSent(error)
+    }
+
+    private static func task(in reply: HubReply) -> BuzzTask? {
+        struct Answer: Decodable { var task: BuzzTask }
+        return try? JSONDecoder.buzz.decode(Answer.self, from: reply.body).task
+    }
+
+    private func alone<T: Sendable>(_ id: Int, _ work: @escaping @MainActor () async throws(Problem) -> T) async throws(Problem) -> T {
+        guard !busy.contains(id) else { throw .busy }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        return try await finish(work)
+    }
+
+    /// To its end, also when the view that asked is gone.
+    private func finish<T: Sendable>(_ work: @escaping @MainActor () async throws(Problem) -> T) async throws(Problem) -> T {
+        let all = Task { () async -> Result<T, Problem> in
+            do throws(Problem) { return .success(try await work()) } catch { return .failure(error) }
+        }
+        return try await all.value.get()
+    }
+
+    /// A field of a request. `none` is sent as null, which clears it.
+    private enum Field: Encodable, Sendable {
+        case text(String), number(Int), list([String]), none
+
+        static func of(_ text: String?) -> Field { text.map { .text($0) } ?? .none }
+
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.singleValueContainer()
+            switch self {
+            case .text(let text): try c.encode(text)
+            case .number(let number): try c.encode(number)
+            case .list(let list): try c.encode(list)
+            case .none: try c.encodeNil()
+            }
+        }
+    }
+}
+
+extension TaskActions.Problem: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .busy: "The last change is still on its way."
+        case .notSent(let why): "Nothing was sent. " + why.localizedDescription
+        case .refused(let words): words
+        case .notConfirmed(let why): "Not confirmed. " + why.localizedDescription + " Look at the task before you do it again."
+        case .needsNote: "Write how to check the result."
+        case .changed: "The title or the text was changed meanwhile. Your words are still here."
+        case .madeBefore(let task): "The task you sent before was made: #\(task.id). Your new words are still here."
+        case .gone: "This task is gone."
+        case .notSaved(let why): "This device could not save it, so nothing was sent. " + why
+        }
+    }
+}
+
+extension BuzzTask {
+    var hasHolder: Bool { assignee != nil || teamID != nil }
+
+    /// Who has it: its agent, else the queen of its team.
+    public func holder(in teams: [Team]) -> String? { assignee ?? teams.first { $0.id == teamID }?.queen }
+
+    public var target: TaskTarget { assignee.map { .agent($0) } ?? teamID.map { .team($0) } ?? .nobody }
+
+    /// For how many hours a task in progress has had no word, from four on.
+    public func quietHours(at now: Date = .now) -> Int? {
+        guard status == .pickedUp else { return nil }
+        let hours = Int(now.timeIntervalSince(max(updated, lastReply ?? .distantPast)) / 3600)
+        return hours >= 4 ? hours : nil
+    }
+}
+
+extension HubAddress {
+    /// The page's address of a task, or of one comment on it.
+    public func page(ofTask id: Int, comment: Int? = nil) -> URL {
+        URL(string: url.absoluteString + "/#/tasks?q=%23\(id)" + (comment.map { "&comment=\($0)" } ?? ""))!
+    }
+}
+
+extension String {
+    /// Without the space around it. Nil when nothing is left.
+    var trimmed: String? {
+        let text = trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+}

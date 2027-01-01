@@ -16,6 +16,8 @@ import Observation
 
     public let drafts: Drafts
     public let outbox: Outbox
+    public let taskActions: TaskActions
+    public let taskList: TaskList
 
     public enum Connection: Hashable, Sendable {
         /// No answer yet since `start`.
@@ -239,11 +241,18 @@ import Observation
         client = HubClient(address, transport: transport)
         drafts = Drafts(storage.within("drafts"))
         outbox = Outbox(storage.within("outbox"), client: isPreview ? nil : client, timing: timing)
+        taskActions = TaskActions(client, storage: storage.within("task-drafts"))
+        taskList = TaskList(isPreview ? nil : client)
         marks = storage.read("read.json") ?? ReadMarks()
         if let saved = storage.within("cache").read("state.json", as: Saved.self) {
             snapshot = saved.snapshot
             latest = saved.latest
             summarize()
+        }
+        taskActions.onChange = { [weak self] id, task in
+            guard let self else { return }
+            taskList.note(id, task)
+            Task { await self.refresh() }
         }
         outbox.onSent = { [weak self] item, note in
             guard let self else { return }
@@ -301,6 +310,7 @@ import Observation
             try? storage.write(marks, "read.json")
         }
         for thread in threads.values { thread.take(next) }
+        taskList.take(next)
         summarize()
         outbox.settle(Set(next.messages.compactMap(\.clientID)))
         if connection != .live { connection = .live; wakeOnAnswer = true }
