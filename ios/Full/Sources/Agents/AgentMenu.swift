@@ -12,7 +12,8 @@ struct AgentMenu: View {
     @State private var asking: AgentAction?
     @State private var moving: TeamMove?
     @State private var sheet: Sheet?
-    @State private var result: ControlResult?
+    /// Owned by the page: the menu goes away with a retired agent, the answer must not.
+    @Binding var result: ControlResult?
     @Environment(\.buzz) private var palette
 
     private enum Sheet: String, Identifiable {
@@ -88,7 +89,6 @@ struct AgentMenu: View {
             }
             .buzzTheme(palette)
         }
-        .resultAlert($result)
     }
 
     /// A queen leaving its team asks first; another move goes at once.

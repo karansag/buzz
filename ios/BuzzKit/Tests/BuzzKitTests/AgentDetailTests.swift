@@ -95,6 +95,21 @@ import Testing
         #expect(fake.requests("/agents/spawn").count == 6)
     }
 
+    @Test func wordsOutliveTheirForm() async {
+        let hub = await hubWithAgents()
+        let kept = hub.keptWords
+        #expect(kept["note stoat", saved: "old"] == "old" && !kept.isChanged("note stoat"))
+        kept["note stoat", saved: "old"] = "half a thou"
+        // A new view of the form, later: the words are still there.
+        #expect(hub.keptWords["note stoat", saved: "old"] == "half a thou" && hub.keptWords.isChanged("note stoat"))
+        // Back to what is saved: nothing is kept.
+        kept["note stoat", saved: "old"] = "old"
+        #expect(!kept.isChanged("note stoat"))
+        kept["note stoat", saved: "old"] = "new"
+        kept.forget("note stoat")
+        #expect(kept["note stoat", saved: "new"] == "new" && !kept.isChanged("note stoat"))
+    }
+
     @Test func twoQuickTapsStartOneAgent() async throws {
         let hub = await hubWithAgents()
         fake.on("/agents/spawn") { _ in

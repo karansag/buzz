@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 // The agent's details sheet and the new-agent sheet: the owner's note, the
 // kept status lines, the model, and starting a new agent.
@@ -233,4 +234,27 @@ extension Hub {
         await refresh()
         return result
     }
+}
+
+/// Words the owner writes in a form, such as a note or a team's objective.
+/// They outlive the form's view (a row that scrolls away, a sheet that
+/// closes, a window that turns) until the hub has them. In memory only.
+@MainActor @Observable public final class KeptWords {
+    private var words: [String: String] = [:]
+
+    /// What the owner wrote, or the saved value while they wrote nothing else.
+    public subscript(key: String, saved saved: String) -> String {
+        get { words[key] ?? saved }
+        set { words[key] = newValue == saved ? nil : newValue }
+    }
+
+    /// The owner wrote something that is not saved.
+    public func isChanged(_ key: String) -> Bool { words[key] != nil }
+
+    /// The hub has them now.
+    public func forget(_ key: String) { words[key] = nil }
+}
+
+extension Hub {
+    public var keptWords: KeptWords { part("kept words") { KeptWords() } }
 }

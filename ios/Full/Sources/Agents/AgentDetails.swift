@@ -59,17 +59,22 @@ struct AgentDetails: View {
 private struct NoteEditor: View {
     let hub: Hub
     let agent: Agent
-    @State private var text = ""
     @State private var saving = false
     @State private var result: ControlResult?
     @Environment(\.buzz) private var palette
 
+    private var key: String { "note \(agent.id)" }
+    private var saved: String { hub.agent(agent.id)?.facts.ownerNote ?? "" }
+    /// Kept by the hub object: it outlives this row and the sheet.
+    private var text: String { hub.keptWords[key, saved: saved] }
+
     var body: some View {
-        let saved = agent.facts.ownerNote ?? ""
-        TextField("A line about \(agent.id), for you", text: $text, axis: .vertical)
+        let saved = saved
+        let text = text
+        TextField("A line about \(agent.id), for you", text: Binding(get: { hub.keptWords[key, saved: saved] },
+                                                                  set: { hub.keptWords[key, saved: saved] = $0 }), axis: .vertical)
             .lineLimit(1...5)
             .disabled(saving)
-            .onAppear { text = saved }
             .accessibilityIdentifier("owner-note")
         if text.count > Hub.noteLimit {
             Text("\(text.count) of \(Hub.noteLimit) characters").foregroundStyle(palette.danger)
@@ -79,7 +84,7 @@ private struct NoteEditor: View {
                 .disabled(saving || text == saved || text.count > Hub.noteLimit)
                 .accessibilityIdentifier("save-note")
             Spacer()
-            if !saved.isEmpty { Button("Clear", role: .destructive) { text = ""; save("") }.disabled(saving) }
+            if !saved.isEmpty { Button("Clear", role: .destructive) { save("") }.disabled(saving) }
         }
         .buttonStyle(.borderless)
         if let result { ResultRow(result: result) }
@@ -88,7 +93,10 @@ private struct NoteEditor: View {
     private func save(_ value: String) {
         saving = true
         Task {
-            result = await hub.setOwnerNote(value, for: agent.id)
+            let outcome = await hub.setOwnerNote(value, for: agent.id)
+            // Kept until the hub has it; after a no or an unclear answer the words stay.
+            if outcome.kind == .done { hub.keptWords.forget(key) }
+            result = outcome
             saving = false
         }
     }

@@ -151,10 +151,11 @@ struct SwitchSheet: View {
                         }
                     }
                 }
+                .disabled(controls.busy != nil)
                 switch planning {
                 case .plan(let action)?:
                     if case .switchHarness(let plan) = action.kind, plan.returns == true || choice.convert {
-                        Toggle("Convert the conversation instead", isOn: $choice.convert)
+                        Toggle("Convert the conversation instead", isOn: $choice.convert).disabled(controls.busy != nil)
                     }
                     PlanRows(action: action)
                     Section {

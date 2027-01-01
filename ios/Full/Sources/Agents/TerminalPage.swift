@@ -50,8 +50,8 @@ struct TerminalBar: View {
                     .foregroundStyle(palette.typed)
                     .lineLimit(1)
                     .fixedSize()
-                TerminalField(text: $field.line, placeholder: "Type into \(agent)'s terminal", color: UIColor(palette.termFg),
-                              isEnabled: !input.isBusy) { send(input) }
+                // It stays on while a line goes, so the keyboard stays up; a second send is refused.
+                TerminalField(text: $field.line, placeholder: "Type into \(agent)'s terminal", color: UIColor(palette.termFg)) { send(input) }
                     .frame(minHeight: 36)
                 Button("Enter") { send(input) }
                     .buttonStyle(.borderedProminent)
@@ -86,7 +86,6 @@ private struct TerminalField: UIViewRepresentable {
     @Binding var text: String
     let placeholder: String
     let color: UIColor
-    let isEnabled: Bool
     let submit: () -> Void
 
     func makeUIView(context: Context) -> UITextField {
@@ -116,7 +115,6 @@ private struct TerminalField: UIViewRepresentable {
         field.placeholder = placeholder
         field.accessibilityLabel = placeholder
         field.textColor = color
-        field.isEnabled = isEnabled
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

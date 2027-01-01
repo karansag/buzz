@@ -9,6 +9,7 @@ struct AgentPage: View {
     @State private var showsDetails = false
     @State private var peerAgent: String?
     @State private var isFinding = false
+    @State private var result: ControlResult?
 
     var body: some View {
         let agent = hub.canMessage(name) ? hub.agent(name) : nil
@@ -36,11 +37,12 @@ struct AgentPage: View {
                             .accessibilityIdentifier("open-terminal")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        AgentMenu(hub: hub, agent: agent, showsPeers: Binding(get: { peers }, set: { peerAgent = $0 ? name : nil })) { showsDetails = true }
+                        AgentMenu(hub: hub, agent: agent, showsPeers: Binding(get: { peers }, set: { peerAgent = $0 ? name : nil }), result: $result) { showsDetails = true }
                     }
                 }
             }
             .sheet(isPresented: $isFinding) { FindPage(hub: hub, name: name).buzzTheme(palette) }
+            .resultAlert($result)
             .sheet(isPresented: $showsDetails) {
                 if let agent { AgentDetails(hub: hub, agent: agent).buzzTheme(palette) }
             }
