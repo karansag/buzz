@@ -32,6 +32,12 @@ def check(app, build):
     icon = info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})
     require(icon.get("CFBundleIconName") == "AppIcon" and (app / "Assets.car").is_file(), "app icon")
     require(not any(app.rglob("*.xctest")), "test bundle in app")
+    # Without its font the library ends the app at the first formula.
+    fonts = app / "SwiftMath_SwiftMath.bundle/mathFonts.bundle"
+    for kind in ("otf", "plist"):
+        require((fonts / f"latinmodern-math.{kind}").is_file(), "font for formulas")
+    licenses = app / "Licenses.txt"
+    require(licenses.is_file() and "SwiftMath" in licenses.read_text(), "licences")
     manifest = app / "PrivacyInfo.xcprivacy"
     require(manifest.is_file(), "missing privacy manifest")
     privacy = plistlib.loads(manifest.read_bytes())
