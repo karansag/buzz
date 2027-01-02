@@ -113,11 +113,14 @@ private struct ModelEditor: View {
     let agent: Agent
     @State private var model = ""
     @State private var known: [String] = []
-    @State private var changing = false
     @State private var result: ControlResult?
 
     var body: some View {
         let switches = Hub.modelSwitching.contains(agent.harness.lowercased())
+        // The agent's lock: it outlives this sheet, and Stop, Restart and
+        // Switch wait for it too.
+        let controls = hub.controls(of: agent.id)
+        let changing = controls.busy != nil
         HStack {
             TextField("Model", text: $model)
                 .textInputAutocapitalization(.never)
@@ -133,14 +136,13 @@ private struct ModelEditor: View {
             }
         }
         Button(switches ? "Switch the model" : "Change the label") {
-            changing = true
             Task {
-                result = await hub.changeModel(of: agent.id, to: model)
-                changing = false
+                result = await controls.changeModel(to: model)
+                    ?? .refused("Another action on \(agent.id) is still running.")
             }
         }
         .disabled(changing || model.trimmingCharacters(in: .whitespaces) == (agent.model ?? "") || (switches && !agent.isRunning))
-        if changing { ProgressView(switches ? "Switching…" : "Saving…") }
+        if let doing = controls.busy { ProgressView(doing) }
         if !switches {
             Text("Only the label changes. Switch the real model in the agent's terminal first.").font(.footnote)
         }

@@ -132,7 +132,8 @@ extension Hub {
     public static let modelSwitching = ["claude", "codex", "pi", "agy"]
 
     /// Change the model of an agent's session, or only its label.
-    public func changeModel(of agent: String, to model: String) async -> ControlResult {
+    /// Only through `AgentControls.changeModel(to:)`, which holds the lock.
+    func changeModel(of agent: String, to model: String) async -> ControlResult {
         struct Body: Encodable, Sendable { var model: String }
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let harness = self.agent(agent)?.harness.lowercased() ?? ""

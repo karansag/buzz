@@ -60,6 +60,25 @@ import Testing
         #expect(await hub.changeModel(of: "stoat", to: "haiku") == .refused("Could not change the model of stoat: unknown model"))
     }
 
+    /// One thing at a time happens to an agent: a slow model change holds
+    /// the lock, so a second change or a Stop waits, also from a new sheet.
+    @Test func theModelChangeHoldsTheLock() async throws {
+        let hub = await hubWithAgents()
+        fake.on("/agents/stoat/switch-model") { _ in
+            try await Task.sleep(for: .milliseconds(200))
+            return .json(["ok": true, "model": "sonnet"])
+        }
+        let controls = hub.controls(of: "stoat")
+        let first = Task { await controls.changeModel(to: "sonnet") }
+        await eventually("busy") { controls.busy != nil }
+        #expect(await hub.controls(of: "stoat").changeModel(to: "haiku") == nil)
+        let stop = try #require(controls.ask(.stop))
+        #expect(await controls.perform(stop) == nil)
+        #expect(await first.value == .done("stoat now runs sonnet."))
+        #expect(controls.busy == nil && fake.requests("/agents/stoat/switch-model").count == 1)
+        #expect(fake.requests("/agents/stoat/stop").isEmpty)
+    }
+
     @Test func spawnOptions() async throws {
         let hub = await hubWithAgents()
         fake.on("/api/spawn-options") { _ in
