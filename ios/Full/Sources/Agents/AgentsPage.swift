@@ -16,6 +16,10 @@ struct AgentsPage: View {
                 .listRowBackground(palette.panel)
         }
         .listStyle(.sidebar)
+        // Above the list, so it stays in view while the list scrolls.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SupervisorBar(hub: hub, search: search, selected: false) { navigator[.agents].append(.chat($0)) }
+        }
         .searchable(text: $search, isPresented: $navigator.isFinding, prompt: "Agent or team")
         .refreshable { await hub.refresh() }
         .overlay { if hub.snapshot == nil { ProgressView("Loading agents…") } }
