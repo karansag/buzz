@@ -97,6 +97,14 @@ private func say(_ id: Int, _ name: String = "stoat", rev: Int = 0) -> Message {
         #expect(fake.requests("/tasks/7").count == count)
     }
 
+    /// Also from a hub that sends more than the app asked for.
+    @Test func aCommentIsThereOnce() async throws {
+        fake.on("/tasks/7/comments") { _ in .json(["comments": [70, 71].map { ["id": $0, "author": "stoat", "body": "C", "created_at": $0] }]) }
+        let thread = hub(fake).thread(of: 7)
+        await thread.open(); await thread.reload(); await thread.reload()
+        #expect(thread.comments.map(\.id) == [70, 71])
+    }
+
     /// A comment that is only known from a quote is not on the screen yet.
     @Test func aCommentFurtherUp() async throws {
         serveThread(70)

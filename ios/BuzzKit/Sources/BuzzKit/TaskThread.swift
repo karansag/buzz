@@ -65,7 +65,10 @@ import Observation
                 part = try await $1.thread($0.task, .newest, limit: Self.page)
                 $0.comments = part.comments
                 $0.earlier = part.before
-            } else { $0.comments += part.comments }
+            } else {
+                // The same id twice would leave empty room in the list.
+                $0.comments += part.comments.filter { $0.id > last }
+            }
             return part
         }
     }
