@@ -34,8 +34,12 @@ struct Shell: View {
                 .safeAreaInset(edge: .bottom) { DataSettings(hub: hub) }
                 .buzzTheme(palette)
         }
-        .fullScreenCover(isPresented: Binding(get: { navigator.web != nil }, set: { if !$0 { navigator.web = nil } })) {
-            if let name = navigator.web { WebTabPage(hub: hub, name: name) { navigator.web = nil }.buzzTheme(palette) }
+        .fullScreenCover(isPresented: $navigator.showsWebsite, onDismiss: navigator.websiteDismissed) {
+            if let name = navigator.web {
+                WebTabPage(hub: hub, name: name) { navigator.showsWebsite = false }
+                    .buzzTheme(palette)
+                    .onDisappear(perform: navigator.websiteDisappeared)
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBar(hub: hub) }
         .modifier(HubExtras(hub: hub))

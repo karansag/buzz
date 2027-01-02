@@ -66,7 +66,9 @@ targets:
   BuzzFullUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [UITests]
+    sources:
+      - path: UITests
+      - path: Sources/Shell/Navigator.swift
     dependencies:
       - target: BuzzFull
     settings:

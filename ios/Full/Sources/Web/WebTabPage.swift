@@ -213,6 +213,7 @@ private extension WKWebView {
         <h1>Garden</h1>
         <a id="guide" href="https://guide.example/" target="_blank" rel="noopener">Open field guide</a>
         <button onclick="location.hash = '/overview'">Leave garden</button>
+        <label>Plant <input style="font: inherit" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
         <p id="result">Waiting</p>
         <script>
           setTimeout(() => {
