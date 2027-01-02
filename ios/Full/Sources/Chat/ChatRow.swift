@@ -6,7 +6,10 @@ struct ChatRow: View {
     let hub: Hub
     let message: Message
     let showTime: Bool
+    /// The owner can write in this chat: Reply and Quote.
+    var canReply = false
     @Environment(\.buzz) private var palette
+    @Environment(\.showRow) private var showRow
     @State private var confirming = false
     @State private var cancelling = false
     @State private var problem: String?
@@ -19,10 +22,7 @@ struct ChatRow: View {
                 Text(message.date, format: .dateTime.month(.abbreviated).day().hour().minute())
                     .font(.caption).foregroundStyle(palette.textDim)
             }
-            if let reply = message.replyTo {
-                Label(MessageText.line(reply.text), systemImage: "arrowshape.turn.up.left")
-                    .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
-            }
+            if let reply = message.replyTo { QuoteLine(reply: reply, open: opener(reply.id)) }
             // Its links and the button of a code block stay apart for VoiceOver.
             if !message.text.isEmpty {
                 MessageText(message.text)
@@ -40,13 +40,24 @@ struct ChatRow: View {
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(mine ? palette.accent.opacity(0.14) : palette.panel, in: RoundedRectangle(cornerRadius: 10))
         .overlay { if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) } }
-        .contextMenu {
-            Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
-        }
+        .answering(canReply ? { answer($0) } : nil, copy: message.text, openReply: message.replyTo.flatMap { opener($0.id) })
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("message-\(message.id)")
+        .lit(message.id)
+    }
+
+    private var agent: String { mine ? message.recipient : message.sender }
+
+    private func answer(_ quoting: Bool) {
+        if quoting { hub.quote(message.asQuote, fullText: message.text, in: .agent(agent)) }
+        else { hub.reply(to: message.asQuote, in: .agent(agent)) }
+    }
+
+    /// Only a message in the part of the chat on screen can be shown.
+    private func opener(_ id: Int) -> (() -> Void)? {
+        hub.chat(with: agent).messages.contains { $0.id == id } ? { showRow(id) } : nil
     }
 
     @ViewBuilder private var cancel: some View {

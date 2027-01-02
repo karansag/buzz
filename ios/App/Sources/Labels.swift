@@ -42,6 +42,11 @@ struct MessageRow: View {
     let hub: Hub
     let message: Message
     let showTime: Bool
+    /// The chat's agent, when the owner can write to it.
+    var answerIn: String?
+    /// Open an older message, one not in the chat's part on screen.
+    var openOlder: ((Int) -> Void)?
+    @Environment(\.showRow) private var showRow
     @State private var confirming = false
     @State private var cancelling = false
     @State private var problem: String?
@@ -52,12 +57,20 @@ struct MessageRow: View {
             date: message.date,
             text: message.text,
             mine: message.isFromOwner,
-            reply: message.replyTo?.text,
+            reply: message.replyTo,
             status: message.status.label,
             detail: message.statusReason,
-            hub: hub, files: message.attachments, chat: true, showTime: showTime
+            hub: hub, files: message.attachments, chat: true, showTime: showTime,
+            answer: answerIn.map { agent in
+                { quoting in
+                    if quoting { hub.quote(message.asQuote, fullText: message.text, in: .agent(agent)) }
+                    else { hub.reply(to: message.asQuote, in: .agent(agent)) }
+                }
+            },
+            openReply: openOlder == nil ? nil : message.replyTo.map { reply in { open(reply.id) } }
         )
         .accessibilityIdentifier("message-\(message.id)")
+        .lit(message.id)
         if message.isFromOwner && message.status == .held {
             Button(cancelling ? "Cancelling…" : "Cancel held message", role: .destructive) {
                 confirming = true
@@ -75,6 +88,12 @@ struct MessageRow: View {
             }
             if let problem { Notice(message: problem) }
         }
+    }
+
+    /// In this chat's part on screen: scroll there. Older: a page around it.
+    private func open(_ id: Int) {
+        let agent = message.isFromOwner ? message.recipient : message.sender
+        if hub.chat(with: agent).messages.contains(where: { $0.id == id }) { showRow(id) } else { openOlder?(id) }
     }
 }
 

@@ -23,7 +23,8 @@
                 date: .now.addingTimeInterval(-440)),
             Message(
                 id: 33, from: Message.owner, to: "Dewdrop",
-                "Please make a chart for the field guide.", date: .now.addingTimeInterval(-300)),
+                "Please make a chart for the field guide.", date: .now.addingTimeInterval(-300),
+                replyTo: Message.Quote(id: 32, sender: "Dewdrop", text: "We recorded 124 visits at dawn, up from 108 yesterday.")),
             Message(id: 34, from: "Dewdrop", question, date: .now.addingTimeInterval(-120)),
         ]
         static let comments: [Comment] = [
@@ -33,7 +34,7 @@
             Comment(
                 id: 72, author: "Dewdrop",
                 "The chart now has a row for each meadow. I’m checking the dusk counts.",
-                date: .now.addingTimeInterval(-240)),
+                date: .now.addingTimeInterval(-240), replyTo: 71),
         ]
         private static let starting = Snapshot(
             agents: [
