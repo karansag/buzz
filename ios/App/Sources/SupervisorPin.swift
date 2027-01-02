@@ -16,6 +16,7 @@ struct SupervisorPin: View {
                 .buttonStyle(.plain)
                 .supervisorStyle(selected: selected, base: palette.bg, palette: palette)
                 .accessibilityIdentifier("supervisor-pin")
+                .supervisorBackdrop(palette.bg)
         }
     }
 }

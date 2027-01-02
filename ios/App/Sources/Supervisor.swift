@@ -113,10 +113,9 @@ struct SupervisorRow: View {
 }
 
 extension View {
-    /// The supervisor row's frame of colour: green over `base`, a green edge
-    /// at the left, a line below. Only the row itself: a plain background
-    /// reaches up behind the title bar, and iOS 27 then counts the whole
-    /// height as the row.
+    /// The supervisor row's own colour: green over `base`, a green edge at the
+    /// left, a line below. Only the row itself: a background that reaches up
+    /// behind the title bar makes iOS 27 count the whole height as the row.
     func supervisorStyle(selected: Bool, base: Color, palette: BuzzTheme) -> some View {
         background(palette.ok.opacity(selected ? 0.22 : 0.11), ignoresSafeAreaEdges: [])
             .overlay(alignment: .leading) { palette.ok.frame(width: 3) }
@@ -124,6 +123,14 @@ extension View {
             .background(base, ignoresSafeAreaEdges: [])
             .accessibilityAddTraits(selected ? .isSelected : [])
             .accessibilityHint("Opens the supervisor's chat")
+    }
+
+    /// Behind the row and up behind the title and the search, the plain page
+    /// colour, so no row of the list shows through there. It stands around the
+    /// row, not in it, so the row's frame stays the row.
+    func supervisorBackdrop(_ base: Color) -> some View {
+        VStack(spacing: 0) { self }
+            .background { base.ignoresSafeArea(edges: .top).accessibilityHidden(true) }
     }
 }
 

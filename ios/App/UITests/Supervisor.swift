@@ -46,7 +46,10 @@ final class Supervisor: XCTestCase {
             app.swipeUp()
             app.swipeUp()
             ready(pin, "the supervisor row after scrolling")
-            XCTAssertEqual(pin.frame.minY, top, accuracy: 1)
+            // It may move up (a search field or a large title goes away), never
+            // down, and stays under the title bar.
+            XCTAssertLessThanOrEqual(pin.frame.minY, top + 1, "the supervisor row moved down: \(pin.frame), top was \(top)")
+            if title.exists { XCTAssertGreaterThanOrEqual(pin.frame.minY, title.frame.maxY - 1, "row \(pin.frame) under the title \(title.frame)") }
             snap(light ? "light-supervisor" : "supervisor")
             if !light {
                 ready(find("sample-agents", in: app)).tap()

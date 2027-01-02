@@ -21,7 +21,10 @@ final class SupervisorTests: XCTestCase {
         let top = bar.frame.minY
         // On the iPad the middle of the window is the page: swipe the side list itself.
         if pad { element("agent-Dewdrop", in: app).swipeUp() } else { app.swipeUp() }
-        XCTAssertEqual(bar.frame.minY, top, accuracy: 1)
+        // It may move up (the search field goes away when the list scrolls),
+        // never down, and stays under the title bar.
+        XCTAssertLessThanOrEqual(bar.frame.minY, top + 1, "the supervisor row moved down: \(bar.frame), top was \(top)")
+        if title.exists { XCTAssertGreaterThanOrEqual(bar.frame.minY, title.frame.maxY - 1, "row \(bar.frame) under the title \(title.frame)") }
         ready(bar, "the supervisor row after scrolling")
         if pad { picture("pad-supervisor") } else { picture("phone-supervisor") }
 
