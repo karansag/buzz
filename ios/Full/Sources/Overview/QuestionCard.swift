@@ -11,7 +11,12 @@ struct QuestionCard: View {
     @State private var problem: String?
     @State private var isClosing = false
 
-    private var closable: [Question] { card.questions.filter(\.canClose) }
+    // A row can stay in place while its source is replaced. Never close
+    // a different question or act on an old version of the same question.
+    private var current: [Question] {
+        hub.questions.filter { $0.agent == card.agent && $0.message.id == card.messageID }
+    }
+    private var closable: [Question] { card.questions == current ? card.questions.filter(\.canClose) : [] }
     /// Words in the field: closing would leave them without a question.
     private var canClose: Bool { !closable.isEmpty && !isClosing && hub.drafts[card.id].isBlank }
 
@@ -48,6 +53,10 @@ struct QuestionCard: View {
             } else {
                 Text("This sender cannot receive replies.").font(.footnote)
                 Text(hub.drafts[card.id].text).textSelection(.enabled)
+            }
+            if !card.questions.isEmpty && current.isEmpty {
+                Text("This reply still goes to the earlier message.").font(.footnote)
+                    .accessibilityIdentifier("earlier-answer")
             }
             if let problem { Notice(message: problem) }
             ViewThatFits(in: .horizontal) {

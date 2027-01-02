@@ -144,9 +144,24 @@ import Observation
         place = .page(next)
     }
 
-    /// Put the cursor in the search field for agents.
-    func find() {
+    func currentChat(narrow: Bool) -> String? {
+        guard web == nil, !showsSettings, !narrow || task == nil,
+              case .chat(let name)? = self[page].last else { return nil }
+        return name
+    }
+
+    func switchAgent(from current: String, to next: String, narrow: Bool) {
+        guard currentChat(narrow: narrow) == current, current != next else { return }
+        isFinding = false
+        self[page] = Array(self[page].dropLast()) + [.chat(next)]
+    }
+
+    func find(narrow: Bool) {
         guard web == nil else { return }
+        if narrow {
+            page = .agents
+            self[.agents] = []
+        }
         showsSideList = true
         isFinding = true
     }

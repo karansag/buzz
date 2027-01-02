@@ -106,11 +106,7 @@ struct AgentSections<Value: Hashable>: View {
         }
         var rest = snapshot.agents.filter { agent in !snapshot.teams.contains { $0.id == agent.teamID } }
         var groups = snapshot.teams.map { team in
-            let order = Dictionary(team.members.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
-            let members = snapshot.agents.filter { $0.teamID == team.id && found($0, team.name) }.sorted {
-                let (a, b) = ($0.id == team.queen ? -1 : order[$0.id] ?? .max, $1.id == team.queen ? -1 : order[$1.id] ?? .max)
-                return a == b ? $0.id < $1.id : a < b
-            }
+            let members = team.ordered(snapshot.agents).filter { found($0, team.name) }
             return Team(id: team.id, title: team.name, agents: members, queen: team.queen)
         }
         rest = rest.filter { found($0, "") }.sorted { $0.id < $1.id }

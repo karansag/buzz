@@ -26,6 +26,11 @@
                 data.addTaskSamples()
                 data.addChatSamples()
                 data.addAgentSamples()
+                if name == "more-questions" {
+                    data = Snapshot(agents: data.agents, questions: [
+                        Question(agent: "Dewdrop", text: SampleData.question, message: SampleData.messages[3])
+                    ])
+                }
                 _hub = State(initialValue: Hub.preview(
                     data, unread: ["Dewdrop": 1, "Daybreak": 1], comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]))
             }
@@ -51,6 +56,14 @@
                 .task {
                     if name == "exercise-files" { await hub.addSampleFiles() }
                     if name == "exercise-tasks" { try? await hub.attach(Data("meadow,mm\nnorth,4.1\n".utf8), name: "rain.csv", to: .newTask(.anywhere)) }
+                }
+                .onChange(of: name == "more-questions" && !hub.drafts[.answer(agent: "Dewdrop", message: 34)].isBlank) { _, began in
+                    guard began, var data = hub.snapshot else { return }
+                    data.questions = (40...51).map { id in
+                        let message = Message(id: id, from: "Dewdrop", "Include batch \(id)?")
+                        return Question(agent: message.sender, text: message.text, message: message)
+                    }
+                    hub.replacePreview(data)
                 }
                 // XCTest waits for animations before tapping the underlying button.
                 // Request Settings as soon as dismissal starts in this sample.

@@ -46,6 +46,7 @@ struct Shell: View {
         .environment(navigator)
         .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { navigator.task = $0 })
         .focusedSceneValue(navigator)
+        .focusedSceneValue(\.agentWindow, AgentWindow(hub: hub, narrow: width != .regular))
     }
 }
 
@@ -191,6 +192,7 @@ private struct ConnectionBar: View {
 
 /// The menus and the keys of a hardware keyboard. Holding Cmd shows them.
 struct PageCommands: Commands {
+    @FocusedValue(\.agentWindow) private var window
     @FocusedValue(Navigator.self) private var navigator: Navigator?
 
     var body: some Commands {
@@ -201,13 +203,16 @@ struct PageCommands: Commands {
                 .disabled(isOff)
         }
         CommandMenu("Go") {
-            Button("Find an Agent") { navigator?.find() }
+            Button("Find an Agent") { navigator?.find(narrow: window?.narrow ?? false) }
                 .keyboardShortcut("k")
                 .disabled(isOff)
             Divider()
             page(.overview, "1")
             page(.chats, "2")
             page(.tasks, "3")
+            Divider()
+            neighbor(forward: false)
+            neighbor(forward: true)
             Divider()
             Button("Close Task") { navigator?.task = nil }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
@@ -217,6 +222,17 @@ struct PageCommands: Commands {
 
     /// A website tab stands alone: no native field may open beside it.
     private var isOff: Bool { navigator == nil || navigator?.web != nil }
+
+    private func neighbor(forward: Bool) -> some View {
+        let narrow = window?.narrow ?? true
+        let current = navigator?.currentChat(narrow: narrow)
+        let next = current.flatMap { window?.hub.snapshot?.neighbor(of: $0, forward: forward) }
+        return Button(forward ? "Next Team Member" : "Previous Team Member") {
+            if let current, let next { navigator?.switchAgent(from: current, to: next, narrow: narrow) }
+        }
+        .keyboardShortcut(forward ? .rightArrow : .leftArrow, modifiers: [.command, .option])
+        .disabled(next == nil)
+    }
 
     private func page(_ page: Navigator.Page, _ key: KeyEquivalent) -> some View {
         Button(page.title) { navigator?.open(page) }

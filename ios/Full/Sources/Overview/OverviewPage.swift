@@ -12,6 +12,8 @@ struct OverviewPage: View {
     @State private var showsAutomation = false
     @State private var result: ControlResult?
 
+    @State private var editing: AnswerPosition<Card>?
+
     private enum Card: Identifiable {
         case alert(Snapshot.ScreenAlert)
         case question(AnswerCard)
@@ -31,17 +33,29 @@ struct OverviewPage: View {
     }
 
     var body: some View {
-        let cards = cards
+        let latest = cards
+        let cards = editing?.keepingPlace(in: latest) ?? latest
+        let current = Set(latest.map(\.id))
         let shown = showsAll ? cards : Array(cards.prefix(10))
         List {
             ForEach(shown) { card in
                 Group {
                     switch card {
                     case .alert(let alert): AlertCard(alert: alert)
-                    case .question(let card): QuestionCard(hub: hub, card: card)
+                    case .question(let answer):
+                        QuestionCard(hub: hub, card: answer)
+                            .environment(\.composerFocus, Binding(get: { editing?.id == card.id }, set: { active in
+                                if active {
+                                    editing = AnswerPosition(editing: card.id, in: shown)
+                                } else if editing?.id == card.id {
+                                    editing = nil
+                                }
+                            }))
                     case .error(let error): ErrorRow(error: error)
                     }
                 }
+                // Retired rows above the editor reserve space but cannot act.
+                .disabled(!current.contains(card.id) && editing?.id != card.id)
                 .readingWidth()
                 .buzzRow(palette)
                 // On the row itself: inside the group SwiftUI does not find it.
@@ -56,6 +70,7 @@ struct OverviewPage: View {
             }
             OverviewRest(hub: hub, result: $result)
         }
+        .onDisappear { editing = nil }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.interactively)
         .refreshable { await hub.refresh() }
