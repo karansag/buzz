@@ -1,6 +1,5 @@
 import BuzzKit
 import SwiftUI
-import UIKit
 
 @main
 struct FullApp: App {
@@ -38,7 +37,7 @@ struct FullApp: App {
         #endif
         isActive = phase == .active
         if isActive {
-            if hub == nil, let saved = try? HubAddress(address) { hub = open(saved) }
+            if hub == nil, let saved = try? HubAddress(address) { hub = Hub.withMicrophone(saved) }
             hub?.start()
         } else if phase == .background, let hub {
             let lease = BackgroundTime()
@@ -53,51 +52,15 @@ struct FullApp: App {
         }
     }
 
-    private func open(_ address: HubAddress) -> Hub {
-        let hub = Hub(address)
-        hub.dictation.recorder = Microphone()
-        return hub
-    }
-
     func connect(_ text: String) async throws {
-        guard let candidate = try? HubAddress(text), candidate.url.scheme == "https" else { throw ConnectionIssue.address }
-        do { try await Hub.check(candidate) } catch { throw ConnectionIssue.check(error) }
+        let candidate = try await checkedAddress(text)
         guard hub?.address != candidate else { return }
         await hub?.pause()
         address = candidate.url.absoluteString
         UserDefaults.standard.set(address, forKey: "hubAddress")
-        let next = open(candidate)
+        let next = Hub.withMicrophone(candidate)
         hub = next
         if isActive { next.start() }
-    }
-}
-
-private enum ConnectionIssue: LocalizedError {
-    case address
-    case check(HubError)
-
-    var errorDescription: String? {
-        switch self {
-        case .address: "Enter the HTTPS address of your Buzz hub."
-        case .check(let problem): "\(problem.localizedDescription) Check the address and your Tailscale connection."
-        }
-    }
-}
-
-/// Time from iOS to finish a request and save when the app leaves the front.
-@MainActor private final class BackgroundTime {
-    private var id: UIBackgroundTaskIdentifier = .invalid
-
-    init() {
-        id = UIApplication.shared.beginBackgroundTask(withName: "Save Buzz state") { [weak self] in
-            self?.finish()
-        }
-    }
-
-    func finish() {
-        guard id != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(id)
-        id = .invalid
     }
 }
 

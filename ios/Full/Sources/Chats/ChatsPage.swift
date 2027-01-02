@@ -167,18 +167,3 @@ extension Message {
         return line.isEmpty ? "(attachment)" : line
     }
 }
-
-/// A page that one of the parts in ../../../Full.org still has to fill.
-struct ComingPage: View {
-    let title: String
-    let symbol: String
-    @Environment(\.buzz) private var palette
-
-    var body: some View {
-        ContentUnavailableView(title, systemImage: symbol, description: Text("This page is not built yet."))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(palette.bg)
-            .buzzTitle(title)
-            .buzzPage(palette)
-    }
-}

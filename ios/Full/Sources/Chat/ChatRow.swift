@@ -17,8 +17,6 @@ struct ChatRow: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.buzz) private var palette
     @Environment(\.showRow) private var showRow
-    @State private var confirming = false
-    @State private var cancelling = false
     @State private var problem: String?
 
     private var mine: Bool { message.isFromOwner }
@@ -59,7 +57,7 @@ struct ChatRow: View {
                 Text(status).font(.caption.bold()).foregroundStyle(.tint)
                 if let reason = message.statusReason { Text(reason).font(.caption) }
             }
-            if peerAgent == nil, mine, message.status == .held { cancel }
+            if peerAgent == nil, mine, message.status == .held { CancelHeld(hub: hub, message: message) }
             if let note { Text(note).font(.caption) }
             ReadAloudButton(hub: hub, message: message)
             if let problem { Notice(message: problem) }
@@ -144,20 +142,5 @@ struct ChatRow: View {
                 }
             }
         }
-    }
-
-    @ViewBuilder private var cancel: some View {
-        Button(cancelling ? "Cancelling…" : "Cancel held message", role: .destructive) { confirming = true }
-            .disabled(cancelling)
-            .confirmationDialog("Cancel the held message?", isPresented: $confirming) {
-                Button("Cancel held message", role: .destructive) {
-                    cancelling = true
-                    problem = nil
-                    Task {
-                        defer { cancelling = false }
-                        do { try await hub.cancel(message) } catch { problem = error.localizedDescription }
-                    }
-                }
-            }
     }
 }

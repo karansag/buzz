@@ -41,6 +41,27 @@ import Testing
         #expect(reopened.answerCards.isEmpty)
     }
 
+    @Test func typingInTheTenthRowSurvivesReplacementAndClearing() throws {
+        let client = Hub.preview(state(id: 34))
+        let old = try #require(client.answerCards.first)
+        let rows = (1...9).compactMap { Hub.preview(state(id: $0)).answerCards.first } + [old]
+        let focus = try #require(AnswerPosition(editing: old.id, in: rows))
+        let arrivals = (35...46).compactMap { Hub.preview(state(id: $0)).answerCards.first }
+        client.showPreview(state(id: 36), .live, [:])
+        let held = focus.keepingPlace(in: arrivals + rows.reversed())
+        #expect(held.prefix(10).map(\.messageID) == rows.map(\.messageID))
+        #expect(held.dropFirst(10).map(\.messageID) == arrivals.map(\.messageID))
+        client.editAnswer("draft", on: old)
+        client.editAnswer("", on: old)
+        #expect(client.answerCards.map(\.messageID) == [36])
+        let stillHere = focus.keepingPlace(in: client.answerCards)
+        #expect(stillHere[9].messageID == 34)
+        client.editAnswer("again", on: stillHere[9])
+        let outgoing = try client.send(old.id)
+        #expect(outgoing.quote?.id == 34)
+        #expect(client.drafts[client.answerCards[0].id].isBlank)
+    }
+
     @Test func oneSourceHasOnlyOneReplyField() throws {
         var snapshot = state(id: 34)
         let source = try #require(snapshot.questions.first?.message)

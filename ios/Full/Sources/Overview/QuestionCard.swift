@@ -11,7 +11,12 @@ struct QuestionCard: View {
     @State private var problem: String?
     @State private var isClosing = false
 
-    private var closable: [Question] { card.questions.filter(\.canClose) }
+    // A row can stay in place while its source is replaced. Never close
+    // a different question or act on an old version of the same question.
+    private var current: [Question] {
+        hub.questions.filter { $0.agent == card.agent && $0.message.id == card.messageID }
+    }
+    private var closable: [Question] { card.questions == current ? card.questions.filter(\.canClose) : [] }
     /// Words in the field: closing would leave them without a question.
     private var canClose: Bool { !closable.isEmpty && !isClosing && hub.drafts[card.id].isBlank }
 
@@ -31,11 +36,12 @@ struct QuestionCard: View {
                 if !card.originalText.isEmpty { MessageText(card.originalText).textSelection(.enabled) }
             }
             ForEach(card.questions) { question in
-                if question.maybeAnswered {
+                let status = current.first { $0.id == question.id } ?? question
+                if status.maybeAnswered {
                     Label("Possibly answered", systemImage: "questionmark.bubble").font(.caption.bold())
                 }
                 MessageText(question.text).textSelection(.enabled).accessibilityIdentifier("question-\(card.messageID)")
-                if let reason = question.reason, !reason.isEmpty {
+                if let reason = status.reason, !reason.isEmpty {
                     Text(reason).font(.footnote).foregroundStyle(palette.textDim)
                 }
             }
@@ -49,6 +55,10 @@ struct QuestionCard: View {
                 Text("This sender cannot receive replies.").font(.footnote)
                 Text(hub.drafts[card.id].text).textSelection(.enabled)
             }
+            if !card.questions.isEmpty && current.isEmpty {
+                Text("This reply still goes to the earlier message.").font(.footnote)
+                    .accessibilityIdentifier("earlier-answer")
+            }
             if let problem { Notice(message: problem) }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) { links }
@@ -58,7 +68,7 @@ struct QuestionCard: View {
             .font(.system(.footnote, design: .monospaced))
         }
         .padding(.vertical, 8)
-        .swipeActions { if canClose { closeButton } }
+        .swipeActions(allowsFullSwipe: false) { if canClose { closeButton } }
     }
 
     @ViewBuilder private var links: some View {
