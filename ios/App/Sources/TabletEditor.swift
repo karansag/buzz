@@ -9,10 +9,10 @@ class TabletEditor: UITextView, UITextViewDelegate {
     var sendsWithoutText = false
     var cursorChanged: ((Int) -> Void)?
     let placeholder = UILabel()
-    var focusChanged: (@MainActor (Bool) -> Void)?
+    final var composerFocus: Binding<Bool>?
 
-    func textViewDidBeginEditing(_ textView: UITextView) { focusChanged?(true) }
-    func textViewDidEndEditing(_ textView: UITextView) { focusChanged?(false) }
+    func textViewDidBeginEditing(_ textView: UITextView) { composerFocus?.wrappedValue = true }
+    func textViewDidEndEditing(_ textView: UITextView) { composerFocus?.wrappedValue = false }
 
     override func layoutSubviews() {
         super.layoutSubviews()
