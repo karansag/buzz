@@ -21,21 +21,20 @@ struct SideList: View {
                         }
                         .accessibilityIdentifier("page-\(page.rawValue)")
                     }
-                    if let name = hub.snapshot?.supervisor, hub.agent(name) != nil {
-                        Button {
-                            navigator.place = .agent(name)
-                        } label: {
-                            Label("\(name), supervisor", systemImage: "binoculars")
-                        }
-                        .accessibilityIdentifier("supervisor")
-                    }
                 }
                 WebTabRows(hub: hub)
             }
-            AgentSections(hub: hub, search: search, isShown: { $0.isShown(by: harness) }) { Navigator.Place.agent($0) }
+            AgentSections(hub: hub, search: search, isShown: { $0.isShown(by: harness) },
+                          isChosen: { navigator.place == .agent($0) }) { Navigator.Place.agent($0) }
             if search.isEmpty { UsageSection(hub: hub) }
         }
         .listStyle(.sidebar)
+        // Above the list, so it stays in view while the list scrolls.
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SupervisorBar(hub: hub, search: search, selected: hub.snapshot?.supervisor.map { navigator.place == .agent($0) } ?? false) {
+                navigator.place = .agent($0)
+            }
+        }
         .scrollContentBackground(.hidden)
         .background(palette.bg2)
         .searchable(text: $search, isPresented: $navigator.isFinding, placement: .sidebar, prompt: "Agent or team")
@@ -86,6 +85,8 @@ struct AgentSections<Value: Hashable>: View {
     let search: String
     /// A filter beside the search.
     var isShown: (Agent) -> Bool = { _ in true }
+    /// The agent whose chat is open beside the list.
+    var isChosen: (String) -> Bool = { _ in false }
     let value: (String) -> Value
     @AppStorage("folded-teams") private var folded = ""
 
@@ -123,10 +124,12 @@ struct AgentSections<Value: Hashable>: View {
         ForEach(groups) { group in
             Section(isExpanded: isOpen(group.id)) {
                 ForEach(group.agents) { agent in
+                    let queen = agent.id == group.queen
                     NavigationLink(value: value(agent.id)) {
-                        AgentLine(agent: agent, chat: chats[agent.id], isQueen: agent.id == group.queen)
+                        AgentLine(agent: agent, chat: chats[agent.id], isQueen: queen)
                     }
                     .accessibilityIdentifier("agent-\(agent.id)")
+                    .modifier(QueenRow(queen: queen, chosen: isChosen(agent.id)))
                 }
             } header: {
                 Text(group.title).font(.teamTitle)
@@ -144,6 +147,22 @@ struct AgentSections<Value: Hashable>: View {
         } set: { open in
             guard search.isEmpty else { return }
             folded = (open ? ids.subtracting([team]) : ids.union([team])).sorted().map(String.init).joined(separator: ",")
+        }
+    }
+}
+
+/// A queen's row in its colour. The mark replaces the list's own selection
+/// colour, so it draws the selection itself.
+private struct QueenRow: ViewModifier {
+    let queen: Bool
+    let chosen: Bool
+
+    func body(content: Content) -> some View {
+        if queen {
+            content.listRowBackground(QueenBackdrop(selected: chosen))
+                .listRowSeparator(.hidden, edges: .bottom)
+        } else {
+            content
         }
     }
 }
