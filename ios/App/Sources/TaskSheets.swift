@@ -59,6 +59,8 @@ struct NewTaskSheet: View {
     /// This draft is on its way from elsewhere: from another window, or from
     /// this sheet before it was closed by a change of the layout.
     @State private var waits: Bool
+    /// What the other window sent, when it is not what stands here.
+    @State private var isOther = false
     @FocusState private var writesTitle: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -104,10 +106,16 @@ struct NewTaskSheet: View {
         .onChange(of: hub.taskActions.creating == place) { _, isCreating in
             if isCreating {
                 waits = !isSending
+                isOther = waits && hub.taskActions.draft(for: place).map { !draft.isEmpty && !$0.says(draft) } == true
             } else if waits {
                 // Made: nothing is left to do here. Else the owner tries again.
                 waits = false
-                if let kept = hub.taskActions.draft(for: place) { draft = kept } else { dismiss() }
+                if isOther {
+                    isOther = false
+                    // These words are still to be sent, and the saved draft was the other one.
+                    do { try hub.taskActions.keep(draft, for: place) } catch { problem = error.localizedDescription }
+                    draft = hub.taskActions.draft(for: place) ?? draft
+                } else if let kept = hub.taskActions.draft(for: place) { draft = kept } else { dismiss() }
             }
         }
         .onChange(of: draft) { _, next in

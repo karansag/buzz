@@ -33,6 +33,11 @@ public struct NewTask: Hashable, Sendable, Codable {
     }
 
     public var canSend: Bool { title.trimmed != nil }
+
+    /// The same task to make, whether or not one of them went out already.
+    public func says(_ other: NewTask) -> Bool {
+        title == other.title && details == other.details && target == other.target && team == other.team
+    }
     public var isEmpty: Bool { title.trimmed == nil && details.trimmed == nil && attempt == nil }
 }
 
@@ -231,10 +236,9 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
     /// The hub has the task: its draft and files leave this device. Words
     /// written since then stay, as a new draft.
     private func done(_ task: BuzzTask, _ sent: NewTask, _ place: NewTaskPlace, _ attached: [AttachedFile]) -> BuzzTask {
-        var left = draft(for: place) ?? NewTask(), sent = sent
+        var left = draft(for: place) ?? NewTask()
         left.attempt = nil
-        sent.attempt = nil
-        try? store(left == sent ? NewTask() : left, for: place)
+        try? store(left.says(sent) ? NewTask() : left, for: place)
         for file in attached { texts[.newTask(place)].attached.removeAll { $0.id == file.id } }
         files.remove(attached.map(\.id))
         onChange(task.id, task)
