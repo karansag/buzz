@@ -135,18 +135,32 @@ public struct Draft: Hashable, Sendable, Codable {
         }
     }
 
+    /// The text in the draft and this one go to the same receiver. An `.answer`
+    /// has only one, whatever its quote says.
+    func hasReceiver(of item: OutgoingItem) -> Bool {
+        if case .answer = item.destination { return true }
+        let draft = self[item.destination]
+        return draft.replyTo?.id == item.quote?.id && draft.readers == item.readers
+    }
+
     /// Put a text back that was on its way. What the owner wrote meanwhile
-    /// stays, above it. Returns where the text begins (UTF-16).
-    @discardableResult
-    func putBack(_ item: OutgoingItem, heard: String? = nil) -> Int {
-        var draft = self[item.destination]
+    /// stays, above it. Returns where the text begins (UTF-16). Nil: it is not
+    /// in the draft, because the draft goes to someone else or this device
+    /// could not save it.
+    func putBack(_ item: OutgoingItem, heard: String? = nil) -> Int? {
+        let old = all[item.destination]
+        var draft = old ?? Draft()
+        if draft.isBlank {
+            draft.replyTo = item.quote
+            draft.readers = item.readers
+        } else if !hasReceiver(of: item) { return nil }
         let before = !draft.hasText ? "" : draft.text + (item.text.trimmed == nil ? "" : "\n\n")
         draft.text = before + item.text
         if let heard { draft.heard = (draft.heard ?? []).union([heard]) }
         draft.attached += item.attached
         draft.replyTo = draft.replyTo ?? item.quote
-        draft.readers = draft.readers ?? item.readers
         self[item.destination] = draft
+        guard isSaved(item.destination) else { all[item.destination] = old; return nil }
         return before.utf16.count
     }
 }

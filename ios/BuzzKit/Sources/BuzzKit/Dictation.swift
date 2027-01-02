@@ -470,19 +470,19 @@ extension HubClient {
 }
 
 extension Hub {
-    /// The recording that a message still waits for. Nil for one that is
-    /// `.writingDown`: its sound is gone, so its words cannot come any more.
+    /// The recording that a message still waits for. Nil for one that
+    /// `awaitsWords`: its sound is gone, so its words cannot come any more.
     public func recording(of item: OutgoingItem) -> Recording? {
-        guard item.state == .writingDown else { return nil }
+        guard item.awaitsWords else { return nil }
         return dictation.recordings.first { $0.id == item.spoken?.recording }
     }
 
     /// Words into the message that the owner has sent already. False: not saved.
     private func put(_ words: String, of recording: Recording, into item: OutgoingItem) -> Bool {
         // It had them, and the app ended before the recording was deleted.
-        guard item.state == .writingDown, let spoken = item.spoken else { return true }
+        guard item.awaitsWords, let spoken = item.spoken else { return true }
         let next = Dictation.insert(words, into: item.text, at: spoken.cursor)
-        if spoken.wasAsked, case .answer(_, let message) = item.destination, !questions.contains(where: { $0.message.id == message }) {
+        if spoken.wasAsked, !item.isSetAside, case .answer(_, let message) = item.destination, !questions.contains(where: { $0.message.id == message }) {
             // The question was closed meanwhile. As with a typed answer, the
             // owner sees that, and says if it still goes out.
             if drafts[item.destination].heard?.contains(recording.id) == true || dictation.unsaved.contains(recording.id) {
@@ -490,12 +490,11 @@ extension Hub {
             } else {
                 var whole = item
                 whole.text = next.text
-                let start = drafts.putBack(whole, heard: recording.id)
+                guard let start = drafts.putBack(whole, heard: recording.id) else { return false }
                 dictation.didPlace(recording, cursor: start + next.cursor)
             }
             guard drafts.isSaved(item.destination) else { return false }
-            outbox.remove(item.id)
-            return true
+            return outbox.remove(item.id)
         }
         do { try outbox.complete(item, with: next.text.trimmingCharacters(in: .whitespacesAndNewlines)) } catch {
             dictation.couldNotSave(recording, error.localizedDescription)

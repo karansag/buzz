@@ -224,9 +224,14 @@ private func answer(_ status: String, _ extra: [String: Any] = [:]) -> HubReply 
     }
 
     @Test func aTextPutBackDoesNotReplaceANewOne() {
-        let drafts = Drafts(Storage(folder: nil)), item = OutgoingItem(to: .agent("stoat"), "old", quote: .init(id: 1, sender: "stoat", text: "q"))
-        drafts[.agent("stoat")].text = "new"
-        drafts.putBack(item)
-        #expect(drafts[.agent("stoat")] == Draft("new\n\nold", replyTo: item.quote))
+        let drafts = Drafts(Storage(folder: nil)), quote = Message.Quote(id: 1, sender: "stoat", text: "q")
+        let item = OutgoingItem(to: .agent("stoat"), "old", quote: quote)
+        drafts[.agent("stoat")] = Draft("new", replyTo: quote)
+        #expect(drafts.putBack(item) == 5 && drafts[.agent("stoat")] == Draft("new\n\nold", replyTo: quote))
+        // For someone else: nothing changes.
+        drafts[.agent("stoat")] = Draft("new")
+        #expect(drafts.putBack(item) == nil && drafts[.agent("stoat")] == Draft("new"))
+        drafts[.agent("stoat")] = Draft()
+        #expect(drafts.putBack(item) == 0 && drafts[.agent("stoat")] == Draft("old", replyTo: quote))
     }
 }

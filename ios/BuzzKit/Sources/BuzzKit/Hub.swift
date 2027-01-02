@@ -213,33 +213,48 @@ import Observation
     }
 
     /// Take a text back that the hub does not have for certain. With
-    /// `intoDraft` it goes back to where it was written.
+    /// `intoDraft` it goes back to where it was written. When that place has a
+    /// text for someone else, it stays in the outbox as an earlier draft.
+    ///
+    /// In this order, so that the app may end at any point and the text is
+    /// there twice and not lost: it is held back, it is in the draft, it leaves
+    /// the outbox. What belongs to it goes last.
     ///
     /// The hub cannot take a comment back. An unclear one leaves the outbox
     /// all the same, and the answer is `notKnown`: it may be on the thread.
     @discardableResult
     public func takeBack(_ item: OutgoingItem, intoDraft: Bool) async -> Outbox.TakenBack {
-        // Its words may have come since the view got it.
-        let item = outbox.item(item.id) ?? item
-        if let recording = recording(of: item) {
-            // Without the message its words go into the draft.
-            if intoDraft {
-                let start = drafts.putBack(item)
-                dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 }
-            } else {
-                dictation.delete(recording)
-                files.remove(item.attached.map(\.id))
-            }
-            outbox.remove(item.id)
-            if intoDraft, recording.words != nil { dictation.tryAgain(recording) } // they are here already
-            return .yes
+        let answer = await outbox.setAside(item.id)
+        // As it is now: its words may have come since the view got it.
+        guard let item = outbox.item(item.id), item.isSetAside else {
+            if answer == .tooLate { removeUnused(item.attached); await refresh() }
+            return answer
         }
-        let answer = await outbox.takeBack(item.id)
-        let isGone = !outbox.items.contains { $0.id == item.id }
-        if isGone { if intoDraft, answer != .tooLate { drafts.putBack(item) } else { files.remove(item.attached.map(\.id)) } }
-        if answer == .tooLate { await refresh() }
+        let recording = recording(of: item)
+        if intoDraft {
+            guard outbox.problems[item.id] == nil, canEdit(item), let start = drafts.putBack(item) else { return .kept }
+            // Without the message its words go into the draft.
+            if recording != nil { dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 } }
+        }
+        guard outbox.remove(item.id) else { return .kept }
+        if !intoDraft {
+            removeUnused(item.attached)
+            if let recording { dictation.delete(recording) }
+        } else if let recording, recording.words != nil { dictation.tryAgain(recording) } // they are here already
         return answer
     }
+
+    /// Its text can go into the field: that is free, or goes to the same receiver.
+    public func canEdit(_ item: OutgoingItem) -> Bool {
+        let place = item.destination
+        return drafts.hasReceiver(of: item)
+            || (drafts[place].isBlank && drafts.adding[place] == nil
+                && !dictation.recordings.contains { $0.destination == place && outbox.item(of: $0) == nil })
+    }
+
+    /// Delete those files that no draft and no message has.
+    func removeUnused(_ attached: [AttachedFile]) { files.remove(Set(attached.map(\.id)).subtracting(usedFiles)) }
+    private var usedFiles: Set<String> { Set((drafts.allAttached + outbox.items.flatMap(\.attached)).map(\.id)) }
 
     /// Cancel a message that the hub holds (`status == .held`): it is never
     /// typed. Refused when it is too late.
@@ -320,8 +335,8 @@ import Observation
             guard let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
             drafts[$0.destination].heard = heard.isEmpty ? nil : heard
         }
-        outbox.onSettled = { [files] in files.remove($0.attached.map(\.id)) }
-        if drafts.isWhole, outbox.isWhole { files.clean(keeping: Set((drafts.allAttached + outbox.items.flatMap(\.attached)).map(\.id))) }
+        outbox.onSettled = { [weak self] in self?.removeUnused($0.attached) }
+        if drafts.isWhole, outbox.isWhole { files.clean(keeping: usedFiles) }
         outbox.onSent = { [weak self] item, note in
             guard let self else { return }
             if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }

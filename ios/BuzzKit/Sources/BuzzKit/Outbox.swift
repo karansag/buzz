@@ -46,9 +46,16 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
         case refused(String)
         /// The owner takes it back; the hub is asked first.
         case takingBack
+        /// An earlier draft: the owner took it back, and it is not in the field
+        /// (`Hub.canEdit`). It never goes out from here, and holds nothing back.
+        case setAside(needsWords: Bool)
         /// The hub has it. It goes away when the chat or thread shows it.
         case sent
     }
+
+    /// The words of its recording are still to come.
+    public var awaitsWords: Bool { [.writingDown, .setAside(needsWords: true)].contains(state) }
+    public var isSetAside: Bool { if case .setAside = state { true } else { false } }
 
     /// The owner can send it again or take it back.
     public var needsOwner: Bool {
@@ -135,6 +142,9 @@ enum Outcome: Sendable, Equatable {
     public private(set) var items: [OutgoingItem] = []
     /// How many files of an item the hub has, while it goes out.
     public private(set) var uploads: [String: Int] = [:]
+    /// Items that the owner took back while this device could not save that.
+    /// After a new start they may go out.
+    public private(set) var problems: [String: String] = [:]
 
     @ObservationIgnored private let storage: Storage
     @ObservationIgnored private let client: HubClient?
@@ -161,7 +171,7 @@ enum Outcome: Sendable, Equatable {
         for i in items.indices {
             switch items[i].state {
             case .waiting where items[i].attempts == 0: break
-            case .refused, .unclear, .writingDown: break
+            case .refused, .unclear, .writingDown, .setAside: break
             case .takingBack: items[i].state = .unclear(Self.notTakenBack)
             default: items[i].state = .retrying("The app ended before the hub answered.")
             }
@@ -190,7 +200,7 @@ enum Outcome: Sendable, Equatable {
         var whole = item
         whole.text = text
         // As for a typed text: after a long time the owner says if it still fits.
-        whole.state = isYoung(item) ? .waiting : .unclear("It was not sent in time.")
+        whole.state = item.isSetAside ? .setAside(needsWords: false) : isYoung(item) ? .waiting : .unclear("It was not sent in time.")
         try storage.write(whole, item.id + ".json")
         if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = whole }
     }
@@ -213,33 +223,44 @@ enum Outcome: Sendable, Equatable {
         case tooLate
         /// The hub gave no clear answer. It stays here and is not sent.
         case notKnown
+        /// It stays here as an earlier draft: the field has a text for someone
+        /// else, or this device could not save the change (`problems`).
+        case kept
     }
 
-    /// Take a text out of the outbox. The hub is asked first when it may have
-    /// the message. It has no way to take a comment back: one that is unclear
-    /// is only dropped here, and the answer is `notKnown`.
-    func takeBack(_ id: String) async -> TakenBack {
+    /// Set a text aside, so that it never goes out. The hub is asked first when
+    /// it may have the message. It has no way to take a comment back: one that
+    /// is unclear is set aside all the same, and the answer is `notKnown`.
+    func setAside(_ id: String) async -> TakenBack {
         guard let item = item(id), item.state != .sending, item.state != .takingBack else { return .notKnown }
         guard item.state != .sent else { return .tooLate }
         retries.removeValue(forKey: id)?.cancel()
         // A refusal speaks for its own attempt; the answer of an earlier one may be lost.
-        var surely = item.attempts == 0
+        var surely = item.attempts == 0 || item.isSetAside
         if case .refused = item.state, item.attempts == 1 { surely = true }
-        if surely { return drop(item, .yes) }
-        guard case .agent = item.destination.queue else { return drop(item, .notKnown) }
+        if surely { return hold(item, .yes) }
+        guard case .agent = item.destination.queue else { return hold(item, .notKnown) }
         change(id) { $0.state = .takingBack }
-        let answer = await client?.withdraw(id) ?? .notKnown
-        switch answer {
-        case .cancelled: return drop(item, .yes)
-        case .tooLate: return drop(item, .tooLate)
+        switch await client?.withdraw(id) ?? .notKnown {
+        case .cancelled: return hold(item, .yes)
+        case .tooLate:
+            change(id) { $0.state = .sent }
+            remove(id)
+            pump(item.destination.queue)
+            return .tooLate
         case .notKnown:
             change(id) { $0.state = .unclear(Self.notTakenBack) }
             return .notKnown
         }
     }
 
-    private func drop(_ item: OutgoingItem, _ answer: TakenBack) -> TakenBack {
-        remove(item.id)
+    private func hold(_ item: OutgoingItem, _ answer: TakenBack) -> TakenBack {
+        guard let i = items.firstIndex(where: { $0.id == item.id }) else { return answer }
+        items[i].state = .setAside(needsWords: item.awaitsWords)
+        do {
+            try storage.write(items[i], item.id + ".json")
+            problems[item.id] = nil
+        } catch { problems[item.id] = error.localizedDescription }
         pump(item.destination.queue)
         return answer
     }
@@ -296,14 +317,22 @@ enum Outcome: Sendable, Equatable {
         try? storage.write(items[i], id + ".json")
     }
 
-    func remove(_ id: String) {
+    /// False: its file is still there, so the item stays, too. Else it would
+    /// go out after a new start.
+    @discardableResult
+    func remove(_ id: String) -> Bool {
+        do { try storage.remove(id + ".json") } catch {
+            problems[id] = error.localizedDescription
+            return false
+        }
         items.removeAll { $0.id == id }
-        try? storage.remove(id + ".json")
+        problems[id] = nil
+        return true
     }
 
     private func pump(_ queue: Destination.Queue) {
         guard working[queue] == nil, let client,
-              let head = items.first(where: { $0.destination.queue == queue && ![.sent, .writingDown].contains($0.state) }), head.state == .waiting else { return }
+              let head = items.first(where: { $0.destination.queue == queue && $0.state != .sent && $0.state != .writingDown && !$0.isSetAside }), head.state == .waiting else { return }
         var sending = head
         sending.state = .sending
         sending.attempts += 1

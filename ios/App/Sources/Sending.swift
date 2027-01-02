@@ -89,7 +89,7 @@ struct PendingRow: View {
 
     private var canDiscard: Bool {
         switch item.state {
-        case .writingDown, .waiting, .retrying, .unclear, .refused: true
+        case .writingDown, .waiting, .retrying, .unclear, .refused, .setAside: true
         case .sending, .sent, .takingBack: false
         }
     }
@@ -105,6 +105,7 @@ struct PendingRow: View {
         case .unclear: "Delivery unconfirmed"
         case .refused: "Not sent"
         case .takingBack: "Checking with the hub…"
+        case .setAside: "Earlier draft"
         case .sent: "Received by the hub"
         }
     }
@@ -113,13 +114,17 @@ struct PendingRow: View {
 
     /// It does not get its words by itself.
     private var needsWords: Bool {
-        guard item.state == .writingDown else { return false }
+        guard item.awaitsWords else { return false }
         return recording.map { $0.problem != nil && !$0.goesOn } ?? true
     }
 
     private var reason: String? {
-        switch item.state {
-        case .writingDown: recording.map(\.problem) ?? "The recording is no longer on this device."
+        if let problem = hub.outbox.problems[item.id] {
+            return "This device could not save that you took it back. Tap again, or it may be sent when Buzz starts the next time. \(problem)"
+        }
+        return switch item.state {
+        case .writingDown, .setAside(needsWords: true): recording.map(\.problem) ?? "The recording is no longer on this device."
+        case .setAside: hub.canEdit(item) ? nil : "The field has a text for someone else: send or clear that one, then tap Edit."
         case .refused(let text), .unclear(let text), .retrying(let text): text
         default: nil
         }
@@ -137,7 +142,7 @@ struct PendingRow: View {
                 }
                 .buttonStyle(.bordered)
             }
-            if item.state == .writingDown {
+            if item.awaitsWords || item.isSetAside {
                 HStack(spacing: 16) {
                     if needsWords, let recording { Button("Try again", systemImage: "arrow.clockwise") { hub.dictation.tryAgain(recording) } }
                     Button("Edit", systemImage: "pencil") { Task { await hub.takeBack(item, intoDraft: true) } }
@@ -153,7 +158,7 @@ struct PendingRow: View {
                         }
                     } message: {
                         Text(
-                            item.state == .writingDown
+                            item.awaitsWords
                                 ? "This deletes your text and the recording. Nothing was sent."
                                 : "This removes your queued copy. If delivery is unconfirmed, it may already have arrived."
                         )

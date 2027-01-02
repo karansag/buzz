@@ -700,8 +700,8 @@ import Testing
         await hub.pause()
     }
 
-    /// Its question was closed, and the earlier draft cannot be saved. Another
-    /// one can. The message and the sound stay until this draft is saved.
+    /// Its question was closed, and the draft cannot be saved. The message and
+    /// the sound stay until it can.
     @Test func anAnswerThatCannotGoBack() async throws {
         let hub = open(), place = Destination.answer(agent: "stoat", message: 9)
         let file = folder.url.appending(path: "drafts").appending(path: place.fileName)
@@ -713,10 +713,9 @@ import Testing
         ask(hub, false)
         try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
         hear()
-        await eventually("back") { hub.drafts[place].text == "Yes, the dusk visits" }
-        hub.drafts[.agent("otter")].text = "Other"
+        await eventually("heard") { hub.dictation.recordings.first?.words != nil && hub.drafts.problem != nil }
         hub.dictation.wake()
-        #expect(hub.outbox.items.count == 1 && names("outbox").count == 1 && names("recordings").count == 2)
+        #expect(hub.drafts[place] == Draft() && hub.outbox.items.count == 1 && names("outbox").count == 1 && names("recordings").count == 2)
         try FileManager.default.removeItem(at: file)
         hub.dictation.wake()
         #expect(hub.drafts[place].text == "Yes, the dusk visits" && hub.drafts.problem == nil)

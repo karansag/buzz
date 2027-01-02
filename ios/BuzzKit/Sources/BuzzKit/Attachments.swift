@@ -115,7 +115,8 @@ extension Hub {
     public func detach(_ file: AttachedFile, from destination: Destination) {
         guard drafts[destination].attached.contains(file) else { return }
         drafts[destination].attached.removeAll { $0 == file }
-        files.remove([file.id])
+        // Else the saved draft still has it.
+        if drafts.isSaved(destination) { removeUnused([file]) }
     }
 
     /// The bytes of a file that waits on this device.
