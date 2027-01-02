@@ -48,10 +48,11 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
 /// Speak instead of type, as in web/src/voice.js. The owner taps, speaks and
 /// taps again. The hub writes down what was said, and the words go into the
-/// draft at the cursor. Nothing is sent.
+/// draft at the cursor. Nothing is sent, unless the owner taps Send meanwhile:
+/// then the text is a message that waits in the outbox for its words (`Hub.send`).
 ///
 /// The sound is a file from the first moment on. It is deleted when the words
-/// are saved in the draft, when the owner deletes it, or after seven days.
+/// are saved in the draft or the message, when the owner deletes it, or after seven days.
 @MainActor @Observable public final class Dictation {
     /// What the owner is recording now. One at a time in the whole app.
     public private(set) var current: Current?
@@ -101,7 +102,9 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @ObservationIgnored private let timing: Timing
     /// Recordings whose words went into a draft that could not be saved yet.
     @ObservationIgnored private(set) var unsaved: Set<String> = []
-    /// Puts the words into the draft. False: they could not be saved there.
+    /// Its words belong to a message that the owner has sent already.
+    @ObservationIgnored var isSent: (Recording) -> Bool = { _ in false }
+    /// Puts the words into the draft or the message. False: they could not be saved there.
     @ObservationIgnored var place: (Recording, String) -> Bool = { _, _ in false }
     @ObservationIgnored var forget: (Recording) -> Void = { _ in }
     @ObservationIgnored var question: (Destination) -> Message.Quote? = { _ in nil }
@@ -146,10 +149,21 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
     public func isRecording(for destination: Destination) -> Bool { current?.destination == destination }
 
-    /// The owner speaks, or the words of it are on their way. Sending now would
-    /// send the text without them.
-    public func isBusy(for destination: Destination) -> Bool {
-        isRecording(for: destination) || recordings.contains { $0.destination == destination && $0.isFresh }
+    /// The phone still opens the microphone: there is nothing to send yet.
+    public func isOpening(for destination: Destination) -> Bool { isRecording(for: destination) && current?.began == nil }
+
+    /// The owner speaks, or the words of it are on their way to this field.
+    /// `Hub.send` takes them along.
+    public func isBusy(for destination: Destination) -> Bool { isRecording(for: destination) || underWay(for: destination) != nil }
+
+    /// What the owner just said, while its words are still to come.
+    func underWay(for destination: Destination) -> Recording? {
+        recordings.last { $0.destination == destination && $0.isFresh && !isSent($0) }
+    }
+
+    /// Without words after a try, and not part of a message.
+    public func failed(for destination: Destination) -> [Recording] {
+        recordings.filter { $0.destination == destination && $0.state == .failed && !isSent($0) }
     }
 
     public func dismissProblem() { problem = nil }
@@ -239,7 +253,8 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     /// The app is in front.
     func resume() {
         isOn = true
-        for old in recordings where old.id != current?.id && Date.now.timeIntervalSince(old.date) > Self.keeps { drop(old) }
+        // One that was sent stays until the owner says what becomes of the message.
+        for old in recordings where old.id != current?.id && !isSent(old) && Date.now.timeIntervalSince(old.date) > Self.keeps { drop(old) }
         for recording in recordings where recording.rests { update(recording.id) { ($0.goesOn, $0.rests, $0.tries) = (true, false, 1) } }
         wake()
     }
@@ -324,6 +339,10 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         drop(recording)
         unsaved.remove(recording.id)
         forget(recording)
+    }
+
+    func couldNotSave(_ recording: Recording, _ why: String) {
+        update(recording.id) { $0.problem = "This device could not save it: " + why }
     }
 
     func didPlace(_ recording: Recording, cursor: Int) {
@@ -440,9 +459,44 @@ extension HubClient {
 }
 
 extension Hub {
+    /// The recording that a message still waits for. Nil for one that is
+    /// `.writingDown`: its sound is gone, so its words cannot come any more.
+    public func recording(of item: OutgoingItem) -> Recording? {
+        guard item.state == .writingDown else { return nil }
+        return dictation.recordings.first { $0.id == item.spoken?.recording }
+    }
+
+    /// Words into the message that the owner has sent already. False: not saved.
+    private func put(_ words: String, of recording: Recording, into item: OutgoingItem) -> Bool {
+        // It had them, and the app ended before the recording was deleted.
+        guard item.state == .writingDown, let spoken = item.spoken else { return true }
+        let next = Dictation.insert(words, into: item.text, at: spoken.cursor)
+        if spoken.wasAsked, case .answer(_, let message) = item.destination, !questions.contains(where: { $0.message.id == message }) {
+            // The question was closed meanwhile. As with a typed answer, the
+            // owner sees that, and says if it still goes out.
+            if drafts[item.destination].heard?.contains(recording.id) == true || dictation.unsaved.contains(recording.id) {
+                drafts.saveAgain(item.destination)
+            } else {
+                var whole = item
+                whole.text = next.text
+                let start = drafts.putBack(whole, heard: recording.id)
+                dictation.didPlace(recording, cursor: start + next.cursor)
+            }
+            guard drafts.problem == nil else { return false }
+            outbox.remove(item.id)
+            return true
+        }
+        do { try outbox.complete(item, with: next.text.trimmingCharacters(in: .whitespacesAndNewlines)) } catch {
+            dictation.couldNotSave(recording, error.localizedDescription)
+            return false
+        }
+        return true
+    }
+
     /// Words into the draft, in one step with the note that they are there. So
     /// when the app ends right after it, they do not go in again.
     func put(_ words: String, of recording: Recording) -> Bool {
+        if let item = outbox.item(of: recording) { return put(words, of: recording, into: item) }
         let destination = recording.destination
         var draft = drafts[destination]
         // `unsaved`: they were in it, and the owner has sent the text since.

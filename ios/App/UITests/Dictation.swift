@@ -26,6 +26,24 @@ final class Dictation: XCTestCase {
         add(picture)
     }
 
+    @MainActor
+    private func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
+        field.tap()
+        let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
+        if lesson.waitForExistence(timeout: 2) {
+            app.buttons["Continue"].tap()
+            XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
+        }
+        app.typeText(text)
+    }
+
+    /// Start, and wait until the microphone is open.
+    @MainActor
+    private func speak(in app: XCUIApplication) {
+        element("dictate", in: app).tap()
+        XCTAssertTrue(app.buttons["Stop dictation"].waitForExistence(timeout: 5))
+    }
+
     /// The hub is busy, then fails once. The words come all the same, at the
     /// end of what was typed, and nothing is sent.
     @MainActor
@@ -34,16 +52,8 @@ final class Dictation: XCTestCase {
         defer { app.terminate() }
         _ = element("message-34", in: app)
         let field = element("composer", in: app)
-        field.tap()
-        let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
-        if lesson.waitForExistence(timeout: 2) {
-            app.buttons["Continue"].tap()
-            XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
-        }
-        app.typeText("Count")
-        element("dictate", in: app).tap()
-        XCTAssertTrue(app.buttons["Stop dictation"].waitForExistence(timeout: 5))
-        XCTAssertFalse(element("send", in: app).isEnabled)
+        type("Count", into: field, in: app)
+        speak(in: app)
         picture("dictating")
         element("dictate", in: app).tap()
         wait(for: [expectation(for: NSPredicate(format: "value == %@", "Count the dusk visits"), evaluatedWith: field)], timeout: 20)
@@ -54,6 +64,74 @@ final class Dictation: XCTestCase {
         XCTAssertEqual(field.value as? String, "Count the dusk visits today")
         XCTAssertFalse(app.descendants(matching: .any)["message-35"].exists)
         picture("dictated")
+    }
+
+    /// Send while speaking: the field is free at once, and the message goes out
+    /// by itself when it has its words. The next text does not mix with it.
+    @MainActor
+    func testSendWhileSpeaking() {
+        let app = launch("exercise-voice")
+        defer { app.terminate() }
+        _ = element("message-34", in: app)
+        let field = element("composer", in: app)
+        type("Count", into: field, in: app)
+        speak(in: app)
+        element("send", in: app).tap()
+        XCTAssertTrue(app.buttons["Stop dictation"].waitForNonExistence(timeout: 5))
+        wait(for: [expectation(for: NSPredicate(format: "value != %@", "Count"), evaluatedWith: field)], timeout: 5)
+        type("Next one", into: field, in: app)
+        // The sample hub takes the message only with the text of the first try.
+        let sent = app.descendants(matching: .any).matching(identifier: "message-35").firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 40))
+        XCTAssertTrue(sent.label.contains("Count the dusk visits"), sent.label)
+        XCTAssertEqual(field.value as? String, "Next one")
+        XCTAssertFalse(app.descendants(matching: .any)["message-36"].exists)
+    }
+
+    /// Stop first, then Send with an empty field, while the hub is busy for long.
+    @MainActor
+    func testSendWhileTheWordsAreWrittenDown() {
+        let app = launch("exercise-voice-slow")
+        defer { app.terminate() }
+        _ = element("message-34", in: app)
+        XCTAssertFalse(element("send", in: app).isEnabled)
+        speak(in: app)
+        element("dictate", in: app).tap()
+        XCTAssertTrue(app.buttons["Writing down what you said"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element("send", in: app).isEnabled)
+        element("send", in: app).tap()
+        XCTAssertTrue(app.staticTexts["Writing down, then sending…"].waitForExistence(timeout: 5))
+        XCTAssertFalse(element("send", in: app).isEnabled)
+        XCTAssertTrue(element("dictate", in: app).isEnabled)
+        picture("speaking-sent")
+        let sent = app.descendants(matching: .any).matching(identifier: "message-35").firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 90))
+        XCTAssertTrue(sent.label.contains("the dusk visits"), sent.label)
+    }
+
+    @MainActor
+    func testAnswerBySpeaking() {
+        let app = launch("exercise")
+        defer { app.terminate() }
+        _ = element("sample-waiting", in: app)
+        speak(in: app)
+        element("send", in: app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["waiting-empty"].waitForExistence(timeout: 40))
+        element("tab-Agents", in: app).tap()
+        let row = element("agent-Dewdrop", in: app)
+        XCTAssertTrue(row.label.contains("the dusk visits"), row.label)
+    }
+
+    @MainActor
+    func testCommentBySpeaking() {
+        let app = launch("exercise-thread")
+        defer { app.terminate() }
+        _ = element("sample-thread", in: app)
+        speak(in: app)
+        element("send", in: app).tap()
+        let posted = app.descendants(matching: .any).matching(identifier: "comment-71").firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 40))
+        XCTAssertTrue(posted.label.contains("the dusk visits"), posted.label)
     }
 
     @MainActor

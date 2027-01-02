@@ -23,8 +23,10 @@ struct Composer: View {
 
     var body: some View {
         let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        // Words on their way belong to this text.
-        let waits = destination.map { dictation?.isBusy(for: $0) == true } ?? false
+        // Send takes along what the owner says, also without a typed text.
+        let speaks = destination.map { dictation?.isBusy(for: $0) == true } ?? false
+        let opens = destination.map { dictation?.isOpening(for: $0) == true } ?? false
+        let waits = opens || (empty && !speaks)
         HStack(alignment: .bottom, spacing: 6) {
             Group {
                 if UIDevice.current.userInterfaceIdiom == .pad {
@@ -65,11 +67,11 @@ struct Composer: View {
                     .font(.system(size: 33))
                     .frame(width: 44, height: 44)
             }
-            .accessibilityLabel("Send")
+            .accessibilityLabel(speaks ? "Stop dictation and send" : "Send")
             .accessibilityIdentifier("send")
             .buttonStyle(.borderless)
-            .disabled(empty || waits)
-            .opacity(empty || waits ? 0.45 : 1)
+            .disabled(waits)
+            .opacity(waits ? 0.45 : 1)
         }
     }
 }

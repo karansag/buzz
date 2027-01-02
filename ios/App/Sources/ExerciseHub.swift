@@ -17,6 +17,10 @@
         private var comments: [Row] = []
         private var ids = Set<String>()
         private var heard = 0
+        /// How often the hub has another recording first. The app asks again every two seconds.
+        private let busy: Int
+
+        init(_ sample: String) { busy = sample == "exercise-voice-slow" ? 15 : 1 }
 
         func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
             let path = request.path.prefix { $0 != "?" }
@@ -25,8 +29,8 @@
                 guard request.body == SavedSound.sound, request.headers["Content-Type"] == "audio/aac" else { return HubReply(status: 400) }
                 heard += 1
                 // First the hub has another recording, then its speech server fails once.
-                if heard == 1 { return HubReply(status: 429, body: Data(#"{"detail": {"error": "busy"}}"#.utf8)) }
-                if heard == 2 { return HubReply(status: 503, body: Data(#"{"detail": {"error": "speech to text is not running"}}"#.utf8)) }
+                if heard <= busy { return HubReply(status: 429, body: Data(#"{"detail": {"error": "busy"}}"#.utf8)) }
+                if heard == busy + 1 { return HubReply(status: 503, body: Data(#"{"detail": {"error": "speech to text is not running"}}"#.utf8)) }
                 return try reply(["text": "the dusk visits"])
             }
             if request.method == "POST" {

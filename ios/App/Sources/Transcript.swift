@@ -88,7 +88,9 @@ struct Bubble: View {
                 Label(MessageText.line(reply), systemImage: "arrowshape.turn.up.left")
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
-            if simple {
+            if text.isEmpty {
+                // Only words that are still to come.
+            } else if simple {
                 MessageText(text)
                     .accessibilityLabel(chat ? "\(by): \(MessageText.line(text))" : MessageText.line(text))
             } else {

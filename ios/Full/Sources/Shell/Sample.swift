@@ -14,7 +14,7 @@
             if name.hasPrefix("exercise") {
                 _hub = State(initialValue: Hub(
                     try! HubAddress("https://hub.example"),
-                    folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: ExerciseHub()))
+                    folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), transport: ExerciseHub(name)))
             } else {
                 var data = SampleData.snapshot
                 data.supervisor = "Daybreak"
@@ -30,7 +30,7 @@
                     data, unread: ["Dewdrop": 1, "Daybreak": 1], comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]))
             }
             let start: Navigator = switch name {
-            case "chat", "light-chat", "exercise-chat": Navigator(.agents, path: [.chat("Dewdrop")])
+            case "chat", "light-chat", "exercise-chat", "exercise-voice": Navigator(.agents, path: [.chat("Dewdrop")])
             case "text": Navigator(.agents, path: [.chat("Seedling")])
             case "agents": Navigator(.agents)
             case "chats": Navigator(.chats)
@@ -43,7 +43,10 @@
         var body: some View {
             Shell(hub: hub, address: "https://hub.example", navigator: navigator) { _ in }
                 .buzzTheme(name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
-                .onAppear { hub.start() }
+                .onAppear {
+                    if name == "exercise-voice" { hub.dictation.recorder = SavedSound() }
+                    hub.start()
+                }
         }
     }
 #endif

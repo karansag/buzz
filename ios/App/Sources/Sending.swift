@@ -24,16 +24,13 @@ struct SendField: View {
             DictationNotes(dictation: hub.dictation, destination: destination)
             Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination) {
                 error = nil
-                // Also for a send from the keyboard.
-                guard !hub.dictation.isBusy(for: destination) else {
-                    error = "Not sent yet: the words you spoke are still on their way."
-                    return
-                }
                 do throws(Hub.SendProblem) {
                     try hub.send(destination)
                 } catch {
                     switch error {
                     case .empty: self.error = "Enter some text first."
+                    case .notRecording: self.error = "The microphone is not open yet."
+                    case .nothingHeard: break // the note of the microphone says it
                     case .cannotRead: self.error = "This sender cannot receive replies."
                     case .notSaved(let reason): self.error = "Not sent. " + reason
                     }
@@ -55,13 +52,15 @@ struct PendingRow: View {
 
     private var canDiscard: Bool {
         switch item.state {
-        case .waiting, .retrying, .unclear, .refused: true
+        case .writingDown, .waiting, .retrying, .unclear, .refused: true
         case .sending, .sent, .takingBack: false
         }
     }
 
     private var label: String {
         switch item.state {
+        case .writingDown:
+            if needsWords { "Not sent" } else if recording?.goesOn == true { "Not written down yet. Retrying…" } else { "Writing down, then sending…" }
         case .waiting: "Queued"
         case .sending: "Sending…"
         case .retrying: "Delivery unconfirmed. Retrying…"
@@ -72,8 +71,17 @@ struct PendingRow: View {
         }
     }
 
+    private var recording: Recording? { hub.recording(of: item) }
+
+    /// It does not get its words by itself.
+    private var needsWords: Bool {
+        guard item.state == .writingDown else { return false }
+        return recording.map { $0.problem != nil && !$0.goesOn } ?? true
+    }
+
     private var reason: String? {
         switch item.state {
+        case .writingDown: recording.map(\.problem) ?? "The recording is no longer on this device."
         case .refused(let text), .unclear(let text), .retrying(let text): text
         default: nil
         }
@@ -90,6 +98,13 @@ struct PendingRow: View {
                 }
                 .buttonStyle(.bordered)
             }
+            if item.state == .writingDown {
+                HStack(spacing: 16) {
+                    if needsWords, let recording { Button("Try again", systemImage: "arrow.clockwise") { hub.dictation.tryAgain(recording) } }
+                    Button("Edit", systemImage: "pencil") { Task { await hub.takeBack(item, intoDraft: true) } }
+                }
+                .buttonStyle(.bordered)
+            }
             if canDiscard {
                 Button("Discard from outbox", role: .destructive) { confirming = true }
                     .buttonStyle(.borderless)
@@ -99,7 +114,9 @@ struct PendingRow: View {
                         }
                     } message: {
                         Text(
-                            "This removes your queued copy. If delivery is unconfirmed, it may already have arrived."
+                            item.state == .writingDown
+                                ? "This deletes your text and the recording. Nothing was sent."
+                                : "This removes your queued copy. If delivery is unconfirmed, it may already have arrived."
                         )
                     }
             }

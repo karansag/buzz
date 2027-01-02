@@ -145,6 +145,7 @@ two apps, *out* = not planned. "Part" is the part that builds it (see below).
 |-------------------------------------------+-------------------------------------+------------------------------------------------+-------+------|
 | What voice can do                         | =GET /voice=                        | Hides the buttons when it is off               | in    | D    |
 | Dictate into a text field                 | =POST /voice/transcribe= (m4a)      | Mic button in the composer, 120 s at most      | in    | D    |
+| Send while speaking                       | The same, then the message          | Send ends the recording; it goes out by itself | in    | D    |
 | Kept recordings: play, try again, delete  | Device, then the same request       | Rows above the composer. Deleting *asks first* | in    | D    |
 | Read a message aloud                      | =POST /voice/speak=                 | Menu on the message                            | in    | D    |
 | Read new messages by itself; choose voice | Device, same request                | Switch for each agent                          | later | D    |
