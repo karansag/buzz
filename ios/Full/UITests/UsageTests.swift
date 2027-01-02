@@ -123,11 +123,11 @@ final class UsageTests: XCTestCase {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
         // The shortcut strip sits above the keyboard frame reported by XCTest.
-        // Start inside the form. Each control must be reachable in turn.
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        // On the landscape A16, drag in the left gutter so the address field cannot take the gesture.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.29, dy: 0.42))
+        let end = start.withOffset(CGVector(dx: 0, dy: -125))
         for (name, control) in [("Connect", connect), ("Low data", low)] {
-            for _ in 0..<3 where !control.isHittable {
+            for _ in 0..<4 where !control.isHittable {
                 start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
             }
             XCTAssertTrue(keyboard.exists, "The keyboard closed while scrolling Settings")
