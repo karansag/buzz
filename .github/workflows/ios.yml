@@ -31,15 +31,17 @@ jobs:
         run: |
           xcodebuild build-for-testing -project Buzz.xcodeproj -scheme Buzz \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO
-      - name: Ten runs of testFormulas on iOS 27.2
+      - name: Ten runs of testFormulas and one diagnostic suite on iOS 27.2
         id: test
         working-directory: ios/App
         run: |
           red=0
-          for n in {01..10}; do
+          for n in {01..10} probe; do
+            test=Texts/testFormulas
+            if [[ "$n" == probe ]]; then test=LargeMathProbe; fi
             echo "FORMULAS $n $(sysctl -n vm.loadavg)"
             result="$RUNNER_TEMP/formula-$n.xcresult"
-            xcodebuild test-without-building -only-testing:BuzzUITests/Texts/testFormulas \
+            xcodebuild test-without-building "-only-testing:BuzzUITests/$test" \
               -project Buzz.xcodeproj -scheme Buzz -derivedDataPath "$RUNNER_TEMP/build" \
               -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' \
               -parallel-testing-enabled NO -resultBundlePath "$result" || red=1

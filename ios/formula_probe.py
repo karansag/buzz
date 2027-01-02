@@ -14,7 +14,11 @@ output.mkdir(exist_ok=True)
 summary = json.loads((root / f"summary-{n}.json").read_text())
 export("Buzz", f"phone-{n}", summary, source, output)
 images = attachments(source, "buzz-")
-for name in ("math", "light-math", "large-math"):
+names = ("math", "light-math", "large-math")
+if n == "probe":
+    names = ("probe-a-late-first-look", "probe-b1-start", "probe-b2-moved-a-little",
+             "probe-b3-at-the-end-again", "probe-b4-opened-again")
+for name in names:
     files = images.get(name, [])
     if len(files) != 1:
         print(f"Missing or repeated picture {n} {name}")
@@ -26,5 +30,5 @@ for name in ("math", "light-math", "large-math"):
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
         sys.exit("Invalid picture")
     (output / f"{n}-{name}.png").write_bytes(data)
-if summary["passedTests"] != 1 or summary["failedTests"]:
+if summary["passedTests"] != (3 if n == "probe" else 1) or summary["failedTests"]:
     sys.exit(f"Formula run {n} did not pass")
