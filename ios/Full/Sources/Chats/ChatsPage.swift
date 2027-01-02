@@ -137,7 +137,7 @@ private struct PinRow: View {
             } else { content }
         }
         .accessibilityIdentifier("pin-\(message.id)")
-        .swipeActions {
+        .swipeActions(allowsFullSwipe: false) {
             Button("Unpin", systemImage: "pin.slash") {
                 problem = nil
                 Task { do { try await hub.setPinned(message, false) } catch { problem = "Could not unpin. \(error.localizedDescription)" } }

@@ -51,7 +51,7 @@ struct OverviewRest: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    .swipeActions { putBack(question) }
+                    .swipeActions(allowsFullSwipe: false) { putBack(question) }
                     .readingWidth()
                     .buzzRow(palette)
                 }
@@ -69,7 +69,7 @@ struct OverviewRest: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
-                    .swipeActions { if question.isClosed { putBack(question) } }
+                    .swipeActions(allowsFullSwipe: false) { if question.isClosed { putBack(question) } }
                     .readingWidth()
                     .buzzRow(palette)
                 }

@@ -59,7 +59,8 @@ struct OverviewPage: View {
                 .readingWidth()
                 .buzzRow(palette)
                 // On the row itself: inside the group SwiftUI does not find it.
-                .swipeActions {
+                // No full swipe: a long swipe never puts an error aside unread.
+                .swipeActions(allowsFullSwipe: false) {
                     if case .error(let error) = card {
                         Button("I know", systemImage: "checkmark") { hub.visits.putAside(error.id) }.tint(palette.accent)
                     }
