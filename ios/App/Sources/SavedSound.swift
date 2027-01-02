@@ -6,10 +6,18 @@
     /// dusk visits", spoken by a machine.
     @MainActor final class SavedSound: SoundRecorder {
         var isAllowed = true
+        var sample = SavedSound.sound
+
+        /// Repeated ADTS frames keep the Stop control available on slow simulators.
+        nonisolated static let longSample: Data = {
+            var data = Data()
+            for _ in 0..<60 { data.append(sound) }
+            return data
+        }()
 
         func start(_ file: URL, ended: @escaping @MainActor () -> Void) async throws(RecorderProblem) {
             guard isAllowed else { throw .denied }
-            do { try Self.sound.write(to: file) } catch { throw .failed }
+            do { try sample.write(to: file) } catch { throw .failed }
         }
 
         func stop() {}

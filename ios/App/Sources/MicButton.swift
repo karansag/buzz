@@ -73,12 +73,25 @@ struct DictationNotes: View {
                 } icon: {
                     Image(systemName: "waveform")
                 }
+                if dictation.reader.failedRecording == recording.id {
+                    Text("Could not play this recording.").foregroundStyle(palette.danger)
+                }
                 if recording.goesOn { Text("Buzz tries again by itself.").foregroundStyle(palette.textDim) }
                 HStack(spacing: 16) {
+                    let playing = dictation.reader.recording == recording.id
+                    Button(playing ? "Stop" : "Play") {
+                        if playing { dictation.reader.stop() }
+                        else { dictation.play(recording, on: Speaker()) }
+                    }
+                    .disabled(dictation.current != nil)
+                    .accessibilityLabel(playing ? "Stop recording playback" : "Play recording")
                     Button("Try again") { dictation.tryAgain(recording) }
                     Button("Delete…", role: .destructive) { deleting = recording }
                 }
                 .frame(minHeight: 44)
+            }
+            .onDisappear {
+                if dictation.reader.recording == recording.id { dictation.reader.stop() }
             }
             .font(.footnote)
             .buttonStyle(.borderless)

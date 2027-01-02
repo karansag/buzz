@@ -1,6 +1,7 @@
 import AVFAudio
 import BuzzKit
 import SwiftUI
+import UIKit
 
 /// Play one response from the hub in memory. A phone call ends the read.
 @MainActor final class Speaker: NSObject, SpeechOutput, AVAudioPlayerDelegate {
@@ -15,6 +16,7 @@ import SwiftUI
         try session.setCategory(.playback, mode: .spokenAudio)
         try session.setActive(true)
         active = true
+        UIApplication.shared.isIdleTimerDisabled = true
         next.delegate = self
         player = next
         calls = Task { [weak self] in
@@ -37,6 +39,7 @@ import SwiftUI
         if active {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             active = false
+            UIApplication.shared.isIdleTimerDisabled = false
         }
     }
 

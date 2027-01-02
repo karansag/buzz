@@ -120,6 +120,7 @@ struct Bubble: View {
     var files: [String] = []
     var chat = false
     var showTime = true
+    var audio: ReadAloudAction?
     /// Reply to this one; `true`: quote it. Nil: it cannot be answered here.
     var answer: ((_ quoting: Bool) -> Void)?
     /// Show the message that this one answers.
@@ -166,7 +167,7 @@ struct Bubble: View {
         .overlay {
             if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) }
         }
-        .answering(answer, copy: text, openReply: reply == nil ? nil : openReply)
+        .answering(answer, copy: text, openReply: reply == nil ? nil : openReply) { audio }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         // Lists, tables, links and code stay apart for VoiceOver; so does a

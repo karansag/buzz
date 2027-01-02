@@ -76,9 +76,8 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     public var recorder: (any SoundRecorder)?
     /// What the hub's voice can do. Nil: not known yet.
     public private(set) var offer: VoiceOffer?
-    /// Called before the microphone opens: stop all sound. Recording and
-    /// playing at once cuts recordings short. While `current` is set, play nothing.
-    @ObservationIgnored public var stopSound: () -> Void = {}
+    /// Speech and kept recordings share one output. Both yield to the microphone.
+    public let reader: MessageReader
 
     public struct Current: Hashable, Sendable {
         public let id: String
@@ -137,6 +136,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @ObservationIgnored private var asked = Date.distantPast
 
     init(_ client: HubClient, storage: Storage, timing: Timing) {
+        reader = MessageReader(client)
         self.client = client
         self.storage = storage
         self.timing = timing
@@ -212,7 +212,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
             try storage.write(recording, recording.id + ".json")
             storage.leaveOutOfBackup()
         } catch { return fail(.notSaved(error.localizedDescription)) }
-        stopSound()
+        reader.stop()
         recordings.append(recording)
         inField.insert(recording.id)
         current = Current(id: recording.id, destination: destination)
@@ -265,8 +265,15 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
     // MARK: What was recorded
 
+    /// Only play an existing, unsent recording from this hub.
+    public func play(_ recording: Recording, on speaker: any SpeechOutput) {
+        guard current == nil, let kept = failed(for: recording.destination).first(where: { $0.id == recording.id }) else { return }
+        reader.play(kept.id, file: file(kept), on: speaker)
+    }
+
     /// The owner does not want to wait for the next try, or it was the last one.
     public func tryAgain(_ recording: Recording) {
+        if reader.recording == recording.id { reader.stop() }
         update(recording.id) {
             guard $0.state == .failed else { return }
             ($0.state, $0.problem, $0.goesOn, $0.rests, $0.tries, $0.nextTry) = (.waiting, nil, false, false, 0, .distantPast)
@@ -304,6 +311,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     /// The app leaves the front, where iOS lets it record no longer. What was
     /// just said still goes out: iOS gives the app a moment (`finish`).
     func suspend() {
+        reader.stop()
         stop()
         isOn = false
         pauses += 1
@@ -442,6 +450,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @discardableResult
     private func drop(_ recording: Recording) -> Bool {
         do { try storage.remove(recording.id + ".json") } catch { return false }
+        if reader.recording == recording.id { reader.stop() }
         recordings.removeAll { $0.id == recording.id }
         inField.remove(recording.id)
         try? FileManager.default.removeItem(at: file(recording))

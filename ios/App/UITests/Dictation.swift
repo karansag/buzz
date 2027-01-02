@@ -1,9 +1,9 @@
 import XCTest
 
 /// The simulator has no microphone: a saved sound takes its place.
-final class Dictation: XCTestCase {
+private extension XCTestCase {
     @MainActor
-    private func launch(_ name: String) -> XCUIApplication {
+    func launch(_ name: String) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-buzz-sample", name]
@@ -12,14 +12,14 @@ final class Dictation: XCTestCase {
     }
 
     @MainActor
-    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+    func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
         let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 12), "Missing \(id)")
         return item
     }
 
     @MainActor
-    private func picture(_ name: String) {
+    func picture(_ name: String) {
         let picture = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
         picture.name = "buzz-\(name)"
         picture.lifetime = .keepAlways
@@ -27,7 +27,7 @@ final class Dictation: XCTestCase {
     }
 
     @MainActor
-    private func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
+    func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
         ready(field, "the field").tap()
         let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
         if lesson.waitForExistence(timeout: 2) {
@@ -41,10 +41,46 @@ final class Dictation: XCTestCase {
 
     /// Start, and wait until the microphone is open.
     @MainActor
-    private func speak(in app: XCUIApplication) {
+    func speak(in app: XCUIApplication) {
         element("dictate", in: app).tap()
         XCTAssertTrue(app.buttons["Stop dictation"].waitForExistence(timeout: 5))
     }
+
+    @MainActor
+    func checkReadStopAndDictate(takePicture: Bool) {
+        let app = launch("exercise-listen")
+        defer { app.terminate() }
+        let row = element("message-34", in: app)
+        XCTAssertTrue(app.buttons["Dictate"].waitForExistence(timeout: 10))
+        for manual in [true, false] {
+            row.press(forDuration: 1)
+            let read = app.buttons["Read aloud"]
+            XCTAssertTrue(read.waitForExistence(timeout: 8))
+            read.tap()
+            let stop = element("stop-reading", in: app)
+            if manual && takePicture { picture("reading") }
+            if manual { stop.tap() } else { speak(in: app) }
+            XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["Could not read the message. Try again."].exists)
+        }
+        element("dictate", in: app).tap()
+        let play = app.buttons["Play recording"]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        play.tap()
+        let stop = app.buttons["Stop recording playback"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        stop.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Could not play this recording."].exists)
+    }
+}
+
+extension Tablet {
+    @MainActor func testReadStopAndDictate() { checkReadStopAndDictate(takePicture: false) }
+}
+
+final class Dictation: XCTestCase {
+    @MainActor func testReadStopAndDictate() { checkReadStopAndDictate(takePicture: true) }
 
     /// The hub is busy, then fails once. The words come all the same, at the
     /// end of what was typed, and nothing is sent.

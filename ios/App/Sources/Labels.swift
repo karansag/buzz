@@ -61,6 +61,7 @@ struct MessageRow: View {
             status: message.status.label,
             detail: message.statusReason,
             hub: hub, files: message.attachments, chat: true, showTime: showTime,
+            audio: ReadAloudAction(hub: hub, message: message),
             answer: answerIn.map { agent in
                 { quoting in
                     if quoting { hub.quote(message.asQuote, fullText: message.text, in: .agent(agent)) }
@@ -71,6 +72,9 @@ struct MessageRow: View {
         )
         .accessibilityIdentifier("message-\(message.id)")
         .lit(message.id)
+        if let problem = hub.reader.problem, problem.id == message.id {
+            Text(problem.text).font(.caption)
+        }
         if message.isFromOwner && message.status == .held {
             Button(cancelling ? "Cancelling…" : "Cancel held message", role: .destructive) {
                 confirming = true
