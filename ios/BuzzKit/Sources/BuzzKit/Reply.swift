@@ -51,7 +51,7 @@ extension Hub {
 
     private func canReply(in destination: Destination) -> Bool {
         switch destination {
-        case .answer: false
+        case .answer, .newTask: false
         // A service or a retired agent cannot get replies: its chat is read only.
         case .agent(let name): !Self.isService(name) && agent(name) != nil
         case .task: true

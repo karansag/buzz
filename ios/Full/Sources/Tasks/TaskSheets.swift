@@ -73,7 +73,7 @@ struct NewTaskSheet: View {
     }
 
     var body: some View {
-        SendingSheet(title: "New task", verb: "Create", canSend: draft.canSend, isSending: isSending, problem: problem, send: send) {
+        SendingSheet(title: "New task", verb: "Create", canSend: draft.canSend && hub.drafts.adding[.newTask(place)] == nil, isSending: isSending, problem: problem, send: send) {
             if draft.attempt != nil, problem == nil {
                 Notice(message: "This task was sent once, and no answer came. “Create” first looks if it is there.")
             }
@@ -84,6 +84,10 @@ struct NewTaskSheet: View {
                 TextField("Details", text: $draft.details, axis: .vertical)
                     .lineLimit(4...)
                     .accessibilityIdentifier("new-task-details")
+            }
+            Section {
+                // Without a style of its own a button takes the taps of its whole row.
+                WithFiles(hub: hub, destination: .newTask(place)) { AddFiles() }.buttonStyle(.borderless)
             }
             Section { TargetPicker(hub: hub, target: $draft.target) }
         }
@@ -108,6 +112,19 @@ struct NewTaskSheet: View {
                 // The draft now knows how the attempt went.
                 if let kept = hub.taskActions.draft(for: place) { draft = kept }
             }
+        }
+    }
+}
+
+/// The attach button with words beside it: a form has room for them.
+private struct AddFiles: View {
+    @Environment(\.attachPlace) private var place
+    @Environment(\.buzz) private var palette
+
+    var body: some View {
+        HStack {
+            if let place { AttachButton(place: place) }
+            Text("Photos and files").foregroundStyle(palette.textDim).accessibilityHidden(true)
         }
     }
 }

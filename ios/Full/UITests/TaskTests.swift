@@ -77,10 +77,13 @@ final class TaskTests: XCTestCase {
         element("task-42", in: app)
         element("new-task", in: app).tap()
         type("Paint the gate", into: element("new-task-title", in: app), in: app)
+        element("remove-rain.csv", in: app)
+        element("attach", in: app)
         if !isPad { picture("new-task") }
         element("send-task", in: app).tap()
         // The second change makes number 60, a task sent twice number 70.
         element("task-panel-60", in: app)
         XCTAssertFalse(app.descendants(matching: .any)["task-70"].exists)
+        element("file-rain.csv", in: app)
     }
 }

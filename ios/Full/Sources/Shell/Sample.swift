@@ -48,7 +48,10 @@
                     if name == "exercise-voice" { hub.dictation.recorder = SavedSound() }
                     hub.start()
                 }
-                .task { if name == "exercise-files" { await hub.addSampleFiles() } }
+                .task {
+                    if name == "exercise-files" { await hub.addSampleFiles() }
+                    if name == "exercise-tasks" { try? await hub.attach(Data("meadow,mm\nnorth,4.1\n".utf8), name: "rain.csv", to: .newTask(.anywhere)) }
+                }
                 // XCTest waits for animations before tapping the underlying button.
                 // Request Settings as soon as dismissal starts in this sample.
                 .onChange(of: navigator.showsWebsite) { _, showing in

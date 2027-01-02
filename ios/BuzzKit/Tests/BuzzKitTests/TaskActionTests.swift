@@ -226,10 +226,76 @@ private func task(_ id: Int, _ status: String = "picked_up", _ more: [String: An
     @Test func aRefusedNewTaskKeepsItsDraft() async throws {
         let desk = Desk(task(1)), hub = await open(desk)
         desk.fake.on("/tasks") { $0.method == "POST" ? .json(["detail": ["error": "assignee not registered"]], status: 404) : .json(["ids": [1]]) }
-        let draft = NewTask(title: "T", target: .agent("nobody"), team: 3, attachments: ["a.png"])
+        let draft = NewTask(title: "T", target: .agent("nobody"), team: 3)
         #expect(await problem { _ = try await hub.taskActions.create(draft, from: .agent("no/body")) } == .refused("assignee not registered"))
         #expect(hub.taskActions.draft(for: .agent("no/body")) == draft && !hub.taskActions.isCreating)
-        #expect(NSDictionary(dictionary: desk.writes[0].json) == ["title": "T", "description": NSNull(), "assignee": "nobody", "team_id": 3, "attachments": ["a.png"]])
+        #expect(NSDictionary(dictionary: desk.writes[0].json) == ["title": "T", "description": NSNull(), "assignee": "nobody", "team_id": 3, "attachments": [String]()])
+    }
+
+    @Test func aNewTaskWithFiles() async throws {
+        let folder = Folder(), desk = Desk(task(1)), place = NewTaskPlace.agent("no/body"), files = Destination.newTask(place)
+        func onDisk() -> Int { (try? FileManager.default.contentsOfDirectory(atPath: folder.url.appending(path: "files").path).count) ?? 0 }
+        func names() -> [[String]] { desk.writes.map { $0.json["attachments"] as? [String] ?? [] } }
+        takeUploads(desk.fake)
+        var hub = await open(desk, folder: folder.url)
+        try await hub.attach(Data("rain".utf8), name: "rain.txt", to: files)
+        try await hub.attach(Data("sun!!".utf8), name: "sun.txt", to: files)
+        #expect(throws: Hub.SendProblem.cannotRead) { try hub.send(files) }
+        #expect(hub.answerCards.isEmpty)
+        // They stay with the draft, also after a new start of the app.
+        hub = await open(desk, folder: folder.url)
+        #expect(hub.drafts[files].attached.map(\.name) == ["rain.txt", "sun.txt"] && hub.drafts[.newTask(.anywhere)].attached.isEmpty && onDisk() == 2)
+
+        // One does not get there: no task is made without it.
+        desk.fake.on("/attachments") { $0.headers["X-Attachment-Filename"] == "sun.txt" ? .json(["detail": ["error": "file too large"]], status: 413) : .json(["ok": true, "name": "h4.file.rain.txt"]) }
+        #expect(await problem { _ = try await hub.taskActions.create(NewTask(title: "T"), from: place) } == .notUploaded("sun.txt: file too large"))
+        #expect(desk.writes.isEmpty && !hub.taskActions.isCreating && onDisk() == 2)
+
+        // The task does not arrive: the files stay, and go to the hub once.
+        takeUploads(desk.fake)
+        desk.next(.neverArrives)
+        #expect(await problem { _ = try await hub.taskActions.create(NewTask(title: "T"), from: place) } == .notConfirmed(.noAnswer))
+        #expect(onDisk() == 2 && hub.taskActions.draft(for: place)?.attempt != nil)
+        let uploads = desk.fake.requests("/attachments").count
+        let made = try await hub.taskActions.create(try #require(hub.taskActions.draft(for: place)), from: place)
+        #expect(made.attachments == ["h4.file.rain.txt", "h5.file.sun.txt"] && names() == [made.attachments, made.attachments])
+        #expect(desk.fake.requests("/attachments").count == uploads)
+        #expect(onDisk() == 0 && hub.drafts[files].attached.isEmpty && hub.taskActions.draft(for: place) == nil)
+    }
+
+    /// The task was made after all, but a file came to the draft since then.
+    @Test func aFileAddedAfterALostAnswer() async throws {
+        let desk = Desk(task(1)), hub = await open(desk), files = Destination.newTask(.anywhere)
+        takeUploads(desk.fake)
+        desk.fake.on("/tasks?compact") { _ in throw HubError.noAnswer }
+        desk.next(.losesAnswer)
+        #expect(await problem { _ = try await hub.taskActions.create(NewTask(title: "T"), from: .anywhere) } == .notConfirmed(.noAnswer))
+        desk.fake.on("/tasks?compact") { _ in .json(["tasks": [task(2, "open", ["title": "T", "description": NSNull()])]]) }
+        try await hub.attach(Data("rain".utf8), name: "rain.txt", to: files)
+        guard case .madeBefore(let old) = await problem({ _ = try await hub.taskActions.create(hub.taskActions.draft(for: .anywhere)!, from: .anywhere) })
+        else { Issue.record("the file is not in that task"); return }
+        #expect(old.id == 2 && desk.writes.count == 1 && hub.drafts[files].attached.count == 1)
+    }
+
+    @Test func aHubThatDroppedTheFilesOfANewTask() async throws {
+        let desk = Desk(task(1)), hub = await open(desk), files = Destination.newTask(.anywhere)
+        takeUploads(desk.fake)
+        try await hub.attach(Data("rain".utf8), name: "rain.txt", to: files)
+        let mark = hub.drafts.startAdding(to: files)
+        #expect(await problem { _ = try await hub.taskActions.create(NewTask(title: "T"), from: .anywhere) } == .notUploaded("A file is still being added."))
+        hub.drafts.endAdding(mark, to: files)
+        desk.fake.on("/tasks") { request in
+            if request.method == "GET" { return .json(["ids": [1], "tasks": [[String: Any]]()]) }
+            return desk.fake.requests("/attachments").count < 2
+                ? .json(["detail": ["error": "unknown attachment", "attachments": ["h4.file.rain.txt"]]], status: 400) : .json(["ok": true, "task": task(2)])
+        }
+        #expect(try await hub.taskActions.create(NewTask(title: "T"), from: .anywhere).id == 2)
+        #expect(desk.writes.count == 2 && desk.fake.requests("/attachments").count == 2 && hub.drafts[files].attached.isEmpty)
+        // A hub that never keeps them ends it.
+        desk.fake.on("/tasks") { $0.method == "GET" ? .json(["ids": [1]]) : .json(["detail": ["error": "unknown attachment"]], status: 400) }
+        try await hub.attach(Data("x".utf8), name: "x.txt", to: files)
+        #expect(await problem { _ = try await hub.taskActions.create(NewTask(title: "T"), from: .anywhere) } == .refused("unknown attachment"))
+        #expect(desk.writes.count == 4 && hub.drafts[files].attached.count == 1)
     }
 
     @Test func aTaskThatSomeoneElseChanged() async throws {

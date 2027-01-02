@@ -7,7 +7,7 @@ private let chat = Destination.agent("stoat")
 private func delivered() -> HubReply { .json(["status": "delivered"]) }
 
 /// Takes uploads as the hub does: the name comes from the bytes.
-private func takeUploads(_ fake: Fake) {
+func takeUploads(_ fake: Fake) {
     fake.on("/attachments") { request in
         let name = (request.headers["X-Attachment-Filename"] ?? "").removingPercentEncoding ?? ""
         return .json(["ok": true, "name": "h\(request.body?.count ?? 0)" + (AttachedFile.isPicture(request.body ?? Data()) ? ".png" : ".file.\(name)")])

@@ -93,16 +93,10 @@ struct ThreadView: View {
     private func openComment(_ reply: Int, in thread: TaskThread, _ showRow: ShowRow) {
         notHere = false
         Task {
-            while !thread.comments.contains(where: { $0.id == reply }) && thread.earlier > 0 && !thread.isLoading {
-                let before = thread.comments.count
-                await thread.loadEarlier()
-                if thread.comments.count == before { break }
-            }
-            if thread.comments.contains(where: { $0.id == reply }) {
-                showRow(reply)
-            } else {
-                // Only when the whole thread is here: not after a failed load.
-                notHere = thread.earlier == 0 && thread.problem == nil && !thread.isLoading
+            switch await thread.find(reply) {
+            case true?: showRow(reply)
+            case false?: notHere = true
+            case nil: break
             }
         }
     }

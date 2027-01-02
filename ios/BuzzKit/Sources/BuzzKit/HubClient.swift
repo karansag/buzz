@@ -145,6 +145,23 @@ actor HubClient {
 
     private struct Stop: Error { var outcome: Outcome }
 
+    struct NotUploaded: Error { var words: String }
+
+    /// The hub's names for these files. Each goes out once in this start of the app.
+    func upload(_ files: [AttachedFile]) async throws(NotUploaded) -> [String] {
+        switch await upload(files, { _ in }) {
+        case .success(let names): return names
+        case .failure(let stop):
+            switch stop.outcome {
+            case .refused(let words), .unclear(let words): throw NotUploaded(words: words)
+            case .sent: return []
+            }
+        }
+    }
+
+    /// The hub dropped them: the next time they go out again.
+    func forgetUploads(_ files: [AttachedFile]) { for file in files { uploaded[file.id] = nil } }
+
     private func upload(_ all: [AttachedFile], _ progress: @Sendable (Int) async -> Void) async -> Result<[String], Stop> {
         var names: [String] = []
         for (i, file) in all.enumerated() {
@@ -176,6 +193,7 @@ actor HubClient {
                 let reply = try await post("/owner/send", Body(recipient: agent, content: item.text, client_id: item.id,
                                                                reply_to: item.replyTo, seen_message_id: item.seenMessage, attachments: files))
                 return (Outcome(message: reply), isLost(reply))
+            case .newTask: return (.refused("A new task is not a message."), false)
             case .task(let task):
                 struct Body: Encodable { var body: String, client_id: String, to: CommentReaders?, reply_to: Int?, attachments: [String]? }
                 let reply = try await post("/tasks/\(task)/comments", Body(body: item.text, client_id: item.id, to: item.readers, reply_to: item.replyTo, attachments: files))

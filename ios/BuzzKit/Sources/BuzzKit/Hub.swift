@@ -182,6 +182,7 @@ import Observation
         switch destination {
         case .agent(let name), .answer(let name, _): guard !Self.isService(name) else { throw .cannotRead }
         case .task: break
+        case .newTask: throw .cannotRead // `taskActions.create` sends these
         }
         guard drafts.adding[destination] == nil else { throw .stillAdding }
         guard drafts[destination].attached.count <= AttachedFile.mostFiles else { throw .tooManyFiles }
@@ -204,6 +205,7 @@ import Observation
             let kept = draft.replyTo?.id == message ? draft.replyTo : nil
             quote = asked?.asQuote ?? kept ?? Message.Quote(id: message, sender: name, text: "")
             seen = message
+        case .newTask: break
         case .task: guard spoken != nil || draft.hasText else { throw .needsText }
         }
         // With words to come the text stays as it is: the cursor counts in it.
@@ -311,7 +313,7 @@ import Observation
         drafts = Drafts(storage.within("drafts"))
         outbox = Outbox(storage.within("outbox"), client: isPreview ? nil : client, timing: timing)
         dictation = Dictation(client, storage: storage.within("recordings"), timing: timing)
-        taskActions = TaskActions(client, storage: storage.within("task-drafts"))
+        taskActions = TaskActions(client, storage: storage.within("task-drafts"), texts: drafts, files: files)
         taskList = TaskList(isPreview ? nil : client)
         marks = storage.read("read.json") ?? ReadMarks()
         if let saved = storage.within("cache").read("state.json", as: Saved.self) {

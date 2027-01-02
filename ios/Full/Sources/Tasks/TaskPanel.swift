@@ -30,7 +30,7 @@ struct TaskPanel: View {
     var body: some View {
         let task = task, thread = hub.thread(of: id)
         NavigationStack {
-            FromTop(newest: thread.comments.last?.id, mine: thread.outgoing.last?.id) {
+            Transcript(newest: thread.comments.last?.id, fromTop: true, mine: thread.outgoing.last?.id) {
                 if let problem, task?.needsText != false {
                     if case .refused(404, _) = problem {
                         Text("There is no task #\(String(id)).").foregroundStyle(palette.textDim)
@@ -105,48 +105,6 @@ struct TaskPanel: View {
     }
 }
 
-/// The task first, then its thread, with a button to the newest comment. What
-/// the owner sends comes into view.
-private struct FromTop<Rows: View>: View {
-    let newest: Int?
-    let mine: OutgoingItem.ID?
-    @ViewBuilder let rows: () -> Rows
-    @State private var atEnd = true
-    @State private var missed = false
-    @Namespace private var bottom
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    rows()
-                    Color.clear.frame(height: 1).id(bottom)
-                }
-                .padding()
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.visibleRect.maxY < 48 } action: { _, nearEnd in
-                atEnd = nearEnd
-                if nearEnd { missed = false }
-            }
-            .onChange(of: newest) { old, _ in
-                guard old != nil else { return }
-                if atEnd { proxy.scrollTo(bottom, anchor: .bottom) } else { missed = true }
-            }
-            .onChange(of: mine) { _, sent in if sent != nil { proxy.scrollTo(bottom, anchor: .bottom) } }
-            .overlay(alignment: .bottom) {
-                if !atEnd, newest != nil {
-                    Button { withAnimation { proxy.scrollTo(bottom, anchor: .bottom) } } label: {
-                        Label(missed ? "New comment" : "Latest comment", systemImage: "arrow.down")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.bottom, 6)
-                }
-            }
-        }
-    }
-}
-
 /// What the task is, above its thread.
 private struct TaskHead: View {
     let hub: Hub
@@ -191,10 +149,7 @@ private struct TaskHead: View {
                 .background(palette.panel, in: RoundedRectangle(cornerRadius: 10))
             }
             if task.needsText { ProgressView() } else if let text = task.details, !text.isEmpty { MessageText(text).textSelection(.enabled) }
-            if !task.attachments.isEmpty {
-                Label("Files available on the web (\(task.attachments.count))", systemImage: "paperclip")
-                    .font(.caption).foregroundStyle(palette.textDim)
-            }
+            if !task.attachments.isEmpty { HubFiles(hub: hub, names: task.attachments) }
         }
     }
 
@@ -259,6 +214,8 @@ private struct CommentRow: View {
     let hub: Hub
     let thread: TaskThread
     let comment: BuzzKit.Comment
+    @State private var notHere = false
+    @Environment(\.showRow) private var showRow
     @Environment(\.buzz) private var palette
 
     var body: some View {
@@ -269,14 +226,11 @@ private struct CommentRow: View {
                 TimeLabel(date: comment.date)
             }
             if let id = comment.replyTo {
-                Label(thread.comment(id)?.text ?? "An earlier comment", systemImage: "arrowshape.turn.up.left")
-                    .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
+                QuoteLine(reply: thread.comment(id)?.asQuote ?? .init(id: id, sender: "an earlier comment", text: "")) { open(id) }
             }
+            if notHere { Text("That comment is no longer on this thread.").font(.caption).foregroundStyle(palette.alert) }
             if comment.isPing { Text("Asked for an update").italic() } else { MessageText(comment.text) }
-            if !comment.attachments.isEmpty {
-                Label("Files available on the web (\(comment.attachments.count))", systemImage: "paperclip")
-                    .font(.caption).foregroundStyle(palette.textDim)
-            }
+            if !comment.attachments.isEmpty { HubFiles(hub: hub, names: comment.attachments) }
             if mine, !comment.readers.isEmpty {
                 Text("To " + comment.readers.joined(separator: ", ")).font(.caption).foregroundStyle(palette.textDim)
             }
@@ -284,20 +238,33 @@ private struct CommentRow: View {
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(mine ? palette.accent.opacity(0.14) : palette.panel, in: RoundedRectangle(cornerRadius: 10))
         .overlay { if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) } }
+        .answering(
+            { answer($0) }, copy: comment.text, openReply: comment.replyTo.map { id in { open(id) } }
+        ) {
+            Button("Copy link", systemImage: "link") { UIPasteboard.general.url = hub.address.page(ofTask: thread.task, comment: comment.id) }
+        }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("comment-\(comment.id)")
-        .contextMenu {
-            Button("Reply", systemImage: "arrowshape.turn.up.left") {
-                let place = Destination.task(thread.task)
-                hub.drafts[place].replyTo = .init(id: comment.id, sender: comment.author, text: String(comment.text.prefix(200)))
-                // The usual reader of a reply is the one who wrote the comment.
-                hub.drafts[place].readers = nil
+        .lit(comment.id)
+    }
+
+    /// The comment that this one answers, also from further up.
+    private func open(_ id: Int) {
+        notHere = false
+        Task {
+            switch await thread.find(id) {
+            case true?: showRow(id)
+            case false?: notHere = true
+            case nil: break
             }
-            Button("Copy text", systemImage: "doc.on.doc") { UIPasteboard.general.string = comment.text }
-            Button("Copy link", systemImage: "link") { UIPasteboard.general.url = hub.address.page(ofTask: thread.task, comment: comment.id) }
         }
+    }
+
+    private func answer(_ quoting: Bool) {
+        let place = Destination.task(thread.task)
+        if quoting { hub.quote(comment.asQuote, fullText: comment.text, in: place) } else { hub.reply(to: comment.asQuote, in: place) }
     }
 }
 
@@ -306,31 +273,14 @@ private struct CommentField: View {
     let hub: Hub
     let task: BuzzTask
     let thread: TaskThread
-    @State private var problem: String?
-    @Environment(\.buzz) private var palette
 
     var body: some View {
-        @Bindable var drafts = hub.drafts
-        let place = Destination.task(task.id), draft = drafts[place]
+        let place = Destination.task(task.id), draft = hub.drafts[place]
         let choices = thread.choices(for: task, team: hub.team(task.teamID)?.name, replyingTo: draft.replyTo?.sender)
         let chosen = choices.first { $0.kind == draft.readers } ?? choices[0]
         VStack(alignment: .leading, spacing: 4) {
-            if let problem = drafts.problem ?? problem { Notice(message: problem) }
-            if let quote = draft.replyTo {
-                HStack {
-                    Label(quote.text, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(2)
-                    Spacer(minLength: 0)
-                    Button("No reply", systemImage: "xmark") {
-                        drafts[place].replyTo = nil
-                        drafts[place].readers = nil
-                    }
-                        .labelStyle(.iconOnly)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-                .foregroundStyle(palette.textDim)
-            }
             Menu {
-                Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { drafts[place].readers = $0 })) {
+                Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { hub.drafts[place].readers = $0 })) {
                     ForEach(choices) { Text($0.label).tag($0.kind) }
                 }
             } label: {
@@ -339,21 +289,11 @@ private struct CommentField: View {
             .disabled(choices.count < 2)
             .frame(minHeight: 32)
             .accessibilityIdentifier("comment-readers")
-            DictationNotes(dictation: hub.dictation, destination: place)
-            Composer(prompt: "Add a comment", text: $drafts[place].text, dictation: hub.dictation, destination: place) {
-                problem = nil
-                guard !hub.dictation.isBusy(for: place) else {
-                    problem = "Not sent yet: the words you spoke are still on their way."
-                    return
-                }
-                do throws(Hub.SendProblem) { try hub.comment(on: task.id, to: chosen) } catch {
-                    problem = switch error {
-                    case .empty: "Enter some text first."
-                    case .cannotRead: "This task cannot get comments."
-                    case .notSaved(let why): "Not sent. " + why
-                    }
-                }
+            SendField(hub: hub, destination: place, prompt: "Add a comment") { () throws(Hub.SendProblem) in
+                try hub.comment(on: task.id, to: chosen)
             }
         }
+        // The usual reader of a reply is the one who wrote that comment.
+        .onChange(of: draft.replyTo?.id) { hub.drafts[place].readers = nil }
     }
 }

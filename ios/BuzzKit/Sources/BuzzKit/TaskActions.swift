@@ -13,8 +13,6 @@ public struct NewTask: Hashable, Sendable, Codable {
     public var target = TaskTarget.nobody
     /// The team whose list it was made from: an agent's task then counts for it.
     public var team: Int?
-    /// The names the hub gave to its uploaded files.
-    public var attachments: [String] = []
     /// It went out once, and no answer came.
     public fileprivate(set) var attempt: Attempt?
 
@@ -22,18 +20,19 @@ public struct NewTask: Hashable, Sendable, Codable {
         var title: String, details: String?
         /// The newest task before it went out. The hub never uses a number twice.
         var after: Int
+        /// Its files on this device.
+        var files: [String]
     }
 
-    public init(title: String = "", details: String = "", target: TaskTarget = .nobody, team: Int? = nil, attachments: [String] = []) {
+    public init(title: String = "", details: String = "", target: TaskTarget = .nobody, team: Int? = nil) {
         self.title = title
         self.details = details
         self.target = target
         self.team = team
-        self.attachments = attachments
     }
 
     public var canSend: Bool { title.trimmed != nil }
-    public var isEmpty: Bool { title.trimmed == nil && details.trimmed == nil && attachments.isEmpty && attempt == nil }
+    public var isEmpty: Bool { title.trimmed == nil && details.trimmed == nil && attempt == nil }
 }
 
 /// What the owner began to write about a task and has not sent: a note to
@@ -59,17 +58,20 @@ public struct TaskWords: Hashable, Sendable, Codable {
     public init() {}
 }
 
-/// Where a new task is written. Each place has its own draft.
-public enum NewTaskPlace: Hashable, Sendable {
+/// Where a new task is written. Each place has its own draft. Its files are in
+/// `Drafts`, under `Destination.newTask`.
+public enum NewTaskPlace: Hashable, Sendable, Codable {
     case anywhere, agent(String), team(Int)
 
-    var fileName: String {
+    var name: String {
         switch self {
-        case .anywhere: "any.json"
-        case .agent(let name): "agent-" + HubClient.escaped(name) + ".json"
-        case .team(let id): "team-\(id).json"
+        case .anywhere: "any"
+        case .agent(let name): "agent-" + name
+        case .team(let id): "team-\(id)"
         }
     }
+
+    var fileName: String { HubClient.escaped(name) + ".json" }
 }
 
 /// Everything the owner can do with a task, besides a comment.
@@ -88,6 +90,8 @@ public enum NewTaskPlace: Hashable, Sendable {
         case busy
         /// The hub could not be asked first. Nothing was sent.
         case notSent(HubError)
+        /// A file of a new task did not get to the hub, so the task was not made.
+        case notUploaded(String)
         /// The hub said no. Nothing changed.
         case refused(String)
         /// No clear answer, and the task is not as asked, or could not be
@@ -98,7 +102,7 @@ public enum NewTaskPlace: Hashable, Sendable {
         /// Someone else changed the title or the text. Here is how they are now.
         case changed(BuzzTask)
         /// The new task of the last attempt is there after all, but the draft
-        /// has other words by now.
+        /// has other words or files by now.
         case madeBefore(BuzzTask)
         case gone
         /// This device could not save the draft. Nothing was sent.
@@ -107,6 +111,8 @@ public enum NewTaskPlace: Hashable, Sendable {
 
     @ObservationIgnored private let client: HubClient
     @ObservationIgnored private let storage: Storage
+    @ObservationIgnored private let texts: Drafts
+    @ObservationIgnored private let files: FileStore
     private var drafts: [NewTaskPlace: NewTask] = [:]
     private var words: [Int: TaskWords] = [:]
     /// The last ping of each task that this device knows of.
@@ -114,9 +120,11 @@ public enum NewTaskPlace: Hashable, Sendable {
     /// Tells the hub's other parts about a task as it is now, or that it is gone (nil).
     @ObservationIgnored var onChange: (Int, BuzzTask?) -> Void = { _, _ in }
 
-    init(_ client: HubClient, storage: Storage) {
+    init(_ client: HubClient, storage: Storage, texts: Drafts, files: FileStore) {
         self.client = client
         self.storage = storage
+        self.texts = texts
+        self.files = files
     }
 
     // MARK: A new task
@@ -138,6 +146,10 @@ public enum NewTaskPlace: Hashable, Sendable {
     public func create(_ draft: NewTask, from place: NewTaskPlace) async throws(Problem) -> BuzzTask {
         guard !isCreating else { throw .busy }
         guard let title = draft.title.trimmed else { throw .refused("A task needs a title.") }
+        let filesPlace = Destination.newTask(place)
+        guard texts.adding[filesPlace] == nil else { throw .notUploaded("A file is still being added.") }
+        let attached = texts[filesPlace].attached
+        guard attached.count <= AttachedFile.mostFiles else { throw .notUploaded(AttachProblem.tooMany.localizedDescription) }
         isCreating = true
         defer { isCreating = false }
         return try await finish { [self] () async throws(Problem) in
@@ -146,21 +158,20 @@ public enum NewTaskPlace: Hashable, Sendable {
             if let last = draft.attempt {
                 if let made = try await find(last) {
                     draft.attempt = nil
-                    guard made.title == title, made.details?.trimmed == details else {
+                    guard made.title == title, made.details?.trimmed == details, last.files == attached.map(\.id) else {
                         try keep(draft, for: place)
                         throw .madeBefore(made)
                     }
-                    forget(place)
-                    onChange(made.id, made)
-                    return made
+                    return done(made, place, attached)
                 }
             }
-            let attempt = NewTask.Attempt(title: title, details: details, after: try await newest())
+            var names = try await upload(attached)
+            let attempt = NewTask.Attempt(title: title, details: details, after: try await newest(), files: attached.map(\.id))
             draft.attempt = attempt
             // Before it goes out: the app may end before the answer comes.
             try keep(draft, for: place)
 
-            var fields: [String: Field] = ["title": .text(title), "description": .of(details), "attachments": .list(draft.attachments)]
+            var fields: [String: Field] = ["title": .text(title), "description": .of(details), "attachments": .list(names)]
             switch draft.target {
             case .nobody: if let team = draft.team { fields["team_id"] = .number(team) }
             case .team(let id): fields["team_id"] = .number(id)
@@ -168,8 +179,20 @@ public enum NewTaskPlace: Hashable, Sendable {
                 fields["assignee"] = .text(name)
                 if let team = draft.team { fields["team_id"] = .number(team) }
             }
+            var answer = await send("POST", "/tasks", fields)
+            if case .refused(400, "unknown attachment") = answer, !names.isEmpty {
+                // An upload that waited too long is gone there. Nothing was made.
+                await client.forgetUploads(attached)
+                do throws(Problem) { names = try await upload(attached) } catch {
+                    draft.attempt = nil
+                    try? keep(draft, for: place)
+                    throw error
+                }
+                fields["attachments"] = .list(names)
+                answer = await send("POST", "/tasks", fields)
+            }
             var made: BuzzTask?
-            switch await send("POST", "/tasks", fields) {
+            switch answer {
             case .done(let reply):
                 made = Self.task(in: reply)
                 if made == nil { made = try? await find(attempt) }
@@ -182,10 +205,21 @@ public enum NewTaskPlace: Hashable, Sendable {
                 made = try? await find(attempt)
                 guard made != nil else { throw .notConfirmed(why) }
             }
-            forget(place)
-            onChange(made!.id, made)
-            return made!
+            return done(made!, place, attached)
         }
+    }
+
+    private func upload(_ attached: [AttachedFile]) async throws(Problem) -> [String] {
+        do throws(HubClient.NotUploaded) { return try await client.upload(attached) } catch { throw .notUploaded(error.words) }
+    }
+
+    /// The hub has the task: its draft and files leave this device.
+    private func done(_ task: BuzzTask, _ place: NewTaskPlace, _ attached: [AttachedFile]) -> BuzzTask {
+        forget(place)
+        for file in attached { texts[.newTask(place)].attached.removeAll { $0.id == file.id } }
+        files.remove(attached.map(\.id))
+        onChange(task.id, task)
+        return task
     }
 
     private func forget(_ place: NewTaskPlace) { try? keep(NewTask(), for: place) }
@@ -458,11 +492,12 @@ extension TaskActions.Problem: LocalizedError {
         switch self {
         case .busy: "The last change is still on its way."
         case .notSent(let why): "Nothing was sent. " + why.localizedDescription
+        case .notUploaded(let why): "Not created. " + why
         case .refused(let words): words
         case .notConfirmed(let why): "Not confirmed. " + why.localizedDescription + " Look at the task before you do it again."
         case .needsNote: "Write how to check the result."
         case .changed: "The title or the text was changed meanwhile. Your words are still here."
-        case .madeBefore(let task): "The task you sent before was made: #\(task.id). Your new words are still here."
+        case .madeBefore(let task): "The task you sent before was made: #\(task.id). What you wrote since then is still here."
         case .gone: "This task is gone."
         case .notSaved(let why): "This device could not save it, so nothing was sent. " + why
         }

@@ -34,6 +34,10 @@
         func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
             let parts = request.path.prefix { $0 != "?" }.split(separator: "/").map(String.init)
             if request.method == "GET" { return try read(parts) }
+            if parts == ["attachments"] {
+                let name = request.headers["X-Attachment-Filename"]?.removingPercentEncoding ?? "file"
+                return try reply(["ok": true, "name": "1a2b.file.\(name)"])
+            }
             guard parts.first == "tasks", let body = try JSONSerialization.jsonObject(with: request.body ?? Data("{}".utf8)) as? Row else { return HubReply(status: 400) }
             version += 1
             let id = parts.count > 1 ? Int(parts[1]) ?? 0 : 40 + version * 10
