@@ -159,7 +159,8 @@ extension View {
 
     /// Text is hard to read over the whole width of an iPad.
     func readingWidth(_ most: CGFloat = 780) -> some View {
-        frame(maxWidth: most).frame(maxWidth: .infinity)
+        // Short rows start at the left edge of the column, as the long ones do.
+        frame(maxWidth: most, alignment: .leading).frame(maxWidth: .infinity)
     }
 }
 
