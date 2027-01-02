@@ -35,6 +35,8 @@ final class Dictation: XCTestCase {
             XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
         }
         app.typeText(text)
+        let typed = NSPredicate(format: "value CONTAINS[c] %@", text)
+        wait(for: [expectation(for: typed, evaluatedWith: field)], timeout: 12)
     }
 
     /// Start, and wait until the microphone is open.
@@ -61,6 +63,7 @@ final class Dictation: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["recording"].exists)
         // The cursor is after the words.
         app.typeText(" today")
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", "Count the dusk visits today"), evaluatedWith: field)], timeout: 12)
         XCTAssertEqual(field.value as? String, "Count the dusk visits today")
         XCTAssertFalse(app.descendants(matching: .any)["message-35"].exists)
         picture("dictated")

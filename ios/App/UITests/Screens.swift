@@ -57,6 +57,8 @@ private extension XCTestCase {
             XCTAssertTrue(lesson.waitForNonExistence(timeout: 5))
         }
         app.typeText(text)
+        let typed = NSPredicate(format: "value CONTAINS[c] %@", text)
+        wait(for: [expectation(for: typed, evaluatedWith: field)], timeout: 12)
     }
 }
 
