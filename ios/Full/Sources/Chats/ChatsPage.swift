@@ -155,7 +155,7 @@ private struct PinRow: View {
 }
 
 extension Message {
-    var pinLine: String {
+    @MainActor var pinLine: String {
         let line = MessageText.line(text)
         return line.isEmpty ? "(attachment)" : line
     }
