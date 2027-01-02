@@ -190,6 +190,20 @@ import Testing
         #expect(app.obstacle(to: item) != nil)
     }
 
+    /// The row says what is in the way.
+    @Test func whatIsInTheWay() async throws {
+        let app = open(), task = Destination.task(7), which = Message.Quote(id: 11, sender: "stoat", text: "Which?")
+        app.drafts[task].replyTo = which
+        let item = try await queue(app, to: task)
+        func says(_ word: String, _ draft: Draft) { app.drafts[task] = draft; #expect(app.obstacle(to: item)?.contains(word) == true, "\(draft)") }
+        says("text for someone else", Draft("Second"))
+        says("reply to otter", Draft(replyTo: .init(id: 12, sender: "otter", text: "When?")))
+        says("other readers", Draft(readers: .nobody))
+        says("Clear the field", Draft(" \n"))
+        app.drafts[task] = Draft()
+        #expect(app.obstacle(to: item) == nil)
+    }
+
     /// This device cannot save that the text was taken back.
     @Test func editWhenTheOutboxCannotBeWritten() async throws {
         let app = open()

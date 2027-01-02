@@ -253,7 +253,8 @@ import Observation
         if !draft.isBlank { return "The field has a text for someone else: send or clear that one, then tap Edit." }
         if drafts.adding[place] != nil || dictation.isAwaited(in: place) { return "Something for the field is still on its way. Tap Edit after that." }
         if let reply = draft.replyTo { return "Remove the reply to \(reply.sender == Message.owner ? "yourself" : reply.sender) from the field first, then tap Edit." }
-        return "The field has other readers: change them back first, then tap Edit."
+        if draft.readers != item.readers { return "The field has other readers: change them back first, then tap Edit." }
+        return "Clear the field first, then tap Edit." // it has only a space or an empty line
     }
 
     /// Delete those files that no draft and no message has.

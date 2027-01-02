@@ -133,9 +133,11 @@ public struct Draft: Hashable, Sendable, Codable {
         set {
             let old = self[destination]
             var next = newValue
-            if Receiver(destination, next) != Receiver(destination, old) {
-                if !picks(Receiver(destination, next)) { (next.replyTo, next.readers) = (old.replyTo, old.readers) }
-            } else if next == Draft(), old != next { emptied(destination) }
+            // First: what was said for the deleted text has no part in a new pick.
+            if old.hasText, !next.hasText { emptied(destination) }
+            if Receiver(destination, next) != Receiver(destination, old), !picks(Receiver(destination, next)) {
+                (next.replyTo, next.readers) = (old.replyTo, old.readers)
+            }
             store(next, destination)
         }
     }
