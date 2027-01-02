@@ -7,12 +7,14 @@ import UIKit
 struct MicButton: View {
     let dictation: Dictation
     let destination: Destination
+    /// Those a comment's field shows.
+    var readers: CommentReaders? = nil
     @Environment(\.buzz) private var palette
 
     var body: some View {
         let recording = dictation.isRecording(for: destination), began = dictation.current?.began
         Button {
-            if recording { dictation.stop() } else { Task { await dictation.start(for: destination) } }
+            if recording { dictation.stop() } else { Task { await dictation.start(for: destination, showing: readers) } }
         } label: {
             Group {
                 if recording, let began {

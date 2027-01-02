@@ -121,6 +121,10 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @ObservationIgnored var receiver: (Destination) -> Receiver = { Receiver($0) }
     /// The words can go into their field: see `Drafts.takes`.
     @ObservationIgnored var fits: (Receiver) -> Bool = { _ in true }
+    /// A recording begins while the field shows these readers. False: not saved.
+    @ObservationIgnored var willSpeak: (Destination, CommentReaders?) -> Bool = { _, _ in true }
+    /// It ended with no sound.
+    @ObservationIgnored var saidNothing: (Destination) -> Void = { _ in }
     /// The recordings that belong to the text in their field: what the owner
     /// picks there counts for them. It ends when that text is sent or deleted,
     /// with the first failed try, and with the app.
@@ -195,7 +199,9 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
     public func dismissProblem() { problem = nil }
 
-    public func start(for destination: Destination) async {
+    /// `readers`: those that a comment's field shows, picked or not. The words
+    /// are for them.
+    public func start(for destination: Destination, showing readers: CommentReaders? = nil) async {
         problem = nil
         func fail(_ why: Problem) { problem = (destination, why) }
         guard let recorder else { return }
@@ -206,12 +212,16 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
             await look()
             return
         }
+        guard willSpeak(destination, readers) else { return } // `pick` says why
         let recording = Recording(id: FileStore.newID(), for: receiver(destination), date: .now)
         do {
             try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
             try storage.write(recording, recording.id + ".json")
             storage.leaveOutOfBackup()
-        } catch { return fail(.notSaved(error.localizedDescription)) }
+        } catch {
+            saidNothing(destination)
+            return fail(.notSaved(error.localizedDescription))
+        }
         reader.stop()
         recordings.append(recording)
         inField.insert(recording.id)
@@ -223,13 +233,14 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         } catch {
             if current?.id == recording.id { current = nil }
             drop(recording)
+            saidNothing(destination)
             return fail(error == .denied ? .denied : .failed)
         }
         guard current?.id == recording.id else {
             // The owner left while the phone asked for the microphone.
             recorder.stop()
             drop(recording)
-            return
+            return saidNothing(destination)
         }
         current?.began = .now
         limit = Task { [weak self, longest = timing.longestRecording] in
@@ -253,6 +264,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         recorder?.stop()
         guard size(recording) > 0 else {
             drop(recording)
+            saidNothing(now.destination)
             problem = (now.destination, .nothingHeard)
             return
         }
@@ -392,6 +404,17 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
     /// Something for the text in this field is still to come.
     func isAwaited(in destination: Destination) -> Bool { recordings.contains { $0.destination == destination && inField.contains($0.id) } }
+
+    func isInField(_ recording: Recording) -> Bool { inField.contains(recording.id) }
+
+    /// Its note first, as in `pick`.
+    func give(_ recording: Recording, _ receiver: Receiver) throws {
+        guard let i = recordings.firstIndex(where: { $0.id == recording.id }) else { return }
+        var next = recordings[i]
+        next.receiver = receiver
+        try storage.write(next, next.id + ".json")
+        recordings[i] = next
+    }
 
     private func fail(_ id: String, _ why: String, goesOn: Bool = false) {
         inField.remove(id)
