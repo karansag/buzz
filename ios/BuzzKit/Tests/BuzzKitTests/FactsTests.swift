@@ -13,7 +13,7 @@ private func read<T: Decodable>(_ json: String, as: T.Type = T.self) throws -> T
              "activity": {"status": "working", "queued": true, "context": {"percent": 41.5, "window": "200k", "estimated": true}}}
             """#)
         #expect(full.facts.effort == "high" && full.facts.pane == "work:3.1" && full.facts.folder == "/meadow" && full.facts.ownerNote == "Careful.")
-        #expect(full.facts.registered == Date(timeIntervalSince1970: 5) && full.facts.statusLineCount == 12 && full.facts.noSwitch == nil)
+        #expect(full.facts.registered == Date(timeIntervalSince1970: 5) && full.facts.noSwitch == nil)
         #expect(full.facts.switchedFrom == "pi" && full.facts.sinceSwitch == 4 && full.facts.isReserved == true)
         #expect(full.facts.controlKeys == [.init(key: "C-c", label: "Ctrl+C", title: "Stop")])
         #expect(full.activity.contextWindow == "200k" && full.activity.contextIsEstimate && full.activity.hasQueued)

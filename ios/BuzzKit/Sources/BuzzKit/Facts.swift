@@ -35,8 +35,6 @@ extension Agent {
         @Maybe public var instructions: String?
         /// The owner's own line about it.
         @Maybe public var ownerNote: String?
-        /// How many status lines the hub has of it.
-        @Maybe public var statusLineCount: Int?
         /// What the hub knows about its conversation that the owner should read.
         @Maybe public var conversationNote: String?
         /// Why it cannot move to another harness. Nil: it can.
@@ -56,7 +54,7 @@ extension Agent {
 
         enum CodingKeys: String, CodingKey {
             case effort, pane = "pane_label", folder = "cwd", registered = "registered_at", instructions, ownerNote = "owner_note"
-            case statusLineCount = "summary_total", conversationNote = "conversation_note", noSwitch = "no_switch"
+            case conversationNote = "conversation_note", noSwitch = "no_switch"
             case switchedFrom = "switched_from", sinceSwitch = "since_switch", compactCommand = "compact_command"
             case controlKeys = "control_keys", isReserved = "reserved"
         }

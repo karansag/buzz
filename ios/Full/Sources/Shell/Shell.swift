@@ -163,33 +163,6 @@ extension Hub {
     var waitingCount: Int { questions.count + (snapshot?.screenAlerts.count ?? 0) }
 }
 
-private struct ConnectionBar: View {
-    @Environment(\.buzz) private var palette
-    let hub: Hub
-
-    var body: some View {
-        switch hub.connection {
-        case .live: EmptyView()
-        case .connecting: bar("Connecting…")
-        case .away(_, let why): bar(why.localizedDescription + (hub.mayNeedTailscale ? " Check that Tailscale is on." : ""))
-        }
-    }
-
-    private func bar(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(text, systemImage: "wifi.exclamationmark")
-            if let date = hub.snapshot?.date {
-                Text("Last updated \(date, style: .relative) ago").foregroundStyle(palette.textDim)
-            }
-        }
-        .font(.footnote)
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.alert.opacity(0.15))
-        .background(palette.bg)
-    }
-}
-
 /// The menus and the keys of a hardware keyboard. Holding Cmd shows them.
 struct PageCommands: Commands {
     @FocusedValue(\.agentWindow) private var window
