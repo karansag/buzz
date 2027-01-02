@@ -243,6 +243,12 @@ final class Tablet: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             app.terminate()
         }
+        // XCTest can record a launch timeout, then skip every tap without
+        // stopping the test, even if the app eventually reaches the foreground.
+        guard testRun?.failureCount == 0, app.state == .runningForeground else {
+            XCTFail("iPad app did not complete launch in the foreground")
+            return
+        }
         try await rotate(app, wide: false)
         let agent = element("agent-Dewdrop", in: app)
         agent.tap()
