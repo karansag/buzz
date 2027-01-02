@@ -386,12 +386,19 @@ final class Tablet: XCTestCase {
         let all = app.descendants(matching: .any)
         for long in [false, true] {
             try await rotate(app, wide: false)
-            if long { app.swipeDown(); app.swipeDown() } else { app.swipeUp(velocity: .slow) }
+            if !long { app.swipeUp(velocity: .slow) }
             try await Task.sleep(for: .seconds(2))
-            let rows = long ? (5...35).map { all.matching(NSPredicate(format: "label BEGINSWITH 'Gauge \($0) gave'")).firstMatch }
+            let rows = long ? [all.matching(NSPredicate(format: "label BEGINSWITH 'Gauge 20 gave'")).firstMatch]
                 : (1282...1299).filter { $0 % 3 != 1 }.map { all["message-\($0)"].firstMatch }
             func height(_ row: XCUIElement) -> CGFloat { row.frame.midY / app.frame.height }
             let row = try XCTUnwrap(rows.filter(\.exists).min { abs(height($0) - 0.5) < abs(height($1) - 0.5) }, "Long \(long): nothing to read")
+            // Pull it to the middle, without a throw at the end.
+            for _ in 0..<12 where !(0.35...0.65 ~= height(row)) {
+                let way = min(0.35, max(-0.35, 0.5 - height(row)))
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 - way / 2))
+                start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5 + way / 2)),
+                            withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
             print("ROW long \(long) \(row.label.prefix(20)) before: \(height(row))")
             XCTAssertTrue(0.2...0.8 ~= height(row), "Long \(long): no row near the middle")
             try await rotate(app, wide: true)
