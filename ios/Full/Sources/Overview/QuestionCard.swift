@@ -68,7 +68,7 @@ struct QuestionCard: View {
             .font(.system(.footnote, design: .monospaced))
         }
         .padding(.vertical, 8)
-        .swipeActions { if canClose { closeButton } }
+        .swipeActions(allowsFullSwipe: false) { if canClose { closeButton } }
     }
 
     @ViewBuilder private var links: some View {
