@@ -35,7 +35,7 @@
                 Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
-            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-voice-slow", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files":
+            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-voice-slow", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files", "exercise-tasks":
                 Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
@@ -92,7 +92,7 @@
             _hub = State(initialValue: Hub(
                 try! HubAddress("https://hub.example"),
                 folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
-                transport: ExerciseHub(name)
+                transport: name == "exercise-tasks" ? TaskExercise() : ExerciseHub(name)
             ))
         }
 
@@ -112,6 +112,8 @@
                     SampleChat(hub: hub)
                 } else if name == "exercise-thread" {
                     NavigationStack { ThreadView(hub: hub, id: 42) }
+                } else if name == "exercise-tasks" {
+                    Home(hub: hub, tab: .tasks, changeHub: {})
                 } else {
                     Home(hub: hub, tab: .waiting, changeHub: {})
                 }

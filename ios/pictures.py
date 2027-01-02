@@ -18,7 +18,7 @@ for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "scree
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
                "files", "light-files", "stuck-files", "files-sent", "file-open", "file-table",
                "math", "light-math", "large-math", "math-limits",
-               "dictating", "dictated", "speaking-sent", "reply", "light-reply", "reply-thread",
+               "dictating", "dictated", "speaking-sent", "reply", "light-reply", "reply-thread", "new-task", "task-done",
                "supervisor", "light-supervisor",
                "pad-agents", "pad-supervisor-chosen", "pad-tasks", "pad-waiting", "pad-narrow"):
     source = tablet if screen.startswith("pad-") else phone
