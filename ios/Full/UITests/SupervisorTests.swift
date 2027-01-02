@@ -28,17 +28,30 @@ final class SupervisorTests: XCTestCase {
 
     /// The search hides the row when the supervisor does not match.
     @MainActor
-    func testSearchHidesTheSupervisor() {
-        let app = launch("agents")
-        defer { app.terminate() }
-        let bar = element("supervisor", in: app)
-        let field = app.searchFields.firstMatch
-        if !field.exists { app.swipeDown() }
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText("Seedling")
+    func testSearchHidesTheSupervisor() async throws {
+        let pad = isPad
+        let app = launch(pad ? "overview" : "agents")
+        defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
+        let bar: XCUIElement
+        if pad {
+            // The iPad's list is the sidebar. Its search field is there, but in
+            // some starts it is scrolled away; Cmd-K, as the owner uses it,
+            // opens it always.
+            try await turn(app, wide: true)
+            bar = element("supervisor", in: app)
+            app.typeKey("k", modifierFlags: .command)
+            // A slow iPad loses letters typed before the field is ready.
+            XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5), "Cmd-K opened no search field")
+        } else {
+            bar = element("supervisor", in: app)
+            let field = app.searchFields.firstMatch
+            if !field.exists { app.swipeDown() }
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+        }
+        app.typeText("Seedling")
         XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
-        field.typeText(XCUIKeyboardKey.delete.rawValue + String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7) + "Dayb")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "Dayb")
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
     }
 }
