@@ -22,7 +22,7 @@ added text for common local paths and private addresses. Check manually
 for secrets, personal data and private images too.
 
 The command pushes the current commit, waits for its simulator run and
-downloads twenty iPhone and four iPad PNGs. The narrow sample uses a 390-point
+downloads the named iPhone and iPad PNGs. The narrow sample uses a 390-point
 container on the portrait iPad to make resizing reproducible. It prints the run link and the result directory.
 Pass a new directory name to choose where the pictures go. On a failed
 build, check =errors.txt= there and follow the run link for full logs.
@@ -33,7 +33,9 @@ after two days. Only pushes with changes under =ios/= start a new run.
 
 - Give the debug app a =-buzz-sample= scene with invented data that works
   offline. Put =sample-<scene>= on a visible accessibility element.
-- Add the scene to =App/UITests/Screens.swift= and =pictures.py=. Only named
+- Call =picture("name")= or =snap("name")= in =App/UITests=. Use literal names,
+  with =pad-= for iPad pictures. A choice such as
+  =picture(light ? "light-chat" : "chat")= requires both pictures. Only named
   PNG attachments are published. Keep test bundles, automatic screenshots
   and logs out of the artifact.
 - The job generates =App/Buzz.xcodeproj= using the pinned XcodeGen release,
@@ -46,4 +48,5 @@ have names that start with =full-=.
 
 - A scene is a name in =Full/Sources/Shell/Sample.swift=.
 - A picture is a line =picture("name")= in a file of =Full/UITests=.
-  =Full/pictures.py= reads the names from there, so there is no other list.
+  =ios/pictures.py= reads the names from each app’s tests. A failed export
+  on one device still leaves the other device’s pictures available.

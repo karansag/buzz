@@ -31,7 +31,7 @@ private extension XCTestCase {
     }
 
     @MainActor
-    func checkUsage(sample: String, image: String) {
+    func checkUsage(sample: String, capture: () -> Void) {
         let app = launch(sample)
         defer { app.terminate() }
         if sample == "usage" {
@@ -60,7 +60,7 @@ private extension XCTestCase {
             NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "5-hour", "94%")
         ).firstMatch
         XCTAssertTrue(session.waitForExistence(timeout: 8))
-        picture(image)
+        capture()
         ready(element("usage-google", in: app)).tap()
         _ = element("limits-google", in: app)
         let expired = app.descendants(matching: .any).matching(
@@ -117,9 +117,9 @@ private extension XCTestCase {
 final class Screens: XCTestCase {
     @MainActor
     func testUsage() {
-        checkUsage(sample: "usage", image: "usage")
-        checkUsage(sample: "light", image: "light-usage")
-        checkUsage(sample: "large", image: "large-usage")
+        checkUsage(sample: "usage") { picture("usage") }
+        checkUsage(sample: "light") { picture("light-usage") }
+        checkUsage(sample: "large") { picture("large-usage") }
     }
 
     @MainActor
@@ -289,7 +289,7 @@ final class Screens: XCTestCase {
 final class Tablet: XCTestCase {
     @MainActor
     func testUsage() {
-        checkUsage(sample: "usage", image: "pad-usage")
+        checkUsage(sample: "usage") { picture("pad-usage") }
     }
 
     @MainActor
