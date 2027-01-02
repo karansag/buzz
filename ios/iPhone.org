@@ -60,6 +60,7 @@ physical iPhone. Try with harmless text first.
 * Build and upload
 
 1. In GitHub → Actions → TestFlight → Run workflow, choose =master=.
+   Keep app =simple= for Buzz or choose =full= for [[file:FullTestFlight.org][Buzz Full]].
    Leave =sign_archive= off. Start the workflow.
 2. Open the run. Before approving, check the *exact commit* and its
    review, including any changes to the workflow, scripts and project.

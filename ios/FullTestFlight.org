@@ -1,0 +1,26 @@
+#+title: Install Buzz Full beside Buzz
+
+Use the same Apple team as Buzz. Keep the existing GitHub environment and
+secrets. Apple applies a [[https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api][team API key]] to all the team's apps, and its
+[[https://developer.apple.com/help/account/certificates/cloud-managed-certificates/][cloud signing certificates]] belong to the membership. If that key still
+has signing and upload permission, no new key is needed.
+
+1. In Apple Developer → Certificates, Identifiers & Profiles → Identifiers
+   → + → App IDs → App, [[https://developer.apple.com/help/account/identifiers/register-an-app-id/][register an explicit ID]]. Enter description
+   =Buzz Full= and bundle ID =org.karansag.buzz.full=. Keep the default
+   capabilities. If this ID belongs to another team, stop here.
+2. In App Store Connect → Apps → + → [[https://developer.apple.com/help/app-store-connect/create-an-app-record/add-a-new-app][New App]], choose =iOS=, name
+   =Buzz Full=, language =English (U.S.)=, bundle ID =org.karansag.buzz.full=,
+   SKU =buzz-full-ios-1= and =Limited Access=. Choose Create.
+   The Account Holder already has access.
+   If the store name is taken, choose a unique name. The Home Screen
+   still says Buzz Full.
+3. Once the reviewed version is on master, follow the [[file:iPhone.org::*Build and upload][TestFlight instructions]]
+   with app =full=. Verify the commit and app before approving. The
+   TestFlight page may stay empty until Apple processes the first upload.
+4. When the build appears, open Buzz Full → TestFlight → [[https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers][Internal Testing]] → +.
+   Create =Buzz Full Internal= with automatic distribution and invite only
+   yourself. If the first build is missing from the group, choose =Add Builds=,
+   select it, click Next, fill in =What to Test= and click Add.
+5. Accept the invitation and install Buzz Full from TestFlight on each device.
+   Look for the gold bee on dark brown. The yellow Buzz icon stays.

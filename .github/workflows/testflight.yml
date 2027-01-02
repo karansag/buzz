@@ -1,7 +1,16 @@
 name: TestFlight
+run-name: TestFlight — ${{ inputs.app }}
 on:
   workflow_dispatch:
     inputs:
+      app:
+        description: App to upload
+        type: choice
+        required: true
+        default: simple
+        options:
+          - simple
+          - full
       sign_archive:
         description: Also sign at archive time (only if Apple requires a signed archive)
         type: boolean
@@ -15,6 +24,8 @@ jobs:
   upload:
     if: github.repository == 'karansag/buzz' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
     environment: testflight
+    env:
+      BUZZ_APP: ${{ inputs.app }}
     concurrency:
       group: testflight
       cancel-in-progress: false
@@ -43,7 +54,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: python3 -I ios/testflight.py validate
       - name: Generate the Xcode project
-        working-directory: ios/App
+        working-directory: ${{ inputs.app == 'full' && 'ios/Full' || 'ios/App' }}
         run: bash ../generate.sh
       - name: Archive without credentials
         if: ${{ !inputs.sign_archive }}
@@ -56,7 +67,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: python3 -I ios/testflight.py signed-archive
-      - name: Check packaged iPhone app
+      - name: Check packaged iPhone and iPad app
         run: python3 -I ios/check_archive.py "$RUNNER_TEMP/Buzz.xcarchive" "$BUILD_NUMBER"
       - name: Cloud sign and upload to App Store Connect
         env:

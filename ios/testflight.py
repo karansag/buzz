@@ -80,6 +80,10 @@ def xcode(stage, arguments, log):
 
 def main(step):
     os.umask(0o077)
+    app = os.environ.get("BUZZ_APP", "simple")
+    if app not in ("simple", "full"):
+        raise SystemExit("::error::Invalid app selection.")
+    folder, scheme = ("Full", "BuzzFull") if app == "full" else ("App", "Buzz")
     auth = []
     if step != "archive":
         secrets = credentials()
@@ -115,7 +119,8 @@ def main(step):
             signing = (["CODE_SIGN_STYLE=Automatic", f"DEVELOPMENT_TEAM={team}", *auth] if auth
                        else ["CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO"])
             xcode("Signed archive" if auth else "Unsigned archive", [
-                "archive", "-project", "ios/App/Buzz.xcodeproj", "-scheme", "Buzz", "-configuration", "Release",
+                "archive", "-project", f"ios/{folder}/{scheme}.xcodeproj", "-scheme", scheme,
+                "-configuration", "Release",
                 "-destination", "generic/platform=iOS", "-archivePath", str(archive),
                 f"CURRENT_PROJECT_VERSION={build}", *signing,
             ], log)
