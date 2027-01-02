@@ -37,7 +37,7 @@ import Testing
             func stop() { stoppedWhileOpen = microphone.isOpen }
         }
 
-        fake.on("/voice/transcribe") { _ in HubReply(status: 400) }
+        fake.on("/voice/transcribe") { _ in .json(["detail": "Invalid recording"], status: 400) }
         let hub = open(), voice = hub.dictation, speaker = Output(microphone)
         await voice.start(for: stoat)
         voice.stop()
