@@ -133,6 +133,32 @@ import Testing
         #expect(again.drafts[task] == Draft("For stoat", replyTo: when))
     }
 
+    /// The owner speaks, deletes what was typed before, and then picks a reply.
+    @Test func emptiedWhileSpeaking() async throws {
+        let app = open()
+        fake.on("/voice/transcribe") { _ in .json(["text": "For otter"]) }
+        app.drafts[task].text = "Hm"
+        await app.dictation.start(for: task)
+        app.drafts[task].text = ""
+        app.reply(to: when, in: task)
+        try app.send(task)
+        await app.dictation.finish()
+        await app.outbox.finishSending()
+        #expect(posts.map { $0.json["reply_to"] as? Int } == [12] && posts.first?.json["body"] as? String == "For otter")
+    }
+
+    /// A sound of an older version stays while its note cannot be read, whatever its id begins with.
+    @Test func anOldIDThatLooksLikeATime() throws {
+        let notes = folder.url.appending(path: "recordings")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+        for id in ["12345678-AAAA", "1234E567-AAAA"] {
+            try Data("{".utf8).write(to: notes.appending(path: id + ".json"))
+            try Data("sound".utf8).write(to: notes.appending(path: id + ".aac"))
+        }
+        _ = open()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: notes.path).count == 4)
+    }
+
     /// Two for one field: the older comes late, and the field has the newer one by then.
     @Test func twoForOneField() async throws {
         let app = open()

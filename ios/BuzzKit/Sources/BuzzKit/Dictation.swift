@@ -152,7 +152,9 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         for name in names where name.hasSuffix(".aac") {
             let id = String(name.dropLast(4)), sound = sounds.appending(path: name)
             guard !known.contains(id) else { continue }
-            let isOld = id.split(separator: "-").first.flatMap { TimeInterval($0) }.map { Date.now.timeIntervalSince1970 - $0 > Self.keeps } == true
+            // The id of an older version has no time, but can begin with digits.
+            let time = id.split(separator: "-").first.flatMap { Int($0) } ?? 0
+            let isOld = time > 1_000_000_000 && Date.now.timeIntervalSince1970 - Double(time) > Self.keeps
             if names.contains(id + ".json"), !isOld { continue }
             try? FileManager.default.removeItem(at: sound)
             try? storage.remove(id + ".json")
@@ -374,9 +376,10 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     }
 
     /// The text of this field is sent or deleted. What is still to come for it
-    /// keeps its receiver, and does not belong to the next text.
+    /// keeps its receiver, and does not belong to the next text. What the owner
+    /// says just now does: that goes on.
     func letGo(of destination: Destination) {
-        for recording in recordings where recording.destination == destination { inField.remove(recording.id) }
+        for recording in recordings where recording.destination == destination && recording.id != current?.id { inField.remove(recording.id) }
     }
 
     /// Something for the text in this field is still to come.
