@@ -21,13 +21,22 @@
         /// How often the hub has another recording first. The app asks again every two seconds.
         private let busy: Int
 
-        init(_ sample: String) { busy = sample == "exercise-voice-slow" ? 15 : 1 }
+        private let listen: Bool
+
+        init(_ sample: String) {
+            busy = sample == "exercise-voice-slow" ? 15 : 1
+            listen = sample == "exercise-listen"
+        }
 
         func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
             let path = request.path.prefix { $0 != "?" }
-            if path == "/voice" { return try reply(["stt": true]) }
+            if path == "/voice" { return try reply(["stt": true, "tts": listen]) }
+            if listen, path == "/voice/speak" {
+                return HubReply(status: 200, headers: ["content-type": "audio/mpeg"], body: SavedSound.longSample)
+            }
             if path == "/voice/transcribe" {
-                guard request.body == SavedSound.sound, request.headers["Content-Type"] == "audio/aac" else { return HubReply(status: 400) }
+                guard request.body == (listen ? SavedSound.longSample : SavedSound.sound), request.headers["Content-Type"] == "audio/aac" else { return HubReply(status: 400) }
+                if listen { return HubReply(status: 400) }
                 heard += 1
                 // First the hub has another recording, then its speech server fails once.
                 if heard <= busy { return HubReply(status: 429, body: Data(#"{"detail": {"error": "busy"}}"#.utf8)) }

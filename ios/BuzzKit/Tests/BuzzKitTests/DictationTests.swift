@@ -24,14 +24,47 @@ import Testing
     }
     private var sent: [HubRequest] { fake.requests("/voice/transcribe") }
 
+    @Test func keptSoundPlaysLocallyAndYieldsBeforeTheMicrophoneOpens() async throws {
+        @MainActor final class Output: SpeechOutput {
+            let microphone: SavedSound
+            var played: [Data] = []
+            var stoppedWhileOpen: Bool?
+            init(_ microphone: SavedSound) { self.microphone = microphone }
+            func play(_ audio: Data) async throws {
+                played.append(audio)
+                try await Task.sleep(for: .seconds(10))
+            }
+            func stop() { stoppedWhileOpen = microphone.isOpen }
+        }
+
+        fake.on("/voice/transcribe") { _ in HubReply(status: 400) }
+        let hub = open(), voice = hub.dictation, speaker = Output(microphone)
+        await voice.start(for: stoat)
+        voice.stop()
+        await eventually { !voice.failed(for: stoat).isEmpty }
+        let saved = try #require(voice.failed(for: stoat).first)
+        voice.play(saved, on: speaker)
+        await eventually { speaker.played.count == 1 }
+        #expect(speaker.played == [SavedSound.sound] && hub.reader.recording == saved.id)
+        #expect(sent.count == 1 && fake.requests("/voice/speak").isEmpty)
+        await voice.start(for: stoat)
+        #expect(speaker.stoppedWhileOpen == false && microphone.isOpen)
+        voice.play(saved, on: speaker)
+        #expect(hub.reader.recording == nil)
+        voice.stop()
+        voice.play(saved, on: speaker)
+        await eventually { speaker.played.count == 2 }
+        voice.delete(saved)
+        voice.play(saved, on: speaker)
+        #expect(hub.reader.recording == nil && voice.failed(for: stoat).allSatisfy { $0.id != saved.id })
+        await hub.pause()
+    }
+
     @Test func wordsGoToTheCursorAndNothingIsSent() async throws {
         let hub = open(), voice = hub.dictation
         hub.drafts[stoat].text = "Count today"
         voice.cursors[stoat] = 5
-        var wasOpen: Bool?
-        voice.stopSound = { [microphone] in wasOpen = microphone.isOpen }
         await voice.start(for: stoat)
-        #expect(wasOpen == false) // all sound stops before the microphone opens
         #expect(microphone.isOpen && voice.current?.began != nil && voice.isBusy(for: stoat) && !voice.isBusy(for: .agent("otter")))
         #expect(files.count == 2) // the sound and its note, while the owner still speaks
         voice.stop()

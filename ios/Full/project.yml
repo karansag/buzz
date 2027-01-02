@@ -44,10 +44,12 @@ targets:
           - MessageText.swift
           - MicButton.swift
           - Microphone.swift
+          - ReadAloudButton.swift
           - SampleData.swift
           - SavedSound.swift
           - ScreenView.swift
           - Sending.swift
+          - Speaker.swift
           - TabletEditor.swift
           - TabletField.swift
           - TaskDesk.swift
