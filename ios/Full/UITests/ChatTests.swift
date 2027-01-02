@@ -29,7 +29,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(message.staticTexts["12.5"].exists)
         XCTAssertLessThanOrEqual(message.frame.maxX, app.frame.maxX)
         if isPad { picture("pad-text") } else { picture("phone-text") }
-        element("copy-code", in: app).tap()
+        ready(element("copy-code", in: app)).tap()
         let link = message.links["#42"].firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 5))
         link.tap()

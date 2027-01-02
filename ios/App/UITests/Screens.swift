@@ -1,5 +1,18 @@
 import XCTest
 
+/// For every test file of the simple app.
+extension XCTestCase {
+    /// A slow iPad can show an element before a tap can reach it (hit point
+    /// {-1, -1}). Wait for that, and say so if it never comes.
+    @MainActor @discardableResult func ready(_ item: XCUIElement, _ what: String = "") -> XCUIElement {
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
+        if XCTWaiter().wait(for: [hittable], timeout: 30) != .completed {
+            XCTFail("\(what.isEmpty ? item.debugDescription.prefix(80).description : what) never hittable in 30 s")
+        }
+        return item
+    }
+}
+
 private extension XCTestCase {
     @MainActor
     func launch(_ name: String) -> XCUIApplication {
@@ -16,6 +29,7 @@ private extension XCTestCase {
         XCTAssertTrue(item.waitForExistence(timeout: 12), "Missing \(id)")
         return item
     }
+
 
     // The stand-in publishes 35 only after the same send is retried.
     // On timeout record what the phone still shows, without logging the draft.
@@ -49,7 +63,7 @@ private extension XCTestCase {
 
     @MainActor
     func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
-        field.tap()
+        ready(field, "the field").tap()
         // A new simulator may present the swipe-typing lesson over the keys.
         let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
         if lesson.waitForExistence(timeout: 2) {
@@ -88,7 +102,7 @@ final class Screens: XCTestCase {
             XCTAssertLessThan(box.frame.minY - last.frame.maxY, 54)
             picture(light ? "light-chat" : "chat")
             if !light {
-                live.tap()
+                ready(live).tap()
                 _ = element("sample-screen", in: app)
                 picture("screen")
             }
@@ -102,7 +116,7 @@ final class Screens: XCTestCase {
         let app = launch("waiting")
         _ = element("sample-waiting", in: app)
         picture("waiting")
-        element("tab-Tasks", in: app).tap()
+        ready(element("tab-Tasks", in: app)).tap()
         let task = element("task-42", in: app)
         picture("tasks")
         task.tap()
@@ -115,7 +129,7 @@ final class Screens: XCTestCase {
     func testScreenAlert() {
         let app = launch("waiting")
         defer { app.terminate() }
-        element("screen-alert-Dewdrop", in: app).tap()
+        ready(element("screen-alert-Dewdrop", in: app)).tap()
         _ = element("sample-screen", in: app)
     }
 
@@ -146,7 +160,7 @@ final class Screens: XCTestCase {
     func testFirstAgentOpens() {
         let app = launch("agents")
         defer { app.terminate() }
-        element("agent-Dewdrop", in: app).tap()
+        ready(element("agent-Dewdrop", in: app)).tap()
         _ = element("message-34", in: app)
         _ = element("chat-title-Dewdrop", in: app)
     }
@@ -162,7 +176,7 @@ final class Screens: XCTestCase {
             app.swipeUp()
         }
         XCTAssertTrue(last.exists && last.isHittable)
-        last.tap()
+        ready(last).tap()
         _ = element("sample-chat", in: app)
         _ = element("chat-title-Press", in: app)
     }
@@ -172,7 +186,7 @@ final class Screens: XCTestCase {
         let app = launch("exercise")
         defer { app.terminate() }
         _ = element("sample-waiting", in: app)
-        app.buttons["No answer needed"].tap()
+        ready(app.buttons["No answer needed"]).tap()
         app.buttons["Close question"].tap()
         _ = element("waiting-empty", in: app)
     }
@@ -253,7 +267,7 @@ final class Tablet: XCTestCase {
         }
         try await rotate(app, wide: false)
         let agent = element("agent-Dewdrop", in: app)
-        agent.tap()
+        ready(agent).tap()
         let message = element("message-34", in: app)
         XCTAssertLessThanOrEqual(agent.frame.maxX, message.frame.minX)
         picture("pad-agents")
@@ -295,7 +309,7 @@ final class Tablet: XCTestCase {
         }
         try await rotate(app, wide: false)
         _ = element("agent-Dewdrop", in: app)
-        app.buttons["Search"].tap()
+        ready(app.buttons["Search"]).tap()
         let search = app.textFields.firstMatch
         type("e", into: search, in: app)
         let last = app.descendants(matching: .any).matching(identifier: "agent-Press").firstMatch
@@ -323,7 +337,7 @@ final class Tablet: XCTestCase {
             app.terminate()
         }
         try await rotate(app, wide: true)
-        element("agent-Dewdrop", in: app).tap()
+        ready(element("agent-Dewdrop", in: app)).tap()
         let field = element("composer", in: app)
         type("Dawn\nDusk", into: field, in: app)
         XCTAssertEqual(field.value as? String, "Dawn\nDusk")

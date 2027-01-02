@@ -43,7 +43,7 @@ final class Replies: XCTestCase {
             // A sample message answers 32: its quote line says so, and a tap shows it.
             let quote = find("quote-32", in: app)
             XCTAssertTrue(quote.label.contains("Dewdrop"), quote.label)
-            quote.tap()
+            ready(quote).tap()
             XCTAssertTrue(asked.isHittable)
 
             menu(asked, "Reply", in: app)
@@ -94,7 +94,7 @@ final class Replies: XCTestCase {
         let app = launch("thread")
         _ = find("sample-thread", in: app)
         let quote = find("quote-71", in: app)
-        quote.tap()
+        ready(quote).tap()
         let first = find("comment-71", in: app)
         XCTAssertTrue(first.isHittable)
         menu(first, "Reply", in: app)

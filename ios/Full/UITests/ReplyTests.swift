@@ -8,7 +8,7 @@ final class ReplyTests: XCTestCase {
         defer { app.terminate() }
         let asked = element("message-32", in: app)
         // The sample's message 33 answers 32: a tap on its quote shows it.
-        element("quote-32", in: app).tap()
+        ready(element("quote-32", in: app)).tap()
         XCTAssertTrue(asked.isHittable)
 
         asked.press(forDuration: 1)

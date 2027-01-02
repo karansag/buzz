@@ -34,7 +34,7 @@ final class Files: XCTestCase {
         find("remove-Photo.png", in: app)
         find("remove-rain.csv", in: app)
         picture("files")
-        find("attach", in: app).tap()
+        ready(find("attach", in: app)).tap()
         XCTAssertTrue(app.buttons["Photos"].firstMatch.waitForExistence(timeout: 12))
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files'")).firstMatch.exists)
         XCTAssertTrue(app.buttons["Paste picture"].firstMatch.exists)
@@ -65,7 +65,7 @@ final class Files: XCTestCase {
         let stop = find("stop-adding", in: app), send = find("send", in: app)
         XCTAssertFalse(send.isEnabled)
         picture("stuck-files")
-        stop.tap()
+        ready(stop).tap()
         XCTAssertTrue(stop.waitForNonExistence(timeout: 12))
         XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 12))
         send.tap()
@@ -78,7 +78,7 @@ final class Files: XCTestCase {
         defer { app.terminate() }
         find("remove-rain.csv", in: app)
         picture("light-files")
-        find("remove-Photo.png", in: app).tap()
+        ready(find("remove-Photo.png", in: app)).tap()
         XCTAssertTrue(app.descendants(matching: .any)["waiting-Photo.png"].firstMatch.waitForNonExistence(timeout: 12))
         find("waiting-rain.csv", in: app)
     }

@@ -5,7 +5,7 @@ final class UsageTests: XCTestCase {
         try XCTSkipIf(isPad, "one playback check on the phone")
         let app = launch("audio")
         defer { app.terminate() }
-        app.tabBars.buttons["More"].tap()
+        ready(app.tabBars.buttons["More"]).tap()
         XCTAssertTrue(app.staticTexts["Both parts finished"].waitForExistence(timeout: 15))
     }
 
@@ -13,7 +13,7 @@ final class UsageTests: XCTestCase {
         try XCTSkipIf(isPad, "the phone's More tab")
         let app = launch("overview")
         defer { app.terminate() }
-        app.tabBars.buttons["More"].tap()
+        ready(app.tabBars.buttons["More"]).tap()
         XCTAssertTrue(app.staticTexts["Weekly usage"].waitForExistence(timeout: 8))
         picture("phone-more")
         element("web-garden", in: app).tap()

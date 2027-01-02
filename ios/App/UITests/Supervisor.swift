@@ -45,7 +45,7 @@ final class Supervisor: XCTestCase {
             XCTAssertEqual(pin.frame.minY, top, accuracy: 1)
             snap(light ? "light-supervisor" : "supervisor")
             if !light {
-                find("sample-agents", in: app).tap()
+                ready(find("sample-agents", in: app)).tap()
                 app.buttons["Recent activity"].firstMatch.tap()
                 XCTAssertTrue(pin.waitForExistence(timeout: 5))
                 pin.tap()
@@ -64,10 +64,13 @@ extension Tablet {
         let app = openSample("agents")
         defer { app.terminate() }
         let pin = find("supervisor-pin", in: app)
-        pin.tap()
+        ready(pin).tap()
         XCTAssertTrue(pin.waitForExistence(timeout: 5))
         // The chat beside the list says whether the tap opened it.
-        let opened = app.staticTexts["Almanac"].firstMatch.waitForExistence(timeout: 20)
+        // Its field, not the text "Almanac": the pin holds that text too.
+        let field = app.descendants(matching: .any).matching(
+            NSPredicate(format: "identifier == 'composer' AND (label == %@ OR placeholderValue == %@)", "Message Almanac", "Message Almanac")).firstMatch
+        let opened = field.waitForExistence(timeout: 20)
         let chosen = NSPredicate(format: "isSelected == true")
         let result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: pin)], timeout: 20)
         snap("pad-supervisor-chosen")

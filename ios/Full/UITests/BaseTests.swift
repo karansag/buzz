@@ -17,7 +17,7 @@ final class PadTests: XCTestCase {
         picture("pad-overview")
 
         let row = element("agent-Seedling", in: app)
-        row.tap()
+        ready(row).tap()
         let title = element("chat-title-Seedling", in: app)
         XCTAssertLessThanOrEqual(row.frame.maxX, title.frame.minX)
         element("agent-Dewdrop", in: app).tap()
@@ -53,7 +53,7 @@ final class PadTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         try await turn(app, wide: true)
         element("chat-title-Dewdrop", in: app)
-        element("open-terminal", in: app).tap()
+        ready(element("open-terminal", in: app)).tap()
         element("sample-screen", in: app)
         try await turn(app, wide: false)
         element("sample-screen", in: app)
@@ -72,7 +72,7 @@ final class PadTests: XCTestCase {
         app.typeText("rain")
         XCTAssertTrue(app.descendants(matching: .any)["agent-Dewdrop"].waitForNonExistence(timeout: 12))
         let found = element("agent-Rainfall", in: app)
-        found.tap()
+        ready(found).tap()
         element("chat-title-Rainfall", in: app)
         app.typeKey("1", modifierFlags: .command)
         element("alert-Dewdrop", in: app)
@@ -107,7 +107,7 @@ final class PhoneTests: XCTestCase {
         defer { app.terminate() }
         element("alert-Dewdrop", in: app)
         picture("phone-overview")
-        app.tabBars.buttons["Agents"].tap()
+        ready(app.tabBars.buttons["Agents"]).tap()
         let row = element("agent-Dewdrop", in: app)
         picture("phone-agents")
         row.tap()
@@ -171,7 +171,7 @@ final class SharedTests: XCTestCase {
         let app = launch("exercise")
         defer { app.terminate() }
         element("question-34", in: app)
-        app.buttons["No answer needed"].firstMatch.tap()
+        ready(app.buttons["No answer needed"].firstMatch).tap()
         element("overview-empty", in: app)
     }
 

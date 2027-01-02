@@ -28,7 +28,7 @@ final class Dictation: XCTestCase {
 
     @MainActor
     private func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
-        field.tap()
+        ready(field, "the field").tap()
         let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch
         if lesson.waitForExistence(timeout: 2) {
             app.buttons["Continue"].tap()
@@ -99,7 +99,7 @@ final class Dictation: XCTestCase {
         _ = element("message-34", in: app)
         XCTAssertFalse(element("send", in: app).isEnabled)
         speak(in: app)
-        element("dictate", in: app).tap()
+        ready(element("dictate", in: app)).tap()
         XCTAssertTrue(app.buttons["Writing down what you said"].waitForExistence(timeout: 5))
         XCTAssertTrue(element("send", in: app).isEnabled)
         element("send", in: app).tap()
@@ -118,7 +118,7 @@ final class Dictation: XCTestCase {
         defer { app.terminate() }
         _ = element("sample-waiting", in: app)
         speak(in: app)
-        element("send", in: app).tap()
+        ready(element("send", in: app)).tap()
         XCTAssertTrue(app.descendants(matching: .any)["waiting-empty"].waitForExistence(timeout: 40))
         element("tab-Agents", in: app).tap()
         let row = element("agent-Dewdrop", in: app)
@@ -131,7 +131,7 @@ final class Dictation: XCTestCase {
         defer { app.terminate() }
         _ = element("sample-thread", in: app)
         speak(in: app)
-        element("send", in: app).tap()
+        ready(element("send", in: app)).tap()
         let posted = app.descendants(matching: .any).matching(identifier: "comment-71").firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: 40))
         XCTAssertTrue(posted.label.contains("the dusk visits"), posted.label)
@@ -141,7 +141,7 @@ final class Dictation: XCTestCase {
     func testNoToTheMicrophone() {
         let app = launch("exercise-silent")
         defer { app.terminate() }
-        element("dictate", in: app).tap()
+        ready(element("dictate", in: app)).tap()
         _ = element("dictation-problem", in: app)
         XCTAssertTrue(app.buttons["Open Settings"].exists)
         app.buttons["OK"].firstMatch.tap()

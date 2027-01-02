@@ -20,6 +20,16 @@ extension XCTestCase {
         return item
     }
 
+    /// A slow iPad can show an element before a tap can reach it (hit point
+    /// {-1, -1}). Wait for that, and say so if it never comes.
+    @MainActor @discardableResult func ready(_ item: XCUIElement, _ what: String = "") -> XCUIElement {
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: item)
+        if XCTWaiter().wait(for: [hittable], timeout: 30) != .completed {
+            XCTFail("\(what.isEmpty ? item.debugDescription.prefix(80).description : what) never hittable in 30 s")
+        }
+        return item
+    }
+
     /// Only these pictures leave the runner. `pictures.py` reads the names from
     /// the tests, so write the name here as a plain text.
     @MainActor func picture(_ name: String) {
@@ -48,6 +58,9 @@ extension XCTestCase {
     }
 
     @MainActor func type(_ text: String, into field: XCUIElement, in app: XCUIApplication) {
+        // A slow iPad simulator shows a field before it can be hit; the tap is lost then.
+        let ready = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed, "\(field) never became hittable")
         field.tap()
         // A new simulator may explain swipe typing over the keys.
         let lesson = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Speed up your typing")).firstMatch

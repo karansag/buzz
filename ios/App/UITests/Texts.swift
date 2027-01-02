@@ -49,7 +49,7 @@ final class Texts: XCTestCase {
         XCTAssertLessThan(note.frame.minX, before - 20, "The table stays: \(note.frame), the message \(data.frame)")
         XCTAssertEqual(data.frame.minX, edge, accuracy: 1)
 
-        find(data.buttons["Copy this code"].firstMatch).tap()
+        ready(find(data.buttons["Copy this code"].firstMatch)).tap()
         _ = find(data.buttons["Copied"].firstMatch)
 
         // "#41" opens the task here, not in a browser.
