@@ -153,6 +153,11 @@ import Observation
         case empty
         /// A service only sends; it cannot read a reply.
         case cannotRead
+        /// A comment needs words beside its files.
+        case needsText
+        case tooManyFiles
+        /// A file is still on its way into the draft.
+        case stillAdding
         /// The device could not save the text. The draft stays.
         case notSaved(String)
         /// The phone still opens the microphone.
@@ -173,6 +178,8 @@ import Observation
         case .agent(let name), .answer(let name, _): guard !Self.isService(name) else { throw .cannotRead }
         case .task: break
         }
+        guard drafts.adding[destination] == nil else { throw .stillAdding }
+        guard drafts[destination].attached.count <= AttachedFile.mostFiles else { throw .tooManyFiles }
         guard !dictation.isOpening(for: destination) else { throw .notRecording }
         if dictation.isRecording(for: destination) {
             dictation.stop()
@@ -192,11 +199,12 @@ import Observation
             let kept = draft.replyTo?.id == message ? draft.replyTo : nil
             quote = asked?.asQuote ?? kept ?? Message.Quote(id: message, sender: name, text: "")
             seen = message
-        case .task: break
+        case .task: guard spoken != nil || draft.hasText else { throw .needsText }
         }
         // With words to come the text stays as it is: the cursor counts in it.
         let text = spoken == nil ? draft.text.trimmingCharacters(in: .whitespacesAndNewlines) : draft.text
-        let item = OutgoingItem(to: destination, text, quote: quote, readers: draft.readers, seenMessage: seen, spoken: spoken)
+        let item = OutgoingItem(to: destination, text, quote: quote, readers: draft.readers, attached: draft.attached,
+                                seenMessage: seen, spoken: spoken)
         do { try outbox.add(item) } catch { throw .notSaved(error.localizedDescription) }
         drafts[destination] = Draft()
         dictation.cursors[destination] = nil
@@ -217,14 +225,17 @@ import Observation
             if intoDraft {
                 let start = drafts.putBack(item)
                 dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 }
-            } else { dictation.delete(recording) }
+            } else {
+                dictation.delete(recording)
+                files.remove(item.attached.map(\.id))
+            }
             outbox.remove(item.id)
             if intoDraft, recording.words != nil { dictation.tryAgain(recording) } // they are here already
             return .yes
         }
         let answer = await outbox.takeBack(item.id)
         let isGone = !outbox.items.contains { $0.id == item.id }
-        if intoDraft, isGone, answer != .tooLate { drafts.putBack(item) }
+        if isGone { if intoDraft, answer != .tooLate { drafts.putBack(item) } else { files.remove(item.attached.map(\.id)) } }
         if answer == .tooLate { await refresh() }
         return answer
     }
@@ -260,6 +271,7 @@ import Observation
     @ObservationIgnored private(set) var isRunning = false
     /// This hub's own folder. Each part of BuzzKit takes a place in it with `within`.
     @ObservationIgnored let storage: Storage
+    @ObservationIgnored let files: FileStore
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var flight: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Void, Never>?
@@ -288,7 +300,8 @@ import Observation
         self.storage = storage
         self.timing = timing
         self.isPreview = isPreview
-        client = HubClient(address, transport: transport)
+        files = FileStore(storage.within("files"))
+        client = HubClient(address, transport: transport, files: files)
         drafts = Drafts(storage.within("drafts"))
         outbox = Outbox(storage.within("outbox"), client: isPreview ? nil : client, timing: timing)
         dictation = Dictation(client, storage: storage.within("recordings"), timing: timing)
@@ -306,6 +319,8 @@ import Observation
             guard let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
             drafts[$0.destination].heard = heard.isEmpty ? nil : heard
         }
+        outbox.onSettled = { [files] in files.remove($0.attached.map(\.id)) }
+        if drafts.isWhole, outbox.isWhole { files.clean(keeping: Set((drafts.allAttached + outbox.items.flatMap(\.attached)).map(\.id))) }
         outbox.onSent = { [weak self] item, note in
             guard let self else { return }
             if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }

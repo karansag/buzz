@@ -55,7 +55,7 @@ struct MessageRow: View {
             reply: message.replyTo?.text,
             status: message.status.label,
             detail: message.statusReason,
-            attachmentCount: message.attachments.count, chat: true, showTime: showTime
+            hub: hub, files: message.attachments, chat: true, showTime: showTime
         )
         .accessibilityIdentifier("message-\(message.id)")
         if message.isFromOwner && message.status == .held {

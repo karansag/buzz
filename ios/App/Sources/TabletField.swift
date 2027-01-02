@@ -15,6 +15,7 @@ struct TabletField: UIViewRepresentable {
     let handle: Handle
     let dictation: Dictation?
     let destination: Destination?
+    var hasFiles = false
     let send: () -> Void
 
     func makeUIView(context: Context) -> TabletEditor {
@@ -34,6 +35,7 @@ struct TabletField: UIViewRepresentable {
 
     func updateUIView(_ view: TabletEditor, context: Context) {
         view.draft = $text
+        view.sendsWithoutText = hasFiles
         view.send = {
             send()
             if text.isEmpty, let destination { dictation?.cursors[destination] = nil }

@@ -268,7 +268,9 @@ Buzz's own page with the checks around it.
   pictures. So the app makes a JPEG first.
 - Every picture from the photo library or the clipboard loses the place where it
   was taken, also a JPEG. What the owner picks as a file goes as it is; the app
-  says so at that button.
+  says so at that button. A dropped video or document goes as it is, too.
+- A web page or SVG from an agent opens as text, so that Quick Look loads
+  nothing from elsewhere.
 - The hub deletes an upload after 24 hours if no message uses it. So the app
   keeps its own copy until the message is delivered, and uploads again if the
   hub says "unknown attachment".

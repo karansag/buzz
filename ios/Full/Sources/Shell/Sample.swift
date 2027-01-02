@@ -30,7 +30,7 @@
                     data, unread: ["Dewdrop": 1, "Daybreak": 1], comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]))
             }
             let start: Navigator = switch name {
-            case "chat", "light-chat", "exercise-chat", "exercise-voice": Navigator(.agents, path: [.chat("Dewdrop")])
+            case "chat", "light-chat", "exercise-chat", "exercise-voice", "exercise-files": Navigator(.agents, path: [.chat("Dewdrop")])
             case "text": Navigator(.agents, path: [.chat("Seedling")])
             case "agents": Navigator(.agents)
             case "chats": Navigator(.chats)
@@ -47,6 +47,7 @@
                     if name == "exercise-voice" { hub.dictation.recorder = SavedSound() }
                     hub.start()
                 }
+                .task { if name == "exercise-files" { await hub.addSampleFiles() } }
         }
     }
 #endif

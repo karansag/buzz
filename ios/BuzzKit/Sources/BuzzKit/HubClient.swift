@@ -5,11 +5,15 @@ actor HubClient {
     let address: HubAddress
     private let transport: any HubTransport
     private var memory = StateMemory()
+    private let files: FileStore?
+    /// The hub's names of the files that it took from this start of the app.
+    private var uploaded: [String: String] = [:]
 
     /// Typing into a busy agent's terminal can take the hub half a minute.
     static let sendTimeout: TimeInterval = 40
 
-    init(_ address: HubAddress, transport: any HubTransport) {
+    init(_ address: HubAddress, transport: any HubTransport, files: FileStore? = nil) {
+        self.files = files
         self.address = address
         self.transport = transport
     }
@@ -95,21 +99,62 @@ actor HubClient {
     // MARK: Writing
 
     /// Send, and say what the hub's answer proves (see `Outcome`).
-    func deliver(_ item: OutgoingItem) async -> Outcome {
+    /// `progress`: how many of its files the hub has.
+    func deliver(_ item: OutgoingItem, progress: @Sendable (Int) async -> Void = { _ in }) async -> Outcome {
+        for again in [false, true] {
+            let names: [String]?
+            switch await upload(item.attached, progress) {
+            case .success(let all): names = all.isEmpty ? nil : all
+            case .failure(let stop): return stop.outcome
+            }
+            let (outcome, lost) = await deliver(item, names)
+            // An upload that waited too long is gone there. Nothing was sent.
+            guard lost, names != nil, !again else { return outcome }
+            for file in item.attached { uploaded[file.id] = nil }
+        }
+        return .unclear("The hub did not keep the files.")
+    }
+
+    private struct Stop: Error { var outcome: Outcome }
+
+    private func upload(_ all: [AttachedFile], _ progress: @Sendable (Int) async -> Void) async -> Result<[String], Stop> {
+        var names: [String] = []
+        for (i, file) in all.enumerated() {
+            await progress(i)
+            if uploaded[file.id] == nil {
+                guard let data = files?.read(file.id) else { return .failure(Stop(outcome: .refused("This device does not have \(file.name) any more."))) }
+                do { uploaded[file.id] = try await upload(file, data) } catch {
+                    let error = HubError(error), words = "\(file.name): \(error.localizedDescription)"
+                    return .failure(Stop(outcome: error.isUnclear ? .unclear(words) : .refused(words)))
+                }
+            }
+            // The same file twice counts once.
+            if let name = uploaded[file.id], !names.contains(name) { names.append(name) }
+        }
+        if !all.isEmpty { await progress(all.count) }
+        return .success(names)
+    }
+
+    /// `lost`: the hub does not have one of the files.
+    private func deliver(_ item: OutgoingItem, _ files: [String]?) async -> (Outcome, lost: Bool) {
+        func isLost(_ reply: HubReply) -> Bool {
+            struct Answer: Decodable { struct Detail: Decodable { var error: String }; var detail: Detail }
+            return reply.status == 400 && (try? JSONDecoder.buzz.decode(Answer.self, from: reply.body))?.detail.error == "unknown attachment"
+        }
         do {
             switch item.destination {
             case .agent(let agent), .answer(let agent, _):
-                struct Body: Encodable { var recipient: String, content: String, client_id: String, reply_to: Int?, seen_message_id: Int? }
+                struct Body: Encodable { var recipient: String, content: String, client_id: String, reply_to: Int?, seen_message_id: Int?, attachments: [String]? }
                 let reply = try await post("/owner/send", Body(recipient: agent, content: item.text, client_id: item.id,
-                                                               reply_to: item.replyTo, seen_message_id: item.seenMessage))
-                return Outcome(message: reply)
+                                                               reply_to: item.replyTo, seen_message_id: item.seenMessage, attachments: files))
+                return (Outcome(message: reply), isLost(reply))
             case .task(let task):
-                struct Body: Encodable { var body: String, client_id: String, to: CommentReaders?, reply_to: Int? }
-                let reply = try await post("/tasks/\(task)/comments", Body(body: item.text, client_id: item.id, to: item.readers, reply_to: item.replyTo))
-                return Outcome(comment: reply)
+                struct Body: Encodable { var body: String, client_id: String, to: CommentReaders?, reply_to: Int?, attachments: [String]? }
+                let reply = try await post("/tasks/\(task)/comments", Body(body: item.text, client_id: item.id, to: item.readers, reply_to: item.replyTo, attachments: files))
+                return (Outcome(comment: reply), isLost(reply))
             }
         } catch {
-            return .unclear(HubError(error).localizedDescription)
+            return (.unclear(HubError(error).localizedDescription), false)
         }
     }
 

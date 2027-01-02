@@ -41,6 +41,13 @@ public struct Draft: Hashable, Sendable, Codable {
     public var readers: CommentReaders?
     /// The recordings whose words are in it, until they are deleted.
     var heard: Set<String>?
+    /// Nil in a draft that an older version saved.
+    private var files: [AttachedFile]?
+    /// What goes with it. Add one with `Hub.attach`.
+    public internal(set) var attached: [AttachedFile] {
+        get { files ?? [] }
+        set { files = newValue.isEmpty ? nil : newValue }
+    }
 
     public init(_ text: String = "", replyTo: Message.Quote? = nil, readers: CommentReaders? = nil) {
         self.text = text
@@ -48,7 +55,9 @@ public struct Draft: Hashable, Sendable, Codable {
         self.readers = readers
     }
 
-    public var isBlank: Bool { text.allSatisfy(\.isWhitespace) }
+    public var hasText: Bool { !text.allSatisfy(\.isWhitespace) }
+    /// Nothing to send.
+    public var isBlank: Bool { !hasText && attached.isEmpty }
 }
 
 /// The unsent texts, saved with every change. In a view:
@@ -57,14 +66,35 @@ public struct Draft: Hashable, Sendable, Codable {
     private var all: [Destination: Draft] = [:]
     /// Set while a text could not be saved: it is lost if the app ends.
     public private(set) var problem: String?
+    /// The files on their way into a draft. It is not sent before they are in.
+    public private(set) var adding: [Destination: Set<UUID>] = [:]
+    /// Give the mark to `Hub.attach`, and to `endAdding` in any case.
+    public func startAdding(to destination: Destination) -> UUID {
+        let mark = UUID()
+        adding[destination, default: []].insert(mark)
+        return mark
+    }
+    public func endAdding(_ mark: UUID, to destination: Destination) {
+        adding[destination]?.remove(mark)
+        if adding[destination]?.isEmpty == true { adding[destination] = nil }
+    }
+    /// A photo may never arrive from iCloud. One that comes after this stays out.
+    public func giveUpAdding(to destination: Destination) { adding[destination] = nil }
+    public func isAdding(_ mark: UUID, to destination: Destination) -> Bool { adding[destination]?.contains(mark) == true }
     @ObservationIgnored private let storage: Storage
 
     private struct Saved: Codable { var destination: Destination, draft: Draft }
 
     init(_ storage: Storage) {
         self.storage = storage
-        for saved in storage.readAll(as: Saved.self) { all[saved.destination] = saved.draft }
+        let saved = storage.readAll(as: Saved.self)
+        isWhole = storage.count == saved.count
+        for one in saved { all[one.destination] = one.draft }
     }
+
+    /// Every saved draft could be read.
+    @ObservationIgnored let isWhole: Bool
+    var allAttached: [AttachedFile] { all.values.flatMap(\.attached) }
 
     /// Where an unsent text waits, in a fixed order. An `.answer` whose question
     /// is gone from `Hub.questions` is found only here.
@@ -98,9 +128,10 @@ public struct Draft: Hashable, Sendable, Codable {
     @discardableResult
     func putBack(_ item: OutgoingItem, heard: String? = nil) -> Int {
         var draft = self[item.destination]
-        let before = draft.isBlank ? "" : draft.text + (item.text.trimmed == nil ? "" : "\n\n")
+        let before = !draft.hasText ? "" : draft.text + (item.text.trimmed == nil ? "" : "\n\n")
         draft.text = before + item.text
         if let heard { draft.heard = (draft.heard ?? []).union([heard]) }
+        draft.attached += item.attached
         draft.replyTo = draft.replyTo ?? item.quote
         draft.readers = draft.readers ?? item.readers
         self[item.destination] = draft

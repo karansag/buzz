@@ -118,7 +118,7 @@ struct ThreadView: View {
                     by: comment.isFromOwner ? "You" : comment.author, date: comment.date,
                     text: comment.text, mine: comment.isFromOwner,
                     reply: comment.replyTo.flatMap { thread.comment($0)?.text },
-                    attachmentCount: comment.attachments.count
+                    hub: hub, files: comment.attachments
                 )
                 .accessibilityIdentifier("comment-\(comment.id)")
             }

@@ -649,6 +649,41 @@ import Testing
         await hub.pause()
     }
 
+    /// The files wait with the text until the words are there (#1391).
+    @Test func filesGoAlong() async throws {
+        fake.on("/attachments") { _ in .json(["ok": true, "name": "a.file.rain.csv"]) }
+        fake.on("/tasks/7/comments") { _ in .json(["ok": true], status: 201) }
+        let hub = open(), voice = hub.dictation
+        // A comment needs words, and these are on their way.
+        for place in [stoat, .task(7)] {
+            try await hub.attach(Data("rain".utf8), name: "rain.csv", to: place)
+            await voice.start(for: place)
+            let item = try hub.send(place)
+            #expect(item.state == .writingDown && item.attached.count == 1 && hub.drafts[place].isBlank && names("files").count == 1)
+            #expect(fake.requests("/attachments").count == (place == stoat ? 0 : 1))
+            hear()
+            let path = place == stoat ? "/owner/send" : "/tasks/7/comments"
+            // The app reads the thread right after a comment.
+            func posts() -> [HubRequest] { fake.requests(path).filter { $0.method == "POST" } }
+            await eventually("sent") { posts().count == 1 }
+            #expect(posts()[0].json["attachments"] as? [String] == ["a.file.rain.csv"])
+            await eventually("settled") { hub.outbox.items.allSatisfy { $0.state == .sent } }
+            hub.take(Snapshot(messages: [Message(id: 1, from: "owner", to: "stoat", "", clientID: item.id)]))
+        }
+        #expect(names("files").isEmpty)
+
+        // Back into the field, and then away for good.
+        for intoDraft in [true, false] {
+            if hub.drafts[stoat].attached.isEmpty { try await hub.attach(Data("rain".utf8), name: "rain.csv", to: stoat) }
+            await voice.start(for: stoat)
+            let item = try hub.send(stoat)
+            #expect(await hub.takeBack(item, intoDraft: intoDraft) == .yes)
+            #expect(hub.drafts[stoat].attached.count == (intoDraft ? 1 : 0) && names("files").count == (intoDraft ? 1 : 0))
+            if intoDraft { hear(); await eventually("words") { hub.drafts[stoat].hasText } }
+        }
+        await hub.pause()
+    }
+
     @Test func aTaskComment() async throws {
         fake.on("/tasks/7/comments") { _ in .json(["ok": true, "comment": ["id": 3, "author": "owner", "body": "x", "created_at": 1]]) }
         let hub = open()

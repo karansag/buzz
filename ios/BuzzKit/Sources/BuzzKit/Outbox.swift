@@ -10,6 +10,9 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
     /// The message or comment it answers, to show above it.
     public let quote: Message.Quote?
     public let readers: CommentReaders?
+    /// Nil in an item that an older version saved.
+    private let files: [AttachedFile]?
+    public var attached: [AttachedFile] { files ?? [] }
     public let date: Date
     /// The newest message of the agent that the owner had seen.
     let seenMessage: Int?
@@ -56,17 +59,18 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
     }
 
     public init(to destination: Destination, _ text: String, quote: Message.Quote? = nil, readers: CommentReaders? = nil,
-                seenMessage: Int? = nil, date: Date = .now, state: State = .waiting) {
-        self.init(to: destination, text, quote: quote, readers: readers, seenMessage: seenMessage, date: date, state: state, spoken: nil)
+                attached: [AttachedFile] = [], seenMessage: Int? = nil, date: Date = .now, state: State = .waiting) {
+        self.init(to: destination, text, quote: quote, readers: readers, attached: attached, seenMessage: seenMessage, date: date, state: state, spoken: nil)
     }
 
-    init(to destination: Destination, _ text: String, quote: Message.Quote?, readers: CommentReaders?, seenMessage: Int?,
+    init(to destination: Destination, _ text: String, quote: Message.Quote?, readers: CommentReaders?, attached: [AttachedFile] = [], seenMessage: Int?,
          date: Date = .now, state: State = .waiting, spoken: Spoken?) {
         id = UUID().uuidString.lowercased()
         self.destination = destination
         self.text = text
         self.quote = quote
         self.readers = readers
+        files = attached.isEmpty ? nil : attached
         self.seenMessage = seenMessage
         self.date = date
         self.state = spoken == nil ? state : .writingDown
@@ -129,6 +133,8 @@ enum Outcome: Sendable, Equatable {
 /// waits for the owner holds back the later ones.
 @MainActor @Observable public final class Outbox {
     public private(set) var items: [OutgoingItem] = []
+    /// How many files of an item the hub has, while it goes out.
+    public private(set) var uploads: [String: Int] = [:]
 
     @ObservationIgnored private let storage: Storage
     @ObservationIgnored private let client: HubClient?
@@ -137,13 +143,20 @@ enum Outcome: Sendable, Equatable {
     @ObservationIgnored private var working: [Destination.Queue: Task<Void, Never>] = [:]
     @ObservationIgnored var onSent: (OutgoingItem, String?) -> Void = { _, _ in }
 
+    /// An item left for good, and nobody needs its files.
+    @ObservationIgnored var onSettled: (OutgoingItem) -> Void = { _ in }
+    /// Every saved item could be read.
+    @ObservationIgnored let isWhole: Bool
+
     private static let notTakenBack = "Not taken back: the hub gave no clear answer."
 
     init(_ storage: Storage, client: HubClient?, timing: Timing) {
         self.storage = storage
         self.client = client
         self.timing = timing
-        items = storage.readAll(as: OutgoingItem.self).filter { $0.state != .sent }.sorted { $0.date < $1.date }
+        let saved = storage.readAll(as: OutgoingItem.self)
+        isWhole = storage.count == saved.count
+        items = saved.filter { $0.state != .sent }.sorted { $0.date < $1.date }
         // The app ended before these had an answer.
         for i in items.indices {
             switch items[i].state {
@@ -264,6 +277,7 @@ enum Outcome: Sendable, Equatable {
     func settle(_ shown: Set<String>) {
         for item in items where item.state == .sent && (shown.contains(item.id) || Date.now.timeIntervalSince(item.date) > 120) {
             items.removeAll { $0.id == item.id }
+            onSettled(item)
         }
     }
 
@@ -300,7 +314,8 @@ enum Outcome: Sendable, Equatable {
         } catch {}
         if let i = items.firstIndex(where: { $0.id == head.id }) { items[i] = sending }
         working[queue] = Task { [sending] in
-            let outcome = await client.deliver(sending)
+            let outcome = await client.deliver(sending) { done in await MainActor.run { self.uploads[sending.id] = done } }
+            uploads[sending.id] = nil
             working[queue] = nil
             finish(sending, outcome)
             pump(queue)
