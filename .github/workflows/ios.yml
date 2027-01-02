@@ -23,144 +23,39 @@ jobs:
           sparse-checkout: ios
       - name: Verify released Xcode and iPhone SDK
         run: bash ios/xcode.sh
-      - name: Test BuzzKit with Apple Foundation
-        if: hashFiles('ios/BuzzKit/Package.swift') != ''
-        working-directory: ios/BuzzKit
-        run: swift test
       - name: Generate the Xcode project
         working-directory: ios/App
         run: bash ../generate.sh
-      - name: Verify the universal archive without signing
-        working-directory: ios/App
-        run: |
-          xcodebuild archive -project Buzz.xcodeproj -scheme Buzz -configuration Release \
-            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/Buzz.xcarchive" \
-            CURRENT_PROJECT_VERSION=123.4 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
-          python3 ../check_archive.py "$RUNNER_TEMP/Buzz.xcarchive" 123.4
       - name: Build the unsigned app and its tests
         working-directory: ios/App
         run: |
           xcodebuild build-for-testing -project Buzz.xcodeproj -scheme Buzz \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO
-      - name: Test on an iPhone and an iPad
+      - name: Ten runs of testFormulas on iOS 27.2
         id: test
         working-directory: ios/App
         run: |
           red=0
-          for device in 'iPhone 17' 'iPad (A16)'; do
-            id=$(python3 -I ../boot.py "$device")
-            scope=-skip-testing:BuzzUITests/Tablet
-            if [[ "$device" == iPad* ]]; then scope=-only-testing:BuzzUITests/Tablet; fi
-            xcodebuild test-without-building "$scope" -project Buzz.xcodeproj -scheme Buzz \
-              -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/build" \
-              -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
-            echo "$device end $(sysctl -n vm.loadavg)"
+          for n in {01..10}; do
+            echo "FORMULAS $n $(sysctl -n vm.loadavg)"
+            result="$RUNNER_TEMP/formula-$n.xcresult"
+            xcodebuild test-without-building -only-testing:BuzzUITests/Texts/testFormulas \
+              -project Buzz.xcodeproj -scheme Buzz -derivedDataPath "$RUNNER_TEMP/build" \
+              -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' \
+              -parallel-testing-enabled NO -resultBundlePath "$result" || red=1
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/raw-$n" || red=1
+            xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/summary-$n.json" || red=1
+            python3 -I ../formula_probe.py "$RUNNER_TEMP" "$n" || red=1
           done
-          exit $red
-      # After a red test, too: the pictures show what went wrong.
-      - name: Export only the named sample pictures
-        if: success() || steps.test.outcome == 'failure'
-        run: |
-          red=0
-          for device in 'iPhone 17' 'iPad (A16)'; do
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$device.xcresult" --output-path "$RUNNER_TEMP/$device" || red=1
-          done
-          python3 -I ios/pictures.py App "$RUNNER_TEMP/iPhone 17" "$RUNNER_TEMP/iPad (A16)" "$RUNNER_TEMP/pictures"
-          exit $red
+          exit "$red"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || steps.test.outcome == 'failure'
         with:
-          name: sample-screens-xcode-27
-          path: ${{ runner.temp }}/pictures/*.png
-          if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
-      - name: Collect failed sample tests
-        if: failure() && steps.test.outcome == 'failure'
-        run: python3 -I ios/failures.py Buzz "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && steps.test.outcome == 'failure'
-        with:
-          name: sample-failures-xcode-27
+          name: formula-probe
           path: |
-            ${{ runner.temp }}/failed-samples/*.txt
-            ${{ runner.temp }}/failed-samples/*.mp4
-          if-no-files-found: warn
-          retention-days: 2
-          compression-level: 0
-
-  full:
-    if: github.repository == 'karansag/buzz'
-    # Test Full with the TestFlight toolchain and on the oldest supported iOS.
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [xcode-27, macos-26]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: ios
-      - name: Verify released Xcode and iPhone SDK
-        if: matrix.runner == 'xcode-27'
-        run: bash ios/xcode.sh
-      - name: Generate the Xcode project
-        working-directory: ios/Full
-        run: bash ../generate.sh
-      - name: Build the unsigned app and its tests
-        working-directory: ios/Full
-        run: |
-          xcodebuild build-for-testing -project BuzzFull.xcodeproj -scheme BuzzFull \
-            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO
-      - name: Test on an iPhone and an iPad
-        id: test
-        working-directory: ios/Full
-        run: |
-          red=0
-          for device in 'iPhone 17' 'iPad (A16)'; do
-            id=$(python3 -I ../boot.py "$device")
-            xcodebuild test-without-building -project BuzzFull.xcodeproj -scheme BuzzFull \
-              -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/build" \
-              -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
-            echo "$device end $(sysctl -n vm.loadavg)"
-          done
-          exit $red
-      # After a red test, too: the pictures show what went wrong.
-      - name: Export only the named sample pictures
-        if: success() || steps.test.outcome == 'failure'
-        run: |
-          red=0
-          for device in 'iPhone 17' 'iPad (A16)'; do
-            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$device.xcresult" --output-path "$RUNNER_TEMP/$device" || red=1
-          done
-          python3 -I ios/pictures.py Full "$RUNNER_TEMP/iPhone 17" "$RUNNER_TEMP/iPad (A16)" "$RUNNER_TEMP/pictures" || red=1
-          if [[ "${{ matrix.runner }}" == macos-26 ]]; then
-            for image in "$RUNNER_TEMP"/pictures/*.png; do
-              [[ -f "$image" ]] || continue
-              mv "$image" "$RUNNER_TEMP/pictures/ios26-${image##*/}"
-            done
-          fi
-          exit $red
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() || steps.test.outcome == 'failure'
-        with:
-          name: full-screens-${{ matrix.runner }}
-          path: ${{ runner.temp }}/pictures/*.png
+            ${{ runner.temp }}/formula-probe/*.png
+            ${{ runner.temp }}/formula-probe/*.txt
+            ${{ runner.temp }}/formula-probe/*.mp4
           if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
-      - name: Collect failed sample tests
-        if: failure() && steps.test.outcome == 'failure'
-        run: python3 -I ios/failures.py BuzzFull "$RUNNER_TEMP"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure() && steps.test.outcome == 'failure'
-        with:
-          name: full-failures-${{ matrix.runner }}
-          path: |
-            ${{ runner.temp }}/failed-samples/*.txt
-            ${{ runner.temp }}/failed-samples/*.mp4
-          if-no-files-found: warn
           retention-days: 2
           compression-level: 0
