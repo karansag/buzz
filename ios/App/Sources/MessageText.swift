@@ -341,28 +341,27 @@ private struct CodeBlock: View {
     let language: String?
     @State private var copied = false
     @State private var parts: [CodeColors.Part]?
-    /// For the button, behind the longest line.
-    @ScaledMetric(relativeTo: .caption) private var room: CGFloat = 34
     @Environment(\.buzz) private var palette
 
     var body: some View {
-        ScrollView(.horizontal) {
-            Text(parts.map(palette.colored) ?? AttributedString(code)).font(.system(.callout, design: .monospaced)).fixedSize()
-                .padding(9).padding(.trailing, room)
-        }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .background(palette.bg, in: RoundedRectangle(cornerRadius: 7))
-        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(palette.line) }
-        .overlay(alignment: .topTrailing) {
-            Button(copied ? "Copied" : "Copy this code", systemImage: copied ? "checkmark" : "doc.on.doc") {
+        HStack(alignment: .top, spacing: 0) {
+            ScrollView(.horizontal) {
+                Text(parts.map(palette.colored) ?? AttributedString(code)).font(.system(.callout, design: .monospaced)).fixedSize()
+                    .padding(9)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            Button {
                 UIPasteboard.general.string = code
                 copied = true
+            } label: {
+                Label(copied ? "Copied" : "Copy this code", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    .labelStyle(.iconOnly).font(.caption)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
-            .labelStyle(.iconOnly).font(.caption)
-            .padding(7).background(palette.bg, in: RoundedRectangle(cornerRadius: 7))
-            .padding(3)
             .accessibilityIdentifier("copy-code")
         }
+        .background(palette.bg, in: RoundedRectangle(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(palette.line) }
         .task(id: code) { parts = await CodeColors.shared.parts(of: code, language: language) }
         .task(id: copied) {
             guard copied else { return }

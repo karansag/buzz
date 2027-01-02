@@ -15,10 +15,16 @@ struct SideList: View {
             if search.isEmpty {
                 Section {
                     ForEach([Navigator.Page.overview, .chats, .tasks], id: \.self) { page in
+                        let chosen = navigator.place == .page(page)
                         NavigationLink(value: Navigator.Place.page(page)) {
                             Label(page.title, systemImage: page.symbol)
+                                .foregroundStyle(palette.text)
                                 .badge(page == .overview ? hub.waitingCount : 0)
                         }
+                        .listRowBackground(
+                            RoundedRectangle(cornerRadius: 12)
+                                .fill(palette.accent.opacity(chosen ? 0.22 : 0))
+                        )
                         .accessibilityIdentifier("page-\(page.rawValue)")
                     }
                 }
@@ -185,14 +191,14 @@ struct AgentLine: View {
                 HStack(spacing: 4) {
                     Text(agent.id)
                         .font(.system(.subheadline, design: .monospaced, weight: isUnread ? .bold : .regular))
-                        .lineLimit(1).truncationMode(.middle)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
                     if isQueen {
                         Image(systemName: "crown.fill").font(.caption2).foregroundStyle(palette.accent)
                             .accessibilityLabel("Team queen")
                     }
                 }
                 if let line, !line.isEmpty {
-                    Text(line).font(.system(.caption)).foregroundStyle(palette.textDim).lineLimit(1)
+                    Text(line).font(.system(.caption)).foregroundStyle(palette.textDim).lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
             }
             Spacer(minLength: 0)
@@ -210,7 +216,7 @@ struct AgentLine: View {
                 Circle().fill(palette.accent).frame(width: 8, height: 8).accessibilityLabel("Unread")
             }
         }
-        .frame(minHeight: 36)
+        .frame(minHeight: 44)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }

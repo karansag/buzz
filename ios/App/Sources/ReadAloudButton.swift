@@ -36,6 +36,7 @@ struct ReadAloudButton: View {
             } label: {
                 Label(action.playing ? "Reading aloud" : "Message audio", systemImage: action.playing ? "speaker.wave.2.fill" : "speaker.wave.2")
                     .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
             }
             .disabled(hub.dictation.current != nil)
             .accessibilityIdentifier("listen-\(message.id)")

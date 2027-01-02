@@ -50,7 +50,7 @@ struct ChatRow: View {
             if !message.text.isEmpty {
                 MessageText(message.text)
                     .accessibilityElement(children: .contain)
-                    .accessibilityLabel(mine ? "You" : message.sender)
+                    .accessibilityLabel(mine ? "You" : message.sender, isEnabled: peerAgent == nil)
             }
             if !message.attachments.isEmpty { HubFiles(hub: hub, names: message.attachments) }
             if let status = message.status.label {

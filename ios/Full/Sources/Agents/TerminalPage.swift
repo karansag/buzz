@@ -28,6 +28,7 @@ struct TerminalBar: View {
     let hub: Hub
     let agent: String
     @Environment(\.buzz) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let input = hub.terminal(of: agent)
@@ -36,27 +37,36 @@ struct TerminalBar: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
                     ForEach(input.keys) { key in
-                        Button(key.label) { Task { await input.press(key) } }
-                            .buttonStyle(.bordered)
-                            .tint(key.isHarnessKey ? palette.danger : palette.termFg)
-                            .font(.system(.footnote, design: .monospaced))
-                            .disabled(input.isBusy || (key.key == "C-c" && input.isCoolingDown))
-                            .accessibilityLabel("\(key.title) in \(agent)'s terminal")
-                            .accessibilityIdentifier("key-\(key.key)")
+                        let disabled = input.isBusy || (key.key == "C-c" && input.isCoolingDown)
+                        let color = key.isHarnessKey ? palette.danger : palette.termFg
+                        Button { Task { _ = await input.press(key) } } label: {
+                            Text(key.label)
+                                .font(.system(.footnote, design: .monospaced))
+                                .padding(.horizontal, 8)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .foregroundStyle(color)
+                                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(disabled)
+                        .opacity(disabled ? 0.5 : 1)
+                        .accessibilityLabel("\(key.title) in \(agent)'s terminal")
+                        .accessibilityIdentifier("key-\(key.key)")
                     }
                 }
                 .padding(.horizontal, 10)
             }
             .scrollIndicators(.hidden)
-            HStack(spacing: 8) {
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 Text("$ \(agent)")
                     .font(.system(.footnote, design: .monospaced).bold())
                     .foregroundStyle(palette.typed)
-                    .lineLimit(1)
-                    .fixedSize()
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 // It stays on while a line goes, so the keyboard stays up; a second send is refused.
                 TerminalField(text: $field.line, placeholder: "Type into \(agent)'s terminal", color: UIColor(palette.termFg)) { send(input) }
-                    .frame(minHeight: 36)
+                    .frame(minHeight: 44)
                 let off = input.isBusy || input.line.trimmingCharacters(in: .whitespaces).isEmpty
                 Button { send(input) } label: {
                     // Dark on the light green of the dark themes, white on the dark green of the

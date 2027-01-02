@@ -87,6 +87,27 @@ final class PhoneTests: XCTestCase {
         try XCTSkipIf(pad, "only on the iPhone")
     }
 
+    @MainActor
+    func testLargestText() {
+        let agents = launch("agents", "-largest-text")
+        element("agent-Dewdrop", in: agents)
+        picture("phone-large-agents")
+        agents.terminate()
+
+        let chats = launch("chats", "-largest-text")
+        element("chat-Dewdrop", in: chats)
+        picture("phone-large-chats")
+        chats.terminate()
+
+        let terminal = launch("terminal", "-largest-text")
+        defer { terminal.terminate() }
+        let key = element("key-C-c", in: terminal)
+        XCTAssertGreaterThanOrEqual(key.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(key.frame.width, 44)
+        element("terminal-field", in: terminal)
+        picture("phone-large-terminal")
+    }
+
     /// The bar of tabs floats over the list. The last row must come out from under it.
     @MainActor
     func testLastRowAboveTheTabs() {

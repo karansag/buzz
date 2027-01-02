@@ -49,6 +49,7 @@
 
         var body: some View {
             Shell(hub: hub, address: "https://hub.example", navigator: navigator) { _ in }
+                .dynamicTypeSize(ProcessInfo.processInfo.arguments.contains("-largest-text") ? .accessibility5... : .xSmall...)
                 .buzzTheme(name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
                 .onAppear {
                     if name == "exercise-voice" || name == "exercise-late" { hub.dictation.recorder = SavedSound() }

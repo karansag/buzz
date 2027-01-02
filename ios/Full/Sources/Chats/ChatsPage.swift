@@ -70,21 +70,24 @@ private struct ChatListRow: View {
     let row: ChatList.Row
     let words: [String]
     @Environment(\.buzz) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let agent = hub.agent(row.name)
         let unread = hub.chats.first { $0.name == row.name }?.unread ?? 0
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                if let agent { Bee(harness: agent.harness, machine: agent.machine, working: agent.status == .working) }
+            let large = typeSize.isAccessibilitySize
+            let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 6))
+            layout {
+                if let agent, !large { Bee(harness: agent.harness, machine: agent.machine, working: agent.status == .working) }
                 // A retired agent's chat has the name of its archive.
                 Text(hub.snapshot?.retired.first { $0.id == row.name }?.name ?? row.name)
-                    .font(.system(.subheadline, design: .monospaced, weight: unread > 0 ? .bold : .medium)).lineLimit(1)
+                    .font(.system(.subheadline, design: .monospaced, weight: unread > 0 ? .bold : .medium)).lineLimit(large ? nil : 1)
                 if hub.team(agent?.teamID)?.queen == row.name {
                     Image(systemName: "crown.fill").font(.caption2).foregroundStyle(palette.accent).accessibilityLabel("Team queen")
                 }
                 if !hub.canMessage(row.name) { Text("read only").font(.caption2).foregroundStyle(palette.textDim) }
-                Spacer(minLength: 4)
+                if !large { Spacer(minLength: 4) }
                 if unread > 0 {
                     Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(palette.accent).accessibilityLabel("\(unread) unread")
                 }

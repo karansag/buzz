@@ -149,7 +149,7 @@ struct Bubble: View {
                 // Only files, or words that are still to come.
             } else if simple {
                 MessageText(text)
-                    .accessibilityLabel(chat ? "\(by): \(MessageText.line(text))" : MessageText.line(text))
+                    .accessibilityLabel(chat && grouped ? "\(by): \(MessageText.line(text))" : MessageText.line(text))
             } else {
                 MessageText(text)
             }
@@ -173,7 +173,7 @@ struct Bubble: View {
         // Lists, tables, links and code stay apart for VoiceOver; so does a
         // quote that can be opened, as its own button.
         .accessibilityElement(children: grouped ? .combine : .contain)
-        .accessibilityLabel(by, isEnabled: !grouped)
+        .accessibilityLabel(by, isEnabled: chat && !grouped)
     }
 
     /// One element for VoiceOver only when nothing inside needs its own:
@@ -208,7 +208,7 @@ struct QuoteLine: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Reply to \(who == "You" ? "you" : who): \(MessageText.line(reply.text))")
         if let open {
-            Button(action: open) { line.contentShape(Rectangle()) }
+            Button(action: open) { line.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("quote-\(reply.id)")
         } else {

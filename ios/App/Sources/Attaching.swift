@@ -71,7 +71,7 @@ struct AttachButton: View {
                 if !clipboard.hasImages || !work.take(clipboard.itemProviders, hub, destination) { work.problem = "There is no picture on the clipboard." }
             }
         } label: {
-            Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 36, height: 44).contentShape(.rect)
+            Image(systemName: "plus").font(.system(size: 20, weight: .medium)).frame(width: 44, height: 44).contentShape(.rect)
         }
         .accessibilityLabel("Attach")
         .accessibilityIdentifier("attach")

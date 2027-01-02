@@ -70,10 +70,10 @@ struct CommentField: View {
                         ForEach(choices) { Text($0.label).tag($0.kind) }
                     }
                 } label: {
-                    Label("To \(chosen.label)", systemImage: "chevron.up.chevron.down").font(.caption).lineLimit(1)
+                    Label("To \(chosen.label)", systemImage: "chevron.up.chevron.down").font(.caption)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
                 }
                 .disabled(choices.count < 2)
-                .frame(minHeight: 32)
                 .accessibilityIdentifier("comment-readers")
             }
             SendField(hub: hub, destination: place, prompt: "Add a comment", readers: menu?.shown.kind) { () throws(Hub.SendProblem) in

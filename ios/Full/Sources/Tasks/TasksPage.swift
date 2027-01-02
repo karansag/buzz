@@ -182,7 +182,7 @@ private struct TeamHeader: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(isOpen ? 90 : 0))
+            Image(systemName: "chevron.right").font(.caption).rotationEffect(.degrees(isOpen ? 90 : 0)).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(group.team?.name ?? "No team").font(.teamTitle)
                 Text("\(group.counts[.pickedUp] ?? 0) in progress · \(group.counts[.open] ?? 0) open · \(group.counts[.done] ?? 0) done")

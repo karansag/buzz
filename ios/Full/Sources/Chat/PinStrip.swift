@@ -16,7 +16,7 @@ struct PinStrip: View {
                 ForEach(pins) { pin in
                     Button { shown = pin } label: {
                         Text(pin.pinLine).font(.system(.caption)).lineLimit(1).frame(maxWidth: 220)
-                            .padding(.horizontal, 10).frame(minHeight: 32)
+                            .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44)
                             .background(palette.panel, in: Capsule())
                             .overlay { Capsule().strokeBorder(palette.line) }
                     }
