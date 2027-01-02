@@ -201,10 +201,13 @@ struct ThreadView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if !isTrashed {
-                SendField(hub: hub, destination: .task(id), prompt: "Add a comment")
-                    .padding(.horizontal)
-                    .padding(.vertical, 6)
-                    .background(palette.bg2)
+                Group {
+                    // Without the task nobody can say who has it.
+                    if let task { CommentField(hub: hub, task: task) } else { SendField(hub: hub, destination: .task(id), prompt: "Add a comment") }
+                }
+                .padding(.horizontal)
+                .padding(.vertical, 6)
+                .background(palette.bg2)
             }
         }
     }

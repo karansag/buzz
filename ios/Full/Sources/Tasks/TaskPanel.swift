@@ -48,7 +48,7 @@ struct TaskPanel: View {
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if let task {
-                    CommentField(hub: hub, task: task, thread: thread)
+                    CommentField(hub: hub, task: task)
                         .padding(.horizontal).padding(.vertical, 6)
                         .background(palette.bg2)
                 }
@@ -265,31 +265,5 @@ private struct CommentRow: View {
     private func answer(_ quoting: Bool) {
         let place = Destination.task(thread.task)
         if quoting { hub.quote(comment.asQuote, fullText: comment.text, in: place) } else { hub.reply(to: comment.asQuote, in: place) }
-    }
-}
-
-/// A comment, and who gets it.
-private struct CommentField: View {
-    let hub: Hub
-    let task: BuzzTask
-    let thread: TaskThread
-
-    var body: some View {
-        let place = Destination.task(task.id), (choices, chosen) = hub.commentChoices(for: task)
-        VStack(alignment: .leading, spacing: 4) {
-            Menu {
-                Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { hub.drafts[place].readers = $0 })) {
-                    ForEach(choices) { Text($0.label).tag($0.kind) }
-                }
-            } label: {
-                Label("To \(chosen.label)", systemImage: "chevron.up.chevron.down").font(.caption).lineLimit(1)
-            }
-            .disabled(choices.count < 2)
-            .frame(minHeight: 32)
-            .accessibilityIdentifier("comment-readers")
-            SendField(hub: hub, destination: place, prompt: "Add a comment", readers: chosen.kind) { () throws(Hub.SendProblem) in
-                try hub.comment(on: task, seen: chosen)
-            }
-        }
     }
 }

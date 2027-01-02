@@ -173,6 +173,37 @@ final class Dictation: XCTestCase {
         XCTAssertTrue(posted.label.contains("the dusk visits"), posted.label)
     }
 
+    /// A reply is sent, and its spoken words come late. The field says again
+    /// for whom they are, and there they go. The sample hub refuses others.
+    @MainActor
+    func testLateWordsSayWhoGetsThem() {
+        let app = launch("exercise-late")
+        defer { app.terminate() }
+        let readers = element("comment-readers", in: app)
+        func wait(_ label: String) {
+            self.wait(for: [expectation(for: NSPredicate(format: "label CONTAINS %@", label), evaluatedWith: readers)], timeout: 12)
+        }
+        wait("Almanac")
+        element("dictate", in: app).tap()
+        XCTAssertTrue(app.buttons["Stop dictation"].waitForExistence(timeout: 5))
+        element("dictate", in: app).tap()
+        let again = app.buttons["Try again"].firstMatch
+        XCTAssertTrue(again.waitForExistence(timeout: 12))
+        element("send", in: app).tap()
+        _ = element("comment-71", in: app)
+        wait("Dewdrop") // an empty field: the usual one
+        XCTAssertFalse(app.descendants(matching: .any)["reply-bar"].exists)
+        again.tap()
+        wait("Almanac")
+        _ = element("reply-bar", in: app)
+        XCTAssertFalse(app.buttons["reply-drop"].exists)
+        picture("late-words")
+        element("send", in: app).tap()
+        let posted = app.descendants(matching: .any).matching(identifier: "comment-72").firstMatch
+        XCTAssertTrue(posted.waitForExistence(timeout: 60))
+        XCTAssertTrue(posted.label.contains("the dusk visits"), posted.label)
+    }
+
     @MainActor
     func testNoToTheMicrophone() {
         let app = launch("exercise-silent")

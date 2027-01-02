@@ -40,9 +40,10 @@
             case "agents": Navigator(.agents)
             case "terminal": Navigator(.agents, path: [.chat("Dewdrop"), .screen("Dewdrop")])
             case "chats": Navigator(.chats)
-            case "tasks", "exercise-tasks": Navigator(.tasks)
+            case "tasks", "exercise-tasks", "exercise-late": Navigator(.tasks)
             default: Navigator(.overview)
             }
+            if name == "exercise-late" { start.task = 42 }
             _navigator = State(initialValue: start)
         }
 
@@ -50,7 +51,8 @@
             Shell(hub: hub, address: "https://hub.example", navigator: navigator) { _ in }
                 .buzzTheme(name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
                 .onAppear {
-                    if name == "exercise-voice" { hub.dictation.recorder = SavedSound() }
+                    if name == "exercise-voice" || name == "exercise-late" { hub.dictation.recorder = SavedSound() }
+                    if name == "exercise-late" { hub.addLateSample() }
                     hub.start()
                 }
                 .task {

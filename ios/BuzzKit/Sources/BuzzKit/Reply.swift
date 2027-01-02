@@ -6,8 +6,12 @@ extension Hub {
     /// What a field answers. An `.answer` always answers its question.
     public func reply(in destination: Destination) -> Message.Quote? {
         if case .answer = destination { return nil }
-        return drafts[destination].replyTo
+        return drafts[destination].replyTo ?? lateWords(for: destination)?.receiver.quote
     }
+
+    /// The reply of words that were said before stays with them: it goes only
+    /// when the owner answers something else, or they are in the field.
+    public func canDropReply(in destination: Destination) -> Bool { drafts[destination].replyTo != nil }
 
     /// Answer this message or comment. The words in the field stay.
     public func reply(to quote: Message.Quote, in destination: Destination) {

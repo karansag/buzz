@@ -40,8 +40,8 @@ extension Hub {
     }
 
     /// Said before, and no longer part of what is in the field. Send takes it
-    /// along while the field has no readers of its own.
-    private func lateWords(for place: Destination) -> Recording? {
+    /// along while the field has no readers of its own, and the field shows for whom it is.
+    func lateWords(for place: Destination) -> Recording? {
         guard drafts[place].readers == nil, let recording = dictation.underWay(for: place), !dictation.isInField(recording) else { return nil }
         return recording
     }

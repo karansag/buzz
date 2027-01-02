@@ -161,6 +161,8 @@ import Testing
         case .lateOfAnOldVersion: try await late(Draft("First"), nil); try again(); sent = "Hello"
         }
         let choices = app.commentChoices(for: buzzTask), before = posts.count
+        let isReply = one == .notLoaded || one == .lateReply
+        #expect(app.reply(in: task) == (isReply ? otter : nil) && app.canDropReply(in: task) == (one == .notLoaded))
         #expect(choices.shown.label == label && choices.all.filter { $0.id == choices.shown.id } == [choices.shown])
         try app.comment(on: buzzTask, seen: choices.shown)
         await settle(app)

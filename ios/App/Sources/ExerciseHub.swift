@@ -22,10 +22,14 @@
         private let busy: Int
 
         private let listen: Bool
+        /// Refuses a recording, and hears it later. Takes only replies to comment 70.
+        private let late: Bool
 
         init(_ sample: String) {
             busy = sample == "exercise-voice-slow" ? 15 : 1
             listen = sample == "exercise-listen"
+            late = sample == "exercise-late"
+            if late { comments = [["id": 70, "author": "Almanac", "body": "Which meadow comes first?", "created_at": Date.now.timeIntervalSince1970 - 300]] }
         }
 
         func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply {
@@ -38,6 +42,8 @@
                 guard request.body == (listen ? SavedSound.longSample : SavedSound.sound), request.headers["Content-Type"] == "audio/aac" else { return HubReply(status: 400) }
                 if listen { return HubReply(status: 400) }
                 heard += 1
+                if late, heard <= 13 { return HubReply(status: heard == 1 ? 400 : 429, body: Data(#"{"detail": {"error": "busy"}}"#.utf8)) }
+                if late { return try reply(["text": "the dusk visits"]) }
                 // First the hub has another recording, then its speech server fails once.
                 if heard <= busy { return HubReply(status: 429, body: Data(#"{"detail": {"error": "busy"}}"#.utf8)) }
                 if heard == busy + 1 { return HubReply(status: 503, body: Data(#"{"detail": {"error": "speech to text is not running"}}"#.utf8)) }
@@ -62,8 +68,9 @@
                 guard let id = body["client_id"] as? String, !id.isEmpty
                 else { return HubReply(status: 400) }
                 if path == "/tasks/42/comments", let text = body["body"] as? String, ids.insert(id).inserted {
+                    guard !late || (body["to"] as? String == "author" && body["reply_to"] as? Int == 70) else { return HubReply(status: 409) }
                     let comment: Row = [
-                        "id": 71, "author": "owner", "body": text,
+                        "id": late ? 70 + comments.count : 71, "author": "owner", "body": text,
                         "created_at": Date.now.timeIntervalSince1970,
                         "attachments": body["attachments"] ?? [String](),
                     ]
@@ -121,7 +128,7 @@
             case "/api/chats": return try reply(["chats": []])
             case "/api/agents/Dewdrop/messages":
                 return try reply(["messages": messages, "has_more": false])
-            case "/tasks/42/comments": return try reply(["comments": comments])
+            case "/tasks/42/comments": return try reply(["comments": comments, "readers": ["assignee": ["Dewdrop"], "thread": late ? ["Almanac"] : [String]()]])
             case "/tasks/42": return try reply(["task": task])
             default: return HubReply(status: 404)
             }
@@ -133,6 +140,11 @@
     }
 
     extension Hub {
+        /// A reply, half written. Its spoken words come late (`exercise-late`).
+        func addLateSample() {
+            drafts[.task(42)] = Draft("Start in the north.", replyTo: .init(id: 70, sender: "Almanac", text: "Which meadow comes first?"))
+        }
+
         /// A drawn picture and a small table, as if the owner had just picked them.
         func addSampleFiles() async {
             let size = CGSize(width: 900, height: 600)

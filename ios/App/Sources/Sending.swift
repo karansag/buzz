@@ -24,7 +24,7 @@ struct SendField: View {
         )
         VStack(alignment: .leading, spacing: 4) {
             // What the text answers comes first, above its files.
-            if let reply = hub.reply(in: destination) { ReplyBar(reply: reply) { hub.dropReply(in: destination) } }
+            if let reply = hub.reply(in: destination) { ReplyBar(reply: reply, drop: hub.canDropReply(in: destination) ? { hub.dropReply(in: destination) } : nil) }
             WithFiles(hub: hub, destination: destination) {
                 if let problem = drafts.problem { Notice(message: problem) }
                 if let error { Notice(message: error) }
@@ -53,10 +53,36 @@ struct SendField: View {
     }
 }
 
+/// A comment, and who gets it: one small line above the field, also a menu.
+struct CommentField: View {
+    let hub: Hub
+    let task: BuzzTask
+
+    var body: some View {
+        let place = Destination.task(task.id), (choices, chosen) = hub.commentChoices(for: task)
+        VStack(alignment: .leading, spacing: 4) {
+            Menu {
+                Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { hub.drafts[place].readers = $0 })) {
+                    ForEach(choices) { Text($0.label).tag($0.kind) }
+                }
+            } label: {
+                Label("To \(chosen.label)", systemImage: "chevron.up.chevron.down").font(.caption).lineLimit(1)
+            }
+            .disabled(choices.count < 2)
+            .frame(minHeight: 32)
+            .accessibilityIdentifier("comment-readers")
+            SendField(hub: hub, destination: place, prompt: "Add a comment", readers: chosen.kind) { () throws(Hub.SendProblem) in
+                try hub.comment(on: task, seen: chosen)
+            }
+        }
+    }
+}
+
 /// Who and what the text answers, above the field, with a cross to take it back.
 struct ReplyBar: View {
     let reply: Message.Quote
-    let drop: () -> Void
+    /// None for the reply of words that were said before.
+    let drop: (() -> Void)?
     @Environment(\.buzz) private var palette
 
     var body: some View {
@@ -72,10 +98,12 @@ struct ReplyBar: View {
             // On the texts, not the row: so the cross keeps its own name.
             .accessibilityIdentifier("reply-bar")
             Spacer(minLength: 0)
-            Button("Stop replying", systemImage: "xmark.circle.fill", action: drop)
-                .labelStyle(.iconOnly).foregroundStyle(palette.textDim)
-                .frame(minWidth: 44, minHeight: 44)
-                .accessibilityIdentifier("reply-drop")
+            if let drop {
+                Button("Stop replying", systemImage: "xmark.circle.fill", action: drop)
+                    .labelStyle(.iconOnly).foregroundStyle(palette.textDim)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("reply-drop")
+            }
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, 4)
