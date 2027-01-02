@@ -55,8 +55,8 @@ private struct Session: View {
                 Task {
                     if phase != .active {
                         await hub.pause()
-                        // The words of a recording, if they come in time.
-                        await hub.dictation.finish()
+                        // What the owner just said, if its words come in time.
+                        await hub.finish()
                     }
                     lease.finish()
                 }

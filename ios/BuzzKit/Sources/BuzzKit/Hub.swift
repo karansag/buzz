@@ -105,6 +105,13 @@ import Observation
         await saving?.value
     }
 
+    /// After `pause`, while iOS gives the app time: the words of a recording,
+    /// if they come, and the message that waits for them.
+    public func finish() async {
+        await dictation.finish()
+        await outbox.finishSending()
+    }
+
     /// Ask now, for example when the owner pulls the list down or the phone's
     /// network changed.
     public func refresh() async {
@@ -148,21 +155,38 @@ import Observation
         case cannotRead
         /// The device could not save the text. The draft stays.
         case notSaved(String)
+        /// The phone still opens the microphone.
+        case notRecording
+        /// The owner sent while speaking, and there is no sound. The draft
+        /// stays; `dictation.problem` says it, too.
+        case nothingHeard
     }
 
     /// Send the draft of a destination, and empty it. The text goes to
     /// `outbox`, which delivers it, also after the app was closed.
+    ///
+    /// What the owner says right now, or just said, belongs to it: the
+    /// recording ends, and the text goes out by itself once it has those words.
     @discardableResult
     public func send(_ destination: Destination) throws(SendProblem) -> OutgoingItem {
+        switch destination {
+        case .agent(let name), .answer(let name, _): guard !Self.isService(name) else { throw .cannotRead }
+        case .task: break
+        }
+        guard !dictation.isOpening(for: destination) else { throw .notRecording }
+        if dictation.isRecording(for: destination) {
+            dictation.stop()
+            guard dictation.underWay(for: destination) != nil else { throw .nothingHeard }
+        }
         let draft = drafts[destination]
-        guard !draft.isBlank else { throw .empty }
+        var spoken = dictation.underWay(for: destination).map { OutgoingItem.Spoken(recording: $0.id, cursor: dictation.cursors[destination]) }
+        guard spoken != nil || !draft.isBlank else { throw .empty }
         var quote = draft.replyTo, seen: Int?
         switch destination {
         case .agent(let name):
-            guard !Self.isService(name) else { throw .cannotRead }
             seen = chat(with: name).messages.last { !$0.isFromOwner }?.id
         case .answer(let name, let message):
-            guard !Self.isService(name) else { throw .cannotRead }
+            spoken?.wasAsked = questions.contains { $0.message.id == message }
             let asked = questions.first { $0.message.id == message }?.message ?? chat(with: name).messages.first { $0.id == message }
             // The question may be off the list by now; its quote in the draft still says what it was.
             let kept = draft.replyTo?.id == message ? draft.replyTo : nil
@@ -170,10 +194,12 @@ import Observation
             seen = message
         case .task: break
         }
-        let item = OutgoingItem(to: destination, draft.text.trimmingCharacters(in: .whitespacesAndNewlines), quote: quote,
-                                readers: draft.readers, seenMessage: seen)
+        // With words to come the text stays as it is: the cursor counts in it.
+        let text = spoken == nil ? draft.text.trimmingCharacters(in: .whitespacesAndNewlines) : draft.text
+        let item = OutgoingItem(to: destination, text, quote: quote, readers: draft.readers, seenMessage: seen, spoken: spoken)
         do { try outbox.add(item) } catch { throw .notSaved(error.localizedDescription) }
         drafts[destination] = Draft()
+        dictation.cursors[destination] = nil
         return item
     }
 
@@ -184,6 +210,18 @@ import Observation
     /// all the same, and the answer is `notKnown`: it may be on the thread.
     @discardableResult
     public func takeBack(_ item: OutgoingItem, intoDraft: Bool) async -> Outbox.TakenBack {
+        // Its words may have come since the view got it.
+        let item = outbox.item(item.id) ?? item
+        if let recording = recording(of: item) {
+            // Without the message its words go into the draft.
+            if intoDraft {
+                let start = drafts.putBack(item)
+                dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 }
+            } else { dictation.delete(recording) }
+            outbox.remove(item.id)
+            if intoDraft, recording.words != nil { dictation.tryAgain(recording) } // they are here already
+            return .yes
+        }
         let answer = await outbox.takeBack(item.id)
         let isGone = !outbox.items.contains { $0.id == item.id }
         if intoDraft, isGone, answer != .tooLate { drafts.putBack(item) }
@@ -261,8 +299,10 @@ import Observation
             summarize()
         }
         dictation.question = { [weak self] place in self?.answerCards.first { $0.id == place }?.questions.first?.message.asQuote }
+        dictation.isSent = { [weak self] in self?.outbox.item(of: $0) != nil }
         dictation.place = { [weak self] recording, words in self?.put(words, of: recording) ?? false }
         dictation.forget = { [weak self] in
+            self?.outbox.goOn(after: $0)
             guard let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
             drafts[$0.destination].heard = heard.isEmpty ? nil : heard
         }

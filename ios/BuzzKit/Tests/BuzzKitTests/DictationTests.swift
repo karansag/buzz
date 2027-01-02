@@ -379,6 +379,302 @@ import Testing
     }
 }
 
+/// Send while the owner speaks, or while the words are still to come (#1390).
+@MainActor @Suite struct SendingWhileSpeaking {
+    let fake = Fake(), folder = Folder(), microphone = SavedSound(), gate = AsyncStream<Void>.makeStream()
+    let stoat = Destination.agent("stoat")
+
+    init() {
+        fake.on("/api/state") { _ in state() }
+        fake.on("/voice") { _ in .json(["stt": true]) }
+        fake.on("/voice/transcribe") { [gate] _ in
+            for await _ in gate.stream { break }
+            return .json(["text": " the dusk visits\n"])
+        }
+        fake.on("/owner/send") { _ in .json(["ok": true, "status": "delivered"]) }
+    }
+
+    private func open(_ timing: Timing = .still) -> Hub {
+        let hub = hub(fake, timing, folder: folder.url)
+        hub.dictation.recorder = microphone
+        hub.start()
+        return hub
+    }
+    private func names(_ part: String) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: folder.url.appending(path: part).path)) ?? []).sorted()
+    }
+    private func hear() { gate.continuation.yield() }
+    private var sent: [String] { fake.requests("/owner/send").map { $0.json["content"] as? String ?? "?" } }
+    private var asked: Int { fake.requests("/voice/transcribe").count }
+
+    @Test func whileTheOwnerSpeaks() async throws {
+        let hub = open(), voice = hub.dictation
+        hub.drafts[stoat] = Draft("Count  today", replyTo: Message.Quote(id: 5, sender: "stoat", text: "What?"))
+        voice.cursors[stoat] = 6
+        await voice.start(for: stoat)
+        let item = try hub.send(stoat)
+        // At once: the field is free, and the text waits on the device.
+        #expect(!microphone.isOpen && hub.drafts[stoat] == Draft() && voice.cursors[stoat] == nil && !voice.isBusy(for: stoat))
+        #expect(item.state == .writingDown && hub.chat(with: "stoat").outgoing.map(\.id) == [item.id] && hub.recording(of: item)?.state == .waiting)
+        #expect(names("outbox").count == 1 && names("recordings").count == 2 && sent.isEmpty)
+        // The next one is written and sent meanwhile; it does not wait.
+        hub.drafts[stoat].text = "Next"
+        try hub.send(stoat)
+        await eventually("the next") { sent == ["Next"] }
+        hub.drafts[stoat].text = "Third"
+        hear()
+        await eventually("sent") { sent.count == 2 }
+        #expect(sent[1] == "Count the dusk visits today")
+        let request = fake.requests("/owner/send")[1]
+        #expect(request.json["client_id"] as? String == item.id && request.json["reply_to"] as? Int == 5)
+        await eventually("settled") { hub.outbox.items.allSatisfy { $0.state == .sent } }
+        #expect(hub.drafts[stoat] == Draft("Third") && names("outbox").isEmpty && names("recordings").isEmpty && asked == 1 && voice.placed == nil)
+        await hub.pause()
+    }
+
+    /// After Stop, with an empty field. The hub fails once in between.
+    @Test func whileTheWordsAreWrittenDown() async throws {
+        let hub = open(.fast), voice = hub.dictation
+        fake.on("/voice/transcribe") { [gate] request in
+            for await _ in gate.stream { break }
+            return request.headers["X-Recording-Try"] == "1" ? .json(["detail": ["error": "down"]], status: 503) : .json(["text": "Said"])
+        }
+        await voice.start(for: stoat)
+        voice.stop()
+        await eventually("on its way") { asked == 1 }
+        let item = try hub.send(stoat)
+        #expect(item.text == "" && !voice.isBusy(for: stoat))
+        #expect(throws: Hub.SendProblem.empty) { try hub.send(stoat) } // a second tap
+        // The owner speaks again at once: that is for the next message.
+        await voice.start(for: stoat)
+        hear()
+        await eventually("tried again") { asked == 2 }
+        #expect(sent.isEmpty && voice.failed(for: stoat).isEmpty)
+        hear()
+        await eventually("sent") { sent == ["Said"] }
+        voice.stop()
+        await eventually("the next") { asked == 3 }
+        hear()
+        await eventually("tried again") { asked == 4 }
+        hear()
+        await eventually("in the field") { hub.drafts[stoat].text == "Said" }
+        #expect(sent == ["Said"])
+        await hub.pause()
+    }
+
+    @Test func itIsAMomentTooEarlyOrThereIsNothing() async throws {
+        let hub = open(), voice = hub.dictation, answer = AsyncStream<Void>.makeStream()
+        hub.drafts[stoat].text = "Typed"
+        microphone.asks = answer.stream
+        let opening = Task { await voice.start(for: stoat) }
+        await eventually("asked") { voice.isOpening(for: stoat) }
+        #expect(throws: Hub.SendProblem.notRecording) { try hub.send(stoat) }
+        answer.continuation.yield()
+        await opening.value
+        #expect(microphone.isOpen && !voice.isOpening(for: stoat))
+        voice.stop()
+        hear()
+        await eventually("the words") { voice.recordings.isEmpty }
+        (microphone.asks, microphone.sound) = (nil, Data())
+        await voice.start(for: stoat)
+        #expect(throws: Hub.SendProblem.nothingHeard) { try hub.send(stoat) }
+        #expect(voice.problem?.why == .nothingHeard && hub.drafts[stoat].text == "Typed the dusk visits" && hub.outbox.items.isEmpty && sent.isEmpty)
+        await hub.pause()
+    }
+
+    /// Nothing half is sent, and both the text and the sound stay.
+    @Test func noWordsCome() async throws {
+        var hub = open()
+        fake.on("/voice/transcribe") { _ in .json(["text": " "]) }
+        hub.drafts[stoat].text = "Typed"
+        await hub.dictation.start(for: stoat)
+        let item = try hub.send(stoat)
+        await eventually("silence") { hub.recording(of: item)?.state == .failed }
+        #expect(hub.recording(of: item)?.problem == "No speech was heard." && hub.dictation.failed(for: stoat).isEmpty)
+        await hub.pause()
+        hub = open() // also after a new start of the app
+        #expect(hub.outbox.items.map(\.state) == [.writingDown] && hub.outbox.items[0].text == "Typed" && names("recordings").count == 2)
+        hub.outbox.wake()
+        #expect(sent.isEmpty && hub.outbox.items[0].state == .writingDown)
+
+        fake.on("/voice/transcribe") { _ in .json(["text": "and said"]) }
+        hub.dictation.tryAgain(try #require(hub.recording(of: item)))
+        await eventually("sent") { sent == ["Typed and said"] }
+        await hub.pause()
+    }
+
+    @Test func theOwnerTakesItBack() async throws {
+        let hub = open(), voice = hub.dictation
+        hub.drafts[stoat].text = "ab cd"
+        voice.cursors[stoat] = 2
+        await voice.start(for: stoat)
+        let first = try hub.send(stoat)
+        hub.drafts[stoat].text = "Newer"
+        #expect(await hub.takeBack(first, intoDraft: true) == .yes)
+        #expect(hub.drafts[stoat].text == "Newer\n\nab cd" && hub.outbox.items.isEmpty && voice.isBusy(for: stoat))
+        hear()
+        await eventually("the words") { voice.recordings.isEmpty }
+        #expect(hub.drafts[stoat].text == "Newer\n\nab the dusk visits cd" && sent.isEmpty)
+
+        await voice.start(for: stoat)
+        let second = try hub.send(stoat)
+        await eventually("on its way") { asked == 2 }
+        #expect(await hub.takeBack(second, intoDraft: false) == .yes)
+        #expect(names("outbox").isEmpty && names("recordings").isEmpty)
+        hear()
+        await voice.finish()
+        #expect(hub.drafts[stoat] == Draft() && sent.isEmpty && hub.outbox.items.isEmpty)
+        await hub.pause()
+    }
+
+    /// The owner sends and locks the phone: iOS gives the app a moment.
+    @Test func theAppGoesToTheBack() async throws {
+        let hub = open()
+        await hub.dictation.start(for: stoat)
+        try hub.send(stoat)
+        await eventually("on its way") { asked == 1 }
+        await hub.pause()
+        hear()
+        await hub.finish()
+        #expect(sent == ["the dusk visits"] && names("outbox").isEmpty && names("recordings").isEmpty)
+    }
+
+    /// The app ends at each step between the tap and the send.
+    @Test func theAppEnds() async throws {
+        var hub: Hub? = open()
+        fake.on("/voice/transcribe") { _ in throw HubError.offline }
+        hub!.drafts[stoat].text = "Typed"
+        await hub!.dictation.start(for: stoat)
+        let item = try hub!.send(stoat)
+        await eventually("failed") { hub!.recording(of: item)?.state == .failed }
+        var note = try #require(hub!.recording(of: item))
+        let sound = try Data(contentsOf: folder.url.appending(path: "recordings/\(note.id).aac"))
+        await hub!.pause()
+        hub = nil
+        #expect(names("outbox").count == 1 && sent.isEmpty)
+        // It had the words, but not yet in the message.
+        let recordings = Storage(folder: folder.url.appending(path: "recordings"))
+        note.words = "once"
+        try recordings.write(note, note.id + ".json")
+        fake.on("/owner/send") { _ in throw HubError.noAnswer }
+        hub = open()
+        await eventually("tried") { sent == ["Typed once"] }
+        #expect(names("recordings").isEmpty)
+        await hub!.pause()
+        // The message had them, but the recording was not deleted.
+        try recordings.write(note, note.id + ".json")
+        try sound.write(to: recordings.folder!.appending(path: note.id + ".aac"))
+        fake.on("/owner/send") { _ in .json(["ok": true, "status": "delivered"]) }
+        hub = open()
+        await eventually("sent") { hub!.outbox.items.allSatisfy { $0.state == .sent } }
+        #expect(Set(sent) == ["Typed once"] && Set(fake.requests("/owner/send").compactMap { $0.json["client_id"] as? String }) == [item.id])
+        #expect(hub!.drafts[stoat] == Draft() && names("recordings").isEmpty && names("outbox").isEmpty)
+        await hub!.pause()
+    }
+
+    /// Without its sound a message never goes out as it is.
+    @Test func theSoundIsGone() async throws {
+        let hub = open(), voice = hub.dictation
+        hub.drafts[stoat].text = "Typed"
+        await voice.start(for: stoat)
+        let item = try hub.send(stoat)
+        voice.delete(voice.recordings[0])
+        hub.outbox.wake()
+        hub.outbox.sendAgain(item.id)
+        #expect(hub.recording(of: item) == nil && hub.outbox.items.map(\.state) == [.writingDown] && sent.isEmpty)
+        #expect(await hub.takeBack(item, intoDraft: true) == .yes)
+        #expect(hub.drafts[stoat].text == "Typed" && hub.outbox.items.isEmpty)
+        await hub.pause()
+    }
+
+    @Test func aFullDevice() async throws {
+        let hub = open(), voice = hub.dictation, outbox = folder.url.appending(path: "outbox"), aside = folder.url.appending(path: "aside")
+        hub.drafts[stoat].text = "Typed"
+        await voice.start(for: stoat)
+        let item = try hub.send(stoat)
+        try FileManager.default.moveItem(at: outbox, to: aside)
+        try Data().write(to: outbox) // a file where the folder should be
+        hear()
+        await eventually("not saved") { hub.recording(of: item)?.problem != nil }
+        #expect(hub.outbox.items.map(\.text) == ["Typed"] && sent.isEmpty && names("recordings").count == 2)
+        try FileManager.default.removeItem(at: outbox)
+        try FileManager.default.moveItem(at: aside, to: outbox)
+        voice.tryAgain(try #require(hub.recording(of: item)))
+        await eventually("sent") { sent == ["Typed the dusk visits"] }
+        #expect(asked == 1 && names("recordings").isEmpty)
+
+        // It cannot even be queued: the text stays in the field, and the words come there.
+        try FileManager.default.removeItem(at: outbox)
+        try Data().write(to: outbox)
+        hub.drafts[stoat].text = "Second"
+        await voice.start(for: stoat)
+        #expect(throws: Hub.SendProblem.self) { try hub.send(stoat) }
+        hear()
+        await eventually("in the field") { hub.drafts[stoat].text == "Second the dusk visits" }
+        #expect(sent.count == 1)
+        await hub.pause()
+    }
+
+    private func ask(_ hub: Hub, _ isOpen: Bool) {
+        let asked = Message(id: 9, from: "stoat", "Dusk too?")
+        hub.take(Snapshot(agents: [Agent(id: "stoat")], questions: isOpen ? [Question(agent: "stoat", text: "Dusk too?", message: asked, taskIDs: [], listed: 7)] : []))
+    }
+
+    @Test func anAnswer() async throws {
+        let hub = open(), voice = hub.dictation, place = Destination.answer(agent: "stoat", message: 9)
+        await eventually("live") { hub.connection == .live }
+        ask(hub, true)
+        await voice.start(for: place)
+        try hub.send(place)
+        hear()
+        await eventually("sent") { sent == ["the dusk visits"] }
+        #expect(fake.requests("/owner/send")[0].json["reply_to"] as? Int == 9)
+
+        // Closed meanwhile: it waits as an earlier draft, as a typed answer does.
+        hub.drafts[place].text = "Yes,"
+        await voice.start(for: place)
+        try hub.send(place)
+        ask(hub, false)
+        hear()
+        await eventually("back") { hub.drafts[place].text == "Yes, the dusk visits" }
+        #expect(sent.count == 1 && hub.outbox.items.allSatisfy { $0.state == .sent } && names("recordings").isEmpty && names("outbox").isEmpty)
+        #expect(hub.answerCards.first?.originalText == "Dusk too?" && hub.drafts[place].heard == nil)
+
+        // The owner sees that it is closed, and sends all the same.
+        await voice.start(for: place)
+        try hub.send(place)
+        hear()
+        await eventually("sent") { sent.count == 2 }
+        #expect(sent[1] == "Yes, the dusk visits the dusk visits")
+        await hub.pause()
+    }
+
+    @Test func aTaskComment() async throws {
+        fake.on("/tasks/7/comments") { _ in .json(["ok": true, "comment": ["id": 3, "author": "owner", "body": "x", "created_at": 1]]) }
+        let hub = open()
+        await hub.dictation.start(for: .task(7))
+        try hub.send(.task(7))
+        hear()
+        await eventually("posted") { fake.requests("/tasks/7/comments").contains { $0.json["body"] as? String == "the dusk visits" } }
+        await hub.pause()
+    }
+
+    /// After an hour the owner says if it still goes out.
+    @Test func anOldOne() async throws {
+        var timing = Timing.still
+        timing.sendsByItself = 0
+        let hub = open(timing)
+        await hub.dictation.start(for: stoat)
+        let item = try hub.send(stoat)
+        hear()
+        await eventually("asks") { hub.outbox.items.first?.needsOwner == true }
+        #expect(hub.outbox.items[0].text == "the dusk visits" && sent.isEmpty && names("recordings").isEmpty)
+        hub.outbox.sendAgain(item.id)
+        await eventually("sent") { sent == ["the dusk visits"] }
+        await hub.pause()
+    }
+}
+
 /// Answers in turn, and how many requests were there at once.
 private final class Turns: @unchecked Sendable {
     private let lock = NSLock()

@@ -6,7 +6,7 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
     /// The client id. Every attempt has the same, so the hub takes the text once.
     public let id: String
     public let destination: Destination
-    public let text: String
+    public internal(set) var text: String
     /// The message or comment it answers, to show above it.
     public let quote: Message.Quote?
     public let readers: CommentReaders?
@@ -15,10 +15,23 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
     let seenMessage: Int?
     public internal(set) var state: State = .waiting
     var attempts = 0
+    /// Sent while the owner spoke: the recording whose words belong to it.
+    let spoken: Spoken?
+
+    struct Spoken: Hashable, Sendable, Codable {
+        let recording: String
+        /// Where in the text its words go (UTF-16). Nil: to the end.
+        var cursor: Int?
+        /// For an answer: the question was on the list when the owner sent it.
+        var wasAsked = false
+    }
 
     var replyTo: Int? { quote?.id }
 
     public enum State: Hashable, Sendable, Codable {
+        /// Its words are not written down yet: see `Hub.recording(of:)`.
+        /// Later texts do not wait for it.
+        case writingDown
         /// It waits its turn.
         case waiting
         case sending
@@ -44,6 +57,11 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
 
     public init(to destination: Destination, _ text: String, quote: Message.Quote? = nil, readers: CommentReaders? = nil,
                 seenMessage: Int? = nil, date: Date = .now, state: State = .waiting) {
+        self.init(to: destination, text, quote: quote, readers: readers, seenMessage: seenMessage, date: date, state: state, spoken: nil)
+    }
+
+    init(to destination: Destination, _ text: String, quote: Message.Quote?, readers: CommentReaders?, seenMessage: Int?,
+         date: Date = .now, state: State = .waiting, spoken: Spoken?) {
         id = UUID().uuidString.lowercased()
         self.destination = destination
         self.text = text
@@ -51,7 +69,8 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
         self.readers = readers
         self.seenMessage = seenMessage
         self.date = date
-        self.state = state
+        self.state = spoken == nil ? state : .writingDown
+        self.spoken = spoken
     }
 }
 
@@ -129,7 +148,7 @@ enum Outcome: Sendable, Equatable {
         for i in items.indices {
             switch items[i].state {
             case .waiting where items[i].attempts == 0: break
-            case .refused, .unclear: break
+            case .refused, .unclear, .writingDown: break
             case .takingBack: items[i].state = .unclear(Self.notTakenBack)
             default: items[i].state = .retrying("The app ended before the hub answered.")
             }
@@ -150,6 +169,22 @@ enum Outcome: Sendable, Equatable {
         items.append(item)
         pump(item.destination.queue)
     }
+
+    /// The words of a recording, all in one step: with them the text is
+    /// complete. It goes out with `goOn`, once the recording is deleted.
+    /// Throws when it could not be saved; then nothing has changed.
+    func complete(_ item: OutgoingItem, with text: String) throws {
+        var whole = item
+        whole.text = text
+        // As for a typed text: after a long time the owner says if it still fits.
+        whole.state = isYoung(item) ? .waiting : .unclear("It was not sent in time.")
+        try storage.write(whole, item.id + ".json")
+        if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = whole }
+    }
+
+    func item(of recording: Recording) -> OutgoingItem? { items.first { $0.spoken?.recording == recording.id } }
+
+    func goOn(after recording: Recording) { if let item = item(of: recording) { pump(item.destination.queue) } }
 
     public func sendAgain(_ id: String) {
         guard let item = item(id), item.needsOwner else { return }
@@ -237,7 +272,7 @@ enum Outcome: Sendable, Equatable {
     /// A text this old does not go out by itself any more: it may not fit now.
     private func isYoung(_ item: OutgoingItem) -> Bool { Date.now.timeIntervalSince(item.date) < timing.sendsByItself }
 
-    private func item(_ id: String) -> OutgoingItem? { items.first { $0.id == id } }
+    func item(_ id: String) -> OutgoingItem? { items.first { $0.id == id } }
 
     private func change(_ id: String, _ edit: (inout OutgoingItem) -> Void) {
         guard let i = items.firstIndex(where: { $0.id == id }) else { return }
@@ -247,14 +282,14 @@ enum Outcome: Sendable, Equatable {
         try? storage.write(items[i], id + ".json")
     }
 
-    private func remove(_ id: String) {
+    func remove(_ id: String) {
         items.removeAll { $0.id == id }
         try? storage.remove(id + ".json")
     }
 
     private func pump(_ queue: Destination.Queue) {
         guard working[queue] == nil, let client,
-              let head = items.first(where: { $0.destination.queue == queue && $0.state != .sent }), head.state == .waiting else { return }
+              let head = items.first(where: { $0.destination.queue == queue && ![.sent, .writingDown].contains($0.state) }), head.state == .waiting else { return }
         var sending = head
         sending.state = .sending
         sending.attempts += 1

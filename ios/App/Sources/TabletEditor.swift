@@ -4,6 +4,8 @@ import UIKit
 class TabletEditor: UITextView, UITextViewDelegate {
     var draft: Binding<String>?
     var send: (() -> Void)?
+    /// What the owner says goes along, so the text may be empty.
+    var speaks: () -> Bool = { false }
     var cursorChanged: ((Int) -> Void)?
     let placeholder = UILabel()
 
@@ -79,7 +81,7 @@ class TabletEditor: UITextView, UITextViewDelegate {
             unmarkText()
             draft.wrappedValue = text
         }
-        guard !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard speaks() || !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         send?()
         // Don't wait for a redraw to clear UIKit's copy. A repeated
         // Return must never restore the text we just queued.

@@ -2,7 +2,8 @@ import BuzzKit
 import SwiftUI
 import UIKit
 
-/// Tap, speak, tap again. The words come into the draft; nothing is sent.
+/// Tap, speak, tap again. The words come into the draft; nothing is sent. Send
+/// does both: it ends the recording, and the message goes out with its words.
 struct MicButton: View {
     let dictation: Dictation
     let destination: Destination
@@ -64,7 +65,7 @@ struct DictationNotes: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("dictation-problem")
         }
-        ForEach(dictation.recordings.filter { $0.destination == destination && $0.state == .failed }) { recording in
+        ForEach(dictation.failed(for: destination)) { recording in
             VStack(alignment: .leading, spacing: 4) {
                 Label {
                     Text("Recording of \(recording.date, format: .dateTime.hour().minute()), not written down yet: \(recording.problem ?? "")")

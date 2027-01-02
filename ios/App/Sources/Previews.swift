@@ -79,11 +79,16 @@
 
     private struct Exercise: View {
         let name: String
-        @State private var hub = Hub(
-            try! HubAddress("https://hub.example"),
-            folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
-            transport: ExerciseHub()
-        )
+        @State private var hub: Hub
+
+        init(name: String) {
+            self.name = name
+            _hub = State(initialValue: Hub(
+                try! HubAddress("https://hub.example"),
+                folder: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
+                transport: ExerciseHub(name)
+            ))
+        }
 
         var body: some View {
             Group {
@@ -97,7 +102,7 @@
                             .frame(width: size.size.width > 900 ? size.size.width : 390)
                             .frame(maxWidth: .infinity)
                     }
-                } else if ["exercise-chat", "exercise-voice", "exercise-silent"].contains(name) {
+                } else if ["exercise-chat", "exercise-voice", "exercise-voice-slow", "exercise-silent"].contains(name) {
                     SampleChat(hub: hub)
                 } else if name == "exercise-thread" {
                     NavigationStack { ThreadView(hub: hub, id: 42) }

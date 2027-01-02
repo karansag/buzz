@@ -38,6 +38,7 @@ struct TabletField: UIViewRepresentable {
             send()
             if text.isEmpty, let destination { dictation?.cursors[destination] = nil }
         }
+        view.speaks = { destination.map { dictation?.isBusy(for: $0) == true } ?? false }
         view.cursorChanged = { cursor in
             if let destination { dictation?.cursors[destination] = cursor }
         }

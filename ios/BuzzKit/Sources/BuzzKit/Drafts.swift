@@ -93,12 +93,17 @@ public struct Draft: Hashable, Sendable, Codable {
         }
     }
 
-    /// Put a text back that was on its way. What the owner wrote meanwhile stays, above it.
-    func putBack(_ item: OutgoingItem) {
+    /// Put a text back that was on its way. What the owner wrote meanwhile
+    /// stays, above it. Returns where the text begins (UTF-16).
+    @discardableResult
+    func putBack(_ item: OutgoingItem, heard: String? = nil) -> Int {
         var draft = self[item.destination]
-        draft.text = draft.isBlank ? item.text : draft.text + "\n\n" + item.text
+        let before = draft.isBlank ? "" : draft.text + (item.text.trimmed == nil ? "" : "\n\n")
+        draft.text = before + item.text
+        if let heard { draft.heard = (draft.heard ?? []).union([heard]) }
         draft.replyTo = draft.replyTo ?? item.quote
         draft.readers = draft.readers ?? item.readers
         self[item.destination] = draft
+        return before.utf16.count
     }
 }
