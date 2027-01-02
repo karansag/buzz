@@ -74,6 +74,44 @@ final class Texts: XCTestCase {
         }
     }
 
+    @MainActor
+    func testFormulas() {
+        for scene in ["math", "light-math", "large-math"] {
+            let app = launch(scene)
+            continueAfterFailure = true
+            let message = find(app.descendants(matching: .any)["message-1302"].firstMatch)
+            // A drawn formula is a picture. Its label is how it was written.
+            _ = find(message.images.matching(NSPredicate(format: "label CONTAINS 'pmatrix'")).firstMatch)
+            XCTAssertTrue(message.images.matching(NSPredicate(format: "label CONTAINS 'int_0'")).firstMatch.exists)
+            XCTAssertTrue(message.images.matching(NSPredicate(format: "label CONTAINS 'a_{11}'")).firstMatch.exists)
+            XCTAssertFalse(message.staticTexts.matching(NSPredicate(format: "label CONTAINS 'pmatrix'")).firstMatch.exists)
+            XCTAssertLessThanOrEqual(message.frame.maxX, app.frame.maxX)
+            switch scene {
+            case "math": picture("math")
+            case "light-math": picture("light-math")
+            default: picture("large-math")
+            }
+            app.terminate()
+        }
+    }
+
+    /// Formulas that could end the app. Those over a limit show as written.
+    @MainActor
+    func testFormulaLimits() {
+        let app = launch("math-limits")
+        continueAfterFailure = true
+        defer { app.terminate() }
+        let message = find(app.descendants(matching: .any)["message-1302"].firstMatch)
+        func item(_ kind: XCUIElementQuery, _ part: String) -> XCUIElement { kind.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch }
+        for part in ["\\hat\\hat", "\\sqrt{\\sqrt{", "a=\u{338}b"] { _ = find(item(message.images, part)) }
+        for part in ["\\rule", "\\Huge", "yyyy", "雨", " + k"] {
+            XCTAssertTrue(item(message.staticTexts, part).exists, "\(part) does not show as written")
+            XCTAssertFalse(item(message.images, part).exists, "\(part) is drawn")
+        }
+        picture("math-limits")
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
     /// Up through a long chat with a very long message in it.
     @MainActor
     func testLongChat() {

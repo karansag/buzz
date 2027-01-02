@@ -5,6 +5,8 @@ import UIKit
 extension EnvironmentValues {
     /// Opens the task of a "#12" in a text. Without it, such a number is text.
     @Entry var openTask: TaskOpener?
+    /// False for a message with a great many formulas: they stay as written.
+    @Entry fileprivate var drawsFormulas = true
 }
 
 struct TaskOpener: Equatable {
@@ -19,14 +21,20 @@ struct TaskOpener: Equatable {
 /// A message, comment or task text with its Markdown, as the web page shows it.
 struct MessageText: View {
     private let blocks: [Markdown.Block]
+    private let drawsFormulas: Bool
     @Environment(\.openTask) private var openTask
 
-    init(_ text: String) { blocks = Self.read(text).blocks }
+    init(_ text: String) {
+        let box = Self.known(text)
+        blocks = box.value.blocks
+        drawsFormulas = box.formulas <= 100
+    }
 
     var body: some View {
         Group {
             if blocks.count == 1 { BlockView(block: blocks[0]) } else { BlockStack(blocks: blocks) }
         }
+        .environment(\.drawsFormulas, drawsFormulas)
         .font(.system(.body)) // The app's own font has a fixed width, which is for code here.
         .environment(\.openURL, OpenURLAction { url in
             if let task = TaskLink.id(url) { openTask?.open(task); return .handled }
@@ -52,23 +60,24 @@ struct MessageText: View {
     }
 
     private final class Box: Sendable {
-        let value: Markdown
-        init(_ value: Markdown) { self.value = value }
+        let value: Markdown, formulas: Int
+        init(_ value: Markdown) { self.value = value; formulas = value.formulas }
     }
     /// NSCache may be used from every thread.
-    nonisolated(unsafe) private static let known: NSCache<NSString, Box> = {
+    nonisolated(unsafe) private static let boxes: NSCache<NSString, Box> = {
         let cache = NSCache<NSString, Box>()
         cache.countLimit = 2000
         return cache
     }()
 
     /// The state comes every two seconds; each text is read once.
-    private nonisolated static func read(_ text: String) -> Markdown {
-        if let box = known.object(forKey: text as NSString) { return box.value }
-        let value = Markdown(text)
-        known.setObject(Box(value), forKey: text as NSString)
-        return value
+    private nonisolated static func known(_ text: String) -> Box {
+        if let box = boxes.object(forKey: text as NSString) { return box }
+        let box = Box(Markdown(text))
+        boxes.setObject(box, forKey: text as NSString)
+        return box
     }
+    private nonisolated static func read(_ text: String) -> Markdown { known(text).value }
 }
 
 /// A link inside the app. It never reaches the system.
@@ -91,21 +100,20 @@ private struct BlockStack: View {
 
 private struct BlockView: View {
     let block: Markdown.Block
-    @Environment(\.openTask) private var openTask
     @ScaledMetric(relativeTo: .callout) private var widest: CGFloat = 260
     @Environment(\.buzz) private var palette
 
     var body: some View {
         switch block {
         case .paragraph(let runs):
-            line(runs)
+            FormulaLine(runs: runs)
         case .heading(let level, let runs):
-            line(runs).font(.system(level < 3 ? .title3 : .headline, design: .default, weight: .bold))
+            FormulaLine(runs: runs, size: level < 3 ? 20 : 17).font(.system(level < 3 ? .title3 : .headline, design: .default, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
         case .code(let code, let language):
             CodeBlock(code: code, language: language)
-        case .math(_, let source):
-            Text(source).font(.system(.callout, design: .monospaced)).fixedSize(horizontal: false, vertical: true)
+        case .math(let tex, let source):
+            FormulaBlock(formula: .init(tex: tex), source: source)
         case .quote(let inside):
             BlockStack(blocks: inside)
                 .foregroundStyle(palette.textDim)
@@ -127,8 +135,119 @@ private struct BlockView: View {
         }
     }
 
-    private func line(_ runs: [Markdown.Run]) -> some View {
-        Text(styled(runs)).fixedSize(horizontal: false, vertical: true)
+    /// Wider than the screen: it moves sideways on its own.
+    private func table(_ head: [[Markdown.Run]], _ rows: [[[Markdown.Run]]], _ columns: [Markdown.Column]) -> some View {
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
+                GridRow {
+                    ForEach(columns.indices, id: \.self) { i in
+                        cell(head[i]).bold().foregroundStyle(palette.mdTh).gridColumnAlignment(alignment(columns[i]))
+                    }
+                }
+                ForEach(rows.indices, id: \.self) { r in
+                    palette.line.frame(height: 1).gridCellUnsizedAxes(.horizontal)
+                    GridRow {
+                        ForEach(columns.indices, id: \.self) { i in cell(rows[r][i]) }
+                    }
+                }
+            }
+            .font(.callout)
+            .padding(.bottom, 4)
+        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+    }
+
+    private func cell(_ runs: [Markdown.Run]) -> some View {
+        WidestCell(most: widest) { FormulaLine(runs: runs, size: 16, inCell: true) }
+    }
+
+    private func alignment(_ column: Markdown.Column) -> HorizontalAlignment {
+        switch column {
+        case .plain, .left: .leading
+        case .center: .center
+        case .right: .trailing
+        }
+    }
+}
+
+/// Text with its formulas. Until a formula is drawn, and if it cannot be, it
+/// shows as it was written.
+private struct FormulaLine: View {
+    let runs: [Markdown.Run]
+    var inCell = false
+    @ScaledMetric private var size: CGFloat
+    @State private var pictures: [Formulas.Key: Formulas.Picture] = [:]
+    @Environment(\.drawsFormulas) private var drawsFormulas
+    @Environment(\.openTask) private var openTask
+    @Environment(\.buzz) private var palette
+    /// A wider formula gets its own line, where it can move sideways.
+    private static let widest: CGFloat = 250
+    /// Each drawn formula puts one more text around those before it.
+    private static let most = 40
+
+    init(runs: [Markdown.Run], size: CGFloat = 17, inCell: Bool = false) {
+        var left = Self.most
+        self.runs = runs.map { run in
+            guard run.math != nil else { return run }
+            left -= 1
+            var run = run
+            if left < 0 { run.math = nil }
+            return run
+        }
+        self.inCell = inCell
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+    }
+
+    private enum Part { case text([Markdown.Run]), wide(Markdown.Formula, String) }
+
+    var body: some View {
+        let parts = parts
+        Group {
+            if parts.count == 1, case .text(let runs) = parts[0] {
+                text(runs)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(parts.indices, id: \.self) { i in
+                        switch parts[i] {
+                        case .text(let runs): text(runs)
+                        case .wide(let formula, let source): FormulaBlock(formula: formula, source: source, size: size)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: keys) {
+            for key in keys where pictures[key] == nil {
+                guard !Task.isCancelled else { return }
+                if let picture = await Formulas.shared.picture(key) { pictures[key] = picture }
+            }
+        }
+    }
+
+    private func key(_ formula: Markdown.Formula) -> Formulas.Key { .init(formula, size: size * Formulas.toText, color: UIColor(palette.text)) }
+    private var keys: [Formulas.Key] { !drawsFormulas ? [] : runs.compactMap { $0.math.map(key) } }
+    private func picture(_ formula: Markdown.Formula) -> Formulas.Picture? { !drawsFormulas ? nil : pictures[key(formula)] ?? Formulas.known(key(formula)) }
+
+    private var parts: [Part] {
+        var all: [Part] = [], line: [Markdown.Run] = []
+        for run in runs {
+            guard !inCell, let math = run.math, let picture = picture(math), picture.width > Self.widest else { line.append(run); continue }
+            if !line.isEmpty { all.append(.text(line)) }
+            line = []
+            all.append(.wide(math, run.text))
+        }
+        return line.isEmpty && !all.isEmpty ? all : all + [.text(line)]
+    }
+
+    private func text(_ runs: [Markdown.Run]) -> some View {
+        var all = Text(""), plain: [Markdown.Run] = []
+        for run in runs {
+            guard let math = run.math, let picture = picture(math), picture.width <= Self.widest else { plain.append(run); continue }
+            all = Text("\(all)\(Text(styled(plain)))\(Text(picture.view(run.text)).baselineOffset(-picture.baseline))")
+            plain = []
+        }
+        let words = Text(styled(plain))
+        return (plain.count == runs.count ? words : Text("\(all)\(words)")).fixedSize(horizontal: false, vertical: true)
     }
 
     private func styled(_ runs: [Markdown.Run]) -> AttributedString {
@@ -158,38 +277,40 @@ private struct BlockView: View {
         }
         return all
     }
+}
 
-    /// Wider than the screen: it moves sideways on its own.
-    private func table(_ head: [[Markdown.Run]], _ rows: [[[Markdown.Run]]], _ columns: [Markdown.Column]) -> some View {
-        ScrollView(.horizontal) {
-            Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 6) {
-                GridRow {
-                    ForEach(columns.indices, id: \.self) { i in
-                        cell(head[i]).bold().foregroundStyle(palette.mdTh).gridColumnAlignment(alignment(columns[i]))
-                    }
-                }
-                ForEach(rows.indices, id: \.self) { r in
-                    palette.line.frame(height: 1).gridCellUnsizedAxes(.horizontal)
-                    GridRow {
-                        ForEach(columns.indices, id: \.self) { i in cell(rows[r][i]) }
-                    }
-                }
+/// A formula on its own line. A wide one moves sideways.
+private struct FormulaBlock: View {
+    let formula: Markdown.Formula
+    let source: String
+    @ScaledMetric private var size: CGFloat
+    private let fixed: CGFloat?
+    @State private var drawn: Formulas.Picture?
+    @Environment(\.drawsFormulas) private var drawsFormulas
+    @Environment(\.buzz) private var palette
+
+    /// `size` is already scaled to the owner's text size.
+    init(formula: Markdown.Formula, source: String, size: CGFloat? = nil) {
+        self.formula = formula
+        self.source = source
+        fixed = size
+        _size = ScaledMetric(wrappedValue: 17, relativeTo: .body)
+    }
+
+    var body: some View {
+        let key = Formulas.Key(formula, size: (fixed ?? size) * Formulas.toText, color: UIColor(palette.text))
+        Group {
+            if drawsFormulas, let picture = drawn ?? Formulas.known(key) {
+                ScrollView(.horizontal) { picture.view(source) }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            } else {
+                Text(source).font(.system(.callout, design: .monospaced)).fixedSize(horizontal: false, vertical: true)
             }
-            .font(.callout)
-            .padding(.bottom, 4)
         }
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-    }
-
-    private func cell(_ runs: [Markdown.Run]) -> some View {
-        WidestCell(most: widest) { Text(styled(runs)) }
-    }
-
-    private func alignment(_ column: Markdown.Column) -> HorizontalAlignment {
-        switch column {
-        case .plain, .left: .leading
-        case .center: .center
-        case .right: .trailing
+        .task(id: key) {
+            guard drawsFormulas else { return }
+            drawn = Formulas.known(key)
+            if drawn == nil { drawn = await Formulas.shared.picture(key) }
         }
     }
 }

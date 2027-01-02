@@ -1,5 +1,27 @@
 import SwiftUI
 
+/// What others made, and their terms.
+private struct LicensesView: View {
+    @Environment(\.buzz) private var palette
+
+    private static let parts: [String] = {
+        let text = Bundle.main.url(forResource: "Licenses", withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        return text.components(separatedBy: "\n\n" + String(repeating: "-", count: 30) + "\n\n")
+    }()
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 32) {
+                ForEach(Self.parts, id: \.self) { Text($0).font(.caption) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(24)
+        }
+        .buzzTitle("Licences")
+        .buzzPage(palette)
+    }
+}
+
 struct ConnectView: View {
     @Environment(\.buzz) private var palette
     let previous: String
@@ -49,6 +71,7 @@ struct ConnectView: View {
                     if !previous.isEmpty {
                         Text("Drafts and pending messages stay with their original hub.")
                             .font(.footnote).foregroundStyle(palette.textDim)
+                        NavigationLink("Licences") { LicensesView() }.font(.footnote)
                     }
                 }
                 .padding(24)

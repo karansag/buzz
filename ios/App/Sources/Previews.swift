@@ -13,6 +13,8 @@
         )
 
         @State private var texts = Hub.preview(SampleData.texts, comments: [42: SampleData.comments])
+        @State private var formulas = Hub.preview(SampleData.formulas)
+        @State private var limits = Hub.preview(SampleData.limits)
 
         var body: some View {
             content.buzzTheme(
@@ -43,6 +45,10 @@
                 SampleChat(hub: hub)
             case "text", "light-text":
                 SampleChat(hub: texts, path: [.chat("Seedling")])
+            case "math", "light-math", "math-limits":
+                SampleChat(hub: name == "math-limits" ? limits : formulas, path: [.chat("Seedling")])
+            case "large-math":
+                SampleChat(hub: formulas, path: [.chat("Seedling")]).dynamicTypeSize(.accessibility3)
             case "large-text":
                 SampleChat(hub: texts, path: [.chat("Seedling")]).dynamicTypeSize(.accessibility3)
             case "text-thread":
