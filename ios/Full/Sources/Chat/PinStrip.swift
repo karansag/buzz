@@ -53,6 +53,7 @@ private struct PinnedMessage: View {
             .passages(hub)
             .buzzTitle("Pinned")
             .buzzPage(palette)
+            .opensFiles()
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Unpin") {

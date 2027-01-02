@@ -62,6 +62,7 @@ struct PassagePage: View {
         .onChange(of: messages.contains { $0.id == target }, initial: true) { _, here in if here { place = target } }
         .buzzTitle(name)
         .buzzPage(palette)
+        .opensFiles()
         .toolbar {
             if !inSheet {
                 ToolbarItem(placement: .topBarTrailing) { NavigationLink("Open chat", value: Navigator.Route.chat(name)) }
