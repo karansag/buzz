@@ -2,7 +2,7 @@ import { html } from "htm/preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 
 import { hue } from "./shared.js";
-import { Crown } from "./queen.js";
+import { Crown, queenRow } from "./queen.js";
 import { searchWords } from "./highlight.js";
 
 const GAP = 6;    // between the button and the list
@@ -117,7 +117,7 @@ export function AgentFilter({ agents, counts, total, selected, heading, teams, a
         <div ref=${list} id="h-agent-rows" class="h-agentrows" role="listbox" tabindex="-1"
           aria-labelledby="h-agent-heading" aria-activedescendant=${activeId}>
           ${rows.map(([a, n], i) => html`<div key=${a || "all agents"} id=${`h-agent-row-${i}`} role="option"
-            class=${`h-agentrow ${i === at ? "active" : ""} ${a === selected ? "on" : ""}`} aria-selected=${a === selected}
+            class=${`h-agentrow ${i === at ? "active" : ""} ${a === selected ? "on" : ""} ${queenRow(teams, a)}`} aria-selected=${a === selected}
             style=${a ? `--hue: hsl(${hue(a)} 42% 58%)` : ""} onClick=${() => choose(a)}>
             <span class="h-agentrow-name">${a ? agentLabel(a) : "all agents"}</span>${a && html`<${Crown} teams=${teams} user=${a} />`}
             <span class="n">${n}<span class="sr-only"> tasks</span></span></div>`)}

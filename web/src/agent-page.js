@@ -14,7 +14,7 @@ import { goBackTo, useKept } from "./place.js";
 import { STATE, agentStatus, Bee, MachineBadge, rel, mergeLines, SUMMARY_SOURCE, pairKey, disp, harnessStyle, isServiceSender, retiredLabel } from "./shared.js";
 import { historyHash } from "./history.js";
 import { stepTeammate, teammates } from "./teammates.js";
-import { Crown } from "./queen.js";
+import { Crown, queenRow } from "./queen.js";
 import { pinsOf } from "./pins.js";
 import { agentHash, parseAgentRoute } from "./agent-route.js";
 import { AgentControls } from "./agent-controls.js";
@@ -105,7 +105,7 @@ function TeamStrip({ crew, user, unreadFor }) {
       const st = STATE[agentStatus(m)] || STATE.unknown;
       const here = m.user_id === user;
       return html`<a key=${m.user_id} href=${agentHash(m.user_id)}
-        class=${`team-mate ${here ? "here" : ""}`} aria-current=${here ? "page" : null}
+        class=${`team-mate ${here ? "here" : ""} ${queenRow(crew.team, m.user_id)}`} aria-current=${here ? "page" : null}
         title=${`${m.user_id} · ${st.word}\n${shortcut("teammates")} go through the team`}>
         <${TeamMate} r=${m} team=${crew.team} unread=${unreadFor(m.user_id)} />
       </a>`;

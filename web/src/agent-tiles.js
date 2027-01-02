@@ -3,7 +3,7 @@ import { html } from "htm/preact";
 import { agentPreview } from "./agent-preview.js";
 import { longPressProps } from "./long-press.js";
 import { machineColor, machineName } from "./machines.js";
-import { Crown } from "./queen.js";
+import { Crown, queenRow } from "./queen.js";
 import { Bee, STATE, agentShown, agentStatus, focusHash, harnessStyle } from "./shared.js";
 
 // Native links keep every agent reachable by touch and keyboard without a map.
@@ -15,7 +15,7 @@ export function AgentTiles({ state, harness = null, onCreateTask }) {
       const status = agentStatus(r);
       const st = STATE[status] || STATE.unknown;
       const harness = harnessStyle(r.flavor);
-      return html`<a key=${r.user_id} class="bee-tile" href=${focusHash(r.user_id)}
+      return html`<a key=${r.user_id} class=${`bee-tile ${queenRow(state.teams, r.user_id)}`} href=${focusHash(r.user_id)}
         ...${longPressProps(() => onCreateTask({ user: r.user_id }))}
         title=${[r.user_id, machineName(r.node), harness.label, st.word, agentPreview(r)].filter(Boolean).join(" · ")} style=${`--machine:${machineColor(r.node)}`}>
         <${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} working=${status === "working"} />

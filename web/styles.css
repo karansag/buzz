@@ -16,6 +16,7 @@
     --text-dim: #a89878;
     --ok: #8fbf6f;
     --alert: #e06c55;
+    --queen: #b49cf2;
     /* One color per activity state, used everywhere a state appears. */
     --state-working: var(--ok);
     --state-attention: #f2a93b;
@@ -90,6 +91,7 @@
     --accent-dim: #639acf;
     --ok: #7fc98a;
     --alert: #ec7565;
+    --queen: #cf98f4;
     --error: #f26a6e;
     --danger: #ff9c91;
     --state-attention: #f2b04b;
@@ -126,6 +128,7 @@
     --accent-dim: #93959c;
     --ok: #8dc47c;
     --alert: #e87662;
+    --queen: #b9a2f5;
     --error: #f16b6e;
     --danger: #ff9c91;
     --state-attention: #eeb04a;
@@ -163,6 +166,7 @@
     --accent-dim: #7ba662;
     --ok: #7be6d0;
     --alert: #ff8798;
+    --queen: #cb9af7;
     --error: #ff8798;
     --danger: #ffaab4;
     --state-attention: #ffcd62;
@@ -200,6 +204,7 @@
     --accent-dim: #cf7568;
     --ok: #9ee29a;
     --alert: #ff86c4;
+    --queen: #b6a3ff;
     --error: #ff86c4;
     --danger: #ffa8d5;
     --state-attention: #f5c451;
@@ -237,6 +242,7 @@
     --accent-dim: #d1a011;
     --ok: #9fb31a;
     --alert: #ee8b88;
+    --queen: #cf98f4;
     --error: #f48886;
     --danger: #ff9c91;
     --state-attention: #ea9159;
@@ -281,6 +287,7 @@
     --accent-dim: #336584;
     --ok: #566600;
     --alert: #b12f2b;
+    --queen: #6a55c2;
     --error: #b72525;
     --danger: #b13028;
     --state-attention: #9a480d;
@@ -2169,3 +2176,20 @@ div.need-text.cut { mask-image: linear-gradient(transparent, #000 2.5em); }
   .thread .composer textarea { font-size: max(16px, var(--thread-font)) !important; }
   .trow select { min-width: 0; width: 100%; }
 }
+
+/* ---------- queens ----------
+   A team's queen has a colour of her own wherever agents stand in a list:
+   a tint, and an edge at the left. Only the base colour is replaced, so that
+   "selected", "unread" and the state dots show as on any other row. */
+.queen-row.queen-row {
+  background-color: color-mix(in srgb, var(--queen) 14%, var(--bg-2)); border-color: color-mix(in srgb, var(--queen) 45%, var(--line));
+  box-shadow: inset 4px 0 0 var(--queen);
+}
+/* The frame says it, not a stronger tint: small dim text stays readable. */
+.queen-row.queen-row:is(:hover, :focus-visible, .active) { border-color: var(--queen); }
+.queen-row.queen-row:is(.here, .selected) { border-color: var(--accent); box-shadow: inset 4px 0 0 var(--queen), inset 0 0 0 1px var(--accent); }
+/* A tile's own left edge is its machine's colour. */
+.bee-tile.queen-row.queen-row { border-left-color: var(--machine); }
+.team-mate.queen-row { padding-left: 10px; }
+/* In the hive the cell's colour is the state, so the crown's disc is the queen's. */
+.comb-queen.comb-queen { background: var(--queen); color: var(--bg); }

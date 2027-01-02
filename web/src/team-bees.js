@@ -9,7 +9,7 @@ import { stopAgentPrompt, STATE, agentStatus, Bee, ErrorMark, focusHash, agentSh
 import { api, setAgentTeam, stopRequest } from "./api.js";
 import { machineColor, machineName } from "./machines.js";
 import { AgentTiles } from "./agent-tiles.js";
-import { Crown } from "./queen.js";
+import { Crown, queenRow } from "./queen.js";
 import { agentHash } from "./agent-route.js";
 import { readJSON, readStored, writeJSON, writeStored } from "./storage.js";
 import { longPressProps } from "./long-press.js";
@@ -402,7 +402,7 @@ function TeamBees({ state, refresh, harness = null, unreadFor, focusUser = null,
           </button></span>`}</summary>
       <div class="team-bees-chips">${empty && dragging && html`<span class="team-bees-empty">drop here</span>`}${g.members.map(r => {
         const st = STATE[agentStatus(r)] || STATE.unknown;
-        return html`<a key=${r.user_id} class=${`team-mate ${focusUser === r.user_id ? "here" : ""}`}
+        return html`<a key=${r.user_id} class=${`team-mate ${focusUser === r.user_id ? "here" : ""} ${queenRow(team, r.user_id)}`}
           aria-current=${focusUser === r.user_id ? "page" : null} href=${agentHash(r.user_id)}
           style=${`--machine:${machineColor(r.node)}`} title=${[r.user_id, machineName(r.node), harnessStyle(r.flavor).label, st.word, agentPreview(r)].filter(Boolean).join(" · ")}
           ...${longPressProps(() => onHold(r.user_id))}

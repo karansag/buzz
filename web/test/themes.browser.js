@@ -5,7 +5,7 @@ import { THEMES as LIST } from '../src/theme.js';
 import { launch, openPage } from './fixtures/browser.js';
 import { fixture, mock } from './fixtures/mobile-state.js';
 import { overview } from './fixtures/overview-state.js';
-import { fit, setLowData } from './fixtures/page.js';
+import { fit, setLowData, sidebar } from './fixtures/page.js';
 import { stubs } from './fixtures/voice-stubs.js';
 
 let browser, base;
@@ -35,6 +35,13 @@ async function open(theme, hash = '#/', { width = 1280, low = false, setup, stat
   await page.locator('.settings-button').waitFor();
   await page.waitForFunction(() => !document.querySelector('.stage > .empty')?.textContent.includes('connecting'));
   return { page, errors, state };
+}
+// Chats with queens and with others.
+function withQueens() {
+  const state = overview();
+  state.messages = ['alpha-1', 'alpha-2', 'bravo-1', 'fox'].map((sender, i) => ({ id: 950 - i, sender, recipient: 'owner',
+    content: 'Two of the three parts are ready.', ts: state.now - 60 * i, status: 'delivered', context: null, notify: false }));
+  return state;
 }
 const shown = page => page.evaluate(() => {
   const css = getComputedStyle(document.documentElement);
@@ -126,6 +133,24 @@ const PAGES = {
   'the agent list': { hash: '#/tasks', ready: async page => {
     await page.locator('.h-agentbutton').click();
     await page.locator('.h-agentrow').first().waitFor();
+  } },
+  'queens in the chats and the side list': { hash: '#/chats', state: withQueens, ready: async page => {
+    await sidebar(page);
+    for (const row of ['.chat-row', '.team-mate']) await page.locator(`${row}.queen-row`).first().waitFor();
+    await page.locator('.chat-row.queen-row').first().hover();
+  } },
+  'a selected queen': { hash: '#/agent/alpha-1', state: withQueens, ready: async page => {
+    await page.locator('.team-strip .queen-row.here').waitFor();
+  } },
+  'a selected queen in the agent switcher': { hash: '#/', state: withQueens, ready: async page => {
+    await page.keyboard.press('Control+KeyK');
+    await page.locator('.quick-switch input').fill('bravo-1');
+    await page.locator('.quick-switch-option.queen-row.selected').waitFor();
+  } },
+  'queens in the tiles': { hash: '#/tasks', state: withQueens, ready: async page => {
+    await sidebar(page);
+    await page.getByRole('button', { name: 'tiles', exact: true }).click();
+    await page.locator('.bee-tile.queen-row').first().waitFor();
   } },
   'the agent switcher': { hash: '#/', ready: async page => {
     await page.keyboard.press('Control+KeyK');

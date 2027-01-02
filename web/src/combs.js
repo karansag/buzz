@@ -94,7 +94,7 @@ export function Combs({ state, cards, harness = null, onCreateTask }) {
             const large = r.user_id.length * 6 > place.width * .8;
             const named = on || mark;
             return html`<a key=${r.user_id} href=${agentHash(r.user_id)}
-              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${large ? "large" : ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
+              class=${`comb-cell ${on ? "works" : ""} ${mark?.cls || ""} ${queen ? "queen" : ""} ${large ? "large" : ""} ${named ? "named" : ""} ${agentShown(r, harness) ? "" : "faded"}`}
               style=${`left:${place.left}px;top:${place.top}px;width:${place.width}px;height:${place.height}px`}
               aria-label=${[r.user_id, queen && "queen", mark?.word, st.word, machineName(r.node), harnessStyle(r.flavor).label].filter(Boolean).join(", ")}
               aria-describedby=${tip?.user === r.user_id ? "comb-tip" : null}

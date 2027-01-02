@@ -3,7 +3,7 @@ import { html } from "htm/preact";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { Bee, STATE, agentStatus, platformModifier } from "./shared.js";
 import { ariaKeys, shortcut } from "./shortcuts.js";
-import { Crown, queenSuffix } from "./queen.js";
+import { Crown, queenRow, queenSuffix } from "./queen.js";
 import { readJSON, writeJSON } from "./storage.js";
 import { searchWords } from "./highlight.js";
 
@@ -121,7 +121,7 @@ export function QuickSwitcher({ state, navigate }) {
         value=${query} onInput=${e => { setQuery(e.target.value); setSelected(null); }} />
       <div id="switch-results" role="listbox" aria-label="Matches" class="quick-switch-results">
         ${options.map(o => html`<div key=${o.id} id=${`switch-${o.id}`} role="option" aria-selected=${current?.id === o.id}
-          aria-disabled=${!o.target} class=${`quick-switch-option ${current?.id === o.id ? "selected" : ""}`}
+          aria-disabled=${!o.target} class=${`quick-switch-option ${current?.id === o.id ? "selected" : ""} ${mode === "agents" ? queenRow(state.teams, o.target?.user_id) : ""}`}
           onClick=${() => choose(o)}>
           ${o.target && html`<${Bee} node=${o.target.node} flavor=${o.target.flavor} error=${o.target.activity?.error} size="small" working=${o.target.activity?.status === "working"} />`}
           <span><b>${o.name}</b>${mode === "agents" && html`<${Crown} teams=${state.teams} user=${o.target?.user_id} word=${true} />`}<small>${o.detail}</small>

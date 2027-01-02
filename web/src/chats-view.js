@@ -7,7 +7,7 @@ import { hl, searchWords, wordsRe } from "./highlight.js";
 import { renderMarkdown } from "./markdown.js";
 import { shellNewlines } from "./newlines.js";
 import { PinnedList } from "./pins.js";
-import { Crown } from "./queen.js";
+import { Crown, queenRow } from "./queen.js";
 import { ReplyPreview } from "./reply-preview.js";
 import { Bee, ErrorMark, STATE, agentStatus, contextLabel, isServiceSender, plural, rel, retiredLabel } from "./shared.js";
 import { api } from "./api.js";
@@ -195,7 +195,7 @@ function OwnerChats({ state, unreadFor, queensOnly = false }) {
           // A search match opens the conversation at that message; without a
           // search the row opens the end of the conversation, as before.
           const matchId = c.match?.id ?? null;
-          return html`<a key=${c.agent} class="chat-row" href=${agentHash(c.agent, matchId)}>
+          return html`<a key=${c.agent} class=${`chat-row ${queenRow(state.teams, c.agent)}`} href=${agentHash(c.agent, matchId)}>
             ${r ? html`<${Bee} node=${r.node} flavor=${r.flavor} error=${r.activity?.error} size="small" working=${st.cls === "working"} />`
               : html`<span class="chat-gone" aria-hidden="true">${service ? "⚙" : "◌"}</span>`}
             <span class="chat-main">

@@ -15,6 +15,12 @@ export function isQueen(teams, user) {
   return queenTeam(teams, user) !== null;
 }
 
+// The class for an agent's row, tile or chip: a queen's has a colour of its own
+// in every list (see .queen-row in styles.css).
+export function queenRow(teams, user) {
+  return isQueen(teams, user) ? "queen-row" : "";
+}
+
 // Plain text for <option> labels and canvas captions, which cannot hold markup.
 export function queenSuffix(teams, user) {
   return isQueen(teams, user) ? " · ♛ queen" : "";
