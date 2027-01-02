@@ -134,6 +134,9 @@ import Observation
     public func team(_ id: Int?) -> Team? { id.flatMap { id in snapshot?.teams.first { $0.id == id } } }
 
     public func chat(with name: String) -> Chat { chatsByName[name] ?? keep(Chat(name, hub: self), in: \.chatsByName, name) }
+    public func peerChat(with name: String) -> Chat {
+        peerChats[name] ?? keep(Chat(name, hub: self, scope: .peers), in: \.peerChats, name)
+    }
     public func thread(of task: Int) -> TaskThread { threads[task] ?? keep(TaskThread(task, hub: self), in: \.threads, task) }
     public func screen(of agent: String) -> LiveScreen { screens[agent] ?? keep(LiveScreen(agent, hub: self), in: \.screens, agent) }
 
@@ -299,6 +302,7 @@ import Observation
     @ObservationIgnored private var lastSave = Date.distantPast
     @ObservationIgnored private var needsChats = true
     @ObservationIgnored private var wakeOnAnswer = true
+    @ObservationIgnored private var peerChats: [String: Chat] = [:]
     @ObservationIgnored private var chatsByName: [String: Chat] = [:]
     @ObservationIgnored private var threads: [Int: TaskThread] = [:]
     @ObservationIgnored private var screens: [String: LiveScreen] = [:]
@@ -401,6 +405,7 @@ import Observation
                 if (latest[name]?.id ?? 0) <= message.id { latest[name] = message.shortened }
             }
             for chat in chatsByName.values { chat.take(next) }
+            for chat in peerChats.values { chat.take(next) }
         }
         if marks.start == nil {
             marks.start = (next.messages.map(\.id) + latest.values.map(\.id)).max() ?? 0

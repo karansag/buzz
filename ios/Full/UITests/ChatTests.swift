@@ -59,4 +59,55 @@ final class ChatTests: XCTestCase {
         if !opened { print(app.debugDescription) } // all of it is invented
         XCTAssertTrue(opened, "Quick Look did not open")
     }
+
+    /// Low data: a picture is not asked for before the tap.
+    @MainActor
+    func testPictureWaitsForATap() throws {
+        try XCTSkipIf(isPad, "one check on the phone")
+        let app = launch("exercise-files", "-lowData", "YES")
+        defer { app.terminate() }
+        element("remove-Photo.png", in: app)
+        element("send", in: app).tap()
+        let load = app.buttons["Load picture"].firstMatch
+        XCTAssertTrue(load.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.descendants(matching: .any)["picture-shown"].exists)
+        load.tap()
+        element("picture-shown", in: app)
+    }
+
+    /// The pins above a chat and on the page of all chats, and its search.
+    @MainActor
+    func testChatsAndPins() {
+        let app = launch("chats")
+        defer { app.terminate() }
+        element("pin-90", in: app)
+        element("chat-Dewdrop", in: app)
+        if isPad { picture("pad-chats") } else { picture("phone-chats") }
+
+        let field = app.searchFields["Search all your chats"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 12))
+        type("GAUGE", into: field, in: app)
+        let found = element("chat-Seedling", in: app)
+        XCTAssertTrue(app.descendants(matching: .any)["chat-Dewdrop"].waitForNonExistence(timeout: 12))
+        if isPad { picture("pad-chats-search") } else { picture("phone-chats-search") }
+        // The chat around the message that was found.
+        found.tap()
+        element("passage-90", in: app)
+        if isPad { picture("pad-passage") } else { picture("phone-passage") }
+        app.buttons["Open chat"].firstMatch.tap()
+        element("pinned-90", in: app).tap()
+        XCTAssertTrue(app.navigationBars["Pinned"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.buttons["Unpin"].exists)
+        if isPad { picture("pad-pin") } else { picture("phone-pin") }
+        app.buttons["Done"].firstMatch.tap()
+
+        element("find-in-chat", in: app).tap()
+        let words = app.searchFields["Search the chat with Seedling"].firstMatch
+        XCTAssertTrue(words.waitForExistence(timeout: 12))
+        type("empty it", into: words, in: app)
+        element("match-90", in: app)
+        if isPad { picture("pad-find") } else { picture("phone-find") }
+        app.descendants(matching: .any)["match-90"].firstMatch.tap()
+        element("passage-90", in: app)
+    }
 }

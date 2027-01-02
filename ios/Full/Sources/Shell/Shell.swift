@@ -119,6 +119,7 @@ extension View {
         navigationDestination(for: Navigator.Route.self) { route in
             switch route {
             case .chat(let name): AgentPage(hub: hub, name: name)
+            case .passage(let name, let id): PassagePage(hub: hub, name: name, target: id)
             case .screen(let name): TerminalPage(hub: hub, name: name)
             }
         }

@@ -12,6 +12,8 @@ import Observation
 
     enum Route: Hashable, Sendable {
         case chat(String)
+        /// The chat around one message.
+        case passage(String, Int)
         case screen(String)
     }
 
