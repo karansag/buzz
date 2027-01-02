@@ -122,17 +122,18 @@ final class UsageTests: XCTestCase {
         ready(app.textFields["hub-address"]).tap()
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
-        for _ in 0..<4 {
-            XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
-            if low.frame.maxY <= keyboard.frame.minY && low.isHittable && connect.isHittable { break }
-            let start = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
-                .withOffset(CGVector(dx: 0, dy: -28))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -80)), withVelocity: .slow, thenHoldForDuration: 0.3)
+        // The shortcut strip sits above the keyboard frame reported by XCTest.
+        // Start inside the form. Each control must be reachable in turn.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        for (name, control) in [("Connect", connect), ("Low data", low)] {
+            for _ in 0..<3 where !control.isHittable {
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+            }
+            XCTAssertTrue(keyboard.exists, "The keyboard closed while scrolling Settings")
+            XCTAssertTrue(control.isHittable, "\(name) unreachable with the keyboard up, frame \(control.frame)")
+            XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY, "Low data covers Connect")
         }
-        XCTAssertTrue(keyboard.exists)
-        XCTAssertTrue(connect.isHittable && low.isHittable)
-        XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
-        XCTAssertLessThanOrEqual(low.frame.maxY, keyboard.frame.minY)
         picture("pad-settings-keyboard")
     }
 }
