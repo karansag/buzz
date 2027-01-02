@@ -22,7 +22,6 @@ public struct TaskQuery: Hashable, Sendable {
 
     /// Words and phrases look at descriptions only when asked. Numbers and links always do.
     var hasWords: Bool { terms.contains { if case .word = $0 { true } else if case .phrase = $0 { true } else { false } } }
-    var looksEverywhere: Bool { terms.contains { if case .number = $0 { true } else if case .link = $0 { true } else { false } } }
 
     public init(_ text: String) {
         var terms: [Term] = [], rest = text[...]

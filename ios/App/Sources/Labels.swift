@@ -47,9 +47,6 @@ struct MessageRow: View {
     /// Open an older message, one not in the chat's part on screen.
     var openOlder: ((Int) -> Void)?
     @Environment(\.showRow) private var showRow
-    @State private var confirming = false
-    @State private var cancelling = false
-    @State private var problem: String?
 
     var body: some View {
         Bubble(
@@ -75,10 +72,26 @@ struct MessageRow: View {
         if let problem = hub.reader.problem, problem.id == message.id {
             Text(problem.text).font(.caption)
         }
-        if message.isFromOwner && message.status == .held {
-            Button(cancelling ? "Cancelling…" : "Cancel held message", role: .destructive) {
-                confirming = true
-            }
+        if message.isFromOwner && message.status == .held { CancelHeld(hub: hub, message: message) }
+    }
+
+    /// In this chat's part on screen: scroll there. Older: a page around it.
+    private func open(_ id: Int) {
+        let agent = message.isFromOwner ? message.recipient : message.sender
+        if hub.chat(with: agent).messages.contains(where: { $0.id == id }) { showRow(id) } else { openOlder?(id) }
+    }
+}
+
+/// For a message that the hub holds: it is not typed yet.
+struct CancelHeld: View {
+    let hub: Hub
+    let message: Message
+    @State private var confirming = false
+    @State private var cancelling = false
+    @State private var problem: String?
+
+    var body: some View {
+        Button(cancelling ? "Cancelling…" : "Cancel held message", role: .destructive) { confirming = true }
             .disabled(cancelling)
             .confirmationDialog("Cancel the held message?", isPresented: $confirming) {
                 Button("Cancel held message", role: .destructive) {
@@ -90,14 +103,7 @@ struct MessageRow: View {
                     }
                 }
             }
-            if let problem { Notice(message: problem) }
-        }
-    }
-
-    /// In this chat's part on screen: scroll there. Older: a page around it.
-    private func open(_ id: Int) {
-        let agent = message.isFromOwner ? message.recipient : message.sender
-        if hub.chat(with: agent).messages.contains(where: { $0.id == id }) { showRow(id) } else { openOlder?(id) }
+        if let problem { Notice(message: problem) }
     }
 }
 

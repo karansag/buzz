@@ -5,6 +5,7 @@ import UIKit
 /// A software Return still inserts a newline. Only physical keyboard
 /// commands send. Keep the same binding and send action as the arrow.
 struct TabletField: UIViewRepresentable {
+    @Environment(\.composerFocus) private var focusChanged
     @Binding var text: String
     let prompt: String
     let palette: BuzzTheme
@@ -34,10 +35,14 @@ struct TabletField: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TabletEditor, context: Context) {
+        view.focusChanged = { active in focusChanged?.wrappedValue = active }
         view.draft = $text
         view.sendsWithoutText = hasFiles
         view.send = {
             send()
+            // Only an overview answer has this binding. Release it after
+            // a successful send, including a physical Return.
+            if text.isEmpty, focusChanged != nil { handle.view?.resignFirstResponder() }
             if text.isEmpty, let destination { dictation?.cursors[destination] = nil }
         }
         view.speaks = { destination.map { dictation?.isBusy(for: $0) == true } ?? false }
