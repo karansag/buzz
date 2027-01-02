@@ -19,6 +19,13 @@ extension Hub {
         return hub
     }
 
+    #if DEBUG
+    public func replacePreview(_ snapshot: Snapshot) {
+        guard isPreview else { return }
+        showPreview(snapshot, .live, [:])
+    }
+    #endif
+
     private struct NoNetwork: HubTransport {
         func send(_ request: HubRequest, to address: HubAddress) async throws -> HubReply { throw HubError.offline }
     }

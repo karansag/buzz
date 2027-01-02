@@ -20,10 +20,13 @@ struct AgentPage: View {
             .buzzPage(palette)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    Button { showsDetails = true } label: { title(agent) }
-                        .buttonStyle(.plain)
-                        .disabled(agent == nil)
-                        .accessibilityIdentifier("chat-title-\(name)")
+                    HStack(spacing: 0) {
+                        Button { showsDetails = true } label: { title(agent) }
+                            .buttonStyle(.plain)
+                            .disabled(agent == nil)
+                            .accessibilityIdentifier("chat-title-\(name)")
+                        if let agent { TeamMenu(hub: hub, agent: agent) }
+                    }
                 }
                 if !peers {
                     ToolbarItem(placement: .topBarTrailing) {

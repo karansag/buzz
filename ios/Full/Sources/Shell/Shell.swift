@@ -46,6 +46,7 @@ struct Shell: View {
         .environment(navigator)
         .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { navigator.task = $0 })
         .focusedSceneValue(navigator)
+        .focusedSceneValue(\.agentWindow, AgentWindow(hub: hub, narrow: width != .regular))
     }
 }
 
@@ -162,35 +163,9 @@ extension Hub {
     var waitingCount: Int { questions.count + (snapshot?.screenAlerts.count ?? 0) }
 }
 
-private struct ConnectionBar: View {
-    @Environment(\.buzz) private var palette
-    let hub: Hub
-
-    var body: some View {
-        switch hub.connection {
-        case .live: EmptyView()
-        case .connecting: bar("Connecting…")
-        case .away(_, let why): bar(why.localizedDescription + (hub.mayNeedTailscale ? " Check that Tailscale is on." : ""))
-        }
-    }
-
-    private func bar(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Label(text, systemImage: "wifi.exclamationmark")
-            if let date = hub.snapshot?.date {
-                Text("Last updated \(date, style: .relative) ago").foregroundStyle(palette.textDim)
-            }
-        }
-        .font(.footnote)
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.alert.opacity(0.15))
-        .background(palette.bg)
-    }
-}
-
 /// The menus and the keys of a hardware keyboard. Holding Cmd shows them.
 struct PageCommands: Commands {
+    @FocusedValue(\.agentWindow) private var window
     @FocusedValue(Navigator.self) private var navigator: Navigator?
 
     var body: some Commands {
@@ -201,13 +176,16 @@ struct PageCommands: Commands {
                 .disabled(isOff)
         }
         CommandMenu("Go") {
-            Button("Find an Agent") { navigator?.find() }
+            Button("Find an Agent") { navigator?.find(narrow: window?.narrow ?? true) }
                 .keyboardShortcut("k")
-                .disabled(isOff)
+                .disabled(navigator?.canFind(narrow: window?.narrow ?? true) != true)
             Divider()
             page(.overview, "1")
             page(.chats, "2")
             page(.tasks, "3")
+            Divider()
+            neighbor(forward: false)
+            neighbor(forward: true)
             Divider()
             Button("Close Task") { navigator?.task = nil }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
@@ -217,6 +195,17 @@ struct PageCommands: Commands {
 
     /// A website tab stands alone: no native field may open beside it.
     private var isOff: Bool { navigator == nil || navigator?.web != nil }
+
+    private func neighbor(forward: Bool) -> some View {
+        let narrow = window?.narrow ?? true
+        let current = navigator?.currentChat(narrow: narrow)
+        let next = current.flatMap { window?.hub.snapshot?.neighbor(of: $0, forward: forward) }
+        return Button(forward ? "Next Team Member" : "Previous Team Member") {
+            if let current, let next { navigator?.switchAgent(from: current, to: next, narrow: narrow) }
+        }
+        .keyboardShortcut(forward ? .rightArrow : .leftArrow, modifiers: [.command, .option])
+        .disabled(next == nil)
+    }
 
     private func page(_ page: Navigator.Page, _ key: KeyEquivalent) -> some View {
         Button(page.title) { navigator?.open(page) }

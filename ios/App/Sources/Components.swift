@@ -2,6 +2,7 @@ import BuzzKit
 import SwiftUI
 
 extension EnvironmentValues {
+    @Entry var composerFocus: Binding<Bool>?
     /// Where the button in front of a text field puts files.
     @Entry var attachPlace: AttachPlace? = nil
 }
@@ -24,6 +25,7 @@ struct Composer: View {
     /// Files go without words, too.
     var hasFiles = false
     let send: () -> Void
+    @Environment(\.composerFocus) private var focusChanged
     @Environment(\.attachPlace) private var attachPlace
     @FocusState private var focused: Bool
     @State private var editor = TabletField.Handle()
@@ -47,6 +49,7 @@ struct Composer: View {
                         prompt, text: $text, selection: $selection, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical
                     )
                     .focused($focused)
+                    .onChange(of: focused) { _, active in focusChanged?.wrappedValue = active }
                     .lineLimit(1...6)
                 }
             }

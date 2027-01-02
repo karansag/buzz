@@ -36,6 +36,7 @@ targets:
           - CodeColors.swift
           - Components.swift
           - ConnectView.swift
+          - Connection.swift
           - ExerciseHub.swift
           - FileViews.swift
           - Formulas.swift
