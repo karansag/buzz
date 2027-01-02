@@ -71,7 +71,7 @@ import Testing
         let controls = hub.controls(of: "stoat")
         let first = Task { await controls.changeModel(to: "sonnet") }
         await eventually("busy") { controls.busy != nil }
-        #expect(await hub.controls(of: "stoat").changeModel(to: "haiku") == nil)
+        #expect(await hub.controls(of: "stoat").changeModel(to: "haiku") == .refused("Another action on stoat is still running."))
         let stop = try #require(controls.ask(.stop))
         #expect(await controls.perform(stop) == nil)
         #expect(await first.value == .done("stoat now runs sonnet."))

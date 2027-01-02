@@ -138,7 +138,6 @@ private struct ModelEditor: View {
         Button(switches ? "Switch the model" : "Change the label") {
             Task {
                 result = await controls.changeModel(to: model)
-                    ?? .refused("Another action on \(agent.id) is still running.")
             }
         }
         .disabled(changing || model.trimmingCharacters(in: .whitespaces) == (agent.model ?? "") || (switches && !agent.isRunning))

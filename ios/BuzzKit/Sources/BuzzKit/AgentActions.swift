@@ -336,9 +336,9 @@ public enum SwitchPlanning: Hashable, Sendable {
 
     /// Change the model, or only its label, under the same lock as the other
     /// actions: it may take 90 s, and the details sheet can be closed and
-    /// opened again meanwhile. Nil: another action is running.
-    public func changeModel(to model: String) async -> ControlResult? {
-        guard busy == nil, let hub else { return nil }
+    /// opened again meanwhile. Another action running: refused.
+    public func changeModel(to model: String) async -> ControlResult {
+        guard busy == nil, let hub else { return .refused("Another action on \(agent) is still running.") }
         busy = "changing the model…"
         result = nil
         let outcome = await hub.changeModel(of: agent, to: model)
