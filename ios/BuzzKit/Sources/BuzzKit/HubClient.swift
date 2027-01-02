@@ -40,21 +40,49 @@ actor HubClient {
         throw HubError.notBuzz(status: 200)
     }
 
-    struct ChatRow: Decodable, Sendable { var agent: String, last: Message }
-    func chats() async throws -> [ChatRow] {
+    struct ChatRow: Decodable, Sendable {
+        var agent: String, last: Message
+        var count: Int, matches: Int
+        var match: Message?
+
+        enum CodingKeys: CodingKey { case agent, last, count, matches, match }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            agent = try c.decode(String.self, forKey: .agent)
+            last = try c.decode(Message.self, forKey: .last)
+            count = c.maybe(.count) ?? 0
+            matches = c.maybe(.matches) ?? 0
+            match = c.maybe(.match)
+        }
+    }
+
+    /// The owner's chats, newest first. With a text only those that mention it.
+    func chats(_ text: String = "", queensOnly: Bool = false) async throws -> [ChatRow] {
         struct Answer: Decodable { var chats: [Lossy<ChatRow>] }
-        return try await get("/api/chats", as: Answer.self).chats.compactMap(\.value)
+        let options = (text.isEmpty ? [] : ["q=" + Self.value(text)]) + (queensOnly ? ["queens=true"] : [])
+        return try await get("/api/chats" + (options.isEmpty ? "" : "?") + options.joined(separator: "&"), as: Answer.self).chats.compactMap(\.value)
     }
 
     struct History: Sendable { var messages: [Message], hasMore: Bool }
     enum Place: Sendable { case newest, before(Int), after(Int), around(Int) }
 
-    /// The owner's messages with an agent, oldest first.
-    func history(with agent: String, _ place: Place, limit: Int) async throws -> History {
+    enum Scope: String { case owner, peers }
+
+    /// One conversation scope, oldest first.
+    func history(with agent: String, _ place: Place, limit: Int, scope: Scope = .owner) async throws -> History {
         struct Answer: Decodable { var messages: [Lossy<Message>], has_more: Bool }
         let at = switch place { case .newest: ""; case .before(let id): "&before=\(id)"; case .after(let id): "&after=\(id)"; case .around(let id): "&around=\(id)" }
-        let answer = try await get("/api/agents/\(Self.escaped(agent))/messages?scope=owner&limit=\(limit)\(at)", as: Answer.self)
+        let answer = try await get("/api/agents/\(Self.escaped(agent))/messages?scope=\(scope.rawValue)&limit=\(limit)\(at)", as: Answer.self)
         return History(messages: answer.messages.compactMap(\.value).sorted { $0.id < $1.id }, hasMore: answer.has_more)
+    }
+
+    struct Found: Decodable, Sendable {
+        struct Match: Decodable, Sendable { var id: Int, ts: Double, sender: String, snippet: String }
+        var matches: [Match], total: Int, terms: [String]
+    }
+    func find(_ text: String, with agent: String, limit: Int, offset: Int) async throws -> Found {
+        try await get("/api/agents/\(Self.escaped(agent))/messages/search?q=\(Self.value(text))&limit=\(limit)&offset=\(offset)", as: Found.self)
     }
 
     func allTasks() async throws -> [BuzzTask] {
@@ -266,6 +294,11 @@ actor HubClient {
 
     /// `.alphanumerics` has the letters of all languages; these are the ones a path may have.
     static let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+
+    /// A value in an address after the "?". The hub reads "+" as a space there.
+    static func value(_ text: String) -> String {
+        text.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "a"..."z").union(.init(charactersIn: "A"..."Z")).union(.init(charactersIn: "0123456789-._~"))) ?? ""
+    }
 
     static func escaped(_ name: String) -> String {
         name.addingPercentEncoding(withAllowedCharacters: unreserved) ?? name

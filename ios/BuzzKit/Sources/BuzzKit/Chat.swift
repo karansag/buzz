@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The owner's chat with one agent. `Hub.chat(with:)` gives it.
+/// One agent’s history with the owner or with other agents, with independent cursors.
 @MainActor @Observable public final class Chat: Identifiable {
     public let name: String
     /// Without a gap, oldest first. The texts still on their way are in `outgoing`.
@@ -11,6 +11,7 @@ import Observation
     /// Why the last load failed.
     public private(set) var problem: HubError?
 
+    private let scope: HubClient.Scope
     @ObservationIgnored private let client: HubClient?
     @ObservationIgnored private let outbox: Outbox
     /// All messages of the hub up to this id are here, or are older than the first.
@@ -23,17 +24,21 @@ import Observation
     static let page = 60
     static let enough = 30
 
-    nonisolated public var id: String { name }
+    nonisolated public let id: String
 
-    init(_ name: String, hub: Hub) {
+    init(_ name: String, hub: Hub, scope: HubClient.Scope = .owner) {
+        id = scope == .owner ? name : "peers:" + name
+        self.scope = scope
         self.name = name
         client = hub.isPreview ? nil : hub.client
         outbox = hub.outbox
         if let snapshot = hub.snapshot { take(snapshot) }
+        if hub.isPreview { hasOlder = false }
     }
 
     /// Texts that the hub does not show yet, oldest first.
     public var outgoing: [OutgoingItem] {
+        guard scope == .owner else { return [] }
         let shown = Set(messages.compactMap(\.clientID))
         return outbox.items(for: .agent(name)).filter { !shown.contains($0.id) }
     }
@@ -52,22 +57,26 @@ import Observation
         defer { isLoading = false }
         let first = messages.first?.id
         do {
-            let page = try await client.history(with: name, first.map { .before($0) } ?? .newest, limit: Self.page)
+            let page = try await client.history(with: name, first.map { .before($0) } ?? .newest, limit: Self.page, scope: scope)
             // A gap may have started the chat anew meanwhile.
             guard messages.first?.id == first || first == nil else { return }
             let known = Set(messages.map(\.id))
-            messages = (page.messages.filter { !known.contains($0.id) } + messages).sorted { $0.id < $1.id }
+            messages = (page.messages.filter { includes($0) && !known.contains($0.id) } + messages).sorted { $0.id < $1.id }
             knownThrough = max(knownThrough, messages.last?.id ?? 0)
             hasOlder = page.hasMore
             problem = nil
         } catch is CancellationError {} catch { problem = HubError(error) }
     }
 
+    private func includes(_ message: Message) -> Bool {
+        guard message.sender == name || message.recipient == name else { return false }
+        let owner = message.isFromOwner || message.recipient == Message.owner
+        return scope == .owner ? owner : !owner
+    }
+
     func take(_ snapshot: Snapshot) {
         guard let oldest = snapshot.messages.map(\.id).min(), let newest = snapshot.messages.map(\.id).max() else { return }
-        let mine = snapshot.messages.filter {
-            ($0.sender == name && $0.recipient == Message.owner) || ($0.isFromOwner && $0.recipient == name)
-        }
+        let mine = snapshot.messages.filter { includes($0) }
         if knownThrough > 0, oldest <= knownThrough + 1 {
             var all = messages
             for message in mine {
