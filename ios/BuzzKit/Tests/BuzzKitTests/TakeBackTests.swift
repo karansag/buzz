@@ -135,7 +135,7 @@ import Testing
         app.drafts[task] = Draft(replyTo: stoat, readers: .author)
         let item = try await queue(app, to: task)
         app.drafts[task] = Draft("Second", replyTo: otter, readers: .author)
-        #expect(!app.canEdit(item))
+        #expect(app.obstacle(to: item) != nil)
         #expect(await app.takeBack(item, intoDraft: true) == .kept)
         #expect(app.drafts[task] == Draft("Second", replyTo: otter, readers: .author))
         // Its words still come, and into it. It never goes out, and the newer one does.
@@ -153,7 +153,7 @@ import Testing
         // The field is free: the text comes back with its own receiver and file.
         let third = open()
         let kept = try #require(third.outbox.item(item.id))
-        #expect(third.canEdit(kept))
+        #expect(third.obstacle(to: kept) == nil)
         #expect(await third.takeBack(kept, intoDraft: true) == .yes)
         let draft = third.drafts[task]
         #expect(draft.text == "First at dawn" && draft.replyTo == stoat && draft.readers == .author && third.outbox.items.isEmpty)
@@ -181,13 +181,13 @@ import Testing
         app.drafts[task].replyTo = .init(id: 11, sender: "stoat", text: "Which?")
         let item = try await queue(app, to: task)
         let mark = app.drafts.startAdding(to: task)
-        #expect(!app.canEdit(item))
+        #expect(app.obstacle(to: item) != nil)
         app.drafts.endAdding(mark, to: task)
-        #expect(app.canEdit(item))
+        #expect(app.obstacle(to: item) == nil)
         await app.dictation.start(for: task)
-        #expect(!app.canEdit(item))
+        #expect(app.obstacle(to: item) != nil)
         app.dictation.leave(task)
-        #expect(!app.canEdit(item))
+        #expect(app.obstacle(to: item) != nil)
     }
 
     /// This device cannot save that the text was taken back.

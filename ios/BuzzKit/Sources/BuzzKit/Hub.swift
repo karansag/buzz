@@ -185,13 +185,12 @@ import Observation
             dictation.stop()
             guard dictation.underWay(for: destination) != nil else { throw .nothingHeard }
         }
-        var draft = drafts[destination]
-        let recording = dictation.underWay(for: destination)
-        // The field has the same receiver, or is free and does not show it.
-        if let recording, recording.isFixed == true { (draft.replyTo, draft.readers) = (recording.quote, recording.readers) }
+        let draft = drafts[destination], recording = dictation.underWay(for: destination)
+        // With a recording the field has the same one, or is free and does not show it.
+        var receiver = recording?.receiver ?? Receiver(destination, draft)
         var spoken = recording.map { OutgoingItem.Spoken(recording: $0.id, cursor: dictation.cursors[destination]) }
         guard spoken != nil || !draft.isBlank else { throw .empty }
-        var quote = draft.replyTo, seen: Int?
+        var seen: Int?
         switch destination {
         case .agent(let name):
             seen = chat(with: name).messages.last { !$0.isFromOwner }?.id
@@ -200,17 +199,15 @@ import Observation
             let asked = questions.first { $0.message.id == message }?.message ?? chat(with: name).messages.first { $0.id == message }
             // The question may be off the list by now; its quote in the draft still says what it was.
             let kept = draft.replyTo?.id == message ? draft.replyTo : nil
-            quote = asked?.asQuote ?? kept ?? Message.Quote(id: message, sender: name, text: "")
+            receiver = Receiver(destination, quote: asked?.asQuote ?? kept ?? Message.Quote(id: message, sender: name, text: ""))
             seen = message
         case .task: guard spoken != nil || draft.hasText else { throw .needsText }
         }
         // With words to come the text stays as it is: the cursor counts in it.
         let text = spoken == nil ? draft.text.trimmingCharacters(in: .whitespacesAndNewlines) : draft.text
-        let item = OutgoingItem(to: destination, text, quote: quote, readers: draft.readers, attached: draft.attached,
-                                seenMessage: seen, spoken: spoken)
+        let item = OutgoingItem(for: receiver, text, attached: draft.attached, seenMessage: seen, spoken: spoken)
         do { try outbox.add(item) } catch { throw .notSaved(error.localizedDescription) }
-        dictation.fixAll(for: destination)
-        drafts[destination] = Draft()
+        drafts.wasSent(destination)
         dictation.cursors[destination] = nil
         dictation.letGo() // words that are in this text, and could not be saved before
         return item
@@ -236,27 +233,27 @@ import Observation
         }
         let recording = recording(of: item)
         if intoDraft {
-            guard outbox.problems[item.id] == nil, canEdit(item), let start = drafts.putBack(item) else { return .kept }
+            guard outbox.problems[item.id] == nil, let start = drafts.putBack(item) else { return .kept }
             // Without the message its words go into the draft.
-            if let recording {
-                dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 }
-                dictation.fix(recording.id, quote: item.quote, readers: item.readers)
-            }
+            if recording != nil { dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 } }
+        } else if let sound = dictation.recordings.first(where: { $0.id == item.spoken?.recording }), !dictation.delete(sound) {
+            // The sound goes first, also one that has its words already: without
+            // the message they would come back.
+            return .kept
         }
-        // To discard, the sound goes first: without the message its words would
-        // go into the draft.
-        if !intoDraft, let recording, !dictation.delete(recording) { return .kept }
         guard outbox.remove(item.id) else { return .kept }
         if !intoDraft { removeUnused(item.attached) } else if let recording, recording.words != nil { dictation.tryAgain(recording) } // they are here already
         return answer
     }
 
-    /// Its text can go into the field: that is free, or goes to the same receiver.
-    public func canEdit(_ item: OutgoingItem) -> Bool {
-        let place = item.destination
-        return drafts.hasReceiver(of: item)
-            || (drafts[place].isBlank && drafts.adding[place] == nil
-                && !dictation.recordings.contains { $0.destination == place && outbox.item(of: $0) == nil })
+    /// Why an earlier draft cannot go into the field now, and what to do. Nil: it can.
+    public func obstacle(to item: OutgoingItem) -> String? {
+        let place = item.destination, draft = drafts[place]
+        if drafts.takes(item.receiver) { return nil }
+        if !draft.isBlank { return "The field has a text for someone else: send or clear that one, then tap Edit." }
+        if drafts.adding[place] != nil || dictation.isAwaited(in: place) { return "Something for the field is still on its way. Tap Edit after that." }
+        if let reply = draft.replyTo { return "Remove the reply to \(reply.sender == Message.owner ? "yourself" : reply.sender) from the field first, then tap Edit." }
+        return "The field has other readers: change them back first, then tap Edit."
     }
 
     /// Delete those files that no draft and no message has.
@@ -334,16 +331,23 @@ import Observation
             latest = saved.latest
             summarize()
         }
-        dictation.question = { [weak self] place in self?.answerCards.first { $0.id == place }?.questions.first?.message.asQuote }
         dictation.isSent = { [weak self] in self?.outbox.item(of: $0) != nil }
         dictation.place = { [weak self] recording, words in self?.put(words, of: recording) ?? false }
-        dictation.forget = { [weak self] in
+        dictation.didSave = { [weak self] in
             self?.outbox.goOn(after: $0)
-            guard let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
+            guard $1, let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
             drafts[$0.destination].heard = heard.isEmpty ? nil : heard
         }
-        dictation.draft = { [weak self] in self?.drafts[$0] ?? Draft() }
-        dictation.fits = { [weak self] in self?.fits($0) ?? true }
+        dictation.receiver = { [weak self] place in
+            guard let self else { return Receiver(place) }
+            // A question is shown with the draft once it is gone from the list.
+            if case .answer = place { return Receiver(place, quote: answerCards.first { $0.id == place }?.questions.first?.message.asQuote) }
+            return Receiver(place, drafts[place])
+        }
+        dictation.fits = { [weak self] in self?.drafts.takes($0) ?? true }
+        drafts.picks = { [weak self] in self?.dictation.pick($0) ?? true }
+        drafts.emptied = { [weak self] in self?.dictation.letGo(of: $0) }
+        drafts.isAwaited = { [weak self] in self?.dictation.isAwaited(in: $0) ?? false }
         outbox.onSettled = { [weak self] in self?.removeUnused($0.attached) }
         if drafts.isWhole, outbox.isWhole { files.clean(keeping: usedFiles) }
         outbox.onSent = { [weak self] item, note in

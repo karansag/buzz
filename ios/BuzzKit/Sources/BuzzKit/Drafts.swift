@@ -126,21 +126,55 @@ public struct Draft: Hashable, Sendable, Codable {
         } catch { unsaved[destination] = error.localizedDescription }
     }
 
+    /// What the owner writes and picks. Another receiver counts also for what
+    /// the owner says for this text; when that cannot be saved, it stays as it was.
     public subscript(destination: Destination) -> Draft {
         get { all[destination] ?? Draft() }
         set {
-            guard newValue != self[destination] else { return }
-            all[destination] = newValue == Draft() ? nil : newValue
-            save(destination)
+            let old = self[destination]
+            var next = newValue
+            if Receiver(destination, next) != Receiver(destination, old) {
+                if !picks(Receiver(destination, next)) { (next.replyTo, next.readers) = (old.replyTo, old.readers) }
+            } else if next == Draft(), old != next { emptied(destination) }
+            store(next, destination)
         }
     }
 
-    /// The text in the draft and this one go to the same receiver. An `.answer`
-    /// has only one, whatever its quote says.
-    func hasReceiver(of item: OutgoingItem) -> Bool {
-        if case .answer = item.destination { return true }
-        let draft = self[item.destination]
-        return draft.replyTo?.id == item.quote?.id && draft.readers == item.readers
+    @ObservationIgnored var picks: (Receiver) -> Bool = { _ in true }
+    @ObservationIgnored var emptied: (Destination) -> Void = { _ in }
+    /// The owner speaks for this field, or the words are still to come.
+    @ObservationIgnored var isAwaited: (Destination) -> Bool = { _ in false }
+
+    private func store(_ draft: Draft, _ destination: Destination) {
+        guard draft != self[destination] else { return }
+        all[destination] = draft == Draft() ? nil : draft
+        save(destination)
+    }
+
+    /// Its text is in a message now.
+    func wasSent(_ destination: Destination) {
+        emptied(destination)
+        store(Draft(), destination)
+    }
+
+    /// The field has the same receiver, or is free: no text, reply, readers or
+    /// file, and nothing on its way into it.
+    func takes(_ receiver: Receiver) -> Bool {
+        let place = receiver.destination, draft = self[place]
+        return Receiver(place, draft) == receiver || (draft == Draft() && adding[place] == nil && !isAwaited(place))
+    }
+
+    /// The only way for words into a field that the owner does not type there.
+    /// A free field takes over their receiver. Nil: it has a text for someone
+    /// else, and nothing has changed.
+    func add<Result>(for receiver: Receiver, _ change: (inout Draft) -> Result) -> Result? {
+        guard takes(receiver) else { return nil }
+        var draft = self[receiver.destination]
+        draft.replyTo = draft.replyTo ?? receiver.quote
+        draft.readers = draft.readers ?? receiver.readers
+        let result = change(&draft)
+        store(draft, receiver.destination)
+        return result
     }
 
     /// Put a text back that was on its way. What the owner wrote meanwhile
@@ -149,18 +183,15 @@ public struct Draft: Hashable, Sendable, Codable {
     /// could not save it.
     func putBack(_ item: OutgoingItem, heard: String? = nil) -> Int? {
         let old = all[item.destination]
-        var draft = old ?? Draft()
-        if draft.isBlank {
-            draft.replyTo = item.quote
-            draft.readers = item.readers
-        } else if !hasReceiver(of: item) { return nil }
-        let before = !draft.hasText ? "" : draft.text + (item.text.trimmed == nil ? "" : "\n\n")
-        draft.text = before + item.text
-        if let heard { draft.heard = (draft.heard ?? []).union([heard]) }
-        draft.attached += item.attached
-        draft.replyTo = draft.replyTo ?? item.quote
-        self[item.destination] = draft
+        let start = add(for: item.receiver) { draft in
+            let before = !draft.hasText ? "" : draft.text + (item.text.trimmed == nil ? "" : "\n\n")
+            draft.text = before + item.text
+            if let heard { draft.heard = (draft.heard ?? []).union([heard]) }
+            draft.attached += item.attached
+            return before.utf16.count
+        }
+        guard let start else { return nil }
         guard isSaved(item.destination) else { all[item.destination] = old; return nil }
-        return before.utf16.count
+        return start
     }
 }

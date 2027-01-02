@@ -127,7 +127,7 @@ struct PendingRow: View {
             if let problem = recording.problem { return problem }
         }
         return switch item.state {
-        case .setAside: hub.canEdit(item) ? nil : "The field has a text for someone else: send or clear that one, then tap Edit."
+        case .setAside: hub.obstacle(to: item)
         case .refused(let text), .unclear(let text), .retrying(let text): text
         default: nil
         }

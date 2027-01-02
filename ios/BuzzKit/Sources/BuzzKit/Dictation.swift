@@ -37,14 +37,18 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     var rests = false
     /// Saved before they go into the draft: a second try could hear other words.
     var words: String?
-    /// The question, when it is for an answer: the draft shows it once it is gone from the list.
-    /// For a comment or message, once `isFixed`: what it answers.
-    var quote: Message.Quote?
-    var readers: CommentReaders?
-    /// Until its first try is over it belongs to the field, and what the owner
-    /// picks there counts for it. From then on it keeps its receiver: the text
-    /// it belonged to may be sent, and the field may have another one.
-    var isFixed: Bool?
+    /// Written before the microphone opens. Nil in a note of an older version.
+    private var said: Receiver?
+    /// Who gets its words. It changes only when the owner picks another one in
+    /// the field while it belongs there (`Dictation.pick`).
+    var receiver: Receiver {
+        get { said ?? Receiver(destination) }
+        set { said = newValue }
+    }
+
+    init(id: String, for receiver: Receiver, date: Date) {
+        (self.id, destination, self.date, said) = (id, receiver.destination, date, receiver)
+    }
 
     public enum State: String, Sendable, Codable { case recording, waiting, failed }
 
@@ -112,12 +116,16 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @ObservationIgnored var isSent: (Recording) -> Bool = { _ in false }
     /// Puts the words into the draft or the message. False: they could not be saved there.
     @ObservationIgnored var place: (Recording, String) -> Bool = { _, _ in false }
-    @ObservationIgnored var forget: (Recording) -> Void = { _ in }
-    @ObservationIgnored var question: (Destination) -> Message.Quote? = { _ in nil }
-    /// The text in the field.
-    @ObservationIgnored var draft: (Destination) -> Draft = { _ in Draft() }
-    /// Its words can go into the field: that goes to the same receiver, or is free.
-    @ObservationIgnored var fits: (Recording) -> Bool = { _ in true }
+    /// Its words are saved in their place. False: its note could not be deleted yet.
+    @ObservationIgnored var didSave: (Recording, Bool) -> Void = { _, _ in }
+    /// Who gets the text of a field now.
+    @ObservationIgnored var receiver: (Destination) -> Receiver = { Receiver($0) }
+    /// The words can go into their field: see `Drafts.takes`.
+    @ObservationIgnored var fits: (Receiver) -> Bool = { _ in true }
+    /// The recordings that belong to the text in their field: what the owner
+    /// picks there counts for them. It ends when that text is sent or deleted,
+    /// with the first failed try, and with the app.
+    @ObservationIgnored private var inField: Set<String> = []
 
     @ObservationIgnored private var isOn = false
     /// Counts the pauses: a request that one fell into says nothing about the hub.
@@ -138,16 +146,14 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
             // The app ended while the owner spoke. What was said until then is there.
             if size(recording) > 0 { update(recording.id) { $0.state = .waiting } } else { drop(recording) }
         }
-        // From an older version, which knew no other receivers.
-        for recording in recordings where recording.isFixed == nil && recording.state == .failed { fix(recording.id, quote: nil, readers: nil) }
         // Sounds without a note. One whose note cannot be read now stays: the
         // next start may read it. But not longer than the others.
         let known = Set(recordings.map(\.id)), names = (try? FileManager.default.contentsOfDirectory(atPath: sounds.path)) ?? []
         for name in names where name.hasSuffix(".aac") {
             let id = String(name.dropLast(4)), sound = sounds.appending(path: name)
             guard !known.contains(id) else { continue }
-            let date = try? FileManager.default.attributesOfItem(atPath: sound.path)[.modificationDate] as? Date
-            if names.contains(id + ".json"), let date, Date.now.timeIntervalSince(date) < Self.keeps { continue }
+            let isOld = id.split(separator: "-").first.flatMap { TimeInterval($0) }.map { Date.now.timeIntervalSince1970 - $0 > Self.keeps } == true
+            if names.contains(id + ".json"), !isOld { continue }
             try? FileManager.default.removeItem(at: sound)
             try? storage.remove(id + ".json")
         }
@@ -177,7 +183,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
     /// What the owner just said, while its words are still to come.
     func underWay(for destination: Destination) -> Recording? {
-        recordings.last { $0.destination == destination && $0.isFresh && !isSent($0) && fits($0) }
+        recordings.last { $0.destination == destination && $0.isFresh && !isSent($0) && fits($0.receiver) }
     }
 
     /// Without words after a try, and not part of a message.
@@ -198,7 +204,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
             await look()
             return
         }
-        let recording = Recording(id: UUID().uuidString, destination: destination, date: .now, quote: question(destination))
+        let recording = Recording(id: FileStore.newID(), for: receiver(destination), date: .now)
         do {
             try FileManager.default.createDirectory(at: sounds, withIntermediateDirectories: true)
             try storage.write(recording, recording.id + ".json")
@@ -206,6 +212,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         } catch { return fail(.notSaved(error.localizedDescription)) }
         stopSound()
         recordings.append(recording)
+        inField.insert(recording.id)
         current = Current(id: recording.id, destination: destination)
         isOpening = true
         defer { isOpening = false }
@@ -219,7 +226,8 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         guard current?.id == recording.id else {
             // The owner left while the phone asked for the microphone.
             recorder.stop()
-            return drop(recording)
+            drop(recording)
+            return
         }
         current?.began = .now
         limit = Task { [weak self, longest = timing.longestRecording] in
@@ -269,12 +277,9 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @discardableResult
     public func delete(_ recording: Recording) -> Bool {
         guard current?.id != recording.id else { return false }
-        do { try storage.remove(recording.id + ".json") } catch {
-            update(recording.id) { $0.problem = "This device could not delete it: " + error.localizedDescription }
-            return false
-        }
-        drop(recording)
-        return true
+        guard !drop(recording) else { return true }
+        update(recording.id) { $0.problem = "This device could not delete it. Try again." }
+        return false
     }
 
     /// The app is in front.
@@ -349,28 +354,36 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         }
     }
 
-    /// From now on it has this receiver, whatever the owner picks in the field.
-    func fix(_ id: String, quote: Message.Quote?, readers: CommentReaders?) {
-        update(id) {
-            if case .answer = $0.destination { return } // always its question
-            ($0.quote, $0.readers, $0.isFixed) = (quote, readers, true)
+    /// The owner picks another receiver in a field. What belongs to its text
+    /// gets it, too, and at once in its note: the app may end before the words
+    /// are there. False: this device could not save that, so nothing changes.
+    func pick(_ receiver: Receiver) -> Bool {
+        let mine = recordings.filter { $0.destination == receiver.destination && inField.contains($0.id) }
+        do {
+            for var recording in mine {
+                recording.receiver = receiver
+                try storage.write(recording, recording.id + ".json")
+            }
+        } catch {
+            for recording in mine { try? storage.write(recording, recording.id + ".json") }
+            problem = (receiver.destination, .notSaved(error.localizedDescription))
+            return false
         }
+        for i in recordings.indices where mine.contains(where: { $0.id == recordings[i].id }) { recordings[i].receiver = receiver }
+        return true
     }
 
-    /// The text of this field goes away. What is still to come for it does not
-    /// belong to the next one.
-    func fixAll(for destination: Destination) {
-        let draft = draft(destination)
-        for recording in recordings where recording.destination == destination && recording.isFixed != true && !isSent(recording) {
-            fix(recording.id, quote: draft.replyTo, readers: draft.readers)
-        }
+    /// The text of this field is sent or deleted. What is still to come for it
+    /// keeps its receiver, and does not belong to the next text.
+    func letGo(of destination: Destination) {
+        for recording in recordings where recording.destination == destination { inField.remove(recording.id) }
     }
+
+    /// Something for the text in this field is still to come.
+    func isAwaited(in destination: Destination) -> Bool { recordings.contains { $0.destination == destination && inField.contains($0.id) } }
 
     private func fail(_ id: String, _ why: String, goesOn: Bool = false) {
-        if let recording = recordings.first(where: { $0.id == id }), recording.isFixed != true, !isSent(recording) {
-            let draft = draft(recording.destination)
-            fix(id, quote: draft.replyTo, readers: draft.readers)
-        }
+        inField.remove(id)
         update(id) {
             $0.tries += 1
             $0.state = .failed
@@ -386,11 +399,16 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     func letGo() { for recording in recordings where unsaved.contains(recording.id) { putIntoDraft(recording) } }
 
     private func putIntoDraft(_ recording: Recording) {
-        guard let words = recording.words, place(recording, words) else { return }
+        guard let words = recording.words else { return }
+        inField.remove(recording.id)
+        guard place(recording, words) else { return }
         // From here on the draft has them, and it says so until the recording is gone.
-        drop(recording)
+        guard drop(recording) else {
+            unsaved.insert(recording.id) // they are where they belong: not once more
+            return didSave(recording, false)
+        }
         unsaved.remove(recording.id)
-        forget(recording)
+        didSave(recording, true)
     }
 
     func couldNotSave(_ recording: Recording, _ why: String) {
@@ -416,10 +434,15 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         try? storage.write(recordings[i], id + ".json")
     }
 
-    private func drop(_ recording: Recording) {
+    /// The note goes first: without it a new start knows nothing of the sound,
+    /// and deletes it. False: the note is still there, and so it stays here, too.
+    @discardableResult
+    private func drop(_ recording: Recording) -> Bool {
+        do { try storage.remove(recording.id + ".json") } catch { return false }
         recordings.removeAll { $0.id == recording.id }
-        try? storage.remove(recording.id + ".json")
+        inField.remove(recording.id)
         try? FileManager.default.removeItem(at: file(recording))
+        return true
     }
 
     /// Put words into a text at the cursor (UTF-16), with a space on each side
@@ -544,45 +567,32 @@ extension Hub {
         return true
     }
 
-    /// Words into the draft, in one step with the note that they are there. So
-    /// when the app ends right after it, they do not go in again.
+    /// Words into the field, in one step with the note that they are there. So
+    /// when the app ends right after it, they do not go in again. When the field
+    /// has a text for someone else, they wait as an earlier draft.
     func put(_ words: String, of recording: Recording) -> Bool {
         if let item = outbox.item(of: recording) { return put(words, of: recording, into: item) }
-        let destination = recording.destination
-        var draft = drafts[destination]
+        let place = recording.destination
         // `unsaved`: they were in it, and the owner has sent the text since.
-        if draft.heard?.contains(recording.id) == true || dictation.unsaved.contains(recording.id) {
-            drafts.saveAgain(destination)
-        } else if !fits(recording) {
-            return setAside(words, of: recording)
-        } else {
-            let next = Dictation.insert(words, into: draft.text, at: dictation.cursors[destination])
+        if drafts[place].heard?.contains(recording.id) == true || dictation.unsaved.contains(recording.id) {
+            drafts.saveAgain(place)
+            return drafts.isSaved(place)
+        }
+        let added = drafts.add(for: recording.receiver) { draft in
+            let next = Dictation.insert(words, into: draft.text, at: dictation.cursors[place])
             draft.text = next.text
             draft.heard = (draft.heard ?? []).union([recording.id])
-            if recording.isFixed == true { draft.readers = recording.readers } // the same, or the field is free
-            draft.replyTo = draft.replyTo ?? recording.quote
-            drafts[destination] = draft
-            dictation.didPlace(recording, cursor: next.cursor)
+            return next.cursor
         }
-        return drafts.isSaved(destination)
+        guard let added else { return setAside(words, of: recording) }
+        dictation.didPlace(recording, cursor: added)
+        return drafts.isSaved(place)
     }
 
-    /// Its words can go into the field without a new receiver for anything.
-    func fits(_ recording: Recording) -> Bool {
-        let place = recording.destination, draft = drafts[place]
-        guard recording.isFixed == true else { return true }
-        if draft.replyTo?.id == recording.quote?.id, draft.readers == recording.readers { return true }
-        // Free: no text, nothing picked, and nothing on its way into it.
-        return draft == Draft() && drafts.adding[place] == nil
-            && !dictation.recordings.contains { $0.destination == place && $0.isFixed != true && outbox.item(of: $0) == nil }
-    }
-
-    /// The field has a text for someone else. The words wait as an earlier
-    /// draft with their own receiver. It knows the recording, so that they are
-    /// there once, also when the app ends before the recording is deleted.
+    /// It knows the recording, so that the words are there once, also when the
+    /// app ends before the recording is deleted.
     private func setAside(_ words: String, of recording: Recording) -> Bool {
-        var item = OutgoingItem(to: recording.destination, words, quote: recording.quote, readers: recording.readers, seenMessage: nil,
-                                spoken: .init(recording: recording.id))
+        var item = OutgoingItem(for: recording.receiver, words, spoken: .init(recording: recording.id))
         item.state = .setAside(needsWords: false)
         do { try outbox.add(item) } catch {
             dictation.couldNotSave(recording, error.localizedDescription)

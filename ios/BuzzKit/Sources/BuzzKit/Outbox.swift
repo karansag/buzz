@@ -30,6 +30,7 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
     }
 
     var replyTo: Int? { quote?.id }
+    var receiver: Receiver { Receiver(destination, quote: quote, readers: readers) }
 
     public enum State: Hashable, Sendable, Codable {
         /// Its words are not written down yet: see `Hub.recording(of:)`.
@@ -47,7 +48,7 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
         /// The owner takes it back; the hub is asked first.
         case takingBack
         /// An earlier draft: the owner took it back, and it is not in the field
-        /// (`Hub.canEdit`). It never goes out from here, and holds nothing back.
+        /// (`Hub.obstacle`). It never goes out from here, and holds nothing back.
         case setAside(needsWords: Bool)
         /// The hub has it. It goes away when the chat or thread shows it.
         case sent
@@ -68,6 +69,10 @@ public struct OutgoingItem: Identifiable, Hashable, Sendable, Codable {
     public init(to destination: Destination, _ text: String, quote: Message.Quote? = nil, readers: CommentReaders? = nil,
                 attached: [AttachedFile] = [], seenMessage: Int? = nil, date: Date = .now, state: State = .waiting) {
         self.init(to: destination, text, quote: quote, readers: readers, attached: attached, seenMessage: seenMessage, date: date, state: state, spoken: nil)
+    }
+
+    init(for receiver: Receiver, _ text: String, attached: [AttachedFile] = [], seenMessage: Int? = nil, spoken: Spoken?) {
+        self.init(to: receiver.destination, text, quote: receiver.quote, readers: receiver.readers, attached: attached, seenMessage: seenMessage, spoken: spoken)
     }
 
     init(to destination: Destination, _ text: String, quote: Message.Quote?, readers: CommentReaders?, attached: [AttachedFile] = [], seenMessage: Int?,

@@ -315,15 +315,16 @@ import Testing
 
     /// A note that cannot be read now, for example while the phone is locked.
     @Test func aSoundWithAnUnreadableNoteStays() async throws {
-        let place = folder.url.appending(path: "recordings"), sound = place.appending(path: "a.aac")
+        let place = folder.url.appending(path: "recordings")
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
-        try SavedSound.sound.write(to: sound)
-        try Data("{".utf8).write(to: place.appending(path: "a.json"))
+        // The id begins with its time; an older version had none in it.
+        let new = FileStore.newID(), old = FileStore.newID(.now.addingTimeInterval(-8 * 86400)), without = UUID().uuidString
+        for id in [new, old, without] {
+            try SavedSound.sound.write(to: place.appending(path: id + ".aac"))
+            try Data("{".utf8).write(to: place.appending(path: id + ".json"))
+        }
         _ = hub(fake, folder: folder.url)
-        #expect(files == ["a.aac", "a.json"])
-        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8 * 86400)], ofItemAtPath: sound.path)
-        _ = hub(fake, folder: folder.url)
-        #expect(files.isEmpty)
+        #expect(Set(files) == [new + ".aac", new + ".json", without + ".aac", without + ".json"])
     }
 
     /// Two for one field, and the draft cannot be saved: both sounds stay.
@@ -419,7 +420,7 @@ import Testing
 
     @Test func oldOnesGo() async throws {
         let storage = Storage(folder: folder.url.appending(path: "recordings"))
-        var old = Recording(id: "old", destination: stoat, date: .now.addingTimeInterval(-8 * 86400))
+        var old = Recording(id: "old", for: Receiver(stoat), date: .now.addingTimeInterval(-8 * 86400))
         old.state = .failed
         try storage.write(old, "old.json")
         try SavedSound.sound.write(to: storage.folder!.appending(path: "old.aac"))

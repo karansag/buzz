@@ -19,7 +19,9 @@ extension Hub {
     /// what is there already.
     public func quote(_ quote: Message.Quote, fullText: String, in destination: Destination) {
         guard canReply(in: destination) else { return }
+        reply(to: quote, in: destination)
         var draft = drafts[destination]
+        guard draft.replyTo?.id == quote.id else { return } // it could not be saved
         let added = Self.quoted(fullText) + "\n\n"
         // Dictated words go to the field's cursor: it moves down with the
         // text, so they never land inside the quote. A blank field: to the end.
@@ -30,7 +32,6 @@ extension Hub {
             draft.text = added + draft.text
             if let cursor = dictation.cursors[destination] { dictation.cursors[destination] = cursor + added.utf16.count }
         }
-        draft.replyTo = quote
         drafts[destination] = draft
     }
 

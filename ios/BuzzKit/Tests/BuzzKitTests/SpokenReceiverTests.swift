@@ -113,6 +113,41 @@ import Testing
         #expect(app.drafts[task] == Draft("At dusk", replyTo: which) && app.outbox.items.isEmpty)
     }
 
+    /// The pick is saved in the recording's note at once. When that is not
+    /// possible, it does not happen, and the field says so.
+    @Test func aPickThatCannotBeSaved() async throws {
+        let app = open(), notes = folder.url.appending(path: "recordings"), fm = FileManager.default
+        app.reply(to: which, in: task)
+        await app.dictation.start(for: task)
+        app.dictation.stop() // its first try runs
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: notes.path)
+        app.reply(to: when, in: task)
+        #expect(app.drafts[task].replyTo == which && app.dictation.problem?.destination == task)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: notes.path)
+        app.reply(to: when, in: task)
+        #expect(app.drafts[task].replyTo == when)
+        await app.dictation.finish()
+        // After a new start they still go to the last one picked.
+        let again = open()
+        await hear(again)
+        #expect(again.drafts[task] == Draft("For stoat", replyTo: when))
+    }
+
+    /// Two for one field: the older comes late, and the field has the newer one by then.
+    @Test func twoForOneField() async throws {
+        let app = open()
+        app.reply(to: which, in: task)
+        await speak(app)
+        app.reply(to: when, in: task) // the first one has failed: it keeps #11
+        fake.on("/voice/transcribe") { _ in .json(["text": "For otter"]) }
+        await app.dictation.start(for: task)
+        app.dictation.stop()
+        await app.dictation.finish()
+        #expect(app.drafts[task] == Draft("For otter", replyTo: when))
+        await hear(app)
+        #expect(app.drafts[task] == Draft("For otter", replyTo: when) && app.outbox.items.map(\.text) == ["For stoat"] && app.outbox.items.first?.quote == which)
+    }
+
     /// The reply was picked while the owner spoke, then Send, then Edit: the
     /// words belong to that message, and not to what was there at the start.
     @Test func afterEditItHasTheReceiverOfTheMessage() async throws {
@@ -128,10 +163,55 @@ import Testing
         #expect(app.drafts[task].text == "Second" && app.outbox.items.first { $0.isSetAside }?.quote == which)
     }
 
+    /// Its note cannot be deleted once the words are in the field, and that text
+    /// is sent. They do not come again, and after a new start not to #12.
+    @Test func whenTheNoteCannotBeDeleted() async throws {
+        let app = open(), notes = folder.url.appending(path: "recordings"), fm = FileManager.default
+        fake.on("/voice/transcribe") { _ in .json(["text": "For stoat"]) }
+        app.reply(to: which, in: task)
+        await app.dictation.start(for: task)
+        app.dictation.stop()
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: notes.path)
+        await app.dictation.finish()
+        #expect(app.drafts[task].text == "For stoat" && app.dictation.recordings.count == 1 && !app.dictation.isBusy(for: task))
+        try app.send(task)
+        await app.outbox.finishSending()
+        app.dictation.wake()
+        app.drafts[task] = Draft("Second", replyTo: when)
+        app.dictation.wake()
+        #expect(app.drafts[task] == Draft("Second", replyTo: when) && app.outbox.items.allSatisfy { $0.state == .sent })
+        // The app ends before it could be deleted.
+        let again = open()
+        await again.dictation.finish()
+        #expect(again.drafts[task].text == "Second" && again.outbox.items.allSatisfy { $0.isSetAside && $0.quote == which })
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: notes.path)
+        // And without that end: it goes as soon as it can.
+        app.dictation.wake()
+        #expect(app.dictation.recordings.isEmpty && app.drafts[task].text == "Second")
+    }
+
+    /// As above, for words that go into a message: it still goes out, once.
+    @Test func aMessageDoesNotWaitForItsNote() async throws {
+        let app = open(), notes = folder.url.appending(path: "recordings"), fm = FileManager.default
+        fake.on("/voice/transcribe") { _ in .json(["text": "For stoat"]) }
+        app.reply(to: which, in: task)
+        await app.dictation.start(for: task)
+        try app.send(task)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: notes.path)
+        await app.dictation.finish()
+        await app.outbox.finishSending()
+        app.outbox.settle(Set(app.outbox.items.map(\.id)))
+        app.dictation.wake()
+        #expect(posts.map { $0.json["body"] as? String } == ["For stoat"] && app.drafts[task].isBlank)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: notes.path)
+        app.dictation.wake()
+        #expect(app.dictation.recordings.isEmpty && app.drafts[task].isBlank)
+    }
+
     /// One that failed under an older version has no receiver in its note.
     @Test func anOldNote() async throws {
         let notes = Storage(folder: folder.url.appending(path: "recordings"))
-        var old = Recording(id: "old", destination: task, date: .now)
+        var old = Recording(id: "old", for: Receiver(task), date: .now)
         (old.state, old.goesOn, old.tries) = (.failed, true, 1)
         try notes.write(old, "old.json")
         try SavedSound.sound.write(to: notes.folder!.appending(path: "old.aac"))
