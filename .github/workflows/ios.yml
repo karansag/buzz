@@ -48,11 +48,11 @@ jobs:
         run: |
           red=0
           for device in 'iPhone 17' 'iPad (A16)'; do
-            echo "$device start $(sysctl -n vm.loadavg)"
+            id=$(python3 -I ../boot.py "$device")
             scope=-skip-testing:BuzzUITests/Tablet
             if [[ "$device" == iPad* ]]; then scope=-only-testing:BuzzUITests/Tablet; fi
             xcodebuild test-without-building "$scope" -project Buzz.xcodeproj -scheme Buzz \
-              -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
+              -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/build" \
               -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
             echo "$device end $(sysctl -n vm.loadavg)"
           done
@@ -120,9 +120,9 @@ jobs:
         run: |
           red=0
           for device in 'iPhone 17' 'iPad (A16)'; do
-            echo "$device start $(sysctl -n vm.loadavg)"
+            id=$(python3 -I ../boot.py "$device")
             xcodebuild test-without-building -project BuzzFull.xcodeproj -scheme BuzzFull \
-              -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
+              -destination "platform=iOS Simulator,id=$id" -derivedDataPath "$RUNNER_TEMP/build" \
               -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
             echo "$device end $(sysctl -n vm.loadavg)"
           done
