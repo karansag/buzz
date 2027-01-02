@@ -134,10 +134,12 @@ final class SharedTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         if isPad { try await turn(app, wide: true) } else { app.tabBars.buttons["Agents"].tap() }
         let agent = element("agent-Wisp", in: app)
-        let team = app.staticTexts["Illustrations"].firstMatch
-        XCTAssertTrue(team.exists)
+        // On the iPad the overview beside the list names the team, too.
+        guard let team = app.staticTexts.matching(identifier: "Illustrations").allElementsBoundByIndex.first(where: { $0.frame.minX < agent.frame.maxX }) else {
+            return XCTFail("No team in the list")
+        }
         let arrow = team.coordinate(withNormalizedOffset: .zero)
-            .withOffset(CGVector(dx: agent.frame.maxX - 14 - team.frame.minX, dy: team.frame.height / 2))
+            .withOffset(CGVector(dx: agent.frame.maxX - 22 - team.frame.minX, dy: team.frame.height / 2))
         let places = "places: team \(team.frame), agent \(agent.frame), arrow \(arrow.screenPoint)"
         arrow.tap()
         XCTAssertTrue(agent.waitForNonExistence(timeout: 12), "The team stays open. \(places)")
