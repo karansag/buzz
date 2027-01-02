@@ -63,6 +63,12 @@ final class AgentTests: XCTestCase {
         defer { app.terminate() }
         let error = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "error-")).firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 12))
+        // As the owner would: scroll the row free of the floating tab bar first,
+        // or the swipe starts on the bar. The list has room for it at its end.
+        let bar = app.tabBars.firstMatch
+        func free() -> Bool { error.isHittable && (!bar.exists || error.frame.maxY <= bar.frame.minY) }
+        for _ in 0..<6 where !free() { app.swipeUp() }
+        XCTAssertTrue(free(), "the error row \(error.frame) stays under the tab bar \(bar.frame)")
         error.swipeLeft()
         // No full swipe: the swipe only shows the button.
         let know = app.buttons["I know"].firstMatch
