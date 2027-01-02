@@ -18,19 +18,27 @@ public struct TeamEdit: Hashable, Sendable {
     public var queen: String?
     /// Sent with a new queen: what the team is for.
     public var objective = ""
+    /// The team as it was when the form opened. A field the owner did not
+    /// touch is not sent, even when the team changed meanwhile elsewhere:
+    /// else a rename would bring an old queen back.
+    private let openName: String
+    private let openQueen: String?
 
     public init(_ team: Team) {
         name = team.name
         queen = team.queen
+        openName = team.name
+        openQueen = team.queen
     }
 
-    /// The fields that differ from the team, as the hub takes them. Empty: nothing to save.
+    /// The fields the owner changed, as the hub takes them; not those that
+    /// the team has already. Empty: nothing to save.
     func changes(from team: Team) -> [String: String?] {
         var body: [String: String?] = [:]
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name != team.name { body["name"] = name }
+        if name != openName && name != team.name { body["name"] = name }
         let queen = queen.flatMap { $0.isEmpty ? nil : $0 }
-        if queen != team.queen {
+        if queen != openQueen && queen != team.queen {
             body["queen"] = .some(queen)
             if queen != nil {
                 let objective = objective.trimmingCharacters(in: .whitespacesAndNewlines)

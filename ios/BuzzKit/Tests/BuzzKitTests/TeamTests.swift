@@ -29,6 +29,25 @@ import Testing
         #expect(renamed.method == "PATCH" && renamed.json.keys.sorted() == ["name"] && renamed.json["name"] as? String == "Pond")
     }
 
+    /// The queen changed on the web page while the form was open: a rename
+    /// must not bring the old queen back.
+    @Test func aChangeElsewhereIsNotUndone() throws {
+        let opened = Team(id: 3, name: "Meadow", queen: "heron", members: ["heron", "wren"])
+        var edit = TeamEdit(opened)
+        let now = Team(id: 3, name: "Meadow", queen: "wren", members: ["heron", "wren"])
+        edit.name = "Pond"
+        #expect(edit.changes(from: now) == ["name": "Pond"])
+        // What the owner picked is sent, unless the team has it already.
+        edit.queen = "kestrel"
+        #expect(edit.changes(from: now).keys.sorted() == ["name", "objective", "queen"])
+        edit.queen = "wren"
+        #expect(edit.changes(from: now) == ["name": "Pond"])
+        // A name changed elsewhere stays, when the owner did not touch it.
+        var other = TeamEdit(opened)
+        other.queen = nil
+        #expect(other.changes(from: Team(id: 3, name: "Brook", queen: "heron", members: [])) == ["queen": String?.none])
+    }
+
     @Test func aNewQueenTakesItsObjective() async throws {
         let hub = await hubWithTeams()
         fake.on("/teams/3") { _ in .json(["ok": true]) }
