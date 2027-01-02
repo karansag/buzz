@@ -40,7 +40,7 @@ struct ChatRow: View {
         .padding(.horizontal, 11).padding(.vertical, 8)
         .background(mine ? palette.accent.opacity(0.14) : palette.panel, in: RoundedRectangle(cornerRadius: 10))
         .overlay { if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) } }
-        .answering(canReply ? answer : nil, copy: message.text, openReply: message.replyTo.flatMap { opener($0.id) })
+        .answering(canReply ? { answer($0) } : nil, copy: message.text, openReply: message.replyTo.flatMap { opener($0.id) })
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         .accessibilityElement(children: .contain)

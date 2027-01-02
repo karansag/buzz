@@ -78,8 +78,11 @@ final class Replies: XCTestCase {
         let data = find("message-1301", in: app)
         let cell = data.staticTexts["12.5"].firstMatch
         XCTAssertTrue(cell.waitForExistence(timeout: 12))
+        let before = cell.frame.minX
         let start = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -130, dy: 0)))
+        // The drag arrived: the table moved.
+        XCTAssertLessThan(cell.frame.minX, before - 20, "The table did not move")
         let back = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: 160, dy: 0)))
         XCTAssertFalse(app.descendants(matching: .any)["reply-bar"].firstMatch.waitForExistence(timeout: 2))

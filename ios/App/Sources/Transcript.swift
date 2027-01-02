@@ -169,7 +169,9 @@ struct Bubble: View {
         .accessibilityLabel(by, isEnabled: !grouped)
     }
 
-    private var grouped: Bool { MessageText.isSimple(text) && (reply == nil || openReply == nil) }
+    /// One element for VoiceOver only when nothing inside needs its own:
+    /// no files, no quote that opens.
+    private var grouped: Bool { MessageText.isSimple(text) && files.isEmpty && (reply == nil || openReply == nil) }
 
     private var author: some View {
         Text(by).font(.subheadline.bold())
@@ -238,9 +240,10 @@ private struct Answering: ViewModifier {
             .contextMenu {
                 if let answer {
                     Button("Reply", systemImage: "arrowshape.turn.up.left") { answer(false) }
-                    Button("Quote", systemImage: "text.quote") { answer(true) }
+                    // Only files: nothing to quote or copy.
+                    if !text.isEmpty { Button("Quote", systemImage: "text.quote") { answer(true) } }
                 }
-                Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+                if !text.isEmpty { Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text } }
             }
             // As in Messages. Only a clearly sideways pull, so the list still scrolls.
             .offset(x: pull)
@@ -258,7 +261,7 @@ private struct Answering: ViewModifier {
             .accessibilityActions {
                 if let answer {
                     Button("Reply") { answer(false) }
-                    Button("Quote") { answer(true) }
+                    if !text.isEmpty { Button("Quote") { answer(true) } }
                 }
                 if let openReply { Button("Show the message it answers", action: openReply) }
             }
