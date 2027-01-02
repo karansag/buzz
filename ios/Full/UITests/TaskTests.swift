@@ -8,6 +8,11 @@ final class TaskTests: XCTestCase {
         defer { app.terminate() }
         let team = element("task-team-101", in: app)
         element("task-42", in: app)
+        // The app remembers the open teams of the last start.
+        if team.value as? String == "Open" {
+            team.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            wait(for: [expectation(for: NSPredicate(format: "value == 'Closed'"), evaluatedWith: team)], timeout: 12)
+        }
         if isPad { picture("tasks-pad") } else { picture("tasks-phone") }
         // A closed team shows only what is in progress.
         XCTAssertFalse(app.descendants(matching: .any)["task-38"].exists)
