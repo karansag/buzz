@@ -9,6 +9,8 @@ struct Transcript<ID: Hashable, Rows: View>: View {
     @ViewBuilder let rows: () -> Rows
     @State private var atEnd = true
     @State private var missed = false
+    /// The row just shown by a tap on a quote.
+    @State private var lit: Int?
     @Namespace private var bottom
 
     var body: some View {
@@ -20,6 +22,15 @@ struct Transcript<ID: Hashable, Rows: View>: View {
                 }
                 .padding()
             }
+            .environment(\.lit, lit)
+            .environment(\.showRow, ShowRow { id in
+                withAnimation(.snappy) { proxy.scrollTo(id, anchor: .center) }
+                lit = id
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if lit == id { withAnimation { lit = nil } }
+                }
+            })
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(alignBottom ? .bottom : .top, for: .alignment)
@@ -55,12 +66,47 @@ struct Transcript<ID: Hashable, Rows: View>: View {
     }
 }
 
+/// Bring a row of this transcript into sight, by its message or comment id.
+struct ShowRow {
+    let show: (Int) -> Void
+    func callAsFunction(_ id: Int) { show(id) }
+}
+
+extension EnvironmentValues {
+    @Entry var showRow = ShowRow { _ in }
+    @Entry var lit: Int?
+}
+
+/// A row that needs its transcript's `showRow`, from a page outside it.
+struct InTranscript<Content: View>: View {
+    @Environment(\.showRow) private var showRow
+    @ViewBuilder let content: (ShowRow) -> Content
+    var body: some View { content(showRow) }
+}
+
+extension View {
+    /// Mark the row a tap on a quote just showed.
+    func lit(_ id: Int) -> some View { modifier(Lit(id: id)) }
+}
+
+private struct Lit: ViewModifier {
+    let id: Int
+    @Environment(\.lit) private var lit
+    @Environment(\.buzz) private var palette
+
+    func body(content: Content) -> some View {
+        content
+            .background(palette.accent.opacity(lit == id ? 0.18 : 0), in: RoundedRectangle(cornerRadius: 12))
+            .id(id)
+    }
+}
+
 struct Bubble: View {
     let by: String
     let date: Date
     let text: String
     let mine: Bool
-    var reply: String?
+    var reply: Message.Quote?
     var status: String?
     var detail: String?
     /// The hub that has the files.
@@ -68,7 +114,12 @@ struct Bubble: View {
     var files: [String] = []
     var chat = false
     var showTime = true
+    /// Reply to this one; `true`: quote it. Nil: it cannot be answered here.
+    var answer: ((_ quoting: Bool) -> Void)?
+    /// Show the message that this one answers.
+    var openReply: (() -> Void)?
     @Environment(\.buzz) private var palette
+    @State private var pull: CGFloat = 0
 
     var body: some View {
         let simple = MessageText.isSimple(text)
@@ -87,10 +138,7 @@ struct Bubble: View {
                     }
                 }
             }
-            if let reply {
-                Label(MessageText.line(reply), systemImage: "arrowshape.turn.up.left")
-                    .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
-            }
+            if let reply { quoteLine(reply) }
             if text.isEmpty {
                 // Only files, or words that are still to come.
             } else if simple {
@@ -114,13 +162,67 @@ struct Bubble: View {
             if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) }
         }
         .contextMenu {
+            if let answer {
+                Button("Reply", systemImage: "arrowshape.turn.up.left") { answer(false) }
+                Button("Quote", systemImage: "text.quote") { answer(true) }
+            }
             Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+        }
+        // A swipe to the right answers, as in Messages. Only a clearly
+        // sideways pull, so the list still scrolls.
+        .offset(x: pull)
+        .background(alignment: .leading) {
+            if pull > 0 {
+                Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(palette.accent)
+                    .opacity(min(1, pull / Self.enough)).padding(.leading, 4)
+            }
+        }
+        .simultaneousGesture(answer == nil ? nil : DragGesture(minimumDistance: 24)
+            .onChanged { drag in
+                let sideways = drag.translation.width > 2 * abs(drag.translation.height)
+                pull = sideways ? min(max(drag.translation.width, 0), Self.enough * 1.3) : 0
+            }
+            .onEnded { _ in
+                if pull >= Self.enough { answer?(false) }
+                withAnimation(.snappy) { pull = 0 }
+            })
+        .sensoryFeedback(.impact, trigger: pull >= Self.enough) { _, reached in reached }
+        .accessibilityActions {
+            if let answer {
+                Button("Reply") { answer(false) }
+                Button("Quote") { answer(true) }
+            }
+            if let openReply, reply != nil { Button("Show the message it answers", action: openReply) }
         }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        // Lists, tables, links, code and files stay apart for VoiceOver.
-        .accessibilityElement(children: simple && files.isEmpty ? .combine : .contain)
-        .accessibilityLabel(by, isEnabled: !simple || !files.isEmpty)
+        // Lists, tables, links and code stay apart for VoiceOver; so does a
+        // quote that can be opened, as its own button.
+        .accessibilityElement(children: grouped ? .combine : .contain)
+        .accessibilityLabel(by, isEnabled: !grouped)
+    }
+
+    private static let enough: CGFloat = 64
+
+    private var grouped: Bool { MessageText.isSimple(text) && (reply == nil || openReply == nil) }
+
+    /// Who and what this one answers. A tap shows it, when it can be found.
+    @ViewBuilder private func quoteLine(_ reply: Message.Quote) -> some View {
+        let line = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
+            Text("\(Text(reply.sender == Message.owner ? "You" : reply.sender).bold())\(reply.text.isEmpty ? "" : ": " + MessageText.line(reply.text))")
+        }
+        .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
+        .padding(.leading, 8)
+        .overlay(alignment: .leading) { Rectangle().fill(palette.line).frame(width: 2) }
+        .accessibilityLabel("Reply to \(reply.sender == Message.owner ? "you" : reply.sender): \(MessageText.line(reply.text))")
+        if let openReply {
+            Button(action: openReply) { line.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("quote-\(reply.id)")
+        } else {
+            line
+        }
     }
 
     private var author: some View {

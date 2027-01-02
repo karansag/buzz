@@ -5,6 +5,7 @@ struct ChatView: View {
     let hub: Hub
     @Environment(\.buzz) private var palette
     let agent: String
+    @State private var older: Int?
 
     var body: some View {
         let chat = hub.chat(with: agent)
@@ -27,12 +28,12 @@ struct ChatView: View {
             ForEach(messages.enumerated(), id: \.element.id) { index, message in
                 let showTime = message.beginsGroup(after: index == 0 ? nil : messages[index - 1])
                 if message.id == chat.messages.last?.id {
-                    MessageRow(hub: hub, message: message, showTime: showTime)
+                    MessageRow(hub: hub, message: message, showTime: showTime, answerIn: canReply ? agent : nil) { older = $0 }
                         .onScrollVisibilityChange(threshold: 0.1) { visible in
                             if visible { hub.markRead(agent) }
                         }
                 } else {
-                    MessageRow(hub: hub, message: message, showTime: showTime)
+                    MessageRow(hub: hub, message: message, showTime: showTime, answerIn: canReply ? agent : nil) { older = $0 }
                 }
             }
             ForEach(chat.outgoing) { item in
@@ -40,6 +41,7 @@ struct ChatView: View {
             }
         }
         .opensTasks(hub)
+        .navigationDestination(item: $older) { PassageView(hub: hub, agent: agent, target: $0) }
         .task { await chat.open() }
         .task(id: messages.count) { await MessageText.prepare(messages.reversed().map(\.text)) }
         .onDisappear { chat.close() }
@@ -85,6 +87,21 @@ struct ThreadView: View {
     @State private var detail: BuzzTask?
     @State private var loadError: String?
 
+    @State private var notHere = false
+
+    /// A comment further up: the earlier ones come first, as on the web page.
+    private func openComment(_ reply: Int, in thread: TaskThread, _ showRow: ShowRow) {
+        notHere = false
+        Task {
+            while !thread.comments.contains(where: { $0.id == reply }) && thread.earlier > 0 && !thread.isLoading {
+                let before = thread.comments.count
+                await thread.loadEarlier()
+                if thread.comments.count == before { break }
+            }
+            if thread.comments.contains(where: { $0.id == reply }) { showRow(reply) } else { notHere = true }
+        }
+    }
+
     private var current: BuzzTask? {
         hub.snapshot?.tasks.first { $0.id == id }
     }
@@ -106,6 +123,9 @@ struct ThreadView: View {
                 Notice(message: problem.localizedDescription) { Task { await thread.reload() } }
             }
             if let notice = thread.notice { Text(notice).font(.callout) }
+            if notHere {
+                Notice(message: "That comment is no longer on this thread.")
+            }
             if thread.isLoading {
                 ProgressView()
             } else if thread.earlier > 0 {
@@ -114,13 +134,19 @@ struct ThreadView: View {
                 }
             }
             ForEach(thread.comments) { comment in
-                Bubble(
+                InTranscript { showRow in Bubble(
                     by: comment.isFromOwner ? "You" : comment.author, date: comment.date,
                     text: comment.text, mine: comment.isFromOwner,
-                    reply: comment.replyTo.flatMap { thread.comment($0)?.text },
-                    hub: hub, files: comment.attachments
-                )
+                    reply: comment.replyTo.flatMap { thread.comment($0)?.asQuote },
+                    hub: hub, files: comment.attachments,
+                    answer: { quoting in
+                        if quoting { hub.quote(comment.asQuote, fullText: comment.text, in: .task(id)) }
+                        else { hub.reply(to: comment.asQuote, in: .task(id)) }
+                    },
+                    openReply: comment.replyTo.map { reply in { openComment(reply, in: thread, showRow) } }
+                ) }
                 .accessibilityIdentifier("comment-\(comment.id)")
+                .lit(comment.id)
             }
             ForEach(thread.outgoing) { item in
                 PendingRow(hub: hub, item: item)

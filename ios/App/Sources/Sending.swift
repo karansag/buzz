@@ -18,29 +18,61 @@ struct SendField: View {
                 if let answer { hub.editAnswer(value, on: answer) } else { drafts[destination].text = value }
             }
         )
-        WithFiles(hub: hub, destination: destination) {
-            if let problem = drafts.problem { Notice(message: problem) }
-            if let error { Notice(message: error) }
-            DictationNotes(dictation: hub.dictation, destination: destination)
-            Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination,
-                     hasFiles: !drafts[destination].attached.isEmpty) {
-                error = nil
-                do throws(Hub.SendProblem) {
-                    try hub.send(destination)
-                } catch {
-                    switch error {
-                    case .empty: self.error = "Enter some text first."
-                    case .notRecording: self.error = "The microphone is not open yet."
-                    case .nothingHeard: break // the note of the microphone says it
-                    case .needsText: self.error = "A comment needs some text beside its files."
-                    case .stillAdding: self.error = "Not sent yet: a file is still being added."
-                    case .tooManyFiles: self.error = "A message takes up to \(AttachedFile.mostFiles) files."
-                    case .cannotRead: self.error = "This sender cannot receive replies."
-                    case .notSaved(let reason): self.error = "Not sent. " + reason
+        VStack(alignment: .leading, spacing: 4) {
+            // What the text answers comes first, above its files.
+            if let reply = hub.reply(in: destination) { ReplyBar(reply: reply) { hub.dropReply(in: destination) } }
+            WithFiles(hub: hub, destination: destination) {
+                if let problem = drafts.problem { Notice(message: problem) }
+                if let error { Notice(message: error) }
+                DictationNotes(dictation: hub.dictation, destination: destination)
+                Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination,
+                         hasFiles: !drafts[destination].attached.isEmpty) {
+                    error = nil
+                    do throws(Hub.SendProblem) {
+                        try hub.send(destination)
+                    } catch {
+                        switch error {
+                        case .empty: self.error = "Enter some text first."
+                        case .notRecording: self.error = "The microphone is not open yet."
+                        case .nothingHeard: break // the note of the microphone says it
+                        case .needsText: self.error = "A comment needs some text beside its files."
+                        case .stillAdding: self.error = "Not sent yet: a file is still being added."
+                        case .tooManyFiles: self.error = "A message takes up to \(AttachedFile.mostFiles) files."
+                        case .cannotRead: self.error = "This sender cannot receive replies."
+                        case .notSaved(let reason): self.error = "Not sent. " + reason
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/// Who and what the text answers, above the field, with a cross to take it back.
+struct ReplyBar: View {
+    let reply: Message.Quote
+    let drop: () -> Void
+    @Environment(\.buzz) private var palette
+
+    var body: some View {
+        let who = reply.sender == Message.owner ? "you" : reply.sender
+        HStack(alignment: .top, spacing: 8) {
+            Rectangle().fill(palette.accent).frame(width: 3).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Replying to \(who)").font(.caption.bold()).foregroundStyle(palette.accent)
+                Text(MessageText.line(reply.text)).font(.callout).lineLimit(2).foregroundStyle(palette.textDim)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Replying to \(who): \(MessageText.line(reply.text))")
+            Spacer(minLength: 0)
+            Button("Stop replying", systemImage: "xmark.circle.fill", action: drop)
+                .labelStyle(.iconOnly).foregroundStyle(palette.textDim)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("reply-drop")
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 4)
+        .accessibilityIdentifier("reply-bar")
     }
 }
 
@@ -97,7 +129,7 @@ struct PendingRow: View {
             if !item.attached.isEmpty { WaitingFiles(hub: hub, files: item.attached) }
             Bubble(
                 by: "You", date: item.date, text: item.text, mine: true,
-                reply: item.quote?.text, status: label, detail: reason, chat: !isComment)
+                reply: item.quote, status: label, detail: reason, chat: !isComment)
             if item.needsOwner {
                 Button("Try again", systemImage: "arrow.clockwise") {
                     hub.outbox.sendAgain(item.id)
