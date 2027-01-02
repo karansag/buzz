@@ -59,9 +59,9 @@ physical iPhone. Try with harmless text first.
 
 * Build and upload
 
-1. In GitHub → Actions → TestFlight → Run workflow, choose =master=.
-   Keep app =simple= for Buzz or choose =full= for [[file:FullTestFlight.org][Buzz Full]].
-   Leave =sign_archive= off. Start the workflow.
+1. In GitHub → Actions, choose *TestFlight — Buzz Light* for Buzz or
+   *TestFlight — Buzz Full* for [[file:FullTestFlight.org][Buzz Full]]. Choose Run workflow on
+   =master=. Leave =sign_archive= off and start the workflow.
 2. Open the run. Before approving, check the *exact commit* and its
    review, including any changes to the workflow, scripts and project.
    Only the owner approves under Review deployments → testflight.
@@ -78,9 +78,12 @@ and may require a registered device for development provisioning. The
 first real upload is the test of cloud signing. A simulator pass cannot
 establish it. The public log shows only fixed categories for Xcode errors.
 
-Each build uses the workflow run number followed by the attempt, such as
-=12.2=. Only the latest dispatch on master can be retried. To upload a
-newer commit, start a new run.
+Each app counts separately. Light starts at =6.1= and Full at =7.1=.
+A new run advances the first number even if it fails or is cancelled.
+Retrying the latest run of that app on master advances only the second
+number, for example from =6.1= to =6.2=. Start a new run for a new commit.
+Never approve a retry of the retired combined workflow. It still uses
+the old shared counter.
 
 * Install Buzz
 :PROPERTIES:

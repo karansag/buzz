@@ -1,20 +1,20 @@
-name: TestFlight
-run-name: TestFlight — ${{ inputs.app }}
+name: Shared TestFlight upload
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
-      app:
-        description: App to upload
-        type: choice
-        required: true
-        default: simple
-        options:
-          - simple
-          - full
       sign_archive:
         description: Also sign at archive time (only if Apple requires a signed archive)
         type: boolean
         default: false
+    secrets:
+      ASC_KEY_P8:
+        required: false
+      ASC_KEY_ID:
+        required: false
+      ASC_ISSUER_ID:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
 
 permissions:
   contents: read
@@ -24,24 +24,37 @@ jobs:
   upload:
     if: github.repository == 'karansag/buzz' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
     environment: testflight
-    env:
-      BUZZ_APP: ${{ inputs.app }}
     concurrency:
       group: testflight
       cancel-in-progress: false
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - name: Refuse an old rerun and choose a rising build number
+      - name: Refuse an old rerun and choose the app and build number
         env:
+          CALLER: ${{ github.workflow_ref }}
           GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          latest=$(gh api '/repos/karansag/buzz/actions/workflows/testflight.yml/runs?event=workflow_dispatch&branch=master&per_page=1' --jq '.workflow_runs[0].id')
-          if [[ "$latest" != "$GITHUB_RUN_ID" ]]; then
-            echo "::error::Start a new TestFlight run on master instead of retrying an older run."
+          case "$CALLER" in
+            karansag/buzz/.github/workflows/testflight-light.yml@refs/heads/master)
+              app=simple; offset=5 ;;
+            karansag/buzz/.github/workflows/testflight-full.yml@refs/heads/master)
+              app=full; offset=6 ;;
+            *)
+              echo "::error::Start TestFlight from the Light or Full workflow on master."
+              exit 1 ;;
+          esac
+          workflow=${CALLER%@*}
+          workflow=${workflow##*/}
+          latest=$(gh api "/repos/karansag/buzz/actions/workflows/$workflow/runs?event=workflow_dispatch&branch=master&per_page=1" \
+            --jq '.workflow_runs[0] | "\(.id):\(.run_number)"')
+          if [[ "$latest" != "$GITHUB_RUN_ID:$GITHUB_RUN_NUMBER" ]]; then
+            echo "::error::Start a new TestFlight run for this app on master."
             exit 1
           fi
-          echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+          echo "BUZZ_APP=$app" >> "$GITHUB_ENV"
+          echo "BUILD_NUMBER=$((offset + GITHUB_RUN_NUMBER)).$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -54,7 +67,7 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: python3 -I ios/testflight.py validate
       - name: Generate the Xcode project
-        working-directory: ${{ inputs.app == 'full' && 'ios/Full' || 'ios/App' }}
+        working-directory: ${{ env.BUZZ_APP == 'full' && 'ios/Full' || 'ios/App' }}
         run: bash ../generate.sh
       - name: Archive without credentials
         if: ${{ !inputs.sign_archive }}

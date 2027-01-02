@@ -16,7 +16,8 @@ has signing and upload permission, no new key is needed.
    If the store name is taken, choose a unique name. The Home Screen
    still says Buzz Full.
 3. Once the reviewed version is on master, follow the [[file:iPhone.org::*Build and upload][TestFlight instructions]]
-   with app =full=. Verify the commit and app before approving. The
+   using *TestFlight — Buzz Full*. Full has its own counter starting at
+   =7.1=. Verify the commit and app before approving. The
    TestFlight page may stay empty until Apple processes the first upload.
 4. When the build appears, open Buzz Full → TestFlight → [[https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-internal-testers][Internal Testing]] → +.
    Create =Buzz Full Internal= with automatic distribution and invite only

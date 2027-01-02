@@ -1,0 +1,25 @@
+name: TestFlight — Buzz Full
+run-name: TestFlight — Buzz Full
+on:
+  workflow_dispatch:
+    inputs:
+      sign_archive:
+        description: Also sign at archive time (only if Apple requires a signed archive)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  upload:
+    if: github.repository == 'karansag/buzz' && github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/testflight.yml
+    with:
+      sign_archive: ${{ inputs.sign_archive }}
+    secrets:
+      ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
