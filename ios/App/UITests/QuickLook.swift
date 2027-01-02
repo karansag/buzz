@@ -8,12 +8,17 @@ extension XCTestCase {
         app.buttons.matching(NSPredicate(format: "label IN {'Done', 'Close'} OR (identifier BEGINSWITH 'QL' AND identifier CONTAINS 'Done')")).firstMatch
     }
 
-    /// The sky of the invented picture is on the screen. The buttons come
-    /// first, over an empty page, so they alone say nothing.
+    /// The chat, with its small copy of the picture, is covered.
+    @MainActor private func coversChat(_ app: XCUIApplication) -> Bool {
+        let field = app.descendants(matching: .any)["composer"].firstMatch
+        return !field.exists || !field.isHittable
+    }
+
+    /// The sky of the invented picture is on the screen. iOS 26 shows the
+    /// buttons first, over an empty page; iOS 27 shows the picture without them.
     @MainActor func quickLookShowsPicture(_ app: XCUIApplication) -> Bool {
-        guard closeButton(app).waitForExistence(timeout: 20) else { return explain(app) }
-        for second in 0..<30 {
-            if let screen = XCUIScreen.main.screenshot().image.cgImage, hasSky(screen) {
+        for second in 0..<40 {
+            if let screen = XCUIScreen.main.screenshot().image.cgImage, hasSky(screen), coversChat(app) {
                 print("Quick Look: the picture is there after \(second) looks")
                 pause() // it may still grow to its place
                 return true
@@ -24,15 +29,20 @@ extension XCTestCase {
     }
 
     @MainActor func quickLookShows(_ text: String, in app: XCUIApplication) -> Bool {
-        guard closeButton(app).waitForExistence(timeout: 20) else { return explain(app) }
         let words = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
-        return words.waitForExistence(timeout: 30) || explain(app)
+        return (words.waitForExistence(timeout: 40) && coversChat(app)) || explain(app)
     }
 
+    /// As the owner would: a tap in the middle brings the buttons back.
     @MainActor func closeQuickLook(_ app: XCUIApplication) {
         let button = closeButton(app)
+        if !button.waitForExistence(timeout: 3) || !button.isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        }
+        if !button.waitForExistence(timeout: 12) { _ = explain(app) }
         button.tap()
-        XCTAssertTrue(button.waitForNonExistence(timeout: 12), "Quick Look did not close")
+        for _ in 0..<12 where coversChat(app) { pause() }
+        XCTAssertFalse(coversChat(app), "The chat is not back")
     }
 
     /// What is there instead. All of it is invented.
