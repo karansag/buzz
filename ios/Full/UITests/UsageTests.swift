@@ -127,11 +127,12 @@ final class UsageTests: XCTestCase {
             if low.frame.maxY <= keyboard.frame.minY && low.isHittable && connect.isHittable { break }
             let start = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
                 .withOffset(CGVector(dx: 0, dy: -28))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -80)), velocity: .slow, thenHoldForDuration: 0.3)
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -80)), withVelocity: .slow, thenHoldForDuration: 0.3)
         }
         XCTAssertTrue(keyboard.exists)
         XCTAssertTrue(connect.isHittable && low.isHittable)
         XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
         XCTAssertLessThanOrEqual(low.frame.maxY, keyboard.frame.minY)
+        picture("pad-settings-keyboard")
     }
 }
