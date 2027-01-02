@@ -12,6 +12,7 @@ struct AgentsPage: View {
         @Bindable var navigator = navigator
         List {
             AgentSections(hub: hub, search: search) { Navigator.Route.chat($0) }
+                .listRowBackground(palette.panel)
         }
         .listStyle(.sidebar)
         .searchable(text: $search, isPresented: $navigator.isFinding, prompt: "Agent or team")
@@ -30,11 +31,14 @@ struct MorePage: View {
 
     var body: some View {
         List {
-            WebTabRows(hub: hub)
-            UsageSection(hub: hub)
-            Section {
-                SettingsButton()
+            Group {
+                WebTabRows(hub: hub)
+                UsageSection(hub: hub)
+                Section {
+                    SettingsButton()
+                }
             }
+            .listRowBackground(palette.panel)
         }
         .buzzTitle("More")
         .buzzPage(palette)

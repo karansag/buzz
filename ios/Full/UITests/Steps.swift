@@ -23,7 +23,16 @@ extension XCTestCase {
     /// Only these pictures leave the runner. `pictures.py` reads the names from
     /// the tests, so write the name here as a plain text.
     @MainActor func picture(_ name: String) {
-        let picture = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        let screen = XCUIScreen.main.screenshot()
+        var data = screen.pngRepresentation
+        // The screen of a turned iPad comes out lying on its side.
+        if XCUIDevice.shared.orientation == .landscapeLeft, let image = screen.image.cgImage, image.height > image.width {
+            let upright = UIImage(cgImage: image, scale: 1, orientation: .left)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            data = UIGraphicsImageRenderer(size: upright.size, format: format).pngData { _ in upright.draw(at: .zero) }
+        }
+        let picture = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
         picture.name = "full-\(name)"
         picture.lifetime = .keepAlways
         add(picture)

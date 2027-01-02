@@ -87,6 +87,20 @@ final class PhoneTests: XCTestCase {
         try XCTSkipIf(pad, "only on the iPhone")
     }
 
+    /// The bar of tabs floats over the list. The last row must come out from under it.
+    @MainActor
+    func testLastRowAboveTheTabs() {
+        let app = launch("overview")
+        defer { app.terminate() }
+        element("alert-Dewdrop", in: app)
+        for _ in 0..<5 { app.swipeUp() }
+        let bar = app.tabBars.firstMatch
+        guard let row = app.cells.allElementsBoundByIndex.last else { return XCTFail("No rows") }
+        XCTAssertGreaterThan(row.frame.maxY, app.frame.midY, "The list is too short to tell")
+        XCTAssertLessThanOrEqual(row.frame.maxY, bar.frame.minY, "places: row \(row.frame), bar \(bar.frame)")
+        picture("phone-overview-end")
+    }
+
     @MainActor
     func testTabsAndTheirPaths() {
         let app = launch("overview")
@@ -113,6 +127,35 @@ final class PhoneTests: XCTestCase {
 
 /// The same on both.
 final class SharedTests: XCTestCase {
+    /// The arrow beside a team's name folds its agents away, and brings them back.
+    @MainActor
+    func testFoldATeam() async throws {
+        let app = launch("overview")
+        defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
+        if isPad { try await turn(app, wide: true) } else { app.tabBars.buttons["Agents"].tap() }
+        let agent = element("agent-Wisp", in: app)
+        // On the iPad the overview beside the list names the team, too.
+        func team() throws -> XCUIElement {
+            try XCTUnwrap(app.staticTexts.matching(identifier: "Illustrations").allElementsBoundByIndex.first { $0.frame.minX < 100 }, "No team in the list")
+        }
+        // It can stand below the screen.
+        for _ in 0..<4 where try team().frame.maxY > app.frame.maxY - 120 {
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150, dy: app.frame.height * 0.7))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -250)))
+        }
+        let edge = agent.frame.maxX
+        // The list may move when it gets shorter.
+        func tapArrow() throws -> String {
+            let name = try team(), frame = name.frame
+            name.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: edge - 22 - frame.minX, dy: frame.height / 2)).tap()
+            return "team \(frame), the list ends at \(edge), screen \(app.frame)"
+        }
+        let places = try tapArrow()
+        XCTAssertTrue(agent.waitForNonExistence(timeout: 12), "The team stays open. \(places)")
+        _ = try tapArrow()
+        element("agent-Wisp", in: app)
+    }
+
     @MainActor
     func testAnswer() {
         let app = launch("exercise")
