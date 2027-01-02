@@ -104,7 +104,7 @@ final class Texts: XCTestCase {
         let message = find(app.descendants(matching: .any)["message-1302"].firstMatch)
         func item(_ kind: XCUIElementQuery, _ part: String) -> XCUIElement { kind.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch }
         for part in ["\\hat\\hat", "\\sqrt{\\sqrt{", "a=\u{338}b"] { _ = find(item(message.images, part)) }
-        for part in ["\\rule", "\\Huge", "yyyy", "雨", " + k"] {
+        for part in ["\\rule", "\\qquad", "yyyy", "雨", " + k"] {
             XCTAssertTrue(item(message.staticTexts, part).exists, "\(part) does not show as written")
             XCTAssertFalse(item(message.images, part).exists, "\(part) is drawn")
         }
