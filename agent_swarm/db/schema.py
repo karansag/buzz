@@ -6,6 +6,26 @@ import sqlite3
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS push_devices (
+    id TEXT PRIMARY KEY, app TEXT NOT NULL, vendor TEXT, name TEXT NOT NULL,
+    environment TEXT NOT NULL, token TEXT NOT NULL, enabled INTEGER NOT NULL,
+    kinds TEXT NOT NULL, registered_at REAL NOT NULL, replaced_by TEXT,
+    last_at REAL, result TEXT, public_key TEXT, key_version INTEGER,
+    UNIQUE(environment, app, token)
+);
+CREATE TABLE IF NOT EXISTS push_changes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, app TEXT NOT NULL,
+    event TEXT NOT NULL, at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_queue (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, device TEXT NOT NULL, event TEXT NOT NULL,
+    kind TEXT NOT NULL, agent TEXT, message INTEGER, question INTEGER, task INTEGER,
+    created REAL NOT NULL, due REAL, tried REAL, result TEXT,
+    UNIQUE(device, event)
+);
+CREATE INDEX IF NOT EXISTS push_due ON push_queue(due) WHERE due IS NOT NULL;
+CREATE INDEX IF NOT EXISTS push_recent ON push_queue(device, tried);
+
 CREATE TABLE IF NOT EXISTS recipients (
     user_id     TEXT PRIMARY KEY,
     tmux_pane   TEXT NOT NULL,
@@ -69,6 +89,7 @@ CREATE TABLE IF NOT EXISTS messages (
     asks        TEXT,
     reply_to    INTEGER,
     notify      INTEGER NOT NULL DEFAULT 0,
+    from_phone  INTEGER NOT NULL DEFAULT 0,
     attachments TEXT,
     client_id   TEXT,
     -- The handle the sender named, kept as it was: renames move `recipient`
@@ -428,6 +449,7 @@ ADDED_COLUMNS = (
     ("messages", "reminder", "INTEGER"),
     ("messages", "in_history", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "typed_at", "REAL"),
+    ("messages", "from_phone", "INTEGER NOT NULL DEFAULT 0"),
     ("messages", "typed_text", "TEXT"),
     ("messages", "typed_session", "TEXT"),
     ("messages", "typed_flavor", "TEXT"),

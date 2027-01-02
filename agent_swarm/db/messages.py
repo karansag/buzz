@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from .. import message_index, search_query, service_credentials
-from . import decisions
+from . import decisions, push
 from .connection import _writes
 
 
@@ -104,6 +104,7 @@ def record_message(
     asks: str | None = None,
     replaces: int | None = None,
     owner_seen: int | None = None,
+    from_phone: bool = False,
 ) -> int:
     """Store a message. `status` is one of MESSAGE_STATUSES. `lineage` is
     the recipient's when a held message is sent (db.held); `sender_lineage`
@@ -138,8 +139,8 @@ def record_message(
     cur = conn.execute(
         "INSERT INTO messages(sender, recipient, requested_recipient, context, content, ts, delivery_error, "
         "attachments, status, client_id, reply_to, reminder, held_since, held_reason, lineage, "
-        "sender_lineage, sender_session, notify, asks, owner_seen) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        "sender_lineage, sender_session, notify, asks, owner_seen, from_phone) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         (
             sender,
             recipient,
@@ -158,12 +159,14 @@ def record_message(
             lineage,
             sender_lineage,
             sender_session,
-            notify, asks, owner_seen,
+            notify, asks, owner_seen, from_phone,
         ),
     )
     message_index.add(conn, cur.lastrowid, content, context)
     if asks and recipient == "owner":
         decisions.marked(conn, cur.lastrowid, sender, asks, now, notify=bool(notify), replaces=replaces)
+    if recipient == "owner" and status == "delivered":
+        push.enqueue(conn, sender, message=cur.lastrowid)
     return int(cur.lastrowid)
 
 
@@ -582,6 +585,7 @@ def _messages(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
 def _message(row: sqlite3.Row) -> dict:
     msg = dict(row)
     msg.pop("owner_seen", None)
+    msg.pop("from_phone", None)
     msg.pop("asks", None)
     msg.pop("typed_text", None)  # the content again, as typed: only the history check reads it
     for key in ("sender_lineage", "sender_session"):  # only a failure notice reads them (db.held)

@@ -1,0 +1,80 @@
+#+title: Phone alerts on the Buzz hub
+
+The hub can send alerts directly to Apple Push Notification service (APNs)
+for Buzz and Buzz Full. The hub starts with phone alerts off. Sending a
+test requires a signed app with push enabled and a registered device.
+A simulator notification alone does not test this connection.
+
+* Set up the hub
+
+Use a separate Apple push key for the two bundle IDs
+=org.karansag.buzz= and =org.karansag.buzz.full=. Keep it on the hub
+machine, outside the checkout, in a private directory owned by the hub
+user. The key must be a regular file owned by that user with mode =0600=.
+Keep the key out of Git, chat, sync services and logs.
+
+Set three variables in the hub's private service configuration.
+
+| Variable                | Value                                    |
+|-------------------------+------------------------------------------|
+| AGENT_SWARM_APNS_KEY    | Absolute path to the private .p8 file    |
+| AGENT_SWARM_APNS_KEY_ID | The push key's ten-character key ID      |
+| AGENT_SWARM_APNS_TEAM   | The Apple developer team's ten-character ID |
+
+Back up the database before the first upgrade. At startup the hub adds
+device, change and queue tables and a phone-origin flag on messages.
+Protect that database and its backups like the other private files of the
+hub. Restart after changing the key or its permissions. Missing settings,
+an unreadable or unsafe key, or a missing dependency leave sending off.
+A ready hub has loaded the key locally. Only a test alert checks whether
+Apple accepts it for that app and environment.
+
+* Choose devices
+
+Open Settings on the phone and turn alerts on. If both apps share a
+vendor ID, the last one turned on takes over. Without a vendor ID they
+can appear as two devices. Up to ten installations can be registered.
+Refreshing a token cannot turn a removed installation back on.
+
+On the dashboard, Settings shows new registrations and token changes
+until acknowledged. Check unexpected changes. You can send a test or
+remove a device. Apple accepting the test does not guarantee delivery.
+
+Listing, switching off and removing devices use the dashboard's owner check. Set
+=AGENT_SWARM_OWNER_LOGINS= to the allowed Tailscale logins. An empty
+list still accepts any tailnet login on the dashboard, but blocks
+registration, preference changes, tests and acknowledgement of changes.
+For these actions use Tailscale Serve with a listed login. Serve sets
+the identity header on proxied requests. The hub trusts loopback, so another local
+program can supply that header too. Programs running as the hub user can
+also read its private files. The installation header on a message or
+task comment only selects which alerts to send. It grants no rights.
+
+* What travels
+
+Apple gets the agent's name, a fixed phrase, an installation UUID, IDs for
+navigation and the open question count. The notification can appear on
+the lock screen. No message body, question text, attachment or task title
+is copied into the alert. The badge is the open count at send time.
+
+The initial app choices include questions, explicit notifications and
+answers after the owner wrote from a registered phone or tablet. The
+answer rule includes the first message back and explicit replies to the
+latest owner message. A task comment counts for the agents it reached.
+Attention alerts are optional. A question and notification about the
+same message share one queue entry per device.
+
+* Delivery limits
+
+The hub commits each attempt before sending. If it stops during delivery
+or loses the reply, it leaves that attempt alone. A failed connection before sending or
+an explicit 429 is retried after a minute, a server error after fifteen
+minutes. Test alerts and summaries are single attempts.
+After thirty alerts to one device in an hour the hub sends one summary
+and suppresses further alerts. Tests count too. Pending alerts expire in
+twelve hours. Removing a device cannot recall a request already in flight.
+A 410 or BadDeviceToken removes the affected registration and leaves
+a notice in Settings. A refreshed
+token is protected from a late response for the old token.
+
+See Apple's [[https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns][request guide]], [[https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns][response guide]] and [[https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns][token authentication guide]].

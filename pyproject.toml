@@ -11,7 +11,9 @@ authors = [
 dependencies = [
     # Security floors also apply to fresh installs outside the checked-in lockfile.
     "anyio>=4.14.2",
+    "cryptography>=46.0.5",
     "fastapi>=0.136.1",
+    "h2>=4.3.0",
     "httpx>=0.28.1",
     "orjson>=3.13.0",
     "pillow>=12.0",

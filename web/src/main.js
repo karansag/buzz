@@ -559,7 +559,7 @@ function App() {
       ${state && html`<${UsageSummary} tabs=${state.tabs || []} />`}
       <span class="live"><span class=${`beacon ${connected ? "" : "down"}`}></span>${connected ? "watching" : "server unreachable"}</span>
       <${ShortcutHelp} />
-      <${Settings} shell=${state?.shell} />
+      <${Settings} changes=${state?.push_changes} shell=${state?.shell} />
       <${Clock} />
       ${STANDALONE && html`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}

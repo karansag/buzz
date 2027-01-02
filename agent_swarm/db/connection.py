@@ -98,6 +98,7 @@ class Connections:
 
     def __init__(self, path: Path):
         self.path = path
+        self.push_enabled = False
         self._local = threading.local()
         # Weak, so a thread's connection closes when the thread ends: the
         # server's worker threads come and go (anyio retires idle ones), and

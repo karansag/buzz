@@ -1326,6 +1326,7 @@ class Hub:
         reply_original: dict | None = None,
         owner_reply_reminder: bool = True,
         owner_seen: int | None = None,
+        from_phone: bool = False,
     ):
         """Deliver a message in `sender`'s name to an agent's pane.
 
@@ -1339,7 +1340,8 @@ class Hub:
             if recipient is None:
                 self.missing_recipient(sender, recipient_id, context, content, files, reply_to, client_id, owner_seen)
             mid, status, err = self.enqueue(sender, recipient, context, content, files, client_id, reply_original,
-                                            owner_reply_reminder=owner_reply_reminder, owner_seen=owner_seen)
+                                            owner_reply_reminder=owner_reply_reminder, owner_seen=owner_seen,
+                                            from_phone=from_phone)
         except Replayed as earlier:
             mid, status, err = self.replayed(earlier.existing)
         except db.WithdrawnMessage:
@@ -1606,6 +1608,7 @@ class Hub:
         owner_reply_reminder: bool = True,
         owner_seen: int | None = None,
         asks: str | None = None,
+        from_phone: bool = False,
     ) -> tuple[int, str, str | None]:
         """Store a message as held, then deliver the agent's queue up to it.
 
@@ -1623,7 +1626,7 @@ class Hub:
             mid = db.record_message(
                 self.conn, sender, recipient["user_id"], context, content, status="held",
                 delivery_error=HELD_QUEUED, attachments=files, client_id=client_id, reply_to=reply_to,
-                reminder=owner_reply_reminder, owner_seen=owner_seen,
+                reminder=owner_reply_reminder, owner_seen=owner_seen, from_phone=from_phone,
                 lineage=(db.get_recipient(self.conn, recipient["user_id"]) or recipient).get("lineage"),
                 sender_lineage=lineage, sender_session=session, asks=asks,
             )

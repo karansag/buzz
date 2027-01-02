@@ -257,6 +257,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             "tabs": [t["name"] for t in extra_tabs()],
             "shell": shell.enabled(),
         }
+        if hub.push:
+            sections["push_changes"] = hub.conn.execute("SELECT COUNT(*) FROM push_changes").fetchone()[0]
         encoded = {key: json_bytes(value) for key, value in sections.items()}
         stamps = {key: hashlib.blake2b(raw, digest_size=8).hexdigest() for key, raw in encoded.items()}
         page, restart_since = landing.look(now)

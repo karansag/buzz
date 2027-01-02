@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request
 from pydantic import ConfigDict, Field
 
 from .. import attachments, db
+from ..db import push
 from ..hub import OWNER, ActorFields, Hub, NOTE_GUIDANCE, read_json, snippet
 
 # A task id in a path, bounded to SQLite's integer range: a larger one is a
@@ -243,6 +244,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         kinds = db.comment_readers(hub.conn, task_id)
         left_out = next((a for a in kinds["assignee"] if a not in readers), None) if kinds and readers == kinds["queen"] else None
 
+        phone = actor == OWNER and push.from_phone(hub.conn, request)
+
         def deliver(reader: str) -> dict:
             # The message itself asks for the answer on the thread, so the usual
             # "reply with buzz send --to owner" reminder is left off. The id
@@ -254,7 +257,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             try:
                 delivery = hub.deliver_as(
                     OWNER, reader, text, f"task #{task_id}", req.attachments,
-                    client_id=client_id, owner_reply_reminder=False,
+                    client_id=client_id, owner_reply_reminder=False, from_phone=phone,
                 )
             except HTTPException as exc:
                 delivery = {"ok": False, "status": "failed", "delivery_error": exc.detail}

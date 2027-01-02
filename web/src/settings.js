@@ -2,6 +2,7 @@ import { html } from "htm/preact";
 import { useRef, useState } from "preact/hooks";
 
 import { BeeSettings } from "./bees.js";
+import { PushDevices } from "./push-devices.js";
 import { Dialog } from "./dialogs.js";
 import { LowBandwidthToggle, useLowBandwidth } from "./low-bandwidth.js";
 import { THEMES, setTheme, useTheme } from "./theme.js";
@@ -24,7 +25,7 @@ function Notifications() {
     }}>enable notifications</button>${error && html` <span role="status">${error}</span>`}</span>`;
 }
 
-function SettingsDialog({ onClose, shell }) {
+function SettingsDialog({ onClose, shell, changes }) {
   const dialog = useRef(null);
   const theme = useTheme();
   return html`<${Dialog} dialogRef=${dialog} className="settings" labelledBy="settings-title" closeOnBackdrop=${true} onClose=${onClose}>
@@ -41,18 +42,19 @@ function SettingsDialog({ onClose, shell }) {
     <div class="settings-row"><h3>Low data</h3><${LowBandwidthToggle} />
       <p>Checks for news every 10 s, loads images and the terminal when you tap them, and does not read aloud by itself.</p></div>
     <div class="settings-row"><h3>Notifications</h3><${Notifications} /></div>
+    ${changes != null && html`<${PushDevices} changes=${changes} />`}
     ${shell && html`<div class="settings-row"><h3>Shell</h3><a class="mini" href="#/shell" onClick=${() => dialog.current.close()}>open the shell</a></div>`}
-    <p class="settings-note">Kept in this browser.</p>
+    <p class="settings-note">Theme, bees and low data are kept in this browser.</p>
     <div class="page-dialog-actions"><button type="button" class="act" onClick=${() => dialog.current.close()}>done</button></div>
   </${Dialog}>`;
 }
 
 // The header's one button for this browser's choices. It says so while low
 // data is on.
-export function Settings({ shell }) {
+export function Settings({ shell, changes }) {
   const [open, setOpen] = useState(false);
   const low = useLowBandwidth();
   return html`<button type="button" class=${`settings-button ${low ? "on" : ""}`} aria-haspopup="dialog"
-      title="Theme, bees, low data, notifications" onClick=${() => setOpen(true)}>settings${low && html`<span> · low data</span>`}</button>
-    ${open && html`<${SettingsDialog} shell=${shell} onClose=${() => setOpen(false)} />`}`;
+      title="Theme, bees, low data, notifications" onClick=${() => setOpen(true)}>settings${changes > 0 && ` · phone changes (${changes})`}${low && html`<span> · low data</span>`}</button>
+    ${open && html`<${SettingsDialog} changes=${changes} shell=${shell} onClose=${() => setOpen(false)} />`}`;
 }

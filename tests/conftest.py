@@ -32,6 +32,7 @@ _roots = ExitStack()
 _home = tempfile.TemporaryDirectory(prefix="buzz-home-")
 _suite.setenv("HOME", _home.name)
 for _var in ("AGENT_SWARM_DB", "AGENT_SWARM_NODE_HOME", "AGENT_SWARM_HANDOFF_DIR",
+             "AGENT_SWARM_APNS_KEY", "AGENT_SWARM_APNS_TEAM", "AGENT_SWARM_APNS_KEY_ID",
              "AGENT_SWARM_CONFIG", "CLAUDE_CONFIG_DIR", "CODEX_HOME",
              "PI_CODING_AGENT_DIR", "ANTIGRAVITY_APP_DATA_DIR"):
     _suite.delenv(_var, raising=False)

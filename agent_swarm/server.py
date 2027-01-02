@@ -20,7 +20,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
-from . import db, service_credentials
+from . import apns, db, service_credentials
 from .db import scan, services
 from .hub import Hub, SnapshotScopeMiddleware
 from .tab_frames import SANDBOX, hide_secrets_in_log
@@ -114,6 +114,8 @@ def create_app(
     db_path: Path = DB_PATH, monitor: bool = True, trust_loopback: bool | None = None
 ) -> FastAPI:
     hub = Hub(db_path, monitor)
+    hub.push = apns.configured() if monitor else None
+    hub.conn.push_enabled = hub.push is not None
     if trust_loopback is None:
         trust_loopback = os.environ.get("AGENT_SWARM_TRUST_LOOPBACK", "1") != "0"
 
@@ -125,6 +127,8 @@ def create_app(
              asyncio.create_task(hub.idle_compact_loop())]
             if monitor else []
         )
+        if hub.push:
+            tasks.append(asyncio.create_task(hub.push.run(hub.conn)))
         try:
             yield
         finally:
@@ -132,6 +136,8 @@ def create_app(
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            if hub.push:
+                await hub.push.close()
 
     app = FastAPI(title="agent-swarm", version="0.1.0", lifespan=lifespan)
     # Tests reach the hub's state (activity registry, nodes, monitor tick) here.
@@ -258,10 +264,11 @@ def create_app(
                 response.headers["Access-Control-Allow-Origin"] = "null"
         return response
 
-    from .routes import agents, dashboard, messages, nodes, shell, tasks, teams, usage, voice, waiting
+    from .routes import agents, dashboard, messages, nodes, push, shell, tasks, teams, usage, voice, waiting
 
     from .routes import scan as scan_routes
 
+    push.register_routes(app, hub, logins)
     for routes in (dashboard, nodes, tasks, teams, messages, agents, usage, voice, waiting, shell, scan_routes):
         routes.register_routes(app, hub)
     return app

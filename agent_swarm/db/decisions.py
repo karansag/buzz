@@ -7,6 +7,8 @@ import time
 import re
 import sqlite3
 import unicodedata
+
+from . import push
 from .connection import _writes
 
 
@@ -153,6 +155,7 @@ def insert(
             key,
         ),
     )
+    push.enqueue(conn, agent, message=mid, question=cur.lastrowid, task=task)
     return cur.lastrowid
 
 

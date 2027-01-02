@@ -264,14 +264,28 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
                 <span class="chat-when">${rel(v.ts,e.now)}${` · ${a.match?plural(a.matches,`match`,`matches`):plural(a.count,`msg`)}`}</span></span>
               <span class="chat-line">${!!v.notify&&Z`<span class="notification-mark" role="img" aria-label="notification" title="Agent notification">🔔</span> `}<b>${v.sender===`owner`?`you`:v.sender}:</b> ${hl(snippet(v.content,W),wordsRe(W))}</span>
             </span>
-          </a>`})}</div>`}`}function usePoll(e,t,i=[],{visible:a=!1}={}){let o=A(e);o.current=e,h(()=>{if(t===null)return;let e=new AbortController,run=()=>{a&&document.hidden||o.current(e.signal)};run();let i=setInterval(run,t);return a&&document.addEventListener(`visibilitychange`,run),()=>{e.abort(),clearInterval(i),a&&document.removeEventListener(`visibilitychange`,run)}},[t,a,...i])}var Ca=`agent-swarm:theme`,wa=[{key:`honey`,label:`Honey`,bar:`#16120c`},{key:`blue`,label:`Blue`,bar:`#0d1520`},{key:`graphite`,label:`Graphite`,bar:`#141415`},{key:`green`,label:`Green`,bar:`#0e1711`},{key:`red`,label:`Red`,bar:`#1a0f10`},{key:`solarized-dark`,label:`Solarized dark`,bar:`#002b36`},{key:`solarized-light`,label:`Solarized light`,bar:`#fdf6e3`}],themeFrom=e=>wa.find(t=>t.key===e)||wa[0],Ta=new EventTarget,Ea=null,current=()=>themeFrom(Ea??readStored(`agent-swarm:theme`));function apply$1(){let{key:e,bar:t}=current();document.documentElement.dataset.theme=e,document.querySelector(`meta[name="theme-color"]`).content=t,Ta.dispatchEvent(new Event(`change`))}function startTheme(){apply$1(),addEventListener(`storage`,e=>{(e.key===`agent-swarm:theme`||e.key===null)&&(Ea=null,apply$1())})}function setTheme(e){try{localStorage.setItem(Ca,e),Ea=null}catch{Ea=e}apply$1()}function onTheme(e){return Ta.addEventListener(`change`,e),()=>Ta.removeEventListener(`change`,e)}function useTheme(){let[e,t]=d(()=>current().key);return h(()=>onTheme(()=>t(current().key)),[]),e}function Notifications(){let[e,t]=d(globalThis.Notification?.permission),[i,a]=d(``),[o,c]=d(!1);return globalThis.__TAURI__?Z`<span>The app shows them.</span>`:globalThis.Notification?e===`granted`?Z`<span>On, while Buzz is in the background.</span>`:e===`denied`?Z`<span>Blocked. Allow them in your browser's site settings.</span>`:Z`<span><button type="button" class="mini" disabled=${o}
+          </a>`})}</div>`}`}function usePoll(e,t,i=[],{visible:a=!1}={}){let o=A(e);o.current=e,h(()=>{if(t===null)return;let e=new AbortController,run=()=>{a&&document.hidden||o.current(e.signal)};run();let i=setInterval(run,t);return a&&document.addEventListener(`visibilitychange`,run),()=>{e.abort(),clearInterval(i),a&&document.removeEventListener(`visibilitychange`,run)}},[t,a,...i])}var label=e=>e.name+` · `+(e.app===`light`?`Buzz`:`Buzz Full`),when$1=e=>new Date(e*1e3).toLocaleString();function PushDevices({changes:e}){let[t,i]=d(null),[a,o]=d(``),[c,u]=d(!1),[m,v]=d(0);h(()=>{let e=!0;return api(`/push/devices`).then(t=>{e&&(t.ok?i(t.body):o(`Could not load devices.`))}),()=>{e=!1}},[e,m]);async function act(e,t,i=`POST`){u(!0);let a=await api(`/push/`+e,{method:i});o(a.ok?t:a.error||`No reply from the hub.`),v(e=>e+1),u(!1)}return Z`<div class="settings-row">
+    <h3>Phone alerts</h3>
+    ${t?.changes.map(e=>Z`<p key=${e.id}>${label(e)} · ${e.event} · ${when$1(e.at)}</p>`)}
+    ${!!t?.changes.length&&Z`<button class="mini" disabled=${c}
+      onClick=${()=>act(`changes/`+t.changes.at(-1).id+`/seen`,`Changes seen.`)}>mark changes seen</button>`}
+    ${t&&!t.devices.length&&Z`<p>Turn on alerts in Buzz on your iPhone or iPad.</p>`}
+    ${t?.devices.map(e=>Z`<p key=${e.id}>
+      <strong>${label(e)}</strong> · ${e.on?`on`:`off`} · ${e.environment}<br />
+      ${e.last_alert?`Last alert `+when$1(e.last_alert.at)+` · `+e.last_alert.result:`No alerts yet`}<br />
+      ${e.on&&t.ready&&Z`<button class="mini" disabled=${c}
+        onClick=${()=>act(`devices/`+e.id+`/test`,`Apple accepted the test.`)}>send a test</button>`}
+      <button class="mini" disabled=${c} onClick=${async()=>{await confirmDialog(`Remove `+label(e)+` from phone alerts?`,{confirmLabel:`remove`})&&await act(`devices/`+e.id,`Device removed.`,`DELETE`)}}>remove</button>
+    </p>`)}
+    ${a&&Z`<p role="status">${a}</p>`}
+  </div>`}var Ca=`agent-swarm:theme`,wa=[{key:`honey`,label:`Honey`,bar:`#16120c`},{key:`blue`,label:`Blue`,bar:`#0d1520`},{key:`graphite`,label:`Graphite`,bar:`#141415`},{key:`green`,label:`Green`,bar:`#0e1711`},{key:`red`,label:`Red`,bar:`#1a0f10`},{key:`solarized-dark`,label:`Solarized dark`,bar:`#002b36`},{key:`solarized-light`,label:`Solarized light`,bar:`#fdf6e3`}],themeFrom=e=>wa.find(t=>t.key===e)||wa[0],Ta=new EventTarget,Ea=null,current=()=>themeFrom(Ea??readStored(`agent-swarm:theme`));function apply$1(){let{key:e,bar:t}=current();document.documentElement.dataset.theme=e,document.querySelector(`meta[name="theme-color"]`).content=t,Ta.dispatchEvent(new Event(`change`))}function startTheme(){apply$1(),addEventListener(`storage`,e=>{(e.key===`agent-swarm:theme`||e.key===null)&&(Ea=null,apply$1())})}function setTheme(e){try{localStorage.setItem(Ca,e),Ea=null}catch{Ea=e}apply$1()}function onTheme(e){return Ta.addEventListener(`change`,e),()=>Ta.removeEventListener(`change`,e)}function useTheme(){let[e,t]=d(()=>current().key);return h(()=>onTheme(()=>t(current().key)),[]),e}function Notifications(){let[e,t]=d(globalThis.Notification?.permission),[i,a]=d(``),[o,c]=d(!1);return globalThis.__TAURI__?Z`<span>The app shows them.</span>`:globalThis.Notification?e===`granted`?Z`<span>On, while Buzz is in the background.</span>`:e===`denied`?Z`<span>Blocked. Allow them in your browser's site settings.</span>`:Z`<span><button type="button" class="mini" disabled=${o}
     title="Notify you when Buzz is in the background"
-    onClick=${async()=>{c(!0);try{t(await Notification.requestPermission()),a(``)}catch{a(`Could not enable notifications`)}finally{c(!1)}}}>enable notifications</button>${i&&Z` <span role="status">${i}</span>`}</span>`:Z`<span>This browser cannot show them here.</span>`}function SettingsDialog({onClose:e,shell:t}){let i=A(null),a=useTheme();return Z`<${Dialog} dialogRef=${i} className="settings" labelledBy="settings-title" closeOnBackdrop=${!0} onClose=${e}>
+    onClick=${async()=>{c(!0);try{t(await Notification.requestPermission()),a(``)}catch{a(`Could not enable notifications`)}finally{c(!1)}}}>enable notifications</button>${i&&Z` <span role="status">${i}</span>`}</span>`:Z`<span>This browser cannot show them here.</span>`}function SettingsDialog({onClose:e,shell:t,changes:i}){let a=A(null),o=useTheme();return Z`<${Dialog} dialogRef=${a} className="settings" labelledBy="settings-title" closeOnBackdrop=${!0} onClose=${e}>
     <h2 id="settings-title">Settings</h2>
     <fieldset class="settings-themes">
       <legend>Theme</legend>
-      ${wa.map(e=>Z`<label key=${e.key} class=${a===e.key?`on`:``}>
-        <input type="radio" name="theme" value=${e.key} checked=${a===e.key} autofocus=${a===e.key}
+      ${wa.map(e=>Z`<label key=${e.key} class=${o===e.key?`on`:``}>
+        <input type="radio" name="theme" value=${e.key} checked=${o===e.key} autofocus=${o===e.key}
           onChange=${()=>setTheme(e.key)} />
         <span class="settings-sample" data-theme=${e.key} aria-hidden="true"><i></i><i></i><i></i><i></i></span>
         <span>${e.label}</span></label>`)}
@@ -280,12 +294,13 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
     <div class="settings-row"><h3>Low data</h3><${LowBandwidthToggle} />
       <p>Checks for news every 10 s, loads images and the terminal when you tap them, and does not read aloud by itself.</p></div>
     <div class="settings-row"><h3>Notifications</h3><${Notifications} /></div>
-    ${t&&Z`<div class="settings-row"><h3>Shell</h3><a class="mini" href="#/shell" onClick=${()=>i.current.close()}>open the shell</a></div>`}
-    <p class="settings-note">Kept in this browser.</p>
-    <div class="page-dialog-actions"><button type="button" class="act" onClick=${()=>i.current.close()}>done</button></div>
-  </${Dialog}>`}function Settings({shell:e}){let[t,i]=d(!1),a=useLowBandwidth();return Z`<button type="button" class=${`settings-button ${a?`on`:``}`} aria-haspopup="dialog"
-      title="Theme, bees, low data, notifications" onClick=${()=>i(!0)}>settings${a&&Z`<span> · low data</span>`}</button>
-    ${t&&Z`<${SettingsDialog} shell=${e} onClose=${()=>i(!1)} />`}`}var Da=`input, select, textarea, [contenteditable], .scope`;function ShortcutsDialog({onClose:e}){let t=A(null);return Z`<${Dialog} dialogRef=${t} className="shortcuts" labelledBy="shortcuts-title" closeOnBackdrop=${!0} onClose=${e}>
+    ${i!=null&&Z`<${PushDevices} changes=${i} />`}
+    ${t&&Z`<div class="settings-row"><h3>Shell</h3><a class="mini" href="#/shell" onClick=${()=>a.current.close()}>open the shell</a></div>`}
+    <p class="settings-note">Theme, bees and low data are kept in this browser.</p>
+    <div class="page-dialog-actions"><button type="button" class="act" onClick=${()=>a.current.close()}>done</button></div>
+  </${Dialog}>`}function Settings({shell:e,changes:t}){let[i,a]=d(!1),o=useLowBandwidth();return Z`<button type="button" class=${`settings-button ${o?`on`:``}`} aria-haspopup="dialog"
+      title="Theme, bees, low data, notifications" onClick=${()=>a(!0)}>settings${t>0&&` · phone changes (${t})`}${o&&Z`<span> · low data</span>`}</button>
+    ${i&&Z`<${SettingsDialog} changes=${t} shell=${e} onClose=${()=>a(!1)} />`}`}var Da=`input, select, textarea, [contenteditable], .scope`;function ShortcutsDialog({onClose:e}){let t=A(null);return Z`<${Dialog} dialogRef=${t} className="shortcuts" labelledBy="shortcuts-title" closeOnBackdrop=${!0} onClose=${e}>
     <div class="shortcuts-head"><h2 id="shortcuts-title">Keyboard shortcuts</h2>
       <button type="button" class="mini" autofocus onClick=${()=>t.current.close()}>close</button></div>
     <div class="shortcuts-groups">
@@ -1512,7 +1527,7 @@ https://github.com/highlightjs/highlight.js/issues/2277`),o=e,a=t),i===void 0&&(
       ${t&&Z`<${UsageSummary} tabs=${t.tabs||[]} />`}
       <span class="live"><span class=${`beacon ${xe?``:`down`}`}></span>${xe?`watching`:`server unreachable`}</span>
       <${ShortcutHelp} />
-      <${Settings} shell=${t?.shell} />
+      <${Settings} changes=${t?.push_changes} shell=${t?.shell} />
       <${Clock} />
       ${bc&&Z`<button type="button" class="reload" title="Reload the dashboard" aria-label="Reload the dashboard"
         onClick=${reloadPage}><span aria-hidden="true">↻</span><span class="reload-word" aria-hidden="true"> reload</span></button>`}

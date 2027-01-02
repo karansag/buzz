@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments, db, service_credentials
 from .waiting import Id, offer
-from ..db import decisions, messages as message_store, questions, services
+from ..db import decisions, messages as message_store, push, questions, services
 from ..db.waiting import asks as ends_with_question
 from ..hub import ActorFields, HELD_QUEUED, Hub, OWNER, Replayed, read_json
 
@@ -550,7 +550,7 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
         return db.search_agent_messages(hub.conn, user_id, q, limit, offset)
 
     @app.post("/owner/send")
-    def owner_send(req: OwnerSendReq, _: None = Depends(hub.require_owner)):
+    def owner_send(req: OwnerSendReq, request: Request, _: None = Depends(hub.require_owner)):
         if req.recipient.startswith(service_credentials.HANDLE_PREFIX):
             raise HTTPException(status_code=403, detail=SERVICE_CANNOT_READ)
         content = _checked_content(req.content, req.attachments)
@@ -570,7 +570,8 @@ def register_routes(app: FastAPI, hub: Hub) -> None:
             return {"ok": status == "delivered", "status": status,
                     "message_id": mid, "delivery_error": err}
         return hub.deliver_as(OWNER, req.recipient, content, req.context, req.attachments, req.client_id,
-                              _reply_original(req.reply_to), owner_seen=req.seen_message_id or 0)
+                              _reply_original(req.reply_to), owner_seen=req.seen_message_id or 0,
+                              from_phone=push.from_phone(hub.conn, request))
 
     @app.post("/attachments")
     async def attachments_upload(request: Request, _: None = Depends(hub.require_owner)):
