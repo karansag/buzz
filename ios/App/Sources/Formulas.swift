@@ -87,7 +87,9 @@ actor Formulas {
     private static let mostPixels: CGFloat = 4_000_000
     /// For the graphics chip.
     private static let longestSide: CGFloat = 16_000
-    private static let trialSize: CGFloat = 2
+    /// The library draws no sign below 6 points. A smaller trial would count
+    /// its roots and raised signs as too large.
+    private static let trialSize: CGFloat = 6
 
     private nonisolated static func draw(_ key: Key) -> Picture? {
         guard let tex = key.formula.drawable, hasSigns(for: tex), key.size.isFinite, key.size > 0 else { return nil }
@@ -99,20 +101,33 @@ actor Formulas {
               width * height * 9 <= mostPixels, max(width, height) * 3 <= longestSide else { return nil }
         guard let (image, layout, edge) = make(key, tex, key.size), let pixels = image.cgImage else { return nil }
         // As the library places it: in the middle, and never lower than half a letter.
+        // Its numbers leave out some ink, such as the 3 of a third root.
         let inside = image.size.height - 2 * edge, drawn = max(layout.ascent + layout.descent, key.size / 2)
         let baseline = (inside - drawn) / 2 + layout.descent + edge
         // Without the room around it, which would push the lines of a text apart.
-        let top = max(0, image.size.height - baseline - layout.ascent - 1), high = layout.ascent + layout.descent + 2
-        let part = CGRect(x: 0, y: top * image.scale, width: CGFloat(pixels.width), height: high * image.scale).integral
-        guard let cut = pixels.cropping(to: part) else { return nil }
+        guard let rows = inkRows(pixels),
+              let cut = pixels.cropping(to: CGRect(x: 0, y: rows.lowerBound, width: pixels.width, height: rows.count)) else { return nil }
         return Picture(image: cut, scale: image.scale, width: image.size.width,
-                       baseline: (part.minY + CGFloat(cut.height)) / image.scale - (image.size.height - baseline), takesColor: key.color == nil)
+                       baseline: baseline - CGFloat(pixels.height - rows.upperBound) / image.scale, takesColor: key.color == nil)
+    }
+
+    /// The rows from the first to the last that are not empty, from the top.
+    private nonisolated static func inkRows(_ image: CGImage) -> Range<Int>? {
+        let (width, height) = (image.width, image.height)
+        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return nil }
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let data = canvas.data else { return nil }
+        let bytes = UnsafeRawBufferPointer(start: data, count: width * height)
+        func hasInk(_ row: Int) -> Bool { bytes[(row * width)..<((row + 1) * width)].contains { $0 != 0 } }
+        guard let first = (0..<height).first(where: hasInk), let last = (0..<height).last(where: hasInk) else { return nil }
+        return first..<(last + 1)
     }
 
     private nonisolated static func make(_ key: Key, _ tex: String, _ size: CGFloat) -> (image: UIImage, layout: MathImage.LayoutInfo, edge: CGFloat)? {
         var math = MathImage(latex: tex, fontSize: size, textColor: key.color ?? .black, labelMode: key.formula.display ? .display : .text, textAlignment: .left)
         // Room for a slanted letter, and for a low sign that the library moves down.
-        let edge = size / 4
+        let edge = size / 2
         math.contentInsets = UIEdgeInsets(top: edge, left: 1, bottom: edge, right: 1)
         let (error, image, layout) = math.asImage()
         guard error == nil, let image, let layout, layout.ascent.isFinite, layout.descent.isFinite,

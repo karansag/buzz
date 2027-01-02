@@ -39,4 +39,10 @@ import Testing
     @Test func aSignInTwoPartsBecomesOne() {
         #expect(drawable("a=\u{338}b").map { Array($0.unicodeScalars) } == ["a", "\u{2260}", "b"])
     }
+
+    @Test func aRootWithANumberAndALowSignInsideAWord() {
+        let text = Markdown("West: $w$, $\\sqrt[3]{x}$ of H\\(_2\\)O")
+        guard case .paragraph(let runs)? = text.blocks.first else { Issue.record("no paragraph"); return }
+        #expect(runs.compactMap { $0.math?.drawable } == ["w", "\\sqrt[3]{x}", "_2"])
+    }
 }

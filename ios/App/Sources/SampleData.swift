@@ -167,7 +167,7 @@
 
             $$\int_0^{24} r(t)\,dt = \sqrt{\frac{a^2 + b^2}{2}}$$
 
-            - West: $w \approx 12.5$
+            - West: $w \approx 12.5$, $\sqrt[3]{x}$ of H\(_2\)O
             - A long one $S = a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11}$ inside
 
             | Meadow | Mean |
