@@ -119,7 +119,6 @@ struct Bubble: View {
     /// Show the message that this one answers.
     var openReply: (() -> Void)?
     @Environment(\.buzz) private var palette
-    @State private var pull: CGFloat = 0
 
     var body: some View {
         let simple = MessageText.isSimple(text)
@@ -138,7 +137,7 @@ struct Bubble: View {
                     }
                 }
             }
-            if let reply { quoteLine(reply) }
+            if let reply { QuoteLine(reply: reply, open: openReply) }
             if text.isEmpty {
                 // Only files, or words that are still to come.
             } else if simple {
@@ -161,39 +160,7 @@ struct Bubble: View {
         .overlay {
             if !mine { RoundedRectangle(cornerRadius: 10).strokeBorder(palette.line) }
         }
-        .contextMenu {
-            if let answer {
-                Button("Reply", systemImage: "arrowshape.turn.up.left") { answer(false) }
-                Button("Quote", systemImage: "text.quote") { answer(true) }
-            }
-            Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
-        }
-        // A swipe to the right answers, as in Messages. Only a clearly
-        // sideways pull, so the list still scrolls.
-        .offset(x: pull)
-        .background(alignment: .leading) {
-            if pull > 0 {
-                Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(palette.accent)
-                    .opacity(min(1, pull / Self.enough)).padding(.leading, 4)
-            }
-        }
-        .simultaneousGesture(answer == nil ? nil : DragGesture(minimumDistance: 24)
-            .onChanged { drag in
-                let sideways = drag.translation.width > 2 * abs(drag.translation.height)
-                pull = sideways ? min(max(drag.translation.width, 0), Self.enough * 1.3) : 0
-            }
-            .onEnded { _ in
-                if pull >= Self.enough { answer?(false) }
-                withAnimation(.snappy) { pull = 0 }
-            })
-        .sensoryFeedback(.impact, trigger: pull >= Self.enough) { _, reached in reached }
-        .accessibilityActions {
-            if let answer {
-                Button("Reply") { answer(false) }
-                Button("Quote") { answer(true) }
-            }
-            if let openReply, reply != nil { Button("Show the message it answers", action: openReply) }
-        }
+        .answering(answer, copy: text, openReply: reply == nil ? nil : openReply)
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
         // Lists, tables, links and code stay apart for VoiceOver; so does a
@@ -202,28 +169,7 @@ struct Bubble: View {
         .accessibilityLabel(by, isEnabled: !grouped)
     }
 
-    private static let enough: CGFloat = 64
-
     private var grouped: Bool { MessageText.isSimple(text) && (reply == nil || openReply == nil) }
-
-    /// Who and what this one answers. A tap shows it, when it can be found.
-    @ViewBuilder private func quoteLine(_ reply: Message.Quote) -> some View {
-        let line = HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
-            Text("\(Text(reply.sender == Message.owner ? "You" : reply.sender).bold())\(reply.text.isEmpty ? "" : ": " + MessageText.line(reply.text))")
-        }
-        .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
-        .padding(.leading, 8)
-        .overlay(alignment: .leading) { Rectangle().fill(palette.line).frame(width: 2) }
-        .accessibilityLabel("Reply to \(reply.sender == Message.owner ? "you" : reply.sender): \(MessageText.line(reply.text))")
-        if let openReply {
-            Button(action: openReply) { line.contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("quote-\(reply.id)")
-        } else {
-            line
-        }
-    }
 
     private var author: some View {
         Text(by).font(.subheadline.bold())
@@ -232,5 +178,85 @@ struct Bubble: View {
     private var timestamp: some View {
         Text(date, format: .dateTime.month(.abbreviated).day().hour().minute())
             .font(.caption).foregroundStyle(palette.textDim)
+    }
+}
+
+/// Who and what a message answers. A tap shows it, when it can be found.
+struct QuoteLine: View {
+    let reply: Message.Quote
+    var open: (() -> Void)?
+    @Environment(\.buzz) private var palette
+
+    var body: some View {
+        let who = reply.sender == Message.owner ? "You" : reply.sender
+        let line = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "arrowshape.turn.up.left").accessibilityHidden(true)
+            Text("\(Text(who).bold())\(reply.text.isEmpty ? "" : ": " + MessageText.line(reply.text))")
+        }
+        .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
+        .padding(.leading, 8)
+        .overlay(alignment: .leading) { Rectangle().fill(palette.line).frame(width: 2) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Reply to \(who == "You" ? "you" : who): \(MessageText.line(reply.text))")
+        if let open {
+            Button(action: open) { line.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("quote-\(reply.id)")
+        } else {
+            line
+        }
+    }
+}
+
+extension View {
+    /// Reply, Quote and Copy in the long-press menu, a swipe to the right,
+    /// and the same as VoiceOver actions. `answer` nil: only Copy.
+    func answering(_ answer: ((_ quoting: Bool) -> Void)?, copy text: String, openReply: (() -> Void)? = nil) -> some View {
+        modifier(Answering(answer: answer, text: text, openReply: openReply))
+    }
+}
+
+private struct Answering: ViewModifier {
+    let answer: ((_ quoting: Bool) -> Void)?
+    let text: String
+    let openReply: (() -> Void)?
+    @Environment(\.buzz) private var palette
+    @State private var pull: CGFloat = 0
+    private static let enough: CGFloat = 64
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                if let answer {
+                    Button("Reply", systemImage: "arrowshape.turn.up.left") { answer(false) }
+                    Button("Quote", systemImage: "text.quote") { answer(true) }
+                }
+                Button("Copy message", systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+            }
+            // As in Messages. Only a clearly sideways pull, so the list still scrolls.
+            .offset(x: pull)
+            .background(alignment: .leading) {
+                if pull > 0 {
+                    Image(systemName: "arrowshape.turn.up.left.fill").foregroundStyle(palette.accent)
+                        .opacity(min(1, pull / Self.enough)).padding(.leading, 4)
+                }
+            }
+            .simultaneousGesture(answer == nil ? nil : DragGesture(minimumDistance: 24)
+                .onChanged { drag in
+                    let sideways = drag.translation.width > 2 * abs(drag.translation.height)
+                    pull = sideways ? min(max(drag.translation.width, 0), Self.enough * 1.3) : 0
+                }
+                .onEnded { _ in
+                    if pull >= Self.enough { answer?(false) }
+                    withAnimation(.snappy) { pull = 0 }
+                })
+            .sensoryFeedback(.impact, trigger: pull >= Self.enough) { _, reached in reached }
+            .accessibilityActions {
+                if let answer {
+                    Button("Reply") { answer(false) }
+                    Button("Quote") { answer(true) }
+                }
+                if let openReply { Button("Show the message it answers", action: openReply) }
+            }
     }
 }
