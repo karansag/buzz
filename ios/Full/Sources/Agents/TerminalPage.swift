@@ -73,10 +73,15 @@ struct TerminalBar: View {
                 // It stays on while a line goes, so the keyboard stays up; a second send is refused.
                 TerminalField(text: $field.line, placeholder: "Type into \(agent)'s terminal", color: UIColor(palette.termFg)) { send(input) }
                     .frame(minHeight: 36)
-                Button("Enter") { send(input) }
+                let off = input.isBusy || input.line.trimmingCharacters(in: .whitespaces).isEmpty
+                Button { send(input) } label: {
+                    // Dark on the light green of the dark themes, white on the dark green of the
+                    // light one; dim on the grey of a button that is off.
+                    Text("Enter").foregroundStyle(off ? palette.textDim : palette.onAccent)
+                }
                     .buttonStyle(.borderedProminent)
                     .tint(palette.typed)
-                    .disabled(input.isBusy || input.line.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(off)
                     .accessibilityIdentifier("terminal-enter")
             }
             .padding(.horizontal, 10)
@@ -123,6 +128,7 @@ private struct TerminalField: UIViewRepresentable {
         field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: 16, weight: .regular))
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.required, for: .vertical)
         field.accessibilityIdentifier = "terminal-field"
         field.delegate = context.coordinator
         field.addTarget(context.coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
@@ -135,6 +141,12 @@ private struct TerminalField: UIViewRepresentable {
         field.placeholder = placeholder
         field.accessibilityLabel = placeholder
         field.textColor = color
+    }
+
+    /// One line high: offered the whole page, a UITextField takes it all and
+    /// covers the screen above the bar.
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView field: UITextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? field.intrinsicContentSize.width, height: max(36, field.intrinsicContentSize.height))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }

@@ -33,8 +33,23 @@ final class AgentTests: XCTestCase {
         element("key-C-c", in: app)
         element("key-Escape", in: app)
         let field = element("terminal-field", in: app)
+        // The screen's last line stays above the bar, not covered by the field.
+        // Its text, not the scroll view: that one may go on behind the bar.
+        let screen = element("screen-text", in: app)
+        let lines = screen.staticTexts.firstMatch
+        let keys = element("key-Escape", in: app)
+        func screenIsSeen(_ when: String) {
+            XCTAssertTrue(lines.waitForExistence(timeout: 5), "no screen text \(when)")
+            XCTAssertTrue(lines.isHittable, "screen text not hittable \(when)")
+            XCTAssertLessThanOrEqual(lines.frame.maxY, keys.frame.minY, "last line under the bar \(when)")
+            XCTAssertGreaterThan(screen.frame.height, 80, "screen only \(screen.frame.height) high \(when)")
+            XCTAssertLessThan(field.frame.height, 80, "field \(field.frame.height) high \(when)")
+        }
+        screenIsSeen("without the keyboard")
         type("echo \"it's\" -- ok", into: field, in: app)
         XCTAssertEqual(field.value as? String, "echo \"it's\" -- ok")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        screenIsSeen("with the keyboard")
         if isPad { picture("pad-terminal") } else { picture("phone-terminal") }
     }
 

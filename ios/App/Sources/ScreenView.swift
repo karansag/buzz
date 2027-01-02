@@ -48,6 +48,7 @@ struct ScreenView: View {
                 .environment(\.layoutDirection, .leftToRight)
                 .defaultScrollAnchor(.bottomLeading)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("screen-text")
                 .background(palette.termBg)
                 .simultaneousGesture(
                     MagnifyGesture()
