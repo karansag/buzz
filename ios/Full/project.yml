@@ -69,6 +69,7 @@ targets:
     sources:
       - path: UITests
       - path: ../App/UITests/QuickLook.swift
+      - path: Sources/Shell/Navigator.swift
     dependencies:
       - target: BuzzFull
     settings:

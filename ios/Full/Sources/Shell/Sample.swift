@@ -49,6 +49,11 @@
                     hub.start()
                 }
                 .task { if name == "exercise-files" { await hub.addSampleFiles() } }
+                // XCTest waits for animations before tapping the underlying button.
+                // Request Settings as soon as dismissal starts in this sample.
+                .onChange(of: navigator.showsWebsite) { _, showing in
+                    if name == "website-settings", !showing { navigator.showsSettings = true }
+                }
         }
     }
 #endif
