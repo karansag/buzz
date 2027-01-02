@@ -140,6 +140,13 @@ def test_packaged_metadata(tmp_path):
     (tmp_path / "Assets.car").touch()
     manifest = tmp_path / "PrivacyInfo.xcprivacy"
     manifest.write_bytes((app / manifest.name).read_bytes())
+    licenses = tmp_path / "Licenses.txt"
+    licenses.write_bytes((app / "Sources" / licenses.name).read_bytes())
+    fonts = tmp_path / "SwiftMath_SwiftMath.bundle/mathFonts.bundle"
+    fonts.mkdir(parents=True)
+    parts = [fonts / "latinmodern-math.otf", fonts / "latinmodern-math.plist"]
+    for part in parts:
+        part.touch()
     plist = tmp_path / "Info.plist"
     plist.write_bytes(plistlib.dumps(info))
     check_archive.check(tmp_path, "12.2")
@@ -150,6 +157,12 @@ def test_packaged_metadata(tmp_path):
         with pytest.raises(SystemExit, match="Archive check failed"):
             check_archive.check(tmp_path, "12.2")
     plist.write_bytes(plistlib.dumps(info))
+    for part, text in [*((p, "font for formulas") for p in parts), (licenses, "licences")]:
+        kept = part.read_bytes()
+        part.unlink()
+        with pytest.raises(SystemExit, match=text):
+            check_archive.check(tmp_path, "12.2")
+        part.write_bytes(kept)
     manifest.write_bytes(manifest.read_bytes().replace(b"CA92.1", b"other"))
     with pytest.raises(SystemExit, match="UserDefaults"):
         check_archive.check(tmp_path, "12.2")
