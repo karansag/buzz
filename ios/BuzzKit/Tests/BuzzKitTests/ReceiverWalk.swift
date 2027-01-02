@@ -272,8 +272,11 @@ import Testing
                 let copy = root.appending(path: "\(ends.value.count)")
                 // The state is saved beside the main thread: a file can go while it
                 // is copied. Half a disk would look like a lost text.
-                while FileManager.default.fileExists(atPath: live.path) {
-                    do { try FileManager.default.copyItem(at: live, to: copy); break } catch { try? FileManager.default.removeItem(at: copy) }
+                for attempt in 1...100 {
+                    do { try FileManager.default.copyItem(at: live, to: copy); break } catch {
+                        try? FileManager.default.removeItem(at: copy)
+                        if attempt == 100 { Issue.record("the disk of \(one) could not be copied: \(error)"); return }
+                    }
                 }
                 ends.value.append(Phone(phone, copy))
             }
