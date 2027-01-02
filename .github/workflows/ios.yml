@@ -44,6 +44,22 @@ jobs:
         id: test
         working-directory: ios/App
         run: |
+          mkdir "$RUNNER_TEMP/samples"
+          (
+            while true; do
+              pid=$(pgrep -nx Buzz || true)
+              if [[ -n "$pid" ]]; then
+                # Its line stands between the steps of the test in the log.
+                at=$(date -u +%H%M%S)
+                # Is it the app, or the Mac? Names only, no arguments.
+                echo "SAMPLE $at$(uptime | sed 's/.*load/ load/') busiest: $(ps -Aceo pcpu,comm -r | sed -n 2,4p | tr '\n' ';')"
+                sample "$pid" 2 20 -mayDie -file "$RUNNER_TEMP/samples/$at.txt" >/dev/null 2>&1 || sleep 1
+              else
+                sleep 1
+              fi
+            done
+          ) &
+          sampler=$!
           red=0
           for device in 'iPhone 17' 'iPad (A16)'; do
             scope=-skip-testing:BuzzUITests/Tablet
@@ -52,6 +68,7 @@ jobs:
               -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
               -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
           done
+          kill "$sampler" || true
           exit $red
       # After a red test, too: the pictures show what went wrong.
       - name: Export only the named sample pictures
@@ -71,11 +88,19 @@ jobs:
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
+      # Names of functions of a debug build with invented data.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: success() || steps.test.outcome == 'failure'
+        with:
+          name: samples
+          path: ${{ runner.temp }}/samples/*.txt
+          if-no-files-found: warn
+          retention-days: 2
 
   full:
     if: github.repository == 'karansag/buzz'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
