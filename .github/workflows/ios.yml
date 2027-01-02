@@ -2,7 +2,7 @@ name: iOS simulator
 on:
   push:
     branches: ['**']
-    paths: ['ios/**']
+    paths: ['ios/**', '.github/workflows/ios.yml']
 
 permissions:
   contents: read
