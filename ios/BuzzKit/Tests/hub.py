@@ -185,5 +185,6 @@ async def outer(scope, receive, send):
 # A port of its own, so never the one of a hub in use.
 listener = socket.socket()
 listener.bind(("127.0.0.1", 0))
+listener.listen()  # A test can connect as soon as it sees the URL, before uvicorn starts.
 print(json.dumps({"url": f"http://127.0.0.1:{listener.getsockname()[1]}"}), flush=True)
 uvicorn.Server(uvicorn.Config(outer, log_level="critical", lifespan="off")).run(sockets=[listener])

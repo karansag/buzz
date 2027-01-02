@@ -30,6 +30,25 @@ private let url = ProcessInfo.processInfo.environment["BUZZKIT_TEST_HUB"]
         return hub
     }
 
+    #if canImport(FoundationNetworking)
+    /// Sweep across the end of a local GET. Either the reply or cancellation
+    /// may win, but both must return and leave the session usable.
+    @Test func cancelWhileReceiving() async throws {
+        let network = NetworkTransport(), request = HubRequest(path: "/_test")
+        for i in 0..<128 {
+            let read = Task { try await network.send(request, to: address) }
+            try await Task.sleep(for: .microseconds(200 + (i % 24) * 125))
+            read.cancel()
+            do {
+                let reply = try await read.value
+                #expect(reply.status == 200)
+            } catch is CancellationError {}
+            catch let error as URLError where error.code == .cancelled {}
+        }
+        #expect(try await network.send(request, to: address).status == 200)
+    }
+    #endif
+
     @Test func stateChatAndScreen() async throws {
         try await Hub.check(address)
         let hub = await live()
