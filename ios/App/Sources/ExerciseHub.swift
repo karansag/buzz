@@ -24,11 +24,14 @@
         private let listen: Bool
         /// Refuses a recording, and hears it later. Takes only replies to comment 70.
         private let late: Bool
+        /// A long chat, given by parts (`passage-pages`, `passage-end`).
+        private let pages: Int
 
         init(_ sample: String) {
             busy = sample == "exercise-voice-slow" ? 15 : 1
             listen = sample == "exercise-listen"
             late = sample == "exercise-late"
+            pages = sample.hasPrefix("passage-") ? 200 : 0
             if late { comments = [["id": 70, "author": "Almanac", "body": "Which meadow comes first?", "created_at": Date.now.timeIntervalSince1970 - 300]] }
         }
 
@@ -126,6 +129,19 @@
                         "stamps": state.mapValues { _ in "\(messages.count)-\(comments.count)" },
                     ]) { old, _ in old })
             case "/api/chats": return try reply(["chats": []])
+            case "/api/agents/Dewdrop/messages" where pages > 0:
+                // Like the hub: 40 at a time, from a chat of `pages` messages.
+                var asked: [String: Int] = [:]
+                for item in URLComponents(string: request.path)?.queryItems ?? [] { asked[item.name] = item.value.flatMap { Int($0) } }
+                let all = Array(1...pages)
+                let part: [Int] = if let id = asked["around"] { all.filter { $0 > id - 20 && $0 <= id + 20 } }
+                    else if let id = asked["after"] { Array(all.filter { $0 > id }.prefix(40)) }
+                    else { Array(all.filter { $0 < asked["before"] ?? .max }.suffix(40)) }
+                let more = asked["after"] == nil ? part.first ?? 1 > 1 : part.last ?? pages < pages
+                return try reply(["has_more": more, "messages": part.map { id -> Row in
+                    ["id": id, "sender": "Dewdrop", "recipient": "owner", "content": "Bed \(id) has water." + (id % 7 == 0 ? "\n\nIts soil is dark.\n\nIts seeds are in." : ""),
+                     "ts": Date.now.timeIntervalSince1970 - 900_000 + Double(id) * 600, "rev": id, "status": "delivered"]
+                }])
             case "/api/agents/Dewdrop/messages":
                 return try reply(["messages": messages, "has_more": false])
             case "/tasks/42/comments":

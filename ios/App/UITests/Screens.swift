@@ -366,6 +366,42 @@ final class Tablet: XCTestCase {
         }
     }
 
+    /// Earlier ones come in above, later ones below: what is in sight stays there.
+    @MainActor
+    func testPassageLoadsMore() async throws {
+        let app = launch("passage-pages")
+        defer { app.terminate() }
+        let all = app.descendants(matching: .any)
+        _ = element("passage-80", in: app)
+        try await Task.sleep(for: .seconds(3))
+        for (name, edge, next) in [("Earlier messages", 61, 60), ("Later messages", 100, 101)] {
+            let button = app.buttons[name].firstMatch, row = all["message-\(edge)"].firstMatch
+            for _ in 0..<20 where !button.exists || !button.isHittable {
+                if edge == 61 { app.swipeDown() } else { app.swipeUp() }
+            }
+            try await Task.sleep(for: .seconds(2))
+            let before = row.frame.minY
+            button.tap()
+            XCTAssertTrue(all["message-\(next)"].firstMatch.waitForExistence(timeout: 12), "Nothing came")
+            try await Task.sleep(for: .seconds(2))
+            print("EDGE \(name): \(before) to \(row.frame.minY)")
+            XCTAssertEqual(row.frame.minY, before, accuracy: 5, name)
+        }
+    }
+
+    /// The newest message cannot stand in the middle. It is in sight, and a finger wins at once.
+    @MainActor
+    func testPassageAtTheEnd() async throws {
+        let app = launch("passage-end")
+        defer { app.terminate() }
+        let marked = element("passage-200", in: app)
+        app.swipeDown()
+        try await Task.sleep(for: .seconds(3))
+        let moved = marked.exists ? marked.frame.minY : .infinity
+        print("END after the swipe: \(moved) of \(app.frame.height)")
+        XCTAssertGreaterThan(moved, app.frame.height, "It came back to the message")
+    }
+
     /// The chat around an older message: its lines are not as wide as the screen.
     @MainActor
     func testPassageOnAWideScreen() async throws {

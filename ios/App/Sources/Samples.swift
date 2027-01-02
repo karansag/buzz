@@ -42,7 +42,7 @@
                     }
                     // An interrupted switch test cannot affect other sample screens.
                     .defaultAppStorage(UserDefaults(suiteName: "BuzzUsageSample")!)
-            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-voice-slow", "exercise-late", "exercise-listen", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files", "exercise-tasks":
+            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-voice-slow", "exercise-late", "exercise-listen", "exercise-silent", "exercise-resize", "passage-pages", "passage-end", "files", "light-files", "stuck-files", "exercise-tasks":
                 Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
@@ -123,6 +123,10 @@
                     SampleChat(hub: hub)
                 } else if name == "exercise-thread" || name == "exercise-late" {
                     NavigationStack { ThreadView(hub: hub, id: 42) }
+                } else if name.hasPrefix("passage-") {
+                    NavigationStack {
+                        PassageFrame(hub: hub, agent: "Dewdrop", target: name == "passage-end" ? 200 : 80) { MessageRow(hub: hub, message: $0, showTime: true) }
+                    }
                 } else if name == "exercise-tasks" {
                     Home(hub: hub, tab: .tasks, changeHub: {})
                 } else {

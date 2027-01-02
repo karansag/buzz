@@ -43,11 +43,7 @@ struct PassageFrame<Row: View>: View {
                             // Each row is as wide as the page. Were only the column in the
                             // middle, a turn would leave it at its old place sideways.
                             .readingWidth(860)
-                            .onGeometryChange(for: CGFloat?.self) {
-                                message.id == target ? $0.frame(in: .scrollView).midY : nil
-                            } action: { middle in
-                                if let middle { spot.middle = middle }
-                            }
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { spot.rows[message.id] = $0 }
                             .id(message.id)
                     }
                     if passage.hasNewer {
@@ -64,7 +60,6 @@ struct PassageFrame<Row: View>: View {
                 .scrollTargetLayout()
                 .padding()
             }
-            // It also holds the place when earlier messages come in above.
             .scrollPosition(id: $place, anchor: .center)
             .task { await passage.open() }
             // Also when the first load came only by "Try again".
@@ -74,8 +69,13 @@ struct PassageFrame<Row: View>: View {
                 findTarget(proxy)
             }
             .onScrollPhaseChange { _, phase in if phase == .interacting { goOn() } }
-            .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                spot.height = size.height
+            // Earlier messages came in above: what the owner sees stays where it is.
+            .onChange(of: messages.first?.id) { old, _ in
+                guard old != nil, let (row, anchor) = spot.visible() else { return }
+                proxy.scrollTo(row, anchor: anchor)
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { page in
+                spot.page = page
                 if passage.messages.contains(where: { $0.id == target }) { findTarget(proxy) }
             }
         }
@@ -101,7 +101,7 @@ struct PassageFrame<Row: View>: View {
             var good = 0
             for _ in 0..<12 where good < 2 {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-                if let middle = spot.middle, abs(middle / max(spot.height, 1) - 0.5) < 0.15 {
+                if let row = spot.rows[target], abs(row.midY - spot.page.midY) < 0.15 * spot.page.height {
                     good += 1
                 } else {
                     good = 0
@@ -112,8 +112,19 @@ struct PassageFrame<Row: View>: View {
     }
 }
 
-/// Where the message stands. It changes with each scroll, so it draws nothing.
+/// Where the page and its rows stand. It changes with each scroll, so it draws nothing.
 @MainActor private final class Spot {
-    var middle: CGFloat?
-    var height: CGFloat = 0
+    var page = CGRect.zero
+    var rows: [Int: CGRect] = [:]
+
+    /// A row in sight, and the anchor that puts it where it is now: the same
+    /// part of the row and of the page lie on each other.
+    func visible() -> (Int, UnitPoint)? {
+        let free = rows.mapValues { page.height - $0.height }
+        let seen = rows.filter { $0.value.maxY > page.minY && $0.value.minY < page.maxY && abs(free[$0.key] ?? 0) > 20 }
+        // Best one that is there in full. Of a longer one its middle part is.
+        let whole = seen.filter { page.minY <= $0.value.minY && $0.value.maxY <= page.maxY }
+        guard let (id, row) = (whole.isEmpty ? seen : whole).min(by: { $0.key < $1.key }), let space = free[id] else { return nil }
+        return (id, UnitPoint(x: 0.5, y: (row.minY - page.minY) / space))
+    }
 }
