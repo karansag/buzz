@@ -128,9 +128,16 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
             // The app ended while the owner spoke. What was said until then is there.
             if size(recording) > 0 { update(recording.id) { $0.state = .waiting } } else { drop(recording) }
         }
-        let known = Set(recordings.map { $0.id + ".aac" })
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: sounds.path)) ?? [] where name.hasSuffix(".aac") && !known.contains(name) {
-            try? FileManager.default.removeItem(at: sounds.appending(path: name))
+        // Sounds without a note. One whose note cannot be read now stays: the
+        // next start may read it. But not longer than the others.
+        let known = Set(recordings.map(\.id)), names = (try? FileManager.default.contentsOfDirectory(atPath: sounds.path)) ?? []
+        for name in names where name.hasSuffix(".aac") {
+            let id = String(name.dropLast(4)), sound = sounds.appending(path: name)
+            guard !known.contains(id) else { continue }
+            let date = try? FileManager.default.attributesOfItem(atPath: sound.path)[.modificationDate] as? Date
+            if names.contains(id + ".json"), let date, Date.now.timeIntervalSince(date) < Self.keeps { continue }
+            try? FileManager.default.removeItem(at: sound)
+            try? storage.remove(id + ".json")
         }
     }
 
@@ -482,7 +489,7 @@ extension Hub {
                 let start = drafts.putBack(whole, heard: recording.id)
                 dictation.didPlace(recording, cursor: start + next.cursor)
             }
-            guard drafts.problem == nil else { return false }
+            guard drafts.isSaved(item.destination) else { return false }
             outbox.remove(item.id)
             return true
         }
@@ -510,7 +517,7 @@ extension Hub {
             drafts[destination] = draft
             dictation.didPlace(recording, cursor: next.cursor)
         }
-        return drafts.problem == nil
+        return drafts.isSaved(destination)
     }
 }
 

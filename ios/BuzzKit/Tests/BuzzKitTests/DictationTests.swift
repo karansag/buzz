@@ -275,6 +275,58 @@ import Testing
         await hub.pause()
     }
 
+    /// Found by a second reader: a good save of another draft is no news about this one.
+    @Test func anotherDraftCannotClearTheOnlyCopyOfSpeech() async throws {
+        let app = open(.still), place = folder.url.appending(path: "drafts").appending(path: stoat.fileName)
+        await eventually("live") { app.connection == .live }
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true) // only this draft cannot be saved
+        await app.dictation.start(for: stoat)
+        app.dictation.stop()
+        await eventually("in the field") { app.drafts[stoat].text == "the dusk visits" }
+        app.drafts[.agent("otter")].text = "Other"
+        app.dictation.wake()
+        #expect(app.drafts.problem != nil && app.dictation.recordings.count == 1 && files.count == 2)
+        // The other way round, too: this problem does not keep the sound of another draft.
+        await app.dictation.start(for: .agent("otter"))
+        app.dictation.stop()
+        await eventually("the other one") { app.drafts[.agent("otter")] == Draft("Other the dusk visits") }
+        #expect(app.dictation.recordings.map(\.destination) == [stoat] && files.count == 2)
+        await app.pause()
+
+        // The app ends here: the words come again from their note, without a new request.
+        try FileManager.default.removeItem(at: place)
+        let again = open(.still)
+        await eventually("again") { again.drafts[stoat].text == "the dusk visits" }
+        #expect(again.drafts.problem == nil && files.isEmpty && sent.count == 2)
+        await again.pause()
+    }
+
+    /// The device has room again: the next good save takes the others along.
+    @Test func aGoodSaveTriesTheOthersAgain() throws {
+        let first = hub(fake, folder: folder.url), place = folder.url.appending(path: "drafts").appending(path: stoat.fileName)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        first.drafts[stoat].text = "One"
+        first.drafts[.agent("otter")].text = "Two"
+        #expect(first.drafts.problem != nil && !first.drafts.isSaved(stoat) && first.drafts.isSaved(.agent("otter")))
+        try FileManager.default.removeItem(at: place)
+        first.drafts[.agent("otter")].text = "Two!"
+        #expect(first.drafts.problem == nil && first.drafts.isSaved(stoat))
+        #expect(hub(fake, folder: folder.url).drafts[stoat] == Draft("One"))
+    }
+
+    /// A note that cannot be read now, for example while the phone is locked.
+    @Test func aSoundWithAnUnreadableNoteStays() async throws {
+        let place = folder.url.appending(path: "recordings"), sound = place.appending(path: "a.aac")
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        try SavedSound.sound.write(to: sound)
+        try Data("{".utf8).write(to: place.appending(path: "a.json"))
+        _ = hub(fake, folder: folder.url)
+        #expect(files == ["a.aac", "a.json"])
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-8 * 86400)], ofItemAtPath: sound.path)
+        _ = hub(fake, folder: folder.url)
+        #expect(files.isEmpty)
+    }
+
     /// Two for one field, and the draft cannot be saved: both sounds stay.
     @Test func twoThatCannotBeSaved() async throws {
         var hub = open(.still)
@@ -646,6 +698,30 @@ import Testing
         hear()
         await eventually("sent") { sent.count == 2 }
         #expect(sent[1] == "Yes, the dusk visits the dusk visits")
+        await hub.pause()
+    }
+
+    /// Its question was closed, and the earlier draft cannot be saved. Another
+    /// one can. The message and the sound stay until this draft is saved.
+    @Test func anAnswerThatCannotGoBack() async throws {
+        let hub = open(), place = Destination.answer(agent: "stoat", message: 9)
+        let file = folder.url.appending(path: "drafts").appending(path: place.fileName)
+        await eventually("live") { hub.connection == .live }
+        ask(hub, true)
+        hub.drafts[place].text = "Yes,"
+        await hub.dictation.start(for: place)
+        try hub.send(place)
+        ask(hub, false)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        hear()
+        await eventually("back") { hub.drafts[place].text == "Yes, the dusk visits" }
+        hub.drafts[.agent("otter")].text = "Other"
+        hub.dictation.wake()
+        #expect(hub.outbox.items.count == 1 && names("outbox").count == 1 && names("recordings").count == 2)
+        try FileManager.default.removeItem(at: file)
+        hub.dictation.wake()
+        #expect(hub.drafts[place].text == "Yes, the dusk visits" && hub.drafts.problem == nil)
+        #expect(hub.outbox.items.isEmpty && names("outbox").isEmpty && names("recordings").isEmpty && sent.isEmpty)
         await hub.pause()
     }
 

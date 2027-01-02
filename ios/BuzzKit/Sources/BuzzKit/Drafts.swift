@@ -65,7 +65,9 @@ public struct Draft: Hashable, Sendable, Codable {
 @MainActor @Observable public final class Drafts {
     private var all: [Destination: Draft] = [:]
     /// Set while a text could not be saved: it is lost if the app ends.
-    public private(set) var problem: String?
+    public var problem: String? { unsaved.min { $0.key.fileName < $1.key.fileName }?.value }
+    /// Those whose last change is not on the disk, with the reason.
+    private var unsaved: [Destination: String] = [:]
     /// The files on their way into a draft. It is not sent before they are in.
     public private(set) var adding: [Destination: Set<UUID>] = [:]
     /// Give the mark to `Hub.attach`, and to `endAdding` in any case.
@@ -102,16 +104,26 @@ public struct Draft: Hashable, Sendable, Codable {
         all.filter { !$0.value.isBlank }.keys.sorted { $0.fileName < $1.fileName }
     }
 
-    /// A text that could not be saved the last time.
-    func saveAgain(_ destination: Destination) { if problem != nil { save(destination) } }
+    /// This very draft is on the disk as it is here. Another one's problem, or
+    /// its end, says nothing about it.
+    func isSaved(_ destination: Destination) -> Bool { unsaved[destination] == nil }
 
+    /// A text that could not be saved the last time.
+    func saveAgain(_ destination: Destination) { if !isSaved(destination) { write(destination) } }
+
+    /// When one could be saved, the others may be, too.
     private func save(_ destination: Destination) {
+        write(destination)
+        if isSaved(destination) { for other in unsaved.keys { write(other) } }
+    }
+
+    private func write(_ destination: Destination) {
         do {
             if let draft = all[destination] {
                 try storage.write(Saved(destination: destination, draft: draft), destination.fileName)
             } else { try storage.remove(destination.fileName) }
-            if problem != nil { problem = nil }
-        } catch { problem = error.localizedDescription }
+            if unsaved[destination] != nil { unsaved[destination] = nil }
+        } catch { unsaved[destination] = error.localizedDescription }
     }
 
     public subscript(destination: Destination) -> Draft {
