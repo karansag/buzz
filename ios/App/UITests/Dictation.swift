@@ -235,10 +235,11 @@ final class Dictation: XCTestCase {
         let posted = app.descendants(matching: .any).matching(identifier: "comment-72").firstMatch
         let came = posted.waitForExistence(timeout: 60)
         // How it ended, whatever happened.
-        let end = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        end.name = "late-end-\(order)"
-        end.lifetime = .keepAlways
-        add(end)
+        switch order { // literal names: the exporter reads them here
+        case "before": picture("late-end-before")
+        case "after": picture("late-end-after")
+        default: picture("late-end-while")
+        }
         let field = app.descendants(matching: .any)["composer"].firstMatch, send = app.descendants(matching: .any)["send"].firstMatch
         let state = "field '\(field.exists ? String(describing: field.value ?? "-") : "missing")', \(readers.exists ? readers.label : "no name"), "
             + "button '\(send.exists ? send.label : "missing")' \(send.exists && send.isEnabled ? "on" : "off"), "
