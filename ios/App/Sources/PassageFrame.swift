@@ -23,7 +23,7 @@ struct PassageFrame<Row: View>: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if passage.hasOlder {
-                        Button("Earlier messages") { Task { await passage.loadOlder() } }.frame(maxWidth: .infinity)
+                        Button("Earlier messages") { moved = true; Task { await passage.loadOlder() } }.frame(maxWidth: .infinity)
                     }
                     ForEach(messages) { message in
                         row(message)
@@ -39,7 +39,7 @@ struct PassageFrame<Row: View>: View {
                             .id(message.id)
                     }
                     if passage.hasNewer {
-                        Button("Later messages") { Task { await passage.loadNewer() } }.frame(maxWidth: .infinity)
+                        Button("Later messages") { moved = true; Task { await passage.loadNewer() } }.frame(maxWidth: .infinity)
                     }
                     if let problem = passage.problem {
                         Notice(message: problem.localizedDescription) { Task { await passage.retry() } }
@@ -59,7 +59,7 @@ struct PassageFrame<Row: View>: View {
             // Also when the first load came only by "Try again".
             .onChange(of: messages.contains { $0.id == target }, initial: true) { _, here in if here { place = target } }
             // While the page still moves, the row in the middle can be another one,
-            // and turning the iPad would keep that. Until the owner scrolls, it is this one.
+            // and turning the iPad would keep that. Until the owner goes on, it is this one.
             .onScrollPhaseChange { _, phase in if phase == .interacting { moved = true } }
             .onScrollGeometryChange(for: CGSize.self, of: \.containerSize) { _, _ in
                 guard !moved, passage.messages.contains(where: { $0.id == target }) else { return }
