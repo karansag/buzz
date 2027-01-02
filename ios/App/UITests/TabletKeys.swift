@@ -25,10 +25,22 @@ private final class ProbeEditor: TabletEditor {
 
 @MainActor private final class TestDraft {
     var draft = "Dawn"
+    var focused = false
     var sent: [String] = []
 }
 
 extension Tablet {
+    @MainActor
+    func testAnswerFocus() {
+        let editor = ProbeEditor()
+        let state = TestDraft()
+        editor.composerFocus = Binding(get: { state.focused }, set: { state.focused = $0 })
+        editor.textViewDidBeginEditing(editor)
+        XCTAssertTrue(state.focused)
+        editor.textViewDidEndEditing(editor)
+        XCTAssertFalse(state.focused)
+    }
+
     @MainActor
     func testDictationDuringComposition() {
         let editor = ProbeEditor()

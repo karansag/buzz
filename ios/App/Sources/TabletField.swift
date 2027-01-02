@@ -35,7 +35,7 @@ struct TabletField: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TabletEditor, context: Context) {
-        view.focusChanged = { active in focusChanged?.wrappedValue = active }
+        view.composerFocus = focusChanged
         view.draft = $text
         view.sendsWithoutText = hasFiles
         view.send = {
