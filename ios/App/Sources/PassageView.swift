@@ -63,6 +63,7 @@ struct PassageView: View {
                 if here { proxy.scrollTo(target, anchor: .center) }
             }
         }
+        .chatAudio(hub)
         .navigationTitle(agent)
         .navigationBarTitleDisplayMode(.inline)
         .buzzPage(palette)

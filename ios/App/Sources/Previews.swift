@@ -35,7 +35,7 @@
                 Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
-            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files", "exercise-tasks":
+            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-listen", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files", "exercise-tasks":
                 Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
@@ -108,7 +108,7 @@
                             .frame(width: size.size.width > 900 ? size.size.width : 390)
                             .frame(maxWidth: .infinity)
                     }
-                } else if ["exercise-chat", "exercise-voice", "exercise-voice-slow", "exercise-silent", "files", "light-files", "stuck-files"].contains(name) {
+                } else if ["exercise-chat", "exercise-voice", "exercise-listen", "exercise-voice-slow", "exercise-silent", "files", "light-files", "stuck-files"].contains(name) {
                     SampleChat(hub: hub)
                 } else if name == "exercise-thread" {
                     NavigationStack { ThreadView(hub: hub, id: 42) }
@@ -120,6 +120,7 @@
             }
             .onAppear {
                 let sound = SavedSound()
+                if name == "exercise-listen" { sound.sample = SavedSound.longSample }
                 sound.isAllowed = name != "exercise-silent"
                 hub.dictation.recorder = sound
                 hub.start()

@@ -44,6 +44,34 @@ final class Dictation: XCTestCase {
         XCTAssertTrue(app.buttons["Stop dictation"].waitForExistence(timeout: 5))
     }
 
+    @MainActor
+    func testReadStopAndDictate() {
+        let app = launch("exercise-listen")
+        defer { app.terminate() }
+        let row = element("message-34", in: app)
+        XCTAssertTrue(app.buttons["Dictate"].waitForExistence(timeout: 10))
+        for manual in [true, false] {
+            row.press(forDuration: 1)
+            let read = app.buttons["Read aloud"]
+            XCTAssertTrue(read.waitForExistence(timeout: 8))
+            read.tap()
+            let stop = element("stop-reading", in: app)
+            if manual { picture("reading") }
+            if manual { stop.tap() } else { speak(in: app) }
+            XCTAssertTrue(stop.waitForNonExistence(timeout: 5))
+            XCTAssertFalse(app.staticTexts["Could not read the message. Try again."].exists)
+        }
+        element("dictate", in: app).tap()
+        let play = app.buttons["Play recording"]
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        play.tap()
+        let stop = app.buttons["Stop recording playback"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        stop.tap()
+        XCTAssertTrue(play.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.staticTexts["Could not play this recording."].exists)
+    }
+
     /// The hub is busy, then fails once. The words come all the same, at the
     /// end of what was typed, and nothing is sent.
     @MainActor
