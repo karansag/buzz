@@ -287,6 +287,24 @@ import Testing
         #expect(hub.agent("stoat")?.isRunning == false && hub.agent("otter") == nil && hub.team(3)?.name == "Meadow" && hub.team(nil) == nil)
     }
 
+    /// The read marks are lost, and the hub has nothing new: nothing is unread then.
+    @Test func lostReadMarksWithTheSameState() async throws {
+        let folder = Folder()
+        fake.on("/api/state") { _ in state(messages: [message(1), message(2)]) }
+        fake.on("/api/chats") { _ in .json(["chats": [["agent": "stoat", "last": message(2), "count": 2] as [String: Any]]]) }
+        let first = hub(fake, folder: folder.url)
+        await first.refresh()
+        #expect(first.chats.map(\.unread) == [0])
+        await first.pause()
+        let marks = try #require(FileManager.default.enumerator(at: folder.url, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.first { $0.lastPathComponent == "read.json" })
+        try FileManager.default.removeItem(at: marks)
+        let again = hub(fake, .fast, folder: folder.url)
+        again.start() // asks for the chats, too
+        await eventually("live") { again.connection == .live }
+        #expect(again.chats.map(\.unread) == [0])
+        await again.pause()
+    }
+
     /// The time of the last look is kept, also when nothing changed since.
     @Test func theKeptCopyKnowsTheLastLook() async {
         let folder = Folder()

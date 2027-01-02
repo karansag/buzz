@@ -132,6 +132,17 @@ struct TimeLabel: View {
 }
 
 extension View {
+    /// Sets this now and at each new minute while the page is on the screen. Nothing else
+    /// makes a page anew when the hub has no news, and "5 minutes ago" would stay.
+    func everyMinute(_ minute: Binding<Date>) -> some View {
+        task {
+            while !Task.isCancelled {
+                minute.wrappedValue = .now
+                try? await Task.sleep(for: .seconds(60 - Date.now.timeIntervalSince1970.truncatingRemainder(dividingBy: 60)))
+            }
+        }
+    }
+
     func filterBar(_ label: String, text: Binding<String>, active: Binding<Bool>) -> some View {
         modifier(FilterBar(label: label, text: text, active: active))
     }

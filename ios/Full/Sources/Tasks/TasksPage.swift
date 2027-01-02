@@ -12,6 +12,7 @@ struct TasksPage: View {
     @State private var closed: Set<Int> = []
     /// How many finished tasks a team shows.
     @State private var doneShown: [Int: Int] = [:]
+    @State private var minute = Date.now
     @Environment(Navigator.self) private var navigator
     @Environment(\.buzz) private var palette
 
@@ -79,6 +80,7 @@ struct TasksPage: View {
             .buzzTheme(palette)
         }
         .taskDesk(desk)
+        .everyMinute($minute)
         .task { await list.open() }
         .onDisappear { list.close() }
     }
@@ -143,7 +145,7 @@ struct TasksPage: View {
                 if hit.isDeeper, let text = found(in: task, query) {
                     Text(text).font(.caption).foregroundStyle(palette.textDim).lineLimit(3)
                 }
-                if let hours = task.quietHours() { Text("No update for \(hours) h").font(.caption).foregroundStyle(palette.alert) }
+                if let hours = task.quietHours(at: max(minute, .now)) { Text("No update for \(hours) h").font(.caption).foregroundStyle(palette.alert) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)

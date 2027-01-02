@@ -3,20 +3,22 @@ import SwiftUI
 
 extension Hub {
     /// Nothing below the cards either.
-    var overviewIsQuiet: Bool {
-        visits.finished().tasks.isEmpty && closedByBrief.isEmpty && restingChats.isEmpty && machineLines().isEmpty
+    func overviewIsQuiet(at now: Date) -> Bool {
+        visits.finished(at: now).tasks.isEmpty && closedByBrief.isEmpty && restingChats.isEmpty && machineLines(at: now).isEmpty
     }
 }
 
 /// The sections below the cards.
 struct OverviewRest: View {
     let hub: Hub
+    /// From the page's clock: the texts below say how long ago something was.
+    let minute: Date
     @Environment(\.buzz) private var palette
     @Binding var result: ControlResult?
     @State private var reopening: String?
 
     var body: some View {
-        let finished = hub.visits.finished()
+        let now = max(minute, .now), finished = hub.visits.finished(at: now)
         if !finished.tasks.isEmpty {
             Section {
                 ForEach(finished.tasks) { task in
@@ -77,7 +79,7 @@ struct OverviewRest: View {
                 header("Resting chats")
             }
         }
-        let machines = hub.machineLines()
+        let machines = hub.machineLines(at: now)
         if !machines.isEmpty {
             Section {
                 ForEach(machines) { line in

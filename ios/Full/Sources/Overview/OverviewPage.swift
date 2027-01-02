@@ -28,6 +28,8 @@ struct OverviewPage: View {
         }
     }
 
+    @State private var minute = Date.now
+
     private var cards: [Card] {
         (hub.snapshot?.screenAlerts ?? []).map(Card.alert) + hub.answerCards.map(Card.question) + hub.errorCards.map(Card.error)
     }
@@ -69,8 +71,9 @@ struct OverviewPage: View {
             if cards.count > shown.count {
                 Button("Show all \(cards.count)") { showsAll = true }.buzzRow(palette)
             }
-            OverviewRest(hub: hub, result: $result)
+            OverviewRest(hub: hub, minute: minute, result: $result)
         }
+        .everyMinute($minute)
         .onDisappear { editing = nil }
         .listStyle(.plain)
         .scrollDismissesKeyboard(.interactively)
@@ -78,7 +81,7 @@ struct OverviewPage: View {
         .overlay {
             if hub.snapshot == nil {
                 ProgressView("Loading…")
-            } else if cards.isEmpty && hub.overviewIsQuiet {
+            } else if cards.isEmpty && hub.overviewIsQuiet(at: max(minute, .now)) {
                 ContentUnavailableView("Nothing waits for you", systemImage: "checkmark.circle")
                     .accessibilityIdentifier("overview-empty")
             }

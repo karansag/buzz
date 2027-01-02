@@ -6,10 +6,9 @@ import Observation
 /// and `pause` when it leaves. Views read the properties; they never wait.
 @MainActor @Observable public final class Hub {
     public let address: HubAddress
-    /// The last known state, also from before this start of the app. Its
-    /// `date` says how old it is.
-    /// What the hub told last. It is set only when something changed: each
-    /// view that reads it is made anew then.
+    /// The last known state, also from before this start of the app. It is set
+    /// only when something changed, because each view that reads it is made anew
+    /// then. So its `date` can be old: `checked` says when it was last right.
     public private(set) var snapshot: Snapshot? { didSet { share() } }
     /// When the hub last said that this is how things are.
     public private(set) var checked: Date?
@@ -428,7 +427,7 @@ import Observation
 
     func take(_ next: Snapshot) {
         let isSame = snapshot.map { var old = $0; old.date = next.date; return old == next } ?? false
-        let hasNews = snapshot?.messages != next.messages
+        let hasNews = snapshot?.messages != next.messages, isFirst = marks.start == nil
         checked = next.date
         if !isSame { snapshot = next }
         if hasNews {
@@ -439,13 +438,13 @@ import Observation
             for chat in chatsByName.values { chat.take(next) }
             for chat in peerChats.values { chat.take(next) }
         }
-        if marks.start == nil {
+        if isFirst {
             marks.start = (next.messages.map(\.id) + latest.values.map(\.id)).max() ?? 0
             try? storage.write(marks, "read.json")
         }
         for thread in threads.values { thread.take(next) }
         taskList.take(next)
-        if !isSame { summarize() }
+        if !isSame || isFirst { summarize() }
         if !outbox.items.isEmpty { outbox.settle(Set(next.messages.compactMap(\.clientID))) }
         if connection != .live { connection = .live; wakeOnAnswer = true }
         if wakeOnAnswer { wakeOnAnswer = false; outbox.wake(); dictation.wake() }
