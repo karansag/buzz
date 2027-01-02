@@ -27,9 +27,14 @@ final class UsageTests: XCTestCase {
         XCTAssertTrue(close.waitForNonExistence(timeout: 5))
         element("settings", in: app).tap()
         let low = element("low-data", in: app)
-        let old = low.value as? String
-        low.tap()
-        XCTAssertNotEqual(low.value as? String, old)
-        low.tap()
+        let old = try XCTUnwrap(low.value as? String)
+        XCTAssertTrue(["0", "1"].contains(old))
+        // The accessibility frame can include the label and the gap before the switch.
+        for expected in [old == "0" ? "1" : "0", old] {
+            low.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -24, dy: 0)).tap()
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: low)
+            wait(for: [changed], timeout: 8)
+        }
     }
 }
