@@ -7,11 +7,12 @@ struct AgentsPage: View {
     @Environment(Navigator.self) private var navigator
     @Environment(\.buzz) private var palette
     @State private var search = ""
+    @State private var harness: Harness?
 
     var body: some View {
         @Bindable var navigator = navigator
         List {
-            AgentSections(hub: hub, search: search) { Navigator.Route.chat($0) }
+            AgentSections(hub: hub, search: search, isShown: { $0.isShown(by: harness) }) { Navigator.Route.chat($0) }
                 .listRowBackground(palette.panel)
         }
         .listStyle(.sidebar)
@@ -20,7 +21,10 @@ struct AgentsPage: View {
         .overlay { if hub.snapshot == nil { ProgressView("Loading agents…") } }
         .buzzTitle("Agents")
         .buzzPage(palette)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { AgentListMenu(hub: hub, filter: $harness) }
+            ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+        }
     }
 }
 
