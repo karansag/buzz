@@ -40,7 +40,10 @@ final class AgentTests: XCTestCase {
         let keys = element("key-Escape", in: app)
         func screenIsSeen(_ when: String) {
             XCTAssertTrue(lines.waitForExistence(timeout: 5), "no screen text \(when)")
-            XCTAssertTrue(lines.isHittable, "screen text not hittable \(when)")
+            // Right after the start the iPad may still lay out the page: wait, do not look once.
+            let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == true"), object: lines)
+            XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 10), .completed,
+                           "screen text not hittable in 10 s \(when): text \(lines.frame), keys \(keys.frame)")
             XCTAssertLessThanOrEqual(lines.frame.maxY, keys.frame.minY, "last line under the bar \(when)")
             XCTAssertGreaterThan(screen.frame.height, 80, "screen only \(screen.frame.height) high \(when)")
             XCTAssertLessThan(field.frame.height, 80, "field \(field.frame.height) high \(when)")
