@@ -16,7 +16,7 @@ for folder in (phone, tablet):
 for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
                "light-agents", "light-chat", "keyboard", "large", "landscape",
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
-               "dictating", "dictated",
+               "dictating", "dictated", "supervisor", "light-supervisor",
                "pad-agents", "pad-tasks", "pad-waiting", "pad-narrow"):
     source = tablet if screen.startswith("pad-") else phone
     matches = [

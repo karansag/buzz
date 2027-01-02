@@ -7,11 +7,9 @@ struct AgentRow: View {
     @Environment(\.buzz) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var preview: String? {
-        row.latest.map { ($0.isFromOwner ? "You: " : "") + MessageText.line($0.text) } ?? row.agent?.statusLine?.text
-    }
+    private var preview: String? { row.previewLine }
 
-    private var needsOwner: Bool { row.agent?.status == .needsAttention || row.questions > 0 }
+    private var needsOwner: Bool { row.needsOwner }
 
     var body: some View {
         HStack(spacing: 10) {

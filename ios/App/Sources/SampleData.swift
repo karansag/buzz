@@ -105,6 +105,7 @@
             let ages = [2, 4, 9, 21, 29, 34, 1, 6, 12, 25, 34, 38]
             data.teams = []
             data.agents = []
+            data.supervisor = "Almanac"
             for (index, group) in teams.enumerated() {
                 let (title, names) = group
                 data.teams.append(Team(id: 101 + index, name: title, queen: names[0], members: names))

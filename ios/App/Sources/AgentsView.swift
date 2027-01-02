@@ -4,6 +4,7 @@ import SwiftUI
 struct AgentsView: View {
     let hub: Hub
     @Environment(\.buzz) private var palette
+    @Environment(\.sidebarSelection) private var selection
     @State private var recentFirst = false
     @State private var searching = false
     @State private var search = ""
@@ -39,6 +40,8 @@ struct AgentsView: View {
         }
         .modifier(RevealSelection(tab: .agents))
         .listStyle(.plain)
+        // Above the list, so it stays in view while the list scrolls.
+        .safeAreaInset(edge: .top, spacing: 0) { SupervisorPin(hub: hub, search: search) }
         // Pin the list before the scroll threshold, then through deceleration.
         // A new row must not move the target of a tap to another agent.
         .environment(\.defaultMinListRowHeight, 0)
@@ -79,12 +82,22 @@ struct AgentsView: View {
 
     private func agents(_ rows: [ChatSummary]) -> some View {
         ForEach(rows) { row in
+            let queen = hub.snapshot?.teams.contains { $0.queen == row.name } == true
+            let beside = selection != nil
             SidebarLink(value: Route.chat(row.name)) {
-                AgentRow(row: row, queen: hub.snapshot?.teams.contains { $0.queen == row.name } == true)
+                // Beside a chat the row is a button whose background is the
+                // selection's: there the mark is drawn inside, with the row's
+                // own padding so it reaches the edges.
+                AgentRow(row: row, queen: queen)
+                    .padding(.horizontal, beside ? 14 : 0).padding(.vertical, beside ? 3 : 0)
+                    .background { if beside && queen { QueenMark(selected: selection?.wrappedValue == .chat(row.name)) } }
             }
             .buttonStyle(RowPress(id: row.name, pressed: $pressed))
             .accessibilityIdentifier("agent-\(row.name)")
-            .buzzRow(palette)
+            .modifier(QueenRow(queen: queen && !beside))
+            // The list's line would cross the bottom of the queen's frame.
+            .listRowSeparator(queen ? .hidden : .automatic, edges: .bottom)
+            .listRowInsets(beside ? EdgeInsets() : EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
             .id(row.name)
         }
     }
@@ -103,5 +116,20 @@ private struct RowPress: ButtonStyle {
                 if down { pressed = id } else if pressed == id { pressed = nil }
             }
             .onDisappear { if pressed == id { pressed = nil } }
+    }
+}
+
+/// On the iPhone a row is a link with iOS's arrow at its edge: the mark is the
+/// row's background, so it spans the arrow too.
+private struct QueenRow: ViewModifier {
+    let queen: Bool
+    @Environment(\.buzz) private var palette
+
+    func body(content: Content) -> some View {
+        if queen {
+            content.listRowBackground(QueenMark(selected: false)).listRowSeparatorTint(palette.line)
+        } else {
+            content.listRowBackground(palette.bg).listRowSeparatorTint(palette.line)
+        }
     }
 }

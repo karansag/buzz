@@ -1,0 +1,72 @@
+import XCTest
+
+// The supervisor above the agent list, and the queens' rows (#1388).
+
+fileprivate extension XCTestCase {
+    @MainActor
+    func openSample(_ name: String) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-buzz-sample", name]
+        app.launch()
+        return app
+    }
+
+    @MainActor
+    func find(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 12), "Missing \(id)")
+        return item
+    }
+
+    @MainActor
+    func snap(_ name: String) {
+        let picture = XCTAttachment(data: XCUIScreen.main.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
+        picture.name = "buzz-\(name)"
+        picture.lifetime = .keepAlways
+        add(picture)
+    }
+}
+
+final class Supervisor: XCTestCase {
+    /// The row stays at the top while the list scrolls, in both orders, and
+    /// VoiceOver names it. A queen's row says "queen". A tap opens the chat.
+    @MainActor
+    func testSupervisorStaysOnTop() {
+        for light in [false, true] {
+            let app = openSample(light ? "light" : "agents")
+            let pin = find("supervisor-pin", in: app)
+            XCTAssertTrue(pin.label.contains("Supervisor") && pin.label.contains("Almanac"), pin.label)
+            XCTAssertTrue(find("agent-Dewdrop", in: app).label.contains("Team queen"))
+            let top = pin.frame.minY
+            app.swipeUp()
+            app.swipeUp()
+            XCTAssertTrue(pin.isHittable)
+            XCTAssertEqual(pin.frame.minY, top, accuracy: 1)
+            snap(light ? "light-supervisor" : "supervisor")
+            if !light {
+                find("sample-agents", in: app).tap()
+                app.buttons["Recent activity"].firstMatch.tap()
+                XCTAssertTrue(pin.waitForExistence(timeout: 5))
+                pin.tap()
+                XCTAssertTrue(pin.waitForNonExistence(timeout: 5))
+                XCTAssertTrue(app.staticTexts["Almanac"].firstMatch.waitForExistence(timeout: 5))
+            }
+            app.terminate()
+        }
+    }
+}
+
+extension Tablet {
+    /// Beside the list a tap opens the chat, and the row shows it is chosen.
+    @MainActor
+    func testSupervisorIsChosen() {
+        let app = openSample("agents")
+        defer { app.terminate() }
+        let pin = find("supervisor-pin", in: app)
+        pin.tap()
+        XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        let chosen = NSPredicate(format: "isSelected == true")
+        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: pin)], timeout: 5), .completed)
+    }
+}
