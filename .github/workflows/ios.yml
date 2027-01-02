@@ -41,7 +41,8 @@ jobs:
               if [[ -n "$pid" ]]; then
                 # Its line stands between the steps of the test in the log.
                 at=$(date -u +%H%M%S)
-                echo "SAMPLE $at starts"
+                # Is it the app, or the Mac? Names only, no arguments.
+                echo "SAMPLE $at$(uptime | sed 's/.*load/ load/') busiest: $(ps -Aceo pcpu,comm -r | sed -n 2,4p | tr '\n' ';')"
                 sample "$pid" 2 20 -mayDie -file "$RUNNER_TEMP/samples/$at.txt" >/dev/null 2>&1 || sleep 1
               else
                 sleep 1
