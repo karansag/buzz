@@ -221,8 +221,17 @@ private struct Answering: ViewModifier {
     let text: String
     let openReply: (() -> Void)?
     @Environment(\.buzz) private var palette
-    @State private var pull: CGFloat = 0
+    /// Back to 0 by itself, also when the system breaks the drag off.
+    @GestureState private var pull: CGFloat = 0
     private static let enough: CGFloat = 64
+
+    /// A table, a code block or a formula moves sideways inside the message:
+    /// pulling it back must not set a reply. The swipe is for plain texts.
+    private var swipes: Bool { answer != nil && MessageText.isSimple(text) }
+
+    private static func reach(_ drag: DragGesture.Value) -> CGFloat {
+        drag.translation.width > 2 * abs(drag.translation.height) ? min(max(drag.translation.width, 0), enough * 1.3) : 0
+    }
 
     func body(content: Content) -> some View {
         content
@@ -241,15 +250,10 @@ private struct Answering: ViewModifier {
                         .opacity(min(1, pull / Self.enough)).padding(.leading, 4)
                 }
             }
-            .simultaneousGesture(answer == nil ? nil : DragGesture(minimumDistance: 24)
-                .onChanged { drag in
-                    let sideways = drag.translation.width > 2 * abs(drag.translation.height)
-                    pull = sideways ? min(max(drag.translation.width, 0), Self.enough * 1.3) : 0
-                }
-                .onEnded { _ in
-                    if pull >= Self.enough { answer?(false) }
-                    withAnimation(.snappy) { pull = 0 }
-                })
+            .animation(.snappy, value: pull == 0)
+            .simultaneousGesture(swipes ? DragGesture(minimumDistance: 24)
+                .updating($pull) { drag, pull, _ in pull = Self.reach(drag) }
+                .onEnded { drag in if Self.reach(drag) >= Self.enough { answer?(false) } } : nil)
             .sensoryFeedback(.impact, trigger: pull >= Self.enough) { _, reached in reached }
             .accessibilityActions {
                 if let answer {

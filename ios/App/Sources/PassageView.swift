@@ -8,7 +8,20 @@ struct PassageView: View {
     let agent: String
     let target: Int
     @State private var part: Passage
+    /// What "Try again" repeats: the load that failed.
+    @State private var last = Load.open
     @Environment(\.buzz) private var palette
+
+    private enum Load { case open, older, newer }
+
+    private func load(_ what: Load) async {
+        last = what
+        switch what {
+        case .open: await part.open()
+        case .older: await part.loadOlder()
+        case .newer: await part.loadNewer()
+        }
+    }
 
     init(hub: Hub, agent: String, target: Int) {
         self.hub = hub
@@ -22,11 +35,11 @@ struct PassageView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if part.hasOlder {
-                        Button("Earlier messages") { Task { await part.loadOlder() } }
+                        Button("Earlier messages") { Task { await load(.older) } }
                             .frame(maxWidth: .infinity)
                     }
                     if let problem = part.problem {
-                        Notice(message: problem.localizedDescription) { Task { await part.open() } }
+                        Notice(message: problem.localizedDescription) { Task { await load(last) } }
                     } else if part.isMissing {
                         Notice(message: "That message is no longer in this chat.")
                     }
@@ -38,20 +51,20 @@ struct PassageView: View {
                     }
                     if part.isLoading { ProgressView().frame(maxWidth: .infinity) }
                     if part.hasNewer {
-                        Button("Later messages") { Task { await part.loadNewer() } }
+                        Button("Later messages") { Task { await load(.newer) } }
                             .frame(maxWidth: .infinity)
                     }
                 }
                 .padding()
             }
-            .task {
-                await part.open()
-                proxy.scrollTo(target, anchor: .center)
+            .task { await load(.open) }
+            // Also when the first load came only by "Try again".
+            .onChange(of: part.messages.contains { $0.id == target }, initial: true) { _, here in
+                if here { proxy.scrollTo(target, anchor: .center) }
             }
         }
         .navigationTitle(agent)
         .navigationBarTitleDisplayMode(.inline)
         .buzzPage(palette)
-        .accessibilityIdentifier("passage-\(target)")
     }
 }

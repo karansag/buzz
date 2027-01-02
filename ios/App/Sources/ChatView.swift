@@ -98,7 +98,12 @@ struct ThreadView: View {
                 await thread.loadEarlier()
                 if thread.comments.count == before { break }
             }
-            if thread.comments.contains(where: { $0.id == reply }) { showRow(reply) } else { notHere = true }
+            if thread.comments.contains(where: { $0.id == reply }) {
+                showRow(reply)
+            } else {
+                // Only when the whole thread is here: not after a failed load.
+                notHere = thread.earlier == 0 && thread.problem == nil && !thread.isLoading
+            }
         }
     }
 

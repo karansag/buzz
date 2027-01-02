@@ -20,8 +20,16 @@ extension Hub {
     public func quote(_ quote: Message.Quote, fullText: String, in destination: Destination) {
         guard canReply(in: destination) else { return }
         var draft = drafts[destination]
-        let quoted = Self.quoted(fullText)
-        draft.text = draft.isBlank ? quoted + "\n\n" : quoted + "\n\n" + draft.text
+        let added = Self.quoted(fullText) + "\n\n"
+        // Dictated words go to the field's cursor: it moves down with the
+        // text, so they never land inside the quote. A blank field: to the end.
+        if draft.isBlank {
+            draft.text = added
+            dictation.cursors[destination] = nil
+        } else {
+            draft.text = added + draft.text
+            if let cursor = dictation.cursors[destination] { dictation.cursors[destination] = cursor + added.utf16.count }
+        }
         draft.replyTo = quote
         drafts[destination] = draft
     }
@@ -32,10 +40,11 @@ extension Hub {
         drafts[destination].replyTo = nil
     }
 
-    /// Each line after "> ". Empty lines stay in the quote.
+    /// Each line after "> ". Empty lines stay in the quote. Any line end
+    /// counts ("\r\n" is one Character in Swift).
     static func quoted(_ text: String) -> String {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n", omittingEmptySubsequences: false)
+            .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { $0.isEmpty ? ">" : "> " + $0 }
             .joined(separator: "\n")
     }

@@ -40,6 +40,30 @@ import Testing
         #expect(hub.drafts[here].text == "> Dusk: 96\n\nMy words")
     }
 
+    @Test func everyLineEndIsQuoted() {
+        #expect(Hub.quoted("Dawn: 124\r\nDusk: 96\rNoon: 3\u{2028}Night") == "> Dawn: 124\n> Dusk: 96\n> Noon: 3\n> Night")
+    }
+
+    @Test func dictatedWordsDoNotLandInTheQuote() {
+        let hub = live(), here = Destination.agent("stoat")
+        hub.drafts[here].text = "Café 🐝 ok"
+        hub.dictation.cursors[here] = "Café 🐝".utf16.count
+        hub.quote(pick, fullText: "Dawn", in: here)
+        let text = hub.drafts[here].text
+        #expect(text == "> Dawn\n\nCafé 🐝 ok")
+        // The cursor is still after the bee.
+        let cursor = try! #require(hub.dictation.cursors[here])
+        #expect(String(text.utf16.prefix(cursor))! == "> Dawn\n\nCafé 🐝")
+        #expect(Dictation.insert("and dusk", into: text, at: cursor).text == "> Dawn\n\nCafé 🐝 and dusk ok")
+        // A blank field: the words go after the quote.
+        let other = Destination.agent("moss")
+        hub.take(Snapshot(agents: [Agent(id: "stoat", teamID: 3, harness: "claude"), Agent(id: "moss", teamID: 3, harness: "claude")]))
+        hub.dictation.cursors[other] = 0
+        hub.quote(pick, fullText: "Dawn", in: other)
+        #expect(hub.dictation.cursors[other] == nil)
+        #expect(Dictation.insert("yes", into: hub.drafts[other].text, at: nil).text.hasPrefix("> Dawn\n\n"))
+    }
+
     @Test func taskCommentsToo() {
         let hub = live(), here = Destination.task(42)
         let comment = BuzzKit.Comment(id: 72, author: "stoat", "The chart has a row for each meadow.", date: .now)

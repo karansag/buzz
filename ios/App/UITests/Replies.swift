@@ -71,6 +71,21 @@ final class Replies: XCTestCase {
         }
     }
 
+    /// Pulling a wide table back to its start is no reply.
+    @MainActor
+    func testATableIsNoSwipe() {
+        let app = launch("text")
+        let data = find("message-1301", in: app)
+        let cell = data.staticTexts["12.5"].firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 12))
+        let start = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -130, dy: 0)))
+        let back = cell.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        back.press(forDuration: 0.05, thenDragTo: back.withOffset(CGVector(dx: 160, dy: 0)))
+        XCTAssertFalse(app.descendants(matching: .any)["reply-bar"].firstMatch.waitForExistence(timeout: 2))
+        app.terminate()
+    }
+
     @MainActor
     func testReplyInAThread() {
         let app = launch("thread")

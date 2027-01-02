@@ -64,6 +64,8 @@ struct ReplyBar: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Replying to \(who): \(MessageText.line(reply.text))")
+            // On the texts, not the row: so the cross keeps its own name.
+            .accessibilityIdentifier("reply-bar")
             Spacer(minLength: 0)
             Button("Stop replying", systemImage: "xmark.circle.fill", action: drop)
                 .labelStyle(.iconOnly).foregroundStyle(palette.textDim)
@@ -72,7 +74,6 @@ struct ReplyBar: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .padding(.leading, 4)
-        .accessibilityIdentifier("reply-bar")
     }
 }
 
