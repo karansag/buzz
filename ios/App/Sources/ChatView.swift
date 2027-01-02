@@ -146,12 +146,14 @@ struct ThreadView: View {
             if notHere {
                 Notice(message: "That comment is no longer on this thread.")
             }
-            if thread.isLoading {
+            // Not at each reload: it would move the rows below it.
+            if thread.isLoading, !thread.isLoaded {
                 ProgressView()
             } else if thread.earlier > 0 {
                 Button("Earlier comments") {
                     Task { await thread.loadEarlier() }
                 }
+                .disabled(thread.isLoading)
             }
             ForEach(thread.comments) { comment in
                 InTranscript { showRow in Bubble(
