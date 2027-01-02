@@ -145,10 +145,10 @@ import Testing
         case .usual: app.drafts[task].text = "Typed"
         case .picked:
             app.drafts[task] = Draft("Typed", readers: .team)
-            if isLoaded { label = "team  · 3" } // else the field does not know it yet, and says so
+            label = isLoaded ? "team  · 3" : "the team" // not in the menu yet, and not dropped
         case .notLoaded: app.drafts[task] = Draft("Typed", replyTo: otter); if isLoaded { label = "otter" }
         case .typed: await speak(app, shown()); app.drafts[task].text += " Typed"; sent = "Hello Typed"
-        case .lateForTeam: try await late(team, .team); try again(); (label, sent) = (isLoaded ? "team  · 3" : "team ", "Hello")
+        case .lateForTeam: try await late(team, .team); try again(); (label, sent) = (isLoaded ? "team  · 3" : "the team", "Hello")
         case .lateAndTyped: try await late(team, .team); app.drafts[task].text = "Typed"; try again()
         case .lateAndAPick: try await late(team, .team); app.drafts[task] = Draft("Typed", readers: .assignee); try again()
         case .lateAfterANewStart:
@@ -156,7 +156,7 @@ import Testing
             app = open()
             load()
             try again()
-            (label, sent) = (isLoaded ? "team  · 3" : "team ", "Hello")
+            (label, sent) = (isLoaded ? "team  · 3" : "the team", "Hello")
         case .lateReply: try await late(Draft("First", replyTo: otter), .author); try again(); (label, sent) = ("otter", "Hello")
         case .lateOfAnOldVersion: try await late(Draft("First"), nil); try again(); sent = "Hello"
         }
@@ -189,6 +189,40 @@ import Testing
         await settle(app)
         #expect(posts == ["First > team"])
         #expect(app.outbox.items.contains { $0.isSetAside && $0.text == "Hello" && $0.readers == .team })
+    }
+
+    /// The owner picked nobody, and the app starts again: the thread is not here
+    /// yet. Found by a second reader.
+    @Test(arguments: CommentReaders.allCases) func aPickStaysAfterANewStart(_ kind: CommentReaders) throws {
+        let buzzTask = BuzzTask(id: 7, title: "", assignee: "stoat"), otter = Message.Quote(id: 11, sender: "otter", text: "Which?")
+        open().drafts[task] = Draft("Typed", replyTo: kind == .author ? otter : nil, readers: kind)
+        let app = open(), choices = app.commentChoices(for: buzzTask)
+        #expect(choices.shown.kind == kind && choices.all.contains(choices.shown))
+        #expect(try app.comment(on: buzzTask, seen: choices.shown).readers == kind)
+    }
+
+    /// Without the reply there is no author: as if nobody was picked.
+    @Test(arguments: [true, false]) func theAuthorGoesWithTheReply(isLoaded: Bool) {
+        let app = open(), buzzTask = BuzzTask(id: 7, title: "", assignee: "stoat")
+        if isLoaded { app.thread(of: 7).show([], readers: [.assignee: ["stoat"], .thread: ["stoat", "otter"]]) }
+        for quote in [nil, Message.Quote(id: 3, sender: Message.owner, text: "Mine")] {
+            app.drafts[task] = Draft("Typed", replyTo: quote, readers: .author)
+            #expect(app.commentChoices(for: buzzTask).shown.kind == .assignee)
+        }
+    }
+
+    /// Late words for an agent that is gone: the hub gives them to the assignee.
+    @Test func lateWordsForAnAuthorWhoIsGone() async throws {
+        let app = open(), buzzTask = BuzzTask(id: 7, title: "", assignee: "stoat")
+        away()
+        app.drafts[task] = Draft("First", replyTo: .init(id: 11, sender: "otter", text: "Which?"), readers: .author)
+        await speak(app, ReaderChoice(kind: .author, label: "otter", names: ["otter"]))
+        try app.send(task)
+        back()
+        app.dictation.tryAgain(try #require(app.dictation.failed(for: task).first))
+        #expect(app.commentChoices(for: buzzTask).shown.label == "otter")
+        app.thread(of: 7).show([], readers: [.assignee: ["stoat"]])
+        #expect(app.commentChoices(for: buzzTask).shown.label == "stoat")
     }
 
     /// The words get ready to go, or the thread loads, just before the tap.

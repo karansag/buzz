@@ -18,18 +18,21 @@ extension Hub {
         let place = Destination.task(task.id), draft = drafts[place], thread = thread(of: task.id), team = team(task.teamID)?.name
         let late = lateWords(for: place)?.receiver, quote = draft.replyTo ?? late?.quote
         let all = thread.choices(for: task, team: team, replyingTo: quote?.sender)
-        guard draft.readers == nil, let readers = late?.readers else { return (all, all.first { $0.kind == draft.readers } ?? all[0]) }
+        guard let readers = draft.readers ?? late?.readers else { return (all, all[0]) }
         if let shown = all.first(where: { $0.kind == readers }) { return (all, shown) }
+        // The reply is away, or the author is: then the hub takes the one who has the task.
+        let hasAuthor = quote.map { $0.sender != Message.owner && !thread.isLoaded } ?? false
+        if late == nil, readers == .author, !hasAuthor { return (all, all[0]) }
         // Not in the menu now: the thread is not loaded, or it adds nobody any
-        // more. The words still go there, so the field says it.
+        // more. What was picked still counts, so the field says it.
         let holder = task.assignee ?? "nobody"
         let label = switch readers {
-        case .author: quote?.sender ?? "the author"
+        case .author: hasAuthor ? quote?.sender ?? holder : holder
         case .assignee: holder
         case .queen: "the queen"
         case .assigneeAndQueen: "\(holder) + the queen"
         case .thread: "this thread"
-        case .team: "team \(team ?? "")"
+        case .team: team.map { "team " + $0 } ?? "the team"
         case .nobody: "nobody"
         }
         let shown = ReaderChoice(kind: readers, label: label, names: thread.readers[readers] ?? [])
