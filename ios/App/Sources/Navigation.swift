@@ -136,6 +136,7 @@ struct Home: View {
 }
 
 extension Route {
+    @MainActor
     @ViewBuilder func detail(_ hub: Hub) -> some View {
         switch self {
         case .chat(let agent): ChatView(hub: hub, agent: agent)

@@ -14,13 +14,15 @@ concurrency:
 jobs:
   simulator:
     if: github.repository == 'karansag/buzz'
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: ios
+      - name: Verify released Xcode and iPhone SDK
+        run: bash ios/xcode.sh
       - name: Test BuzzKit with Apple Foundation
         if: hashFiles('ios/BuzzKit/Package.swift') != ''
         working-directory: ios/BuzzKit
@@ -46,11 +48,13 @@ jobs:
         run: |
           red=0
           for device in 'iPhone 17' 'iPad (A16)'; do
+            echo "$device start $(sysctl -n vm.loadavg)"
             scope=-skip-testing:BuzzUITests/Tablet
             if [[ "$device" == iPad* ]]; then scope=-only-testing:BuzzUITests/Tablet; fi
             xcodebuild test-without-building "$scope" -project Buzz.xcodeproj -scheme Buzz \
               -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
               -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
+            echo "$device end $(sysctl -n vm.loadavg)"
           done
           exit $red
       # After a red test, too: the pictures show what went wrong.
@@ -66,7 +70,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || steps.test.outcome == 'failure'
         with:
-          name: sample-screens
+          name: sample-screens-xcode-27
           path: ${{ runner.temp }}/pictures/*.png
           if-no-files-found: error
           retention-days: 2
@@ -74,13 +78,21 @@ jobs:
 
   full:
     if: github.repository == 'karansag/buzz'
-    runs-on: macos-26
+    # Test Full with the TestFlight toolchain and on the oldest supported iOS.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: ios
+      - name: Verify released Xcode and iPhone SDK
+        if: matrix.runner == 'xcode-27'
+        run: bash ios/xcode.sh
       - name: Generate the Xcode project
         working-directory: ios/Full
         run: bash ../generate.sh
@@ -95,9 +107,11 @@ jobs:
         run: |
           red=0
           for device in 'iPhone 17' 'iPad (A16)'; do
+            echo "$device start $(sysctl -n vm.loadavg)"
             xcodebuild test-without-building -project BuzzFull.xcodeproj -scheme BuzzFull \
               -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
               -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
+            echo "$device end $(sysctl -n vm.loadavg)"
           done
           exit $red
       # After a red test, too: the pictures show what went wrong.
@@ -108,12 +122,18 @@ jobs:
           for device in 'iPhone 17' 'iPad (A16)'; do
             xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$device.xcresult" --output-path "$RUNNER_TEMP/$device" || red=1
           done
-          python3 -I ios/pictures.py Full "$RUNNER_TEMP/iPhone 17" "$RUNNER_TEMP/iPad (A16)" "$RUNNER_TEMP/pictures"
+          python3 -I ios/pictures.py Full "$RUNNER_TEMP/iPhone 17" "$RUNNER_TEMP/iPad (A16)" "$RUNNER_TEMP/pictures" || red=1
+          if [[ "${{ matrix.runner }}" == macos-26 ]]; then
+            for image in "$RUNNER_TEMP"/pictures/*.png; do
+              [[ -f "$image" ]] || continue
+              mv "$image" "$RUNNER_TEMP/pictures/ios26-${image##*/}"
+            done
+          fi
           exit $red
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || steps.test.outcome == 'failure'
         with:
-          name: full-screens
+          name: full-screens-${{ matrix.runner }}
           path: ${{ runner.temp }}/pictures/*.png
           if-no-files-found: error
           retention-days: 2

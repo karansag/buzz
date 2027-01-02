@@ -44,9 +44,26 @@ after two days. Only pushes with changes under =ios/= start a new run.
 * The full app
 
 The job =full= does the same for =Full= on an iPhone and an iPad. Its pictures
-have names that start with =full-=.
+start with =full-= on iOS 27 and =ios26-full-= on iOS 26.
 
 - A scene is a name in =Full/Sources/Shell/Sample.swift=.
 - A picture is a line =picture("name")= in a file of =Full/UITests=.
   =ios/pictures.py= reads the names from each app’s tests. A failed export
   on one device still leaves the other device’s pictures available.
+
+* Xcode and the simulator runtime
+
+Both apps run on GitHub's standard =xcode-27= image, also used for
+TestFlight. A third job runs the full app on =macos-26= to keep testing
+iOS 26. The three artifacts are =sample-screens-xcode-27=,
+=full-screens-xcode-27= and =full-screens-macos-26=. The iOS 26 prefix
+keeps both sets of full app pictures when the download combines them.
+
+=ios/xcode.sh= checks the released build and device SDK before selecting
+the same Xcode for subsequent steps. Check both projects still target iOS
+26.0 when updating the toolchain. The hosted image has iOS 27 simulators.
+
+On a failed delivery check, look for =missing-confirmation.png= (iPhone)
+or =pad-missing-confirmation.png= (iPad). The export keeps other named
+pictures if one device fails. The run still fails for a missing required
+picture. =errors.txt= stays local.
