@@ -33,7 +33,7 @@ struct ChatPane: View {
                         if !peers, visible, message.id == chat.messages.last?.id { hub.markRead(name) }
                     }
             }
-            if canReply { ForEach(chat.outgoing) { PendingRow(hub: hub, item: $0) } }
+            ForEach(chat.outgoing) { PendingRow(hub: hub, item: $0) }
         }
         .contentMargins(.horizontal, margin, for: .scrollContent)
         .onGeometryChange(for: CGFloat.self) { max(0, ($0.size.width - 860) / 2) } action: { margin = $0 }

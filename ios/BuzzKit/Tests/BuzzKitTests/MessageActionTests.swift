@@ -27,6 +27,7 @@ import Testing
         #expect(mine.messages.map(\.id) == [8, 11])
         peers.close()
         let preview = Hub.preview(Snapshot(), outgoing: [OutgoingItem(to: .agent("stoat"), "Only mine")])
+        #expect(!preview.canMessage("stoat"))
         #expect(preview.peerChat(with: "stoat").outgoing.isEmpty)
         #expect(preview.chat(with: "stoat").outgoing.count == 1)
     }

@@ -59,7 +59,7 @@ struct ChatRow: View {
                 Text(status).font(.caption.bold()).foregroundStyle(.tint)
                 if let reason = message.statusReason { Text(reason).font(.caption) }
             }
-            if writable, mine, message.status == .held { cancel }
+            if peerAgent == nil, mine, message.status == .held { cancel }
             if let note { Text(note).font(.caption) }
             ReadAloudButton(hub: hub, message: message)
             if let problem { Notice(message: problem) }
