@@ -231,7 +231,13 @@ private struct FormulaLine: View {
     private var parts: [Part] {
         var all: [Part] = [], line: [Markdown.Run] = []
         for run in runs {
-            guard !inCell, let math = run.math, let picture = picture(math), picture.width > Self.widest else { line.append(run); continue }
+            guard !inCell, let math = run.math, let picture = picture(math), picture.width > Self.widest else {
+                var run = run
+                // A new line after a formula on its own one.
+                if line.isEmpty, !all.isEmpty, run.math == nil { run.text = String(run.text.trimmingPrefix(while: \.isWhitespace)) }
+                if run.math != nil || !run.text.isEmpty { line.append(run) }
+                continue
+            }
             if !line.isEmpty { all.append(.text(line)) }
             line = []
             all.append(.wide(math, run.text))

@@ -100,8 +100,13 @@ actor Formulas {
         guard let (image, layout, edge) = make(key, tex, key.size), let pixels = image.cgImage else { return nil }
         // As the library places it: in the middle, and never lower than half a letter.
         let inside = image.size.height - 2 * edge, drawn = max(layout.ascent + layout.descent, key.size / 2)
-        return Picture(image: pixels, scale: image.scale, width: image.size.width,
-                       baseline: (inside - drawn) / 2 + layout.descent + edge, takesColor: key.color == nil)
+        let baseline = (inside - drawn) / 2 + layout.descent + edge
+        // Without the room around it, which would push the lines of a text apart.
+        let top = max(0, image.size.height - baseline - layout.ascent - 1), high = layout.ascent + layout.descent + 2
+        let part = CGRect(x: 0, y: top * image.scale, width: CGFloat(pixels.width), height: high * image.scale).integral
+        guard let cut = pixels.cropping(to: part) else { return nil }
+        return Picture(image: cut, scale: image.scale, width: image.size.width,
+                       baseline: (part.minY + CGFloat(cut.height)) / image.scale - (image.size.height - baseline), takesColor: key.color == nil)
     }
 
     private nonisolated static func make(_ key: Key, _ tex: String, _ size: CGFloat) -> (image: UIImage, layout: MathImage.LayoutInfo, edge: CGFloat)? {

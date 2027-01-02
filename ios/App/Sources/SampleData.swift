@@ -184,8 +184,8 @@
             #"z = \text{雨}"#, // not in the font
             "a=\u{338}b",
             "x\u{304} + k", // the library drops the x
-            String(repeating: #"\sqrt{"#, count: 42) + "q" + String(repeating: "}", count: 42),
-            String(repeating: #"\hat"#, count: 74) + "h",
+            String(repeating: #"\sqrt{"#, count: 25) + "q" + String(repeating: "}", count: 25),
+            String(repeating: #"\hat"#, count: 74) + " h",
         ]).map { "$$\($0)$$" }.joined(separator: "\n\n") + "\n\n" + (1...60).map { "$m_{\($0)}$" }.joined(separator: " ") + "\n\nThe last line")
 
         private static func chat(_ text: String) -> Snapshot {
