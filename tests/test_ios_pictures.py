@@ -1,6 +1,7 @@
 """Feed invented UI tests and exported attachments to the simulator filter."""
 
 import json
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -81,3 +82,9 @@ def test_reject_dynamic_or_unsafe_names(tmp_path, expression):
     result = run(tmp_path, "Full", f"picture({expression})")
     assert result.returncode and "literal picture names" in result.stderr
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("app", ["App", "Full"])
+def test_ui_tests_use_literal_picture_names(app):
+    names = runpy.run_path(str(IOS / "pictures.py"))["names"]
+    assert names(IOS / app / "UITests")
