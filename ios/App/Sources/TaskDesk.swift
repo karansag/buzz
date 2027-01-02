@@ -25,7 +25,7 @@ import SwiftUI
 
     func complete(_ task: BuzzTask) {
         // The hub wants a note. A task that has one can be completed at once.
-        if task.note == nil { completing = task } else { run { _ = try await $0.complete(task) } }
+        if !task.hasNote { completing = task } else { run { _ = try await $0.complete(task) } }
     }
 }
 

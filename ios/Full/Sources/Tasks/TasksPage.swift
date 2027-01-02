@@ -154,7 +154,8 @@ struct TasksPage: View {
         .listRowBackground(navigator.task == task.id ? palette.accent.opacity(0.14) : palette.bg)
         .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
         .contextMenu { TaskMenuItems(desk: desk, task: task) }
-        .swipeActions(edge: .trailing) {
+        // No full swipe: some of these act at once.
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             if task.status == .done {
                 Button("Reopen") { desk.run { _ = try await $0.reopen(task) } }
             } else {

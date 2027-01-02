@@ -68,7 +68,7 @@ struct TaskPanel: View {
             }
         }
         .taskDesk(desk)
-        .onAppear { desk.trashed = { [navigator] in navigator.task = nil } }
+        .onAppear { desk.trashed = { [navigator, id] in if navigator.task == id { navigator.task = nil } } }
         .task(id: listed.map { [$0.updated.timeIntervalSince1970, $0.needsText ? 1 : 0] } ?? []) {
             if listed?.needsText != false { await load() }
         }
@@ -293,7 +293,5 @@ private struct CommentField: View {
                 try hub.comment(on: task.id, to: chosen)
             }
         }
-        // The usual reader of a reply is the one who wrote that comment.
-        .onChange(of: draft.replyTo?.id) { hub.drafts[place].readers = nil }
     }
 }

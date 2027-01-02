@@ -228,7 +228,7 @@ private func task(_ id: Int, _ status: String = "picked_up", _ more: [String: An
         desk.fake.on("/tasks") { $0.method == "POST" ? .json(["detail": ["error": "assignee not registered"]], status: 404) : .json(["ids": [1]]) }
         let draft = NewTask(title: "T", target: .agent("nobody"), team: 3)
         #expect(await problem { _ = try await hub.taskActions.create(draft, from: .agent("no/body")) } == .refused("assignee not registered"))
-        #expect(hub.taskActions.draft(for: .agent("no/body")) == draft && !hub.taskActions.isCreating)
+        #expect(hub.taskActions.draft(for: .agent("no/body")) == draft && hub.taskActions.creating == nil)
         #expect(NSDictionary(dictionary: desk.writes[0].json) == ["title": "T", "description": NSNull(), "assignee": "nobody", "team_id": 3, "attachments": [String]()])
     }
 
@@ -249,7 +249,7 @@ private func task(_ id: Int, _ status: String = "picked_up", _ more: [String: An
         // One does not get there: no task is made without it.
         desk.fake.on("/attachments") { $0.headers["X-Attachment-Filename"] == "sun.txt" ? .json(["detail": ["error": "file too large"]], status: 413) : .json(["ok": true, "name": "h4.file.rain.txt"]) }
         #expect(await problem { _ = try await hub.taskActions.create(NewTask(title: "T"), from: place) } == .notUploaded("sun.txt: file too large"))
-        #expect(desk.writes.isEmpty && !hub.taskActions.isCreating && onDisk() == 2)
+        #expect(desk.writes.isEmpty && hub.taskActions.creating == nil && onDisk() == 2)
 
         // The task does not arrive: the files stay, and go to the hub once.
         takeUploads(desk.fake)
@@ -332,6 +332,77 @@ private func task(_ id: Int, _ status: String = "picked_up", _ more: [String: An
         #expect(desk.writes.count == 1 && actions.busy.isEmpty)
     }
 
+    /// The sheet was closed and opened again while the task was on its way.
+    @Test func aReopenedDraftIsNotSentTwice() async throws {
+        let desk = Desk(task(1)), hub = await open(desk), actions = hub.taskActions
+        let gate = AsyncStream<Void>.makeStream()
+        desk.fake.on("/tasks/ids") { _ in
+            for await _ in gate.stream { break }
+            return .json(["ids": [1]])
+        }
+        let old = NewTask(title: "a")
+        try actions.keep(old, for: .anywhere)
+        let first = Task { try await actions.create(old, from: .anywhere) }
+        await eventually("on its way") { actions.creating == .anywhere }
+        let reopened = try #require(actions.draft(for: .anywhere)) // the new sheet starts with it
+        #expect(reopened.attempt == nil)
+        desk.fake.on("/tasks?compact") { _ in throw HubError.noAnswer }
+        desk.next(.losesAnswer)
+        gate.continuation.yield()
+        #expect(await problem { _ = try await first.value } == .notConfirmed(.noAnswer))
+        try actions.keep(reopened, for: .anywhere)
+        #expect(actions.draft(for: .anywhere)?.attempt != nil)
+        desk.fake.on("/tasks/ids") { _ in .json(["ids": [1, 2]]) }
+        desk.fake.on("/tasks?compact") { _ in .json(["tasks": [task(2, "open", ["title": "a", "description": NSNull()])]]) }
+        #expect(try await actions.create(reopened, from: .anywhere).id == 2)
+        #expect(desk.writes.count == 1 && actions.draft(for: .anywhere) == nil)
+    }
+
+    @Test(arguments: [true, false]) func wordsWrittenMeanwhileStay(_ isRefused: Bool) async throws {
+        let desk = Desk(task(1)), hub = await open(desk), actions = hub.taskActions
+        let gate = AsyncStream<Void>.makeStream()
+        desk.fake.on("/tasks/ids") { _ in
+            for await _ in gate.stream { break }
+            return .json(["ids": [1]])
+        }
+        let first = Task { try await actions.create(NewTask(title: "a"), from: .anywhere) }
+        await eventually("on its way") { actions.creating != nil }
+        try actions.keep(NewTask(title: "another task"), for: .anywhere)
+        if isRefused { desk.fake.on("/tasks") { $0.method == "POST" ? .json(["detail": ["error": "no"]], status: 400) : .json(["ids": [1]]) } }
+        gate.continuation.yield()
+        #expect(await problem { _ = try await first.value } == (isRefused ? .refused("no") : nil))
+        #expect(actions.draft(for: .anywhere) == NewTask(title: "another task"))
+    }
+
+    /// The task was made for the one chosen first.
+    @Test(arguments: [NewTask(title: "a", target: .agent("marten")), NewTask(title: "a", target: .agent("stoat"), team: 3)])
+    func anotherReceiverAfterALostAnswer(_ next: NewTask) async throws {
+        let desk = Desk(task(1)), hub = await open(desk), actions = hub.taskActions
+        desk.fake.on("/tasks?compact") { _ in throw HubError.noAnswer }
+        desk.next(.losesAnswer)
+        #expect(await problem { _ = try await actions.create(NewTask(title: "a", target: .agent("stoat")), from: .anywhere) } == .notConfirmed(.noAnswer))
+        desk.fake.on("/tasks?compact") { _ in .json(["tasks": [task(2, "open", ["title": "a", "description": NSNull()])]]) }
+        guard case .madeBefore(let old) = await problem({ _ = try await actions.create(next, from: .anywhere) }) else { Issue.record("not said"); return }
+        #expect(old.id == 2 && desk.writes.count == 1)
+        #expect(actions.draft(for: .anywhere) == next)
+    }
+
+    /// The choice of readers belongs to one reply, and comes back with it.
+    @Test func readersOfAReply() {
+        let hub = hub(Fake()), place = Destination.task(1), one = Message.Quote(id: 4, sender: "stoat", text: "x")
+        hub.reply(to: one, in: place)
+        hub.drafts[place].readers = .nobody
+        hub.reply(to: one, in: place)
+        #expect(hub.drafts[place].readers == .nobody)
+        hub.quote(.init(id: 5, sender: "otter", text: "y"), fullText: "y", in: place)
+        #expect(hub.drafts[place].readers == nil)
+        hub.drafts[place].readers = .team
+        hub.dropReply(in: place)
+        #expect(hub.drafts[place].readers == nil && hub.drafts[place].replyTo == nil)
+        hub.drafts.putBack(OutgoingItem(to: .task(2), "hello", quote: one, readers: .nobody))
+        #expect(hub.drafts[.task(2)].readers == .nobody && hub.drafts[.task(2)].replyTo == one)
+    }
+
     @Test func twoTapsMakeOneTask() async throws {
         let desk = Desk(task(1)), hub = await open(desk), actions = hub.taskActions
         let gate = AsyncStream<Void>.makeStream()
@@ -340,13 +411,13 @@ private func task(_ id: Int, _ status: String = "picked_up", _ more: [String: An
             return .json(["ids": [1]])
         }
         let first = Task { try await actions.create(NewTask(title: "a"), from: .anywhere) }
-        await eventually("on its way") { actions.isCreating }
+        await eventually("on its way") { actions.creating != nil }
         // The second would wait at the same gate, so close it behind the first.
         desk.fake.on("/tasks/ids") { _ in .json(["ids": [1]]) }
         #expect(await problem { _ = try await actions.create(NewTask(title: "a"), from: .anywhere) } == .busy)
         gate.continuation.yield()
         #expect(try await first.value.id == 2)
-        #expect(desk.writes.count == 1 && !actions.isCreating)
+        #expect(desk.writes.count == 1 && actions.creating == nil)
     }
 
     /// Somebody made a task with the same title while ours got lost.

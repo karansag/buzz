@@ -18,6 +18,7 @@ public struct NewTask: Hashable, Sendable, Codable {
 
     public struct Attempt: Hashable, Sendable, Codable {
         var title: String, details: String?
+        var target: TaskTarget, team: Int?
         /// The newest task before it went out. The hub never uses a number twice.
         var after: Int
         /// Its files on this device.
@@ -83,7 +84,8 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
 @MainActor @Observable public final class TaskActions {
     /// The tasks with a request on the way: their buttons wait.
     public private(set) var busy: Set<Int> = []
-    public private(set) var isCreating = false
+    /// The draft that is on its way as a new task.
+    public private(set) var creating: NewTaskPlace?
 
     public enum Problem: Error, Hashable, Sendable {
         /// The one before is still on the way.
@@ -102,7 +104,7 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
         /// Someone else changed the title or the text. Here is how they are now.
         case changed(BuzzTask)
         /// The new task of the last attempt is there after all, but the draft
-        /// has other words or files by now.
+        /// has other words, files or another receiver by now.
         case madeBefore(BuzzTask)
         case gone
         /// This device could not save the draft. Nothing was sent.
@@ -134,42 +136,58 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
         return storage.read(place.fileName)
     }
 
+    /// Save what the owner wrote. An attempt whose answer was lost stays
+    /// known, also when the view has words from before it.
     public func keep(_ draft: NewTask, for place: NewTaskPlace) throws(Problem) {
+        var draft = draft
+        draft.attempt = self.draft(for: place)?.attempt
+        try store(draft, for: place)
+    }
+
+    private func store(_ draft: NewTask, for place: NewTaskPlace) throws(Problem) {
         drafts[place] = draft
         do {
             if draft.isEmpty { try storage.remove(place.fileName) } else { try storage.write(draft, place.fileName) }
         } catch { throw .notSaved(error.localizedDescription) }
     }
 
-    /// Make the task of this draft, and forget the draft. With a draft whose
-    /// answer was lost, the hub is asked first if that task is there.
+    /// Only the attempt: the owner may have written on meanwhile, in another window.
+    private func store(_ attempt: NewTask.Attempt?, for place: NewTaskPlace) throws(Problem) {
+        var draft = draft(for: place) ?? NewTask()
+        draft.attempt = attempt
+        try store(draft, for: place)
+    }
+
+    /// Make the task of this draft, and forget the draft. When the answer of
+    /// the last attempt was lost, the hub is asked first if that task is there.
     public func create(_ draft: NewTask, from place: NewTaskPlace) async throws(Problem) -> BuzzTask {
-        guard !isCreating else { throw .busy }
+        guard creating == nil else { throw .busy }
         guard let title = draft.title.trimmed else { throw .refused("A task needs a title.") }
         let filesPlace = Destination.newTask(place)
         guard texts.adding[filesPlace] == nil else { throw .notUploaded("A file is still being added.") }
         let attached = texts[filesPlace].attached
         guard attached.count <= AttachedFile.mostFiles else { throw .notUploaded(AttachProblem.tooMany.localizedDescription) }
-        isCreating = true
-        defer { isCreating = false }
+        // Now, not in the task below: what comes after this is newer.
+        try keep(draft, for: place)
+        creating = place
+        defer { creating = nil }
         return try await finish { [self] () async throws(Problem) in
-            var draft = draft
             let details = draft.details.trimmed
-            if let last = draft.attempt {
+            // Before the look: an attempt that lands after it is then still a newer one.
+            var attempt = NewTask.Attempt(title: title, details: details, target: draft.target, team: draft.team, after: try await newest(), files: attached.map(\.id))
+            if let last = self.draft(for: place)?.attempt {
                 if let made = try await find(last) {
-                    draft.attempt = nil
-                    guard made.title == title, made.details?.trimmed == details, last.files == attached.map(\.id) else {
-                        try keep(draft, for: place)
+                    attempt.after = last.after
+                    guard attempt == last else {
+                        try store(nil, for: place)
                         throw .madeBefore(made)
                     }
-                    return done(made, place, attached)
+                    return done(made, draft, place, attached)
                 }
             }
             var names = try await upload(attached)
-            let attempt = NewTask.Attempt(title: title, details: details, after: try await newest(), files: attached.map(\.id))
-            draft.attempt = attempt
             // Before it goes out: the app may end before the answer comes.
-            try keep(draft, for: place)
+            try store(attempt, for: place)
 
             var fields: [String: Field] = ["title": .text(title), "description": .of(details), "attachments": .list(names)]
             switch draft.target {
@@ -182,13 +200,11 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
             var answer = await send("POST", "/tasks", fields)
             if case .refused(400, "unknown attachment") = answer, !names.isEmpty {
                 // An upload that waited too long is gone there. Nothing was made.
+                try store(nil, for: place)
                 await client.forgetUploads(attached)
-                do throws(Problem) { names = try await upload(attached) } catch {
-                    draft.attempt = nil
-                    try? keep(draft, for: place)
-                    throw error
-                }
+                names = try await upload(attached)
                 fields["attachments"] = .list(names)
+                try store(attempt, for: place)
                 answer = await send("POST", "/tasks", fields)
             }
             var made: BuzzTask?
@@ -198,14 +214,13 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
                 if made == nil { made = try? await find(attempt) }
                 guard made != nil else { throw .notConfirmed(.notBuzz(status: reply.status)) }
             case .refused(_, let words):
-                draft.attempt = nil
-                try? keep(draft, for: place)
+                try? store(nil, for: place)
                 throw .refused(words)
             case .unclear(let why):
                 made = try? await find(attempt)
                 guard made != nil else { throw .notConfirmed(why) }
             }
-            return done(made!, place, attached)
+            return done(made!, draft, place, attached)
         }
     }
 
@@ -213,16 +228,18 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
         do throws(HubClient.NotUploaded) { return try await client.upload(attached) } catch { throw .notUploaded(error.words) }
     }
 
-    /// The hub has the task: its draft and files leave this device.
-    private func done(_ task: BuzzTask, _ place: NewTaskPlace, _ attached: [AttachedFile]) -> BuzzTask {
-        forget(place)
+    /// The hub has the task: its draft and files leave this device. Words
+    /// written since then stay, as a new draft.
+    private func done(_ task: BuzzTask, _ sent: NewTask, _ place: NewTaskPlace, _ attached: [AttachedFile]) -> BuzzTask {
+        var left = draft(for: place) ?? NewTask(), sent = sent
+        left.attempt = nil
+        sent.attempt = nil
+        try? store(left == sent ? NewTask() : left, for: place)
         for file in attached { texts[.newTask(place)].attached.removeAll { $0.id == file.id } }
         files.remove(attached.map(\.id))
         onChange(task.id, task)
         return task
     }
-
-    private func forget(_ place: NewTaskPlace) { try? keep(NewTask(), for: place) }
 
     private func newest() async throws(Problem) -> Int {
         struct Answer: Decodable { var ids: [Int] }
@@ -280,7 +297,7 @@ public enum NewTaskPlace: Hashable, Sendable, Codable {
     /// A task that has a note keeps it, unless the owner writes another.
     public func complete(_ task: BuzzTask, note: String? = nil) async throws(Problem) -> BuzzTask {
         guard let note = note?.trimmed else {
-            guard task.note?.trimmed != nil else { throw .needsNote }
+            guard task.hasNote else { throw .needsNote }
             return try await change(task.id, ["status": .text("done")]) { $0.status == .done }
         }
         let now = try await change(task.id, ["status": .text("done"), "note": .text(note)]) { $0.status == .done && $0.note == note }
@@ -505,6 +522,9 @@ extension TaskActions.Problem: LocalizedError {
 }
 
 extension BuzzTask {
+    /// A note with words in it. A task without one cannot be completed just so.
+    public var hasNote: Bool { note?.trimmed != nil }
+
     var hasHolder: Bool { assignee != nil || teamID != nil }
 
     /// Who has it: its agent, else the queen of its team.

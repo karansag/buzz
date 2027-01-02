@@ -52,9 +52,13 @@ struct NewTaskSheet: View {
     let hub: Hub
     let place: NewTaskPlace
     let made: (BuzzTask) -> Void
+    private let fresh: NewTask
     @State private var draft: NewTask
     @State private var problem: String?
     @State private var isSending = false
+    /// This draft is on its way from elsewhere: from another window, or from
+    /// this sheet before it was closed by a change of the layout.
+    @State private var waits: Bool
     @FocusState private var writesTitle: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -62,18 +66,23 @@ struct NewTaskSheet: View {
         self.hub = hub
         self.place = place
         self.made = made
-        let fresh: NewTask = switch place {
+        self.fresh = Self.fresh(hub, place)
+        _waits = State(initialValue: hub.taskActions.creating == place)
+        _draft = State(initialValue: hub.taskActions.draft(for: place) ?? fresh)
+    }
+
+    private static func fresh(_ hub: Hub, _ place: NewTaskPlace) -> NewTask {
+        switch place {
         case .anywhere: NewTask()
         case .team(let id): NewTask(target: .team(id), team: id)
         case .agent(let name):
             // A queen's task goes to the team, which the queen parcels out.
             NewTask(target: hub.snapshot?.teams.first { $0.queen == name }.map { .team($0.id) } ?? .agent(name))
         }
-        _draft = State(initialValue: hub.taskActions.draft(for: place) ?? fresh)
     }
 
     var body: some View {
-        SendingSheet(title: "New task", verb: "Create", canSend: draft.canSend && hub.drafts.adding[.newTask(place)] == nil, isSending: isSending, problem: problem, send: send) {
+        SendingSheet(title: "New task", verb: "Create", canSend: draft.canSend && hub.drafts.adding[.newTask(place)] == nil, isSending: isSending || waits, problem: problem, send: send) {
             if draft.attempt != nil, problem == nil {
                 Notice(message: "This task was sent once, and no answer came. “Create” first looks if it is there.")
             }
@@ -92,8 +101,17 @@ struct NewTaskSheet: View {
             Section { TargetPicker(hub: hub, target: $draft.target) }
         }
         .onAppear { writesTitle = draft.title.isEmpty }
+        .onChange(of: hub.taskActions.creating == place) { _, isCreating in
+            if isCreating {
+                waits = !isSending
+            } else if waits {
+                // Made: nothing is left to do here. Else the owner tries again.
+                waits = false
+                if let kept = hub.taskActions.draft(for: place) { draft = kept } else { dismiss() }
+            }
+        }
         .onChange(of: draft) { _, next in
-            guard !isSending else { return }
+            guard !isSending, !waits else { return }
             do { try hub.taskActions.keep(next, for: place) } catch { problem = error.localizedDescription }
         }
     }
