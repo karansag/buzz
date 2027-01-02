@@ -18,7 +18,7 @@ for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "scree
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
                "files", "light-files", "files-sent",
                "math", "light-math", "large-math", "math-limits",
-               "dictating", "dictated", "speaking-sent",
+               "dictating", "dictated", "speaking-sent", "reply", "light-reply", "reply-thread",
                "pad-agents", "pad-tasks", "pad-waiting", "pad-narrow"):
     source = tablet if screen.startswith("pad-") else phone
     matches = [
