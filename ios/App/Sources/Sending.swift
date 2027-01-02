@@ -8,6 +8,8 @@ struct SendField: View {
     let destination: Destination
     let prompt: String
     var answer: AnswerCard? = nil
+    /// In place of `hub.send`, for a page that adds something to it.
+    var send: (() throws(Hub.SendProblem) -> Void)? = nil
     @State private var error: String?
 
     var body: some View {
@@ -29,7 +31,7 @@ struct SendField: View {
                          hasFiles: !drafts[destination].attached.isEmpty) {
                     error = nil
                     do throws(Hub.SendProblem) {
-                        try hub.send(destination)
+                        if let send { try send() } else { try hub.send(destination) }
                     } catch {
                         switch error {
                         case .empty: self.error = "Enter some text first."

@@ -70,6 +70,20 @@ import Observation
         }
     }
 
+    /// Load earlier comments until this one is here. False: the whole thread
+    /// is here, without it. Nil: not known, for example after a failed load.
+    public func find(_ id: Int) async -> Bool? {
+        // `comment` also knows those that are only quoted.
+        func isHere() -> Bool { comments.contains { $0.id == id } }
+        while !isHere(), earlier > 0, !isLoading {
+            let before = comments.count
+            await loadEarlier()
+            if comments.count == before { break }
+        }
+        if isHere() { return true }
+        return earlier == 0 && problem == nil && !isLoading ? false : nil
+    }
+
     public func loadEarlier() async {
         guard let first = comments.first?.id, earlier > 0 else { return }
         await load {

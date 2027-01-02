@@ -50,6 +50,9 @@ targets:
           - Sending.swift
           - TabletEditor.swift
           - TabletField.swift
+          - TaskDesk.swift
+          - TaskExercise.swift
+          - TaskSheets.swift
           - Theme.swift
           - Transcript.swift
           - WebThemes.swift

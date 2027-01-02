@@ -86,23 +86,25 @@ struct ThreadView: View {
     let id: Int
     @State private var detail: BuzzTask?
     @State private var loadError: String?
-
+    @State private var desk: TaskDesk
+    @State private var isTrashed = false
     @State private var notHere = false
+    @Environment(\.dismiss) private var dismiss
+
+    init(hub: Hub, id: Int) {
+        self.hub = hub
+        self.id = id
+        _desk = State(initialValue: TaskDesk(hub))
+    }
 
     /// A comment further up: the earlier ones come first, as on the web page.
     private func openComment(_ reply: Int, in thread: TaskThread, _ showRow: ShowRow) {
         notHere = false
         Task {
-            while !thread.comments.contains(where: { $0.id == reply }) && thread.earlier > 0 && !thread.isLoading {
-                let before = thread.comments.count
-                await thread.loadEarlier()
-                if thread.comments.count == before { break }
-            }
-            if thread.comments.contains(where: { $0.id == reply }) {
-                showRow(reply)
-            } else {
-                // Only when the whole thread is here: not after a failed load.
-                notHere = thread.earlier == 0 && thread.problem == nil && !thread.isLoading
+            switch await thread.find(reply) {
+            case true?: showRow(reply)
+            case false?: notHere = true
+            case nil: break
             }
         }
     }
@@ -111,16 +113,26 @@ struct ThreadView: View {
         hub.snapshot?.tasks.first { $0.id == id }
     }
 
+    /// The state leaves old tasks out, and the texts of some.
+    private var whole: BuzzTask? {
+        guard var task = current else { return detail }
+        if task.needsText, let detail, detail.updated == task.updated { (task.details, task.note, task.needsText) = (detail.details, detail.note, false) }
+        return task
+    }
+
     var body: some View {
-        let thread = hub.thread(of: id)
+        let thread = hub.thread(of: id), task = isTrashed ? nil : whole
         Transcript(newest: thread.comments.last?.id) {
             if let loadError { Notice(message: loadError) }
-            if let task = current ?? detail {
+            if isTrashed { Text("You deleted this task.").foregroundStyle(palette.textDim) }
+            if let task {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(task.title).font(.headline).accessibilityIdentifier("sample-thread")
                     Text(task.status.label).font(.subheadline.bold()).foregroundStyle(palette.textDim)
-                    if let text = task.details ?? detail?.details { MessageText(text).textSelection(.enabled) }
-                    if let note = task.note ?? detail?.note { MessageText(note).textSelection(.enabled) }
+                        .accessibilityIdentifier("task-state")
+                    if let text = task.details { MessageText(text).textSelection(.enabled) }
+                    if let note = task.note { MessageText(note).textSelection(.enabled) }
+                    if !task.attachments.isEmpty { HubFiles(hub: hub, names: task.attachments) }
                 }
                 Divider()
             }
@@ -161,8 +173,16 @@ struct ThreadView: View {
         .task { await thread.open() }
         .task(id: thread.comments.count) { await MessageText.prepare(thread.comments.reversed().map(\.text)) }
         .onDisappear { thread.close() }
-        .task(id: current?.updated) {
-            guard current == nil || current?.needsText == true else { return }
+        .taskDesk(desk)
+        .onAppear {
+            desk.trashed = {
+                isTrashed = true
+                dismiss() // not beside a list
+            }
+        }
+        // Also after a change of a task that the state leaves out.
+        .task(id: [current?.updated.timeIntervalSince1970 ?? 0, hub.taskActions.busy.contains(id) ? 1 : 0]) {
+            guard current == nil || current?.needsText == true, !isTrashed, !hub.taskActions.busy.contains(id) else { return }
             loadError = nil
             do { detail = try await hub.task(id) } catch {
                 if !Task.isCancelled { loadError = error.localizedDescription }
@@ -170,11 +190,21 @@ struct ThreadView: View {
         }
         .buzzTitle("Task #\(String(id))")
         .buzzPage(palette)
+        .toolbar {
+            if let task {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("Actions", systemImage: "ellipsis.circle") { TaskMenuItems(desk: desk, task: task) }
+                        .accessibilityIdentifier("task-menu")
+                }
+            }
+        }
         .safeAreaInset(edge: .bottom) {
-            SendField(hub: hub, destination: .task(id), prompt: "Add a comment")
-                .padding(.horizontal)
-                .padding(.vertical, 6)
-                .background(palette.bg2)
+            if !isTrashed {
+                SendField(hub: hub, destination: .task(id), prompt: "Add a comment")
+                    .padding(.horizontal)
+                    .padding(.vertical, 6)
+                    .background(palette.bg2)
+            }
         }
     }
 }

@@ -9,13 +9,17 @@ public enum Destination: Hashable, Sendable, Codable {
     case answer(agent: String, message: Int)
     /// A task's thread.
     case task(Int)
+    /// The files of a task that is not made yet. Its words are in `NewTask`,
+    /// and `TaskActions.create` sends both; nothing here goes to the outbox.
+    case newTask(NewTaskPlace)
 
     /// One text after the other goes to the same receiver.
-    enum Queue: Hashable { case agent(String), task(Int) }
+    enum Queue: Hashable { case agent(String), task(Int), none }
     var queue: Queue {
         switch self {
         case .agent(let name), .answer(let name, _): .agent(name)
         case .task(let id): .task(id)
+        case .newTask: .none
         }
     }
 
@@ -24,6 +28,7 @@ public enum Destination: Hashable, Sendable, Codable {
         case .agent(let name): "agent-" + name
         case .answer(let name, let message): "answer-\(message)-" + name
         case .task(let id): "task-\(id)"
+        case .newTask(let place): "new-task-" + place.name
         }
         return (name.addingPercentEncoding(withAllowedCharacters: HubClient.unreserved) ?? name) + ".json"
     }

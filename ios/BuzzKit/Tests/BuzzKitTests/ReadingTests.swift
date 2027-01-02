@@ -97,6 +97,17 @@ private func say(_ id: Int, _ name: String = "stoat", rev: Int = 0) -> Message {
         #expect(fake.requests("/tasks/7").count == count)
     }
 
+    /// A comment that is only known from a quote is not on the screen yet.
+    @Test func aCommentFurtherUp() async throws {
+        serveThread(70)
+        let hub = hub(fake), thread = hub.thread(of: 7)
+        await thread.open()
+        #expect(await thread.find(50) == true && thread.comments.count == 30)
+        #expect(thread.comment(1) != nil)
+        #expect(await thread.find(1) == true && thread.comments.first?.id == 1)
+        #expect(await thread.find(999) == false)
+    }
+
     @Test func aCommentIsPosted() async throws {
         serveThread(3)
         let hub = hub(fake), thread = hub.thread(of: 7)

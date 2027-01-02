@@ -12,7 +12,7 @@ extension Hub {
     /// Answer this message or comment. The words in the field stay.
     public func reply(to quote: Message.Quote, in destination: Destination) {
         guard canReply(in: destination) else { return }
-        drafts[destination].replyTo = quote
+        drafts[destination].answer(quote)
     }
 
     /// Answer it, and put its words into the field as a quote ("> "), above
@@ -30,14 +30,14 @@ extension Hub {
             draft.text = added + draft.text
             if let cursor = dictation.cursors[destination] { dictation.cursors[destination] = cursor + added.utf16.count }
         }
-        draft.replyTo = quote
+        draft.answer(quote)
         drafts[destination] = draft
     }
 
     /// Take the reply back. The words stay.
     public func dropReply(in destination: Destination) {
         if case .answer = destination { return }
-        drafts[destination].replyTo = nil
+        drafts[destination].answer(nil)
     }
 
     /// Each line after "> ". Empty lines stay in the quote. Any line end
@@ -51,10 +51,19 @@ extension Hub {
 
     private func canReply(in destination: Destination) -> Bool {
         switch destination {
-        case .answer: false
+        case .answer, .newTask: false
         // A service or a retired agent cannot get replies: its chat is read only.
         case .agent(let name): !Self.isService(name) && agent(name) != nil
         case .task: true
         }
+    }
+}
+
+extension Draft {
+    /// The usual reader of a reply is the one who wrote that comment. So a
+    /// choice for another reply, or for none, does not count any more.
+    fileprivate mutating func answer(_ quote: Message.Quote?) {
+        if quote?.id != replyTo?.id { readers = nil }
+        replyTo = quote
     }
 }
