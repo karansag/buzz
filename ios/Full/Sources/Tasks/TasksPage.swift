@@ -26,15 +26,17 @@ struct TasksPage: View {
     var body: some View {
         @Bindable var list = hub.taskList
         let results = list.results, query = TaskQuery(list.filter.text)
+        // Read here, so that a new minute makes the rows anew.
+        let now = max(minute, .now)
         List {
             if let problem = list.problem {
                 Notice(message: "The list may not be complete. " + problem.localizedDescription) { Task { await list.reload() } }
                     .buzzRow(palette)
             }
             if !results.groups.isEmpty {
-                ForEach(results.groups) { group in section(group, query) }
+                ForEach(results.groups) { group in section(group, query, now) }
             } else {
-                ForEach(results.hits) { row($0, query) }
+                ForEach(results.hits) { row($0, query, now) }
             }
             if list.isLoading {
                 ProgressView(query.isEmpty ? "Loading older tasks…" : "Searching older tasks…")
@@ -99,7 +101,7 @@ struct TasksPage: View {
         }
     }
 
-    @ViewBuilder private func section(_ group: TaskGroup, _ query: TaskQuery) -> some View {
+    @ViewBuilder private func section(_ group: TaskGroup, _ query: TaskQuery, _ now: Date) -> some View {
         let isOpen = isOpen(group)
         Section {
             // A row, not the section's header: on an iPad a button in the header
@@ -113,11 +115,11 @@ struct TasksPage: View {
                 .listRowInsets(EdgeInsets(top: 3, leading: 14, bottom: 3, trailing: 14))
                 .listRowSeparatorTint(palette.line)
             if isOpen {
-                ForEach(group.active) { row($0, query, inTeam: true) }
+                ForEach(group.active) { row($0, query, now, inTeam: true) }
                 let most = doneShown[group.id] ?? 5
                 if !group.done.isEmpty {
                     Text("Done · \(group.done.count)").font(.caption.bold()).foregroundStyle(palette.textDim).buzzRow(palette)
-                    ForEach(group.done.prefix(most)) { row($0, query, inTeam: true) }
+                    ForEach(group.done.prefix(most)) { row($0, query, now, inTeam: true) }
                     if group.done.count > most {
                         Button("Show \(min(20, group.done.count - most)) more") { doneShown[group.id] = most + 20 }
                             .frame(minHeight: 44)
@@ -126,7 +128,7 @@ struct TasksPage: View {
                 }
                 if group.active.isEmpty, group.done.isEmpty { Text("No tasks").foregroundStyle(palette.textDim).buzzRow(palette) }
             } else {
-                ForEach(group.working.prefix(4)) { row(TaskHit(task: $0, isDeeper: false), query, inTeam: true) }
+                ForEach(group.working.prefix(4)) { row(TaskHit(task: $0, isDeeper: false), query, now, inTeam: true) }
                 if group.working.count > 4 {
                     Text("\(group.working.count - 4) more in progress").font(.caption).foregroundStyle(palette.textDim).buzzRow(palette)
                 }
@@ -136,7 +138,7 @@ struct TasksPage: View {
 
     // MARK: A task
 
-    private func row(_ hit: TaskHit, _ query: TaskQuery, inTeam: Bool = false) -> some View {
+    private func row(_ hit: TaskHit, _ query: TaskQuery, _ now: Date, inTeam: Bool = false) -> some View {
         let task = hit.task
         return Button { navigator.task = task.id } label: {
             VStack(alignment: .leading, spacing: 2) {
@@ -145,7 +147,7 @@ struct TasksPage: View {
                 if hit.isDeeper, let text = found(in: task, query) {
                     Text(text).font(.caption).foregroundStyle(palette.textDim).lineLimit(3)
                 }
-                if let hours = task.quietHours(at: max(minute, .now)) { Text("No update for \(hours) h").font(.caption).foregroundStyle(palette.alert) }
+                if let hours = task.quietHours(at: now) { Text("No update for \(hours) h").font(.caption).foregroundStyle(palette.alert) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(.rect)
