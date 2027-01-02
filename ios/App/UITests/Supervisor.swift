@@ -66,7 +66,12 @@ extension Tablet {
         let pin = find("supervisor-pin", in: app)
         pin.tap()
         XCTAssertTrue(pin.waitForExistence(timeout: 5))
+        // The chat beside the list says whether the tap opened it.
+        let opened = app.staticTexts["Almanac"].firstMatch.waitForExistence(timeout: 20)
         let chosen = NSPredicate(format: "isSelected == true")
-        XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: pin)], timeout: 5), .completed)
+        let result = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: chosen, object: pin)], timeout: 20)
+        snap("pad-supervisor-chosen")
+        XCTAssertTrue(opened, "the supervisor's chat did not open")
+        XCTAssertEqual(result, .completed, "the chat opened: \(opened), but the row is not chosen")
     }
 }

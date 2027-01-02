@@ -20,7 +20,7 @@ for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "scree
                "math", "light-math", "large-math", "math-limits",
                "dictating", "dictated", "speaking-sent", "reply", "light-reply", "reply-thread",
                "supervisor", "light-supervisor",
-               "pad-agents", "pad-tasks", "pad-waiting", "pad-narrow"):
+               "pad-agents", "pad-supervisor-chosen", "pad-tasks", "pad-waiting", "pad-narrow"):
     source = tablet if screen.startswith("pad-") else phone
     matches = [
         a["exportedFileName"]
