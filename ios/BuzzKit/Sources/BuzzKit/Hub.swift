@@ -165,6 +165,8 @@ import Observation
         case stillAdding
         /// The device could not save the text. The draft stays.
         case notSaved(String)
+        /// A comment would go to others than the owner saw at the tap.
+        case readersChanged
         /// The phone still opens the microphone.
         case notRecording
         /// The owner sent while speaking, and there is no sound. The draft

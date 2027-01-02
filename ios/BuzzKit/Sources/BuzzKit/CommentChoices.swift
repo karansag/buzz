@@ -10,18 +10,56 @@ public struct ReaderChoice: Identifiable, Hashable, Sendable {
 }
 
 extension Hub {
-    /// Send the draft of a task's comment to those the owner saw in the field,
-    /// whatever the draft says and also before the thread is loaded.
+    /// The menu of a comment's field, and the line it shows: where Send posts to.
+    /// The field's own readers come first. Then those of words that Send would
+    /// take along, which were said before and are not in the field yet. Then
+    /// the usual ones.
+    public func commentChoices(for task: BuzzTask) -> (all: [ReaderChoice], shown: ReaderChoice) {
+        let place = Destination.task(task.id), draft = drafts[place], thread = thread(of: task.id), team = team(task.teamID)?.name
+        let late = lateWords(for: place)?.receiver, quote = draft.replyTo ?? late?.quote
+        let all = thread.choices(for: task, team: team, replyingTo: quote?.sender)
+        guard draft.readers == nil, let readers = late?.readers else { return (all, all.first { $0.kind == draft.readers } ?? all[0]) }
+        if let shown = all.first(where: { $0.kind == readers }) { return (all, shown) }
+        // Not in the menu now: the thread is not loaded, or it adds nobody any
+        // more. The words still go there, so the field says it.
+        let holder = task.assignee ?? "nobody"
+        let label = switch readers {
+        case .author: quote?.sender ?? "the author"
+        case .assignee: holder
+        case .queen: "the queen"
+        case .assigneeAndQueen: "\(holder) + the queen"
+        case .thread: "this thread"
+        case .team: "team \(team ?? "")"
+        case .nobody: "nobody"
+        }
+        let shown = ReaderChoice(kind: readers, label: label, names: thread.readers[readers] ?? [])
+        return (all + [shown], shown)
+    }
+
+    /// Said before, and no longer part of what is in the field. Send takes it
+    /// along while the field has no readers of its own.
+    private func lateWords(for place: Destination) -> Recording? {
+        guard drafts[place].readers == nil, let recording = dictation.underWay(for: place), !dictation.isInField(recording) else { return nil }
+        return recording
+    }
+
+    /// Send the draft of a task's comment to those the owner saw. Words or a
+    /// thread may come between the drawing of the field and the tap: when it
+    /// would show somebody else now, nothing goes out.
     @discardableResult
-    public func comment(on task: Int, to choice: ReaderChoice) throws(SendProblem) -> OutgoingItem {
-        let place = Destination.task(task), draft = drafts[place]
+    public func comment(on task: BuzzTask, seen choice: ReaderChoice) throws(SendProblem) -> OutgoingItem {
+        guard commentChoices(for: task).shown == choice else { throw .readersChanged }
+        return try comment(on: task.id, to: choice)
+    }
+
+    /// To these, whatever the draft says. Late words for somebody else stay apart.
+    @discardableResult
+    func comment(on task: Int, to choice: ReaderChoice) throws(SendProblem) -> OutgoingItem {
+        let place = Destination.task(task), draft = drafts[place], late = lateWords(for: place)
         var writes = draft.readers != choice.kind
-        // Said before, and no longer part of what is in the field: it keeps
-        // the readers that were shown when the owner spoke.
-        let late = draft.readers == nil ? dictation.underWay(for: place).flatMap { dictation.isInField($0) ? nil : $0 } : nil
-        if let late {
+        if let late, late.receiver.readers == nil || late.receiver.readers == choice.kind {
             if late.receiver.readers == nil { try give(late, choice.kind) }
-            writes = draft != Draft()
+            writes = draft != Draft() // an empty field takes what the words have
         }
         do throws(SendProblem) {
             if writes {

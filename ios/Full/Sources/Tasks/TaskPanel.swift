@@ -275,9 +275,7 @@ private struct CommentField: View {
     let thread: TaskThread
 
     var body: some View {
-        let place = Destination.task(task.id), draft = hub.drafts[place]
-        let choices = thread.choices(for: task, team: hub.team(task.teamID)?.name, replyingTo: draft.replyTo?.sender)
-        let chosen = choices.first { $0.kind == draft.readers } ?? choices[0]
+        let place = Destination.task(task.id), (choices, chosen) = hub.commentChoices(for: task)
         VStack(alignment: .leading, spacing: 4) {
             Menu {
                 Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { hub.drafts[place].readers = $0 })) {
@@ -290,7 +288,7 @@ private struct CommentField: View {
             .frame(minHeight: 32)
             .accessibilityIdentifier("comment-readers")
             SendField(hub: hub, destination: place, prompt: "Add a comment", readers: chosen.kind) { () throws(Hub.SendProblem) in
-                try hub.comment(on: task.id, to: chosen)
+                try hub.comment(on: task, seen: chosen)
             }
         }
     }
