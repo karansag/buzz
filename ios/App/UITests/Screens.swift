@@ -256,6 +256,7 @@ final class Screens: XCTestCase {
         guard let sent = confirmedMessage(in: app) else { return }
         XCTAssertTrue(sent.label.contains("Check the totals"), sent.label)
         XCTAssertFalse(app.descendants(matching: .any)["message-36"].exists)
+        checkNoGap(from: "message-34", to: "message-35", in: app)
     }
 
     @MainActor

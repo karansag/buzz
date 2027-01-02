@@ -128,7 +128,15 @@
             case "/api/chats": return try reply(["chats": []])
             case "/api/agents/Dewdrop/messages":
                 return try reply(["messages": messages, "has_more": false])
-            case "/tasks/42/comments": return try reply(["comments": comments, "readers": ["assignee": ["Dewdrop"], "thread": late ? ["Almanac"] : [String]()]])
+            case "/tasks/42/comments":
+                // A part of the thread, as the hub gives it.
+                var asked: [String: Int] = [:]
+                for item in URLComponents(string: request.path)?.queryItems ?? [] { asked[item.name] = item.value.flatMap { Int($0) } }
+                let limit = asked["limit"] ?? .max, ids = comments.compactMap { $0["id"] as? Int }
+                let part = if let after = asked["after"] { Array(ids.filter { $0 > after }.prefix(limit)) } else { Array(ids.filter { $0 < asked["before"] ?? .max }.suffix(limit)) }
+                let first = part.first ?? asked["before"] ?? .max, last = part.last ?? asked["after"] ?? .max
+                return try reply(["comments": comments.filter { part.contains($0["id"] as? Int ?? 0) },
+                                  "before": ids.count { $0 < first }, "after": ids.count { $0 > last }, "readers": ["assignee": ["Dewdrop"], "thread": late ? ["Almanac"] : [String]()]])
             case "/tasks/42": return try reply(["task": task])
             default: return HubReply(status: 404)
             }

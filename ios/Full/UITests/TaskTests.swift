@@ -111,6 +111,7 @@ final class TaskTests: XCTestCase {
         XCTAssertTrue(again.waitForExistence(timeout: 12))
         element("send", in: app).tap()
         element("comment-71", in: app)
+        checkNoGap(from: "comment-70", to: "comment-71", in: app)
         wait("Dewdrop") // an empty field: the usual one
         XCTAssertFalse(app.descendants(matching: .any)["reply-bar"].exists)
         again.tap()
@@ -122,6 +123,7 @@ final class TaskTests: XCTestCase {
         let posted = app.descendants(matching: .any).matching(identifier: "comment-72").firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: 60))
         XCTAssertTrue(posted.staticTexts["the dusk visits"].exists)
+        checkNoGap(from: "comment-71", to: "comment-72", in: app)
     }
 
     /// iPadOS keeps the columns of the last start. The page must be free all the

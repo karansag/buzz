@@ -217,5 +217,6 @@ final class SharedTests: XCTestCase {
         let sent = element("message-35", in: app)
         XCTAssertTrue(sent.staticTexts["Check the totals"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["message-36"].exists)
+        checkNoGap(from: "message-34", to: "message-35", in: app)
     }
 }

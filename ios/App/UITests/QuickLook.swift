@@ -1,8 +1,22 @@
 import UIKit
 import XCTest
 
-/// Apple's viewer for a file, for the tests of both apps.
+/// For the tests of both apps: the distance of two rows, and Apple's viewer for a file.
 extension XCTestCase {
+    /// The hub has the text: its waiting row is gone, and nothing is between these two.
+    @MainActor func checkNoGap(from upper: String, to lower: String, in app: XCUIApplication, line: UInt = #line) {
+        let all = app.descendants(matching: .any)
+        XCTAssertTrue(app.buttons["Discard from outbox"].firstMatch.waitForNonExistence(timeout: 12), line: line)
+        var gap = CGFloat.nan
+        for _ in 0..<8 {
+            pause()
+            gap = all[lower].firstMatch.frame.minY - all[upper].firstMatch.frame.maxY
+            if 0...20 ~= gap { break }
+        }
+        print("GAP \(upper) to \(lower): \(gap)")
+        XCTAssertTrue(0...20 ~= gap, "\(gap) points between \(upper) and \(lower)", line: line)
+    }
+
     /// Its button has another name in other versions.
     @MainActor private func closeButton(_ app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label IN {'Done', 'Close'} OR (identifier BEGINSWITH 'QL' AND identifier CONTAINS 'Done')")).firstMatch

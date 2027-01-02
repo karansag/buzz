@@ -191,6 +191,7 @@ final class Dictation: XCTestCase {
         XCTAssertTrue(again.waitForExistence(timeout: 12))
         element("send", in: app).tap()
         _ = element("comment-71", in: app)
+        checkNoGap(from: "comment-70", to: "comment-71", in: app)
         wait("Dewdrop") // an empty field: the usual one
         XCTAssertFalse(app.descendants(matching: .any)["reply-bar"].exists)
         again.tap()
@@ -202,6 +203,7 @@ final class Dictation: XCTestCase {
         let posted = app.descendants(matching: .any).matching(identifier: "comment-72").firstMatch
         XCTAssertTrue(posted.waitForExistence(timeout: 60))
         XCTAssertTrue(posted.label.contains("the dusk visits"), posted.label)
+        checkNoGap(from: "comment-71", to: "comment-72", in: app)
     }
 
     @MainActor
