@@ -9,75 +9,17 @@ struct FullApp: App {
     var body: some Scene {
         WindowGroup {
             #if DEBUG
-                if let flag = CommandLine.arguments.firstIndex(of: "-buzz-sample") {
-                    Sample(name: CommandLine.arguments.dropFirst(flag + 1).first ?? "")
-                } else {
-                    HubWindow(session: session)
-                }
+                if let sampleName { Sample(name: sampleName) } else { window }
             #else
-                HubWindow(session: session)
+                window
             #endif
         }
         // Here the phase is that of all windows together.
         .onChange(of: phase, initial: true) { _, next in session.follow(next) }
         .commands { PageCommands() }
     }
-}
 
-/// The hub in use. All windows share it: a second one would be a second outbox
-/// over the same files.
-@MainActor @Observable final class Session {
-    private(set) var hub: Hub?
-    private(set) var address = UserDefaults.standard.string(forKey: "hubAddress") ?? ""
-    @ObservationIgnored private var isActive = false
-
-    func follow(_ phase: ScenePhase) {
-        #if DEBUG
-            if CommandLine.arguments.contains("-buzz-sample") { return }
-        #endif
-        isActive = phase == .active
-        if isActive {
-            if hub == nil, let saved = try? HubAddress(address) { hub = Hub.withMicrophone(saved) }
-            hub?.start()
-        } else if phase == .background, let hub {
-            let lease = BackgroundTime()
-            Task {
-                if !isActive {
-                    await hub.pause()
-                    // What the owner just said, if its words come in time.
-                    await hub.finish()
-                }
-                lease.finish()
-            }
-        }
-    }
-
-    func connect(_ text: String) async throws {
-        let candidate = try await checkedAddress(text)
-        guard hub?.address != candidate else { return }
-        await hub?.pause()
-        address = candidate.url.absoluteString
-        UserDefaults.standard.set(address, forKey: "hubAddress")
-        let next = Hub.withMicrophone(candidate)
-        hub = next
-        if isActive { next.start() }
-    }
-}
-
-private struct HubWindow: View {
-    let session: Session
-    @AppStorage("buzz-theme") private var theme = BuzzTheme.all[0].id
-
-    var body: some View {
-        Group {
-            if let hub = session.hub {
-                Shell(hub: hub, address: session.address, connect: session.connect).id(hub.address)
-            } else if (try? HubAddress(session.address)) != nil {
-                ProgressView("Opening Buzz…")
-            } else {
-                ConnectView(connect: session.connect)
-            }
-        }
-        .buzzTheme(.chosen(theme))
+    private var window: some View {
+        HubWindow(session: session) { Shell(hub: $0, address: session.address, connect: session.connect) }
     }
 }

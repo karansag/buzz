@@ -24,15 +24,80 @@ func checkedAddress(_ text: String) async throws -> HubAddress {
 }
 
 extension Hub {
-    static func withMicrophone(_ address: HubAddress) -> Hub {
+    fileprivate static func withMicrophone(_ address: HubAddress) -> Hub {
         let hub = Hub(address)
         hub.dictation.recorder = Microphone()
         return hub
     }
 }
 
+/// The hub in use. All windows share it: a second one would be a second outbox
+/// over the same files.
+@MainActor @Observable final class Session {
+    private(set) var hub: Hub?
+    private(set) var address = UserDefaults.standard.string(forKey: "hubAddress") ?? ""
+    @ObservationIgnored private var isActive = false
+
+    func follow(_ phase: ScenePhase) {
+        #if DEBUG
+            if sampleName != nil { return }
+        #endif
+        isActive = phase == .active
+        if isActive {
+            if hub == nil, let saved = try? HubAddress(address) { hub = Hub.withMicrophone(saved) }
+            hub?.start()
+        } else if phase == .background, let hub {
+            let lease = BackgroundTime()
+            Task {
+                if !isActive {
+                    await hub.pause()
+                    // What the owner just said, if its words come in time.
+                    await hub.finish()
+                }
+                lease.finish()
+            }
+        }
+    }
+
+    func connect(_ text: String) async throws {
+        let candidate = try await checkedAddress(text)
+        guard hub?.address != candidate else { return }
+        await hub?.pause()
+        address = candidate.url.absoluteString
+        UserDefaults.standard.set(address, forKey: "hubAddress")
+        let next = Hub.withMicrophone(candidate)
+        hub = next
+        if isActive { next.start() }
+    }
+}
+
+/// A page of the hub in use, or the way to one.
+struct HubWindow<Page: View>: View {
+    let session: Session
+    @ViewBuilder let page: (Hub) -> Page
+    @AppStorage("buzz-theme") private var theme = BuzzTheme.all[0].id
+
+    var body: some View {
+        Group {
+            if let hub = session.hub {
+                page(hub).id(hub.address)
+            } else if (try? HubAddress(session.address)) != nil {
+                ProgressView("Opening Buzz…")
+            } else {
+                ConnectView(connect: session.connect)
+            }
+        }
+        .buzzTheme(.chosen(theme))
+    }
+}
+
+#if DEBUG
+    /// `-buzz-sample NAME`: invented data, and never a real hub.
+    let sampleName = CommandLine.arguments.firstIndex(of: "-buzz-sample").map { CommandLine.arguments.dropFirst($0 + 1).first ?? "" }
+#endif
+
 /// Time from iOS to finish a request and save when the app leaves the front.
-@MainActor final class BackgroundTime {
+@MainActor private final class BackgroundTime {
     private var id: UIBackgroundTaskIdentifier = .invalid
 
     init() {
