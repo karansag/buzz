@@ -7,7 +7,11 @@ final class AgentTests: XCTestCase {
     func testStopAsksFirst() {
         let app = launch("chat")
         defer { app.terminate() }
-        element("agent-menu", in: app).tap()
+        // A slow iPad simulator shows the menu before it can be hit: wait for that.
+        let menu = element("agent-menu", in: app)
+        let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: menu)
+        XCTAssertEqual(XCTWaiter.wait(for: [hittable], timeout: 30), .completed, "agent-menu never became hittable")
+        menu.tap()
         let stop = app.buttons["Stop…"].firstMatch
         XCTAssertTrue(stop.waitForExistence(timeout: 5))
         stop.tap()
@@ -42,7 +46,10 @@ final class AgentTests: XCTestCase {
         let error = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "error-")).firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 12))
         error.swipeLeft()
-        app.buttons["I know"].firstMatch.tap()
+        // No full swipe: the swipe only shows the button.
+        let know = app.buttons["I know"].firstMatch
+        XCTAssertTrue(know.waitForExistence(timeout: 5), "the swipe did not show I know")
+        know.tap()
         XCTAssertTrue(error.waitForNonExistence(timeout: 5))
         let seen = app.buttons["finished-seen"].firstMatch
         for _ in 0..<6 where !seen.isHittable { app.swipeUp() }

@@ -25,7 +25,7 @@ struct TeamsPage: View {
                                 Text(team.queen.map { "Queen: \($0)" } ?? "No queen").font(.caption).foregroundStyle(palette.textDim)
                             }
                         }
-                        .swipeActions {
+                        .swipeActions(allowsFullSwipe: false) {
                             Button("Remove", systemImage: "trash", role: .destructive) { removing = hub.askToRemove(team) }
                         }
                         .buzzRow(palette)
