@@ -14,8 +14,53 @@ extension Hub {
     /// whatever the draft says and also before the thread is loaded.
     @discardableResult
     public func comment(on task: Int, to choice: ReaderChoice) throws(SendProblem) -> OutgoingItem {
-        drafts[.task(task)].readers = choice.kind
-        return try send(.task(task))
+        let place = Destination.task(task), draft = drafts[place]
+        var writes = draft.readers != choice.kind
+        // Said before, and no longer part of what is in the field: it keeps
+        // the readers that were shown when the owner spoke.
+        let late = draft.readers == nil ? dictation.underWay(for: place).flatMap { dictation.isInField($0) ? nil : $0 } : nil
+        if let late {
+            if late.receiver.readers == nil { try give(late, choice.kind) }
+            writes = draft != Draft()
+        }
+        do throws(SendProblem) {
+            if writes {
+                drafts[place].readers = choice.kind
+                // Never to those who were there before.
+                guard drafts[place].readers == choice.kind else { throw .notSaved("This device could not save who gets it.") }
+            }
+            return try send(place)
+        } catch {
+            // Nothing went out: the field is as it was.
+            if writes, drafts[place].readers == choice.kind { drafts[place].readers = draft.readers }
+            if let late, late.receiver.readers == nil { try? give(late, nil) }
+            throw error
+        }
+    }
+
+    private func give(_ recording: Recording, _ readers: CommentReaders?) throws(SendProblem) {
+        let old = recording.receiver
+        do { try dictation.give(recording, Receiver(old.destination, quote: old.quote, readers: readers)) } catch { throw .notSaved(error.localizedDescription) }
+    }
+
+    /// The owner starts to speak, and the field shows these readers. They go
+    /// into the field, as if picked, so that the text and the recording have the
+    /// same ones. False: this device could not save that.
+    func willSpeak(for place: Destination, showing readers: CommentReaders?) -> Bool {
+        shown = nil
+        guard let readers, drafts[place].readers != readers else { return true }
+        let before = drafts[place].readers
+        drafts[place].readers = readers
+        guard drafts[place].readers == readers else { return false }
+        shown = (place, before, readers)
+        return true
+    }
+
+    /// Nothing was recorded: the readers go out of the field again.
+    func saidNothing(for place: Destination) {
+        guard let shown, shown.place == place else { return }
+        self.shown = nil
+        if drafts[place].readers == shown.readers { drafts[place].readers = shown.before }
     }
 }
 

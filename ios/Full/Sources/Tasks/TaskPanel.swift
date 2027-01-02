@@ -289,7 +289,7 @@ private struct CommentField: View {
             .disabled(choices.count < 2)
             .frame(minHeight: 32)
             .accessibilityIdentifier("comment-readers")
-            SendField(hub: hub, destination: place, prompt: "Add a comment") { () throws(Hub.SendProblem) in
+            SendField(hub: hub, destination: place, prompt: "Add a comment", readers: chosen.kind) { () throws(Hub.SendProblem) in
                 try hub.comment(on: task.id, to: chosen)
             }
         }

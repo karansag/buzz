@@ -22,6 +22,7 @@ struct Composer: View {
     /// For the microphone, and where its words go.
     var dictation: Dictation?
     var destination: Destination?
+    var readers: CommentReaders?
     /// Files go without words, too.
     var hasFiles = false
     let send: () -> Void
@@ -66,7 +67,7 @@ struct Composer: View {
                 guard focused, let words, words.destination == destination, words.cursor <= text.utf16.count else { return }
                 selection = TextSelection(insertionPoint: String.Index(utf16Offset: words.cursor, in: text))
             }
-            if let dictation, let destination, dictation.isOffered { MicButton(dictation: dictation, destination: destination) }
+            if let dictation, let destination, dictation.isOffered { MicButton(dictation: dictation, destination: destination, readers: readers) }
             Button {
                 // A cursor may not point into a text that is gone.
                 selection = nil

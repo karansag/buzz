@@ -323,6 +323,8 @@ import Observation
     }
 
     private struct Saved: Codable { var snapshot: Snapshot, latest: [String: Message] }
+    /// The readers that the last recording put into its field (`willSpeak`).
+    @ObservationIgnored var shown: (place: Destination, before: CommentReaders?, readers: CommentReaders)?
 
     init(_ address: HubAddress, storage: Storage, transport: any HubTransport, timing: Timing, isPreview: Bool = false) {
         self.address = address
@@ -356,6 +358,8 @@ import Observation
             return Receiver(place, drafts[place])
         }
         dictation.fits = { [weak self] in self?.drafts.takes($0) ?? true }
+        dictation.willSpeak = { [weak self] in self?.willSpeak(for: $0, showing: $1) ?? true }
+        dictation.saidNothing = { [weak self] in self?.saidNothing(for: $0) }
         drafts.picks = { [weak self] in self?.dictation.pick($0) ?? true }
         drafts.emptied = { [weak self] in self?.dictation.letGo(of: $0) }
         drafts.isAwaited = { [weak self] in self?.dictation.isAwaited(in: $0) ?? false }

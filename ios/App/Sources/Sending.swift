@@ -8,6 +8,8 @@ struct SendField: View {
     let destination: Destination
     let prompt: String
     var answer: AnswerCard? = nil
+    /// Those a comment's field shows, for what the owner says.
+    var readers: CommentReaders? = nil
     /// In place of `hub.send`, for a page that adds something to it.
     var send: (() throws(Hub.SendProblem) -> Void)? = nil
     @State private var error: String?
@@ -27,7 +29,7 @@ struct SendField: View {
                 if let problem = drafts.problem { Notice(message: problem) }
                 if let error { Notice(message: error) }
                 DictationNotes(dictation: hub.dictation, destination: destination)
-                Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination,
+                Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination, readers: readers,
                          hasFiles: !drafts[destination].attached.isEmpty) {
                     error = nil
                     do throws(Hub.SendProblem) {
