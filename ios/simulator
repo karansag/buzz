@@ -77,7 +77,7 @@ fi
 echo "$url" >&2
 # One folder for each app. The names of their pictures differ.
 download() {
-    timeout -k 5 90 gh run download "$run" -R "$repo" -D "$out" || return 1
+    timeout -k 5 90 gh run download "$run" -R "$repo" -p '*-screens-*' -D "$out" || return 1
     shopt -s nullglob
     local folder
     local -a files

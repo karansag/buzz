@@ -75,6 +75,19 @@ jobs:
           if-no-files-found: error
           retention-days: 2
           compression-level: 0
+      - name: Collect failed sample tests
+        if: failure() && steps.test.outcome == 'failure'
+        run: python3 -I ios/failures.py Buzz "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.test.outcome == 'failure'
+        with:
+          name: sample-failures-xcode-27
+          path: |
+            ${{ runner.temp }}/failed-samples/*.txt
+            ${{ runner.temp }}/failed-samples/*.mp4
+          if-no-files-found: warn
+          retention-days: 2
+          compression-level: 0
 
   full:
     if: github.repository == 'karansag/buzz'
@@ -136,5 +149,18 @@ jobs:
           name: full-screens-${{ matrix.runner }}
           path: ${{ runner.temp }}/pictures/*.png
           if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - name: Collect failed sample tests
+        if: failure() && steps.test.outcome == 'failure'
+        run: python3 -I ios/failures.py BuzzFull "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure() && steps.test.outcome == 'failure'
+        with:
+          name: full-failures-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/failed-samples/*.txt
+            ${{ runner.temp }}/failed-samples/*.mp4
+          if-no-files-found: warn
           retention-days: 2
           compression-level: 0

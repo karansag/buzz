@@ -36,7 +36,7 @@ after two days. Only pushes with changes under =ios/= start a new run.
 - Call =picture("name")= or =snap("name")= in =App/UITests=. Use literal names,
   with =pad-= for iPad pictures. A choice such as
   =picture(light ? "light-chat" : "chat")= requires both pictures. Only named
-  PNG attachments are published. Keep test bundles, automatic screenshots
+  PNG attachments go into the picture sets. Keep test bundles, automatic screenshots
   and logs out of the artifact.
 - The job generates =App/Buzz.xcodeproj= using the pinned XcodeGen release,
   then runs the Buzz scheme with signing disabled. It needs no Apple account.
@@ -67,3 +67,24 @@ On a failed delivery check, look for =missing-confirmation.png= (iPhone)
 or =pad-missing-confirmation.png= (iPad). The export keeps other named
 pictures if one device fails. The run still fails for a missing required
 picture. =errors.txt= stays local.
+
+* Inspecting a failed sample
+
+The public simulator jobs run only invented examples on fresh runners.
+Keep real hubs, credentials and private data out of these tests. For a
+failed UI test the workflow keeps the simulator recording and Buzz UI
+hierarchy for two days if XCTest supplied them. A crash or a job timeout
+can leave neither. The failure list comes from the test summary. Even on
+failure Xcode can mark both attachments =isAssociatedWithFailure=false=.
+
+The usual =ios/simulator= download gets just the picture sets. To inspect
+the separate failure artifacts in a new directory, replace RUN with the
+GitHub run number.
+
+#+begin_src sh
+gh run download RUN -R karansag/buzz -p '*-failures-*' -D failed-samples
+#+end_src
+
+Each artifact names its app and runner. Each file names the device, test
+class, method and attachment index. The result bundle, automatic stills,
+event traces, debug logs and attachment manifest stay on the runner.
