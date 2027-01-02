@@ -16,7 +16,7 @@ extension ControlResult {
 }
 
 /// True while the optional has a value; false clears it.
-func presence<Value>(of value: Binding<Value?>) -> Binding<Bool> {
+func presence<Value: Sendable>(of value: Binding<Value?>) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
 }
 
