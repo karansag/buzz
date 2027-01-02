@@ -240,6 +240,7 @@ private struct TabletHome<Lists: View>: View {
                     .frame(width: sidebar)
                     .frame(width: showingList ? sidebar : 0)
                     .clipped()
+                    .background { palette.bg2.ignoresSafeArea(.container, edges: .vertical) }
                     .opacity(showingList ? 1 : 0)
                     .allowsHitTesting(showingList)
                     .accessibilityHidden(!showingList)
