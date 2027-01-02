@@ -52,6 +52,11 @@ final class ChatTests: XCTestCase {
         element("picture-shown", in: app)
         if isPad { picture("pad-files-sent") } else { picture("phone-files-sent") }
         element("file-Image", in: app).tap()
-        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 20), "Quick Look did not open")
+        // Quick Look is Apple's: the name of its button differs between versions.
+        let quickLook = NSPredicate(format: "identifier BEGINSWITH 'QL' OR (elementType == %d AND label IN {'Done', 'Close'})", XCUIElement.ElementType.button.rawValue)
+        let opened = app.descendants(matching: .any).matching(quickLook).firstMatch.waitForExistence(timeout: 20)
+        if isPad { picture("pad-file-open") } else { picture("phone-file-open") }
+        if !opened { print(app.debugDescription) } // all of it is invented
+        XCTAssertTrue(opened, "Quick Look did not open")
     }
 }

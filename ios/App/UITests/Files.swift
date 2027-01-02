@@ -48,7 +48,12 @@ final class Files: XCTestCase {
         find("picture-shown", in: app)
         picture("files-sent")
         find("file-Image", in: app).tap()
-        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 20), "Quick Look did not open")
+        // Quick Look is Apple's: the name of its button differs between versions.
+        let quickLook = NSPredicate(format: "identifier BEGINSWITH 'QL' OR (elementType == %d AND label IN {'Done', 'Close'})", XCUIElement.ElementType.button.rawValue)
+        let opened = app.descendants(matching: .any).matching(quickLook).firstMatch.waitForExistence(timeout: 20)
+        picture("file-open")
+        if !opened { print(app.debugDescription) } // all of it is invented
+        XCTAssertTrue(opened, "Quick Look did not open")
     }
 
     /// A third file never arrives. Send waits for it until the owner gives it up.

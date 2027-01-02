@@ -181,7 +181,8 @@
         /// Each of these could end the app or lose a sign, if the library got it as it is.
         static let limits = chat(([
             #"\left(\rule{1em}{999em}\right)"#,
-            #"\Huge\begin{matrix}"# + Array(repeating: "a", count: 85).joined(separator: #"\\"#) + #"\end{matrix}"#,
+            // Too many pixels, though it is short enough: high, and one row is wide.
+            #"\begin{matrix}"# + Array(repeating: "a", count: 45).joined(separator: #"\\"#) + #"\\b"# + String(repeating: #"\qquad"#, count: 22) + #" c\end{matrix}"#,
             String(repeating: "y", count: 301),
             #"z = \text{雨}"#, // not in the font
             "a=\u{338}b",
