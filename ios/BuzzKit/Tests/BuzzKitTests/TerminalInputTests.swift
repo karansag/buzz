@@ -117,6 +117,44 @@ import Testing
         await hub.pause()
     }
 
+    @Test func inLowDataTheScreenIsReadAfterTyping() async throws {
+        fake.on("/api/peek/stoat") { _ in .json(["text": "$ ls"]) }
+        let hub = await live()
+        hub.lowData = true
+        let screen = hub.screen(of: "stoat")
+        screen.open()
+        await eventually("first look") { fake.requests("/api/peek").count == 1 }
+        let input = hub.terminal(of: "stoat")
+        input.screenDelay = .milliseconds(20)
+        func reads() -> Int { fake.requests("/api/peek").count }
+        // A line and a key: one more read each, after the answer.
+        input.line = "ls"
+        #expect(await input.sendLine())
+        #expect(!input.isBusy)
+        await eventually("after the line") { reads() == 2 }
+        #expect(await input.press(TerminalInput.menuKeys[0]))
+        await eventually("after the key") { reads() == 3 }
+        // An unclear answer: the screen says what went.
+        fake.on("/agents/stoat/terminal") { _ in throw URLError(.networkConnectionLost) }
+        input.line = "pwd"
+        #expect(await input.sendLine() == false)
+        await eventually("after an unclear answer") { reads() == 4 }
+        // A refusal: nothing went, so no read.
+        fake.on("/agents/stoat/terminal") { _ in .json(["detail": "no pane"], status: 400) }
+        #expect(await input.sendLine() == false)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(reads() == 4)
+        // Without low data the screen reads by itself: none extra.
+        hub.lowData = false
+        screen.close()
+        fake.on("/agents/stoat/terminal") { _ in .json(["ok": true, "user_id": "stoat"]) }
+        #expect(await input.sendLine())
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(reads() == 4)
+        #expect(typed().compactMap { $0["text"] as? String } == ["ls", "pwd", "pwd", "pwd"])
+        await hub.pause()
+    }
+
     @Test func theLineIsGoneWhenTheLastViewCloses() async {
         let hub = await live()
         let input = hub.terminal(of: "stoat")
