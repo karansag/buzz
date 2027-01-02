@@ -116,6 +116,106 @@ import Testing
         #expect(app.drafts[task].text == "Hello" && app.drafts[task].readers == .team)
     }
 
+    enum Case: CaseIterable { case usual, picked, notLoaded, typed, lateForTeam, lateAndTyped, lateAndAPick, lateAfterANewStart, lateReply, lateOfAnOldVersion }
+
+    /// Where the field says the comment goes, there it goes: each time.
+    @Test(arguments: Case.allCases, [true, false]) func whatIsShownIsWhereItGoes(_ one: Case, isLoaded: Bool) async throws {
+        let buzzTask = BuzzTask(id: 7, title: "", assignee: "stoat"), otter = Message.Quote(id: 11, sender: "otter", text: "Which?")
+        var app = open()
+        func load() { if isLoaded { app.thread(of: 7).show([], readers: [.assignee: ["stoat"], .thread: ["stoat", "otter"], .team: ["stoat", "otter", "ferret"]]) } }
+        func shown() -> ReaderChoice { app.commentChoices(for: buzzTask).shown }
+        /// Sent without its words; they come with the next Send.
+        func late(_ draft: Draft, _ readers: CommentReaders?) async throws {
+            away()
+            app.drafts[task] = draft
+            await app.dictation.start(for: task, showing: readers)
+            app.dictation.stop()
+            await app.dictation.finish()
+            try app.send(task)
+            await app.outbox.finishSending()
+        }
+        func again() throws {
+            back()
+            app.dictation.tryAgain(try #require(app.dictation.failed(for: task).first))
+        }
+        load()
+        let team = Draft("First", readers: .team)
+        var label = "stoat", sent = "Typed"
+        switch one {
+        case .usual: app.drafts[task].text = "Typed"
+        case .picked:
+            app.drafts[task] = Draft("Typed", readers: .team)
+            if isLoaded { label = "team  · 3" } // else the field does not know it yet, and says so
+        case .notLoaded: app.drafts[task] = Draft("Typed", replyTo: otter); if isLoaded { label = "otter" }
+        case .typed: await speak(app, shown()); app.drafts[task].text += " Typed"; sent = "Hello Typed"
+        case .lateForTeam: try await late(team, .team); try again(); (label, sent) = (isLoaded ? "team  · 3" : "team ", "Hello")
+        case .lateAndTyped: try await late(team, .team); app.drafts[task].text = "Typed"; try again()
+        case .lateAndAPick: try await late(team, .team); app.drafts[task] = Draft("Typed", readers: .assignee); try again()
+        case .lateAfterANewStart:
+            try await late(team, .team)
+            app = open()
+            load()
+            try again()
+            (label, sent) = (isLoaded ? "team  · 3" : "team ", "Hello")
+        case .lateReply: try await late(Draft("First", replyTo: otter), .author); try again(); (label, sent) = ("otter", "Hello")
+        case .lateOfAnOldVersion: try await late(Draft("First"), nil); try again(); sent = "Hello"
+        }
+        let choices = app.commentChoices(for: buzzTask), before = posts.count
+        #expect(choices.shown.label == label && choices.all.filter { $0.id == choices.shown.id } == [choices.shown])
+        try app.comment(on: buzzTask, seen: choices.shown)
+        await settle(app)
+        #expect(Array(posts.dropFirst(before)) == ["\(sent) > \(choices.shown.kind.rawValue)"])
+        if one == .lateReply { #expect(fake.requests("/tasks/7/comments").last { $0.method == "POST" }?.json["reply_to"] as? Int == 11) }
+        // The words for the team did not go to stoat.
+        if one == .lateAndTyped || one == .lateAndAPick {
+            let has = app.drafts[task].text == "Hello" ? app.drafts[task].readers : app.outbox.items.first { $0.isSetAside }?.readers
+            #expect(has == .team)
+        }
+    }
+
+    /// The field was empty and showed the team for late words; the owner picks stoat.
+    @Test func aPickKeepsLateWordsApart() async throws {
+        let app = open()
+        away()
+        app.drafts[task] = Draft("First", readers: .team)
+        await speak(app, team)
+        try app.comment(on: 7, to: team)
+        await app.outbox.finishSending()
+        back()
+        app.dictation.tryAgain(try #require(app.dictation.failed(for: task).first))
+        // Also a tap that still has the old choice sends nothing to the wrong ones.
+        #expect(throws: Hub.SendProblem.empty) { try app.comment(on: 7, to: stoat) }
+        app.drafts[task].readers = .assignee
+        await settle(app)
+        #expect(posts == ["First > team"])
+        #expect(app.outbox.items.contains { $0.isSetAside && $0.text == "Hello" && $0.readers == .team })
+    }
+
+    /// The words get ready to go, or the thread loads, just before the tap.
+    @Test func whatIsShownChangesBeforeTheTap() async throws {
+        let app = open(), buzzTask = BuzzTask(id: 7, title: "", assignee: "stoat")
+        away()
+        app.drafts[task] = Draft("First", readers: .team)
+        await speak(app, team)
+        try app.comment(on: 7, to: team)
+        await app.outbox.finishSending()
+        let drawn = app.commentChoices(for: buzzTask).shown
+        #expect(drawn.kind == .assignee)
+        back()
+        app.dictation.tryAgain(try #require(app.dictation.failed(for: task).first))
+        #expect(throws: Hub.SendProblem.readersChanged) { try app.comment(on: buzzTask, seen: drawn) }
+        #expect(posts == ["First > team"] && app.drafts[task] == Draft())
+        try app.comment(on: buzzTask, seen: app.commentChoices(for: buzzTask).shown)
+        await settle(app)
+        #expect(posts == ["First > team", "Hello > team"])
+
+        app.drafts[task] = Draft("Typed", replyTo: .init(id: 11, sender: "otter", text: "Which?"))
+        let early = app.commentChoices(for: buzzTask).shown
+        app.thread(of: 7).show([], readers: [.assignee: ["stoat"], .thread: ["stoat", "otter"]])
+        #expect(throws: Hub.SendProblem.readersChanged) { try app.comment(on: buzzTask, seen: early) }
+        #expect(app.drafts[task].text == "Typed" && app.drafts[task].readers == nil && posts.count == 2)
+    }
+
     @Test func aSendThatSendsNothing() async throws {
         let app = open()
         for draft in [Draft(), Draft(readers: .team), Draft(" ")] {

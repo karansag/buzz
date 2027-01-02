@@ -40,6 +40,7 @@ struct SendField: View {
                         case .notRecording: self.error = "The microphone is not open yet."
                         case .nothingHeard: break // the note of the microphone says it
                         case .needsText: self.error = "A comment needs some text beside its files."
+                        case .readersChanged: self.error = "Not sent: who gets it has just changed. Look above the field, then send again."
                         case .stillAdding: self.error = "Not sent yet: a file is still being added."
                         case .tooManyFiles: self.error = "A message takes up to \(AttachedFile.mostFiles) files."
                         case .cannotRead: self.error = "This sender cannot receive replies."
