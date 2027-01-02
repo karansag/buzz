@@ -132,7 +132,14 @@ test('the supervisor key opens no terminal from inside a tab page: a script ther
   await mockTabs(page);
   try {
     await page.goto(base + '#/tab/usage');
-    await page.frameLocator('iframe.tab-frame').locator('#q').click();
+    const input = page.frameLocator('iframe.tab-frame').locator('#q');
+    const focused = () => input.evaluate(q => document.hasFocus() && document.activeElement === q);
+    // Chrome can give the first click to the parent while the frame is still opening.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await input.click();
+      if (await focused()) break;
+    }
+    assert.ok(await focused(), 'The tab input must have the keyboard before the shortcut');
     await page.keyboard.press('Control+Shift+s');
     // One that works there: by then the first was handled.
     await pressInTab(page, 'Alt+KeyT', () => page.locator('dialog.task-dialog[open]').waitFor());
