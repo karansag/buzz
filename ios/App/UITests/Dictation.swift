@@ -180,6 +180,9 @@ final class Dictation: XCTestCase {
         checkLateWords("before") { app in
             picture("late-words")
             element("send", in: app).tap()
+            // The words take more than 20 seconds. Each look costs the app time,
+            // and on a slow machine one of many can hang for good.
+            RunLoop.current.run(until: .now + 22)
         }
     }
 
