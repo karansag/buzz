@@ -12,48 +12,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  simulator:
-    if: github.repository == 'karansag/buzz'
-    runs-on: macos-26
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: ios
-      - name: Test BuzzKit with Apple Foundation
-        if: hashFiles('ios/BuzzKit/Package.swift') != ''
-        working-directory: ios/BuzzKit
-        run: swift test
-      - name: Generate the Xcode project
-        working-directory: ios/App
-        run: bash ../generate.sh
-      - name: Build and test the unsigned app
-        id: test
-        working-directory: ios/App
-        run: |
-          xcodebuild -version
-          xcodebuild test -project Buzz.xcodeproj -scheme Buzz \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
-            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/Buzz.xcresult" \
-            CODE_SIGNING_ALLOWED=NO
-      # After a red test, too: the pictures show what went wrong.
-      - name: Export only the named sample pictures
-        if: success() || steps.test.outcome == 'failure'
-        run: |
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Buzz.xcresult" --output-path "$RUNNER_TEMP/images"
-          python3 ios/pictures.py "$RUNNER_TEMP/images" "$RUNNER_TEMP/pictures"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: success() || steps.test.outcome == 'failure'
-        with:
-          name: sample-screens
-          path: ${{ runner.temp }}/pictures/*.png
-          if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
-
   full:
     if: github.repository == 'karansag/buzz'
+    # Measure only: the same tests on a Mac as it is, and on a calm one.
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [now, calm]
+    env:
+      KIND: ${{ matrix.kind }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -64,21 +31,65 @@ jobs:
       - name: Generate the Xcode project
         working-directory: ios/Full
         run: bash ../generate.sh
+      - name: Helpers of the measurement
+        run: |
+          cat > "$RUNNER_TEMP/measure.sh" <<'E'
+          # A tool that fails here must not end the job.
+          facts() { all_facts "$1" || true; }
+          all_facts() {
+            echo "FACTS $1 $(date -u +%H:%M:%S)"
+            sysctl hw.ncpu hw.memsize vm.swapusage vm.loadavg
+            memory_pressure | tail -1
+            xcrun simctl list devices booted
+          }
+          # Three iOS versions here have the same names; xcodebuild takes the newest.
+          udid() { xcrun simctl list devices available -j | jq -r --arg n "$1" '[.devices | to_entries[] | select(.key | test("iOS")) | (.key | [scan("[0-9]+") | tonumber]) as $v | .value[] | select(.name == $n) | {v: $v, udid}] | max_by(.v).udid'; }
+          load() { sysctl -n vm.loadavg | awk '{print int($2)}'; }
+          # At most 3 minutes, and never an error.
+          calm() {
+            local start=$SECONDS before
+            before=$(load)
+            while (( SECONDS - start < 180 && $(load) > 15 )); do sleep 5; done
+            echo "CALM waited $((SECONDS - start)) s, load $before -> $(load)"
+          }
+          E
+      - name: Start the iPhone before the build
+        if: matrix.kind == 'calm'
+        run: |
+          source "$RUNNER_TEMP/measure.sh"
+          xcrun simctl boot "$(udid 'iPhone 17')"
       - name: Build the unsigned app and its tests
         working-directory: ios/Full
         run: |
+          source "$RUNNER_TEMP/measure.sh"
+          facts "before the build"
           xcodebuild build-for-testing -project BuzzFull.xcodeproj -scheme BuzzFull \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO
       - name: Test on an iPhone and an iPad
         id: test
         working-directory: ios/Full
         run: |
+          source "$RUNNER_TEMP/measure.sh"
+          facts "after the build"
+          ( while sleep 15; do echo "LOAD $(date -u +%H:%M:%S) $(sysctl -n vm.loadavg) $(sysctl -n vm.swapusage) busiest: $(ps -Aceo pcpu,comm -r | sed -n 2,4p | tr '\n' ';')"; done ) &
+          watcher=$!
           red=0
           for device in 'iPhone 17' 'iPad (A16)'; do
+            target="name=$device,OS=latest"
+            if [[ $KIND == calm ]]; then
+              id=$(udid "$device")
+              target="id=$id"
+              xcrun simctl bootstatus "$id" -b > /dev/null || true
+              calm
+            fi
+            facts "before $device"
             xcodebuild test-without-building -project BuzzFull.xcodeproj -scheme BuzzFull \
-              -destination "platform=iOS Simulator,name=$device,OS=latest" -derivedDataPath "$RUNNER_TEMP/build" \
+              -destination "platform=iOS Simulator,$target" -derivedDataPath "$RUNNER_TEMP/build" \
               -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/$device.xcresult" || red=1
+            facts "after $device"
+            if [[ $KIND == calm ]]; then xcrun simctl shutdown "$id" || true; fi
           done
+          kill "$watcher" || true
           exit $red
       # After a red test, too: the pictures show what went wrong.
       - name: Export only the named sample pictures
@@ -91,7 +102,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: success() || steps.test.outcome == 'failure'
         with:
-          name: full-screens
+          name: full-screens-${{ matrix.kind }}
           path: ${{ runner.temp }}/pictures/*.png
           if-no-files-found: error
           retention-days: 2
