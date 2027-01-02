@@ -177,6 +177,39 @@ final class Dictation: XCTestCase {
     /// for whom they are, and there they go. The sample hub refuses others.
     @MainActor
     func testLateWordsSayWhoGetsThem() {
+        checkLateWords("before") { app in
+            picture("late-words")
+            element("send", in: app).tap()
+        }
+    }
+
+    /// The same, and the words are in the field already.
+    @MainActor
+    func testSendAfterTheLateWords() {
+        checkLateWords("after") { app in
+            let words = NSPredicate(format: "value == %@", "the dusk visits")
+            wait(for: [expectation(for: words, evaluatedWith: element("composer", in: app))], timeout: 90)
+            RunLoop.current.run(until: .now + 5)
+            element("send", in: app).tap()
+        }
+    }
+
+    /// The same, and the words come while the finger is on Send: the sample hub
+    /// is busy for about 24 seconds.
+    @MainActor
+    func testSendWhileTheLateWordsCome() {
+        checkLateWords("while") { app in
+            RunLoop.current.run(until: .now + 15)
+            let field = element("composer", in: app), send = element("send", in: app)
+            print("late: before the finger is down:", field.value ?? "-", "|", send.label)
+            send.press(forDuration: 15)
+        }
+    }
+
+    /// Speaks a reply whose words do not come, sends its text, and asks for
+    /// the words again. Then `tapSend`, and the words must be on the thread.
+    @MainActor
+    private func checkLateWords(_ order: String, tapSend: (XCUIApplication) -> Void) {
         let app = launch("exercise-late")
         defer { app.terminate() }
         let readers = element("comment-readers", in: app)
@@ -198,10 +231,20 @@ final class Dictation: XCTestCase {
         wait("Almanac")
         _ = element("reply-bar", in: app)
         XCTAssertFalse(app.buttons["reply-drop"].exists)
-        picture("late-words")
-        element("send", in: app).tap()
+        tapSend(app)
         let posted = app.descendants(matching: .any).matching(identifier: "comment-72").firstMatch
-        XCTAssertTrue(posted.waitForExistence(timeout: 60))
+        let came = posted.waitForExistence(timeout: 60)
+        // How it ended, whatever happened.
+        let end = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        end.name = "late-end-\(order)"
+        end.lifetime = .keepAlways
+        add(end)
+        let field = app.descendants(matching: .any)["composer"].firstMatch, send = app.descendants(matching: .any)["send"].firstMatch
+        let state = "field '\(field.exists ? String(describing: field.value ?? "-") : "missing")', \(readers.exists ? readers.label : "no name"), "
+            + "button '\(send.exists ? send.label : "missing")' \(send.exists && send.isEnabled ? "on" : "off"), "
+            + "notes \(app.staticTexts.allElementsBoundByIndex.map(\.label).filter { $0.contains("sent") || $0.contains("Sending") || $0.contains("Writing") || $0.contains("written") })"
+        print("late: \(order):", came ? "came" : "did not come", state)
+        XCTAssertTrue(came, state)
         XCTAssertTrue(posted.label.contains("the dusk visits"), posted.label)
         checkNoGap(from: "comment-71", to: "comment-72", in: app)
     }
