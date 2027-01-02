@@ -5,6 +5,10 @@ options:
 packages:
   BuzzKit:
     path: ../BuzzKit
+  # Draws formulas. trogon read exactly this commit (#1384).
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath
+    revision: 1bda8160fcc1bb8e0d5f50ab75732750168c0734
 targets:
   Buzz:
     type: application
@@ -15,6 +19,7 @@ targets:
         buildPhase: resources
     dependencies:
       - package: BuzzKit
+      - package: SwiftMath
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.karansag.buzz
