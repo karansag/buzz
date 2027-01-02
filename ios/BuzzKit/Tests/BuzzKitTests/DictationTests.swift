@@ -663,8 +663,10 @@ import Testing
             #expect(fake.requests("/attachments").count == (place == stoat ? 0 : 1))
             hear()
             let path = place == stoat ? "/owner/send" : "/tasks/7/comments"
-            await eventually("sent") { fake.requests(path).count == 1 }
-            #expect(fake.requests(path)[0].json["attachments"] as? [String] == ["a.file.rain.csv"])
+            // The app reads the thread right after a comment.
+            func posts() -> [HubRequest] { fake.requests(path).filter { $0.method == "POST" } }
+            await eventually("sent") { posts().count == 1 }
+            #expect(posts()[0].json["attachments"] as? [String] == ["a.file.rain.csv"])
             await eventually("settled") { hub.outbox.items.allSatisfy { $0.state == .sent } }
             hub.take(Snapshot(messages: [Message(id: 1, from: "owner", to: "stoat", "", clientID: item.id)]))
         }

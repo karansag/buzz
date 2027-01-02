@@ -160,6 +160,7 @@ private func takeUploads(_ fake: Fake) {
         let one = hub.drafts.startAdding(to: chat), two = hub.drafts.startAdding(to: chat)
         #expect(throws: Hub.SendProblem.stillAdding) { try hub.send(chat) }
         try await hub.attach(png, name: "a.png", to: chat, mark: one)
+        hub.drafts.endAdding(one, to: chat)
         #expect(throws: Hub.SendProblem.stillAdding) { try hub.send(chat) }
         #expect(hub.drafts[chat].text == "See" && hub.outbox.items.isEmpty)
         // Another chat does not wait.
@@ -184,6 +185,10 @@ private func takeUploads(_ fake: Fake) {
         try await hub.attach(png, name: "late.png", to: chat, mark: late)
         #expect(hub.drafts[chat].isBlank && onDisk == 0 && hub.drafts.isAdding(next, to: chat))
         try await hub.attach(png, name: "next.png", to: chat, mark: next)
+        // The app shows a problem only while the mark counts.
+        await #expect(throws: AttachProblem.empty("none.txt")) { try await hub.attach(Data(), name: "none.txt", to: chat, mark: next) }
+        #expect(hub.drafts.isAdding(next, to: chat))
+        hub.drafts.endAdding(next, to: chat)
         #expect(hub.drafts[chat].attached.map(\.name) == ["next.png"] && hub.drafts.adding.isEmpty)
         await hub.outbox.finishSending()
         #expect(names() == [nil])

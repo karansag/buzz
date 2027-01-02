@@ -51,6 +51,22 @@ final class Files: XCTestCase {
         XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 20), "Quick Look did not open")
     }
 
+    /// A third file never arrives. Send waits for it until the owner gives it up.
+    @MainActor
+    func testGiveUp() {
+        let app = launch("stuck-files")
+        defer { app.terminate() }
+        find("remove-rain.csv", in: app)
+        let stop = find("stop-adding", in: app), send = find("send", in: app)
+        XCTAssertFalse(send.isEnabled)
+        picture("stuck-files")
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 12))
+        send.tap()
+        find("file-rain.csv", in: app)
+    }
+
     @MainActor
     func testTakeOneOut() {
         let app = launch("light-files")

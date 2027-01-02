@@ -16,7 +16,7 @@ for folder in (phone, tablet):
 for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
                "light-agents", "light-chat", "keyboard", "large", "landscape",
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
-               "files", "light-files", "files-sent",
+               "files", "light-files", "stuck-files", "files-sent",
                "math", "light-math", "large-math", "math-limits",
                "dictating", "dictated", "speaking-sent", "reply", "light-reply", "reply-thread",
                "pad-agents", "pad-tasks", "pad-waiting", "pad-narrow"):
