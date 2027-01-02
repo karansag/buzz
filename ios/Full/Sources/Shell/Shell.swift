@@ -32,8 +32,7 @@ struct Shell: View {
             }
         }
         .sheet(isPresented: $navigator.showsSettings) {
-            ConnectView(previous: address, connect: connect)
-                .safeAreaInset(edge: .bottom) { DataSettings(hub: hub) }
+            ConnectView(previous: address, settings: { DataSettings(hub: hub) }, connect: connect)
                 .buzzTheme(palette)
         }
         .fullScreenCover(isPresented: $navigator.showsWebsite, onDismiss: navigator.websiteDismissed) {

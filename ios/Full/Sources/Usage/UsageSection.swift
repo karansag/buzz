@@ -15,8 +15,6 @@ struct DataSettings: View {
                     .font(.callout)
             }
         }
-        .padding()
-        .background(.regularMaterial)
     }
 }
 

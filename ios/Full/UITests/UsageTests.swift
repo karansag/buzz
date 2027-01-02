@@ -97,9 +97,15 @@ final class UsageTests: XCTestCase {
         let low = app.descendants(matching: .any).matching(identifier: "low-data").firstMatch
         let opened = page.waitForExistence(timeout: 12)
         let appeared = low.waitForExistence(timeout: 12)
-        if isPad { picture("pad-settings") } else { picture("phone-settings") }
+        if !isPad { picture("phone-settings") }
         XCTAssertTrue(opened, "Settings missing after 12 s. Hub address now visible = \(page.exists), switch = \(appeared)")
         XCTAssertTrue(appeared, "Settings opened without the low data switch")
+        let connect = app.buttons["Connect"]
+        if isPad {
+            ready(connect)
+            XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
+        }
+        ready(low)
         let old = try XCTUnwrap(low.value as? String)
         XCTAssertTrue(["0", "1"].contains(old))
         // The accessibility frame can include the label and the gap before the switch.
@@ -109,5 +115,23 @@ final class UsageTests: XCTestCase {
             let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: low)
             wait(for: [changed], timeout: 8)
         }
+        guard isPad else { return }
+        picture("pad-settings")
+
+        // With the keyboard up, scroll the form just enough to reach both controls.
+        ready(app.textFields["hub-address"]).tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+        for _ in 0..<4 {
+            XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
+            if low.frame.maxY <= keyboard.frame.minY && low.isHittable && connect.isHittable { break }
+            let start = keyboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0))
+                .withOffset(CGVector(dx: 0, dy: -28))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -80)), velocity: .slow, thenHoldForDuration: 0.3)
+        }
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertTrue(connect.isHittable && low.isHittable)
+        XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
+        XCTAssertLessThanOrEqual(low.frame.maxY, keyboard.frame.minY)
     }
 }

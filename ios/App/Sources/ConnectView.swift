@@ -22,17 +22,19 @@ private struct LicensesView: View {
     }
 }
 
-struct ConnectView: View {
+struct ConnectView<Settings: View>: View {
     @Environment(\.buzz) private var palette
     let previous: String
+    let settings: Settings
     let connect: (String) async throws -> Void
     @State private var address: String
     @State private var checking = false
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(previous: String = "", connect: @escaping (String) async throws -> Void) {
+    init(previous: String = "", @ViewBuilder settings: () -> Settings = { EmptyView() }, connect: @escaping (String) async throws -> Void) {
         self.previous = previous
+        self.settings = settings()
         self.connect = connect
         _address = State(initialValue: previous)
     }
@@ -50,6 +52,7 @@ struct ConnectView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
+                            .accessibilityIdentifier("hub-address")
                             .submitLabel(.go)
                             .padding(14)
                             .inputSurface(palette, radius: 10)
@@ -71,12 +74,14 @@ struct ConnectView: View {
                     if !previous.isEmpty {
                         Text("Drafts and pending messages stay with their original hub.")
                             .font(.footnote).foregroundStyle(palette.textDim)
+                        settings
                         NavigationLink("Licences") { LicensesView() }.font(.footnote)
                     }
                 }
                 .padding(24)
                 .frame(maxWidth: 520)
             }
+            .frame(maxWidth: .infinity)
             .buzzTitle(previous.isEmpty ? "Connect to Buzz" : "Settings")
             .buzzPage(palette)
             .interactiveDismissDisabled(checking)
