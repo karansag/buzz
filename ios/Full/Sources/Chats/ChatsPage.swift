@@ -83,7 +83,7 @@ private struct ChatListRow: View {
                 if hub.team(agent?.teamID)?.queen == row.name {
                     Image(systemName: "crown.fill").font(.caption2).foregroundStyle(palette.accent).accessibilityLabel("Team queen")
                 }
-                if agent == nil { Text("read only").font(.caption2).foregroundStyle(palette.textDim) }
+                if !hub.canMessage(row.name) { Text("read only").font(.caption2).foregroundStyle(palette.textDim) }
                 Spacer(minLength: 4)
                 if unread > 0 {
                     Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(palette.accent).accessibilityLabel("\(unread) unread")

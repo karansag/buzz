@@ -67,11 +67,13 @@ actor HubClient {
     struct History: Sendable { var messages: [Message], hasMore: Bool }
     enum Place: Sendable { case newest, before(Int), after(Int), around(Int) }
 
-    /// The owner's messages with an agent, oldest first.
-    func history(with agent: String, _ place: Place, limit: Int) async throws -> History {
+    enum Scope: String { case owner, peers }
+
+    /// One conversation scope, oldest first.
+    func history(with agent: String, _ place: Place, limit: Int, scope: Scope = .owner) async throws -> History {
         struct Answer: Decodable { var messages: [Lossy<Message>], has_more: Bool }
         let at = switch place { case .newest: ""; case .before(let id): "&before=\(id)"; case .after(let id): "&after=\(id)"; case .around(let id): "&around=\(id)" }
-        let answer = try await get("/api/agents/\(Self.escaped(agent))/messages?scope=owner&limit=\(limit)\(at)", as: Answer.self)
+        let answer = try await get("/api/agents/\(Self.escaped(agent))/messages?scope=\(scope.rawValue)&limit=\(limit)\(at)", as: Answer.self)
         return History(messages: answer.messages.compactMap(\.value).sorted { $0.id < $1.id }, hasMore: answer.has_more)
     }
 

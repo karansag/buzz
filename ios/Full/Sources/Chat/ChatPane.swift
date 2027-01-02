@@ -6,11 +6,13 @@ struct ChatPane: View {
     let hub: Hub
     let name: String
     let canReply: Bool
+    let peers: Bool
     @Environment(\.buzz) private var palette
     @State private var margin: CGFloat = 0
 
     var body: some View {
-        let chat = hub.chat(with: name)
+        let chat = peers ? hub.peerChat(with: name) : hub.chat(with: name)
+        let queued = canReply ? hub.messageActions(for: name).queuedID : nil
         let messages = chat.messages
         Transcript(newest: messages.last?.id, alignBottom: true) {
             if chat.isLoading {
@@ -26,17 +28,17 @@ struct ChatPane: View {
             }
             ForEach(messages.enumerated(), id: \.element.id) { index, message in
                 ChatRow(hub: hub, message: message, showTime: message.beginsGroup(after: index == 0 ? nil : messages[index - 1]),
-                        canReply: canReply)
+                        canReply: canReply, peerAgent: peers ? name : nil, canSendNow: queued == message.id)
                     .onScrollVisibilityChange(threshold: 0.1) { visible in
-                        if visible, message.id == chat.messages.last?.id { hub.markRead(name) }
+                        if !peers, visible, message.id == chat.messages.last?.id { hub.markRead(name) }
                     }
             }
-            ForEach(chat.outgoing) { PendingRow(hub: hub, item: $0) }
+            if canReply { ForEach(chat.outgoing) { PendingRow(hub: hub, item: $0) } }
         }
         .contentMargins(.horizontal, margin, for: .scrollContent)
         .onGeometryChange(for: CGFloat.self) { max(0, ($0.size.width - 860) / 2) } action: { margin = $0 }
         .safeAreaInset(edge: .top, spacing: 0) {
-            let pins = hub.pins(with: name)
+            let pins = peers ? [] : hub.pins(with: name)
             if !pins.isEmpty { PinStrip(hub: hub, pins: pins) }
         }
         .task(id: name) { await chat.open() }
@@ -46,7 +48,7 @@ struct ChatPane: View {
                 if canReply {
                     SendField(hub: hub, destination: .agent(name), prompt: "Message \(name)")
                 } else {
-                    Text("Read only").foregroundStyle(palette.textDim)
+                    Text(peers ? "Other agents · Read only" : "Read only").foregroundStyle(palette.textDim)
                 }
             }
             .readingWidth(860)

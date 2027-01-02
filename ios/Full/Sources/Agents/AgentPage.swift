@@ -7,12 +7,15 @@ struct AgentPage: View {
     let name: String
     @Environment(\.buzz) private var palette
     @State private var showsDetails = false
+    @State private var peerAgent: String?
     @State private var isFinding = false
 
     var body: some View {
-        let agent = hub.agent(name)
-        ChatPane(hub: hub, name: name, canReply: agent != nil)
-            .navigationTitle(name)
+        let agent = hub.canMessage(name) ? hub.agent(name) : nil
+        let peers = peerAgent == name && agent != nil
+        ChatPane(hub: hub, name: name, canReply: agent != nil && !peers, peers: peers)
+            .id(peers ? "peers-\(name)" : "owner-\(name)")
+            .navigationTitle(hub.chatTitle(name))
             .buzzPage(palette)
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -21,9 +24,11 @@ struct AgentPage: View {
                         .disabled(agent == nil)
                         .accessibilityIdentifier("chat-title-\(name)")
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Search in this chat", systemImage: "magnifyingglass") { isFinding = true }
-                        .accessibilityIdentifier("find-in-chat")
+                if !peers {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Search in this chat", systemImage: "magnifyingglass") { isFinding = true }
+                            .accessibilityIdentifier("find-in-chat")
+                    }
                 }
                 if let agent {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -31,7 +36,7 @@ struct AgentPage: View {
                             .accessibilityIdentifier("open-terminal")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
-                        AgentMenu(hub: hub, agent: agent) { showsDetails = true }
+                        AgentMenu(hub: hub, agent: agent, showsPeers: Binding(get: { peers }, set: { peerAgent = $0 ? name : nil })) { showsDetails = true }
                     }
                 }
             }
@@ -44,7 +49,7 @@ struct AgentPage: View {
     private func title(_ agent: Agent?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text(name).font(.teamTitle)
+                Text(hub.chatTitle(name)).font(.teamTitle)
                 if hub.team(agent?.teamID)?.queen == name {
                     Image(systemName: "crown.fill").font(.caption2).foregroundStyle(palette.accent).accessibilityLabel("Team queen")
                 }
