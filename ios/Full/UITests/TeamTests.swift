@@ -20,6 +20,7 @@ final class TeamTests: XCTestCase {
         // Typing replaces the original question with twelve newer ones.
         element("earlier-answer", in: app)
         app.typeText(" second")
+        wait(for: [expectation(for: NSPredicate(format: "value == %@", "first second"), evaluatedWith: field)], timeout: 12)
         XCTAssertTrue(element("question-34", in: app).isHittable)
         XCTAssertEqual(field.value as? String, "first second")
         element("send", in: app).tap()
