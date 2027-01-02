@@ -35,7 +35,7 @@
                 Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
-            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files":
+            case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-voice-slow", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files":
                 Exercise(name: name)
             case "waiting":
                 Home(hub: hub, tab: .waiting, changeHub: {})
