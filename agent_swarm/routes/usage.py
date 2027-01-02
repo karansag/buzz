@@ -18,12 +18,16 @@ FETCH_TIMEOUT = 9
 MAX_BYTES = 32 * 1024
 
 
-class Provider(BaseModel):
-    id: str
+class Limit(BaseModel):
     label: str
     percent: int | None = Field(strict=True, ge=0, le=100)
     resets_at: str | None
     severity: Literal["normal", "warning", "critical"]
+
+
+class Provider(Limit):
+    id: str
+    limits: list[Limit] = Field(default_factory=list)
     error: str | None = None
     fetched_at: str | None = None
 

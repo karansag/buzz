@@ -62,3 +62,12 @@ def test_usage_is_owner_only_and_caches_success_and_failure(tmp_path, monkeypatc
     now += usage.CACHE_SECONDS
     assert owner.get("/api/usage-summary").json() == {**SUMMARY, "providers": []}
     assert all(str(req.url) == SOURCE and "authorization" not in req.headers for req in requests)
+
+
+def test_usage_forwards_only_gauge_fields_from_cached_limits():
+    limit = {"label": "5-hour", "percent": None, "resets_at": None, "severity": "normal"}
+    account = SUMMARY["providers"][0]
+    body = {**SUMMARY, "providers": [{**account, "limits": [{**limit, "extra": "private"}]}]}
+    result = usage.Summary.model_validate(body).model_dump(exclude_unset=True)
+    assert result["providers"] == [{**account, "limits": [limit]}]
+    assert usage.Summary.model_validate(SUMMARY).model_dump(exclude_unset=True) == SUMMARY
