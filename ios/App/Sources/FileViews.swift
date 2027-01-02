@@ -54,7 +54,8 @@ private struct WaitingFile: View {
     }
 }
 
-/// The files of a message that the hub has. A tap opens one in Quick Look.
+/// The files of a message that the hub has. A tap opens one in Quick Look;
+/// its page needs `opensFiles`.
 struct HubFiles: View {
     let hub: Hub
     let names: [String]
@@ -71,11 +72,11 @@ private struct OneHubFile: View {
     let file: HubFile
     @AppStorage("lowData") private var low = false
     @Environment(\.buzz) private var palette
+    @Environment(\.openFile) private var openFile
     @State private var image: CGImage?
     @State private var wanted = false
     @State private var isOpening = false
     @State private var problem: String?
-    @State private var shown: URL?
 
     /// Pictures that were on the screen, so that scrolling back asks nothing.
     private static let seen = NSCache<NSString, CGImage>()
@@ -101,8 +102,6 @@ private struct OneHubFile: View {
                 problem = nil
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }
         }
-        .quickLookPreview($shown)
-        .onChange(of: shown) { old, _ in if let old { try? FileManager.default.removeItem(at: old.deletingLastPathComponent()) } }
     }
 
     @ViewBuilder private var label: some View {
@@ -137,8 +136,35 @@ private struct OneHubFile: View {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 let place = folder.appending(path: URL(filePath: file.fileName).lastPathComponent)
                 try data.write(to: place)
-                shown = place
+                openFile(place)
             } catch { problem = error.localizedDescription }
         }
+    }
+}
+
+/// Show a file, and delete this copy of it when it closes.
+struct OpenFile {
+    var show: (URL) -> Void = { _ in assertionFailure("This page needs opensFiles()") }
+    func callAsFunction(_ file: URL) { show(file) }
+}
+
+extension EnvironmentValues {
+    @Entry var openFile = OpenFile()
+}
+
+extension View {
+    /// The files of its rows open from here. A row is made anew when a newer
+    /// message comes, and would take the open file with it.
+    func opensFiles() -> some View { modifier(OpensFiles()) }
+}
+
+private struct OpensFiles: ViewModifier {
+    @State private var shown: URL?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.openFile, OpenFile { shown = $0 })
+            .quickLookPreview($shown)
+            .onChange(of: shown) { old, _ in if let old { try? FileManager.default.removeItem(at: old.deletingLastPathComponent()) } }
     }
 }

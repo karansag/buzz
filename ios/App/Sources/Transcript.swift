@@ -31,6 +31,7 @@ struct Transcript<ID: Hashable, Rows: View>: View {
                     if lit == id { withAnimation { lit = nil } }
                 }
             })
+            .opensFiles()
             .scrollDismissesKeyboard(.interactively)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(alignBottom ? .bottom : .top, for: .alignment)

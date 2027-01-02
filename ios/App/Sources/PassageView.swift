@@ -66,5 +66,6 @@ struct PassageView: View {
         .navigationTitle(agent)
         .navigationBarTitleDisplayMode(.inline)
         .buzzPage(palette)
+        .opensFiles()
     }
 }
