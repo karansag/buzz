@@ -163,17 +163,26 @@ final class SharedTests: XCTestCase {
         let app = launch("overview")
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         if isPad { try await turn(app, wide: true) } else { app.tabBars.buttons["Agents"].tap() }
-        let agent = element("agent-Wisp", in: app)
         // On the iPad the overview beside the list names the team, too.
         func team() throws -> XCUIElement {
             try XCTUnwrap(app.staticTexts.matching(identifier: "Illustrations").allElementsBoundByIndex.first { $0.frame.minX < 100 }, "No team in the list")
         }
-        // It can stand below the screen.
+        XCTAssertTrue(app.staticTexts["Illustrations"].firstMatch.waitForExistence(timeout: 12), "No team in the list")
+        // The team comes first: it can stand low, and its agents below the
+        // part of the list that is drawn, so they are not in the tree yet.
         for _ in 0..<4 where try team().frame.maxY > app.frame.maxY - 120 {
             let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 150, dy: app.frame.height * 0.7))
             start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -250)))
         }
+        let agent = app.descendants(matching: .any).matching(identifier: "agent-Wisp").firstMatch
+        // Missing with its team in view is a real fault; stop before any tap,
+        // as the arrow's place comes from the agent's frame.
+        guard agent.waitForExistence(timeout: 12) else {
+            let place = try team().frame
+            return XCTFail("Missing agent-Wisp under its team \(place), screen \(app.frame)")
+        }
         let edge = agent.frame.maxX
+        XCTAssertGreaterThan(agent.frame.minY, try team().frame.minY, "agent-Wisp \(agent.frame) is not under its team")
         // The list may move when it gets shorter.
         func tapArrow() throws -> String {
             let name = try team(), frame = name.frame
