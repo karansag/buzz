@@ -164,10 +164,13 @@ final class SharedTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         if isPad { try await turn(app, wide: true) } else { app.tabBars.buttons["Agents"].tap() }
         // On the iPad the overview beside the list names the team, too.
-        func team() throws -> XCUIElement {
-            try XCTUnwrap(app.staticTexts.matching(identifier: "Illustrations").allElementsBoundByIndex.first { $0.frame.minX < 100 }, "No team in the list")
+        func found() -> XCUIElement? {
+            app.staticTexts.matching(identifier: "Illustrations").allElementsBoundByIndex.first { $0.frame.minX < 100 }
         }
-        XCTAssertTrue(app.staticTexts["Illustrations"].firstMatch.waitForExistence(timeout: 12), "No team in the list")
+        func team() throws -> XCUIElement { try XCTUnwrap(found(), "No team in the list") }
+        // Wait for the name in the list, not the one in the iPad's overview.
+        // No XCTUnwrap here: it is red at the first early look.
+        for _ in 0..<12 where found() == nil { try await Task.sleep(for: .seconds(1)) }
         // The team comes first: it can stand low, and its agents below the
         // part of the list that is drawn, so they are not in the tree yet.
         for _ in 0..<4 where try team().frame.maxY > app.frame.maxY - 120 {
