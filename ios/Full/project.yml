@@ -51,6 +51,7 @@ targets:
           - ScreenView.swift
           - Sending.swift
           - Speaker.swift
+          - Supervisor.swift
           - TabletEditor.swift
           - TabletField.swift
           - TaskDesk.swift

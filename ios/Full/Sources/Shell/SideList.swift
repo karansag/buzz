@@ -158,7 +158,7 @@ private struct QueenRow: ViewModifier {
 
     func body(content: Content) -> some View {
         if queen {
-            content.listRowBackground(QueenBackdrop(selected: chosen))
+            content.listRowBackground(QueenMark(selected: chosen))
                 .listRowSeparator(.hidden, edges: .bottom)
         } else {
             content
