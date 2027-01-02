@@ -203,9 +203,9 @@ struct PageCommands: Commands {
                 .disabled(isOff)
         }
         CommandMenu("Go") {
-            Button("Find an Agent") { navigator?.find(narrow: window?.narrow ?? false) }
+            Button("Find an Agent") { navigator?.find(narrow: window?.narrow ?? true) }
                 .keyboardShortcut("k")
-                .disabled(isOff)
+                .disabled(navigator?.canFind(narrow: window?.narrow ?? true) != true)
             Divider()
             page(.overview, "1")
             page(.chats, "2")

@@ -36,11 +36,12 @@ struct QuestionCard: View {
                 if !card.originalText.isEmpty { MessageText(card.originalText).textSelection(.enabled) }
             }
             ForEach(card.questions) { question in
-                if question.maybeAnswered {
+                let status = current.first { $0.id == question.id } ?? question
+                if status.maybeAnswered {
                     Label("Possibly answered", systemImage: "questionmark.bubble").font(.caption.bold())
                 }
                 MessageText(question.text).textSelection(.enabled).accessibilityIdentifier("question-\(card.messageID)")
-                if let reason = question.reason, !reason.isEmpty {
+                if let reason = status.reason, !reason.isEmpty {
                     Text(reason).font(.footnote).foregroundStyle(palette.textDim)
                 }
             }

@@ -156,8 +156,12 @@ import Observation
         self[page] = Array(self[page].dropLast()) + [.chat(next)]
     }
 
+    func canFind(narrow: Bool) -> Bool {
+        web == nil && !showsSettings && (!narrow || task == nil)
+    }
+
     func find(narrow: Bool) {
-        guard web == nil else { return }
+        guard canFind(narrow: narrow) else { return }
         if narrow {
             page = .agents
             self[.agents] = []
