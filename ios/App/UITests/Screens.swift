@@ -349,8 +349,15 @@ final class Tablet: XCTestCase {
         for wide in [true, false] {
             try await rotate(app, wide: wide)
             let marked = element("passage-1290", in: app)
-            for _ in 0..<12 where !app.frame.contains(marked.frame) { try await Task.sleep(for: .seconds(1)) }
-            XCTAssertTrue(app.frame.contains(marked.frame), "Wide \(wide): not in sight: \(marked.frame)")
+            // About in the middle. Lower down, it was only carried along by the turn.
+            var height = CGFloat.nan
+            for _ in 0..<12 {
+                height = marked.frame.midY / app.frame.height
+                if 0.3...0.7 ~= height { break }
+                try await Task.sleep(for: .seconds(1))
+            }
+            print("MARK wide \(wide): \(height)")
+            XCTAssertTrue(0.3...0.7 ~= height, "Wide \(wide): at \(height) of the height, \(marked.frame)")
             XCTAssertLessThanOrEqual(marked.frame.width, 860)
             if wide { picture("pad-passage") }
         }
