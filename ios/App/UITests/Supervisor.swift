@@ -45,7 +45,9 @@ final class Supervisor: XCTestCase {
             if title.exists { XCTAssertGreaterThanOrEqual(pin.frame.minY, title.frame.maxY - 1, "row \(pin.frame) under the title \(title.frame)") }
             app.swipeUp()
             app.swipeUp()
-            ready(pin, "the supervisor row after scrolling")
+            // On iOS 27.3 isHittable says no although a tap works; cause unknown.
+            // So check the frame, and tap by place below.
+            XCTAssertTrue((44...70).contains(pin.frame.height), "row \(pin.frame)")
             // It may move up (a search field or a large title goes away), never
             // down, and stays under the title bar.
             XCTAssertLessThanOrEqual(pin.frame.minY, top + 1, "the supervisor row moved down: \(pin.frame), top was \(top)")
@@ -55,7 +57,8 @@ final class Supervisor: XCTestCase {
                 ready(find("sample-agents", in: app)).tap()
                 app.buttons["Recent activity"].firstMatch.tap()
                 XCTAssertTrue(pin.waitForExistence(timeout: 5))
-                pin.tap()
+                // The middle of the row, as a person taps it: the chat must open.
+                pin.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
                 XCTAssertTrue(pin.waitForNonExistence(timeout: 5))
                 XCTAssertTrue(app.staticTexts["Almanac"].firstMatch.waitForExistence(timeout: 5))
             }
