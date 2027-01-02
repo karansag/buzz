@@ -66,10 +66,21 @@ public struct Draft: Hashable, Sendable, Codable {
     private var all: [Destination: Draft] = [:]
     /// Set while a text could not be saved: it is lost if the app ends.
     public private(set) var problem: String?
-    /// How many files are on their way into a draft. It is not sent before they are in.
-    public private(set) var adding: [Destination: Int] = [:]
-    public func startAdding(to destination: Destination) { adding[destination, default: 0] += 1 }
-    public func endAdding(to destination: Destination) { adding[destination] = adding[destination].flatMap { $0 > 1 ? $0 - 1 : nil } }
+    /// The files on their way into a draft. It is not sent before they are in.
+    public private(set) var adding: [Destination: Set<UUID>] = [:]
+    /// Give the mark to `Hub.attach`, and to `endAdding` in any case.
+    public func startAdding(to destination: Destination) -> UUID {
+        let mark = UUID()
+        adding[destination, default: []].insert(mark)
+        return mark
+    }
+    public func endAdding(_ mark: UUID, to destination: Destination) {
+        adding[destination]?.remove(mark)
+        if adding[destination]?.isEmpty == true { adding[destination] = nil }
+    }
+    /// A photo may never arrive from iCloud. One that comes after this stays out.
+    public func giveUpAdding(to destination: Destination) { adding[destination] = nil }
+    public func isAdding(_ mark: UUID, to destination: Destination) -> Bool { adding[destination]?.contains(mark) == true }
     @ObservationIgnored private let storage: Storage
 
     private struct Saved: Codable { var destination: Destination, draft: Draft }

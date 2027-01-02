@@ -157,20 +157,36 @@ private func takeUploads(_ fake: Fake) {
         fake.on("/owner/send") { _ in delivered() }
         let hub = hub(fake, .still, folder: folder.url)
         hub.drafts[chat].text = "See"
-        hub.drafts.startAdding(to: chat)
-        hub.drafts.startAdding(to: chat)
+        let one = hub.drafts.startAdding(to: chat), two = hub.drafts.startAdding(to: chat)
         #expect(throws: Hub.SendProblem.stillAdding) { try hub.send(chat) }
-        hub.drafts.endAdding(to: chat)
-        try await hub.attach(png, name: "a.png", to: chat)
+        try await hub.attach(png, name: "a.png", to: chat, mark: one)
         #expect(throws: Hub.SendProblem.stillAdding) { try hub.send(chat) }
         #expect(hub.drafts[chat].text == "See" && hub.outbox.items.isEmpty)
         // Another chat does not wait.
         hub.drafts[.agent("otter")].text = "Hi"
         try hub.send(.agent("otter"))
-        hub.drafts.endAdding(to: chat)
+        hub.drafts.endAdding(two, to: chat)
         try hub.send(chat)
         await hub.outbox.finishSending()
         #expect(names() == [nil, ["h11.png"]] && hub.drafts.adding.isEmpty)
+    }
+
+    /// A photo that hangs in iCloud must not keep the text for ever.
+    @Test func aFileThatIsGivenUpStaysOut() async throws {
+        fake.on("/owner/send") { _ in delivered() }
+        let hub = hub(fake, .still, folder: folder.url)
+        hub.drafts[chat].text = "See"
+        let late = hub.drafts.startAdding(to: chat)
+        hub.drafts.giveUpAdding(to: chat)
+        try hub.send(chat)
+        // It comes after all, while another one is on its way.
+        let next = hub.drafts.startAdding(to: chat)
+        try await hub.attach(png, name: "late.png", to: chat, mark: late)
+        #expect(hub.drafts[chat].isBlank && onDisk == 0 && hub.drafts.isAdding(next, to: chat))
+        try await hub.attach(png, name: "next.png", to: chat, mark: next)
+        #expect(hub.drafts[chat].attached.map(\.name) == ["next.png"] && hub.drafts.adding.isEmpty)
+        await hub.outbox.finishSending()
+        #expect(names() == [nil])
     }
 
     @Test func limits() async throws {

@@ -19,7 +19,14 @@ struct WithFiles<Content: View>: View {
             if !files.isEmpty || isAdding {
                 HStack {
                     WaitingFiles(hub: hub, files: files) { hub.detach($0, from: destination) }
-                    if isAdding { ProgressView().accessibilityLabel("Adding files") }
+                    if isAdding {
+                        ProgressView().accessibilityLabel("Adding files")
+                        Button("Stop adding files", systemImage: "xmark.circle.fill") { work.giveUp(hub, destination) }
+                            .labelStyle(.iconOnly).foregroundStyle(palette.textDim)
+                            .frame(width: 44, height: 44).contentShape(.rect)
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("stop-adding")
+                    }
                 }
             }
             Group { content }.environment(\.attachPlace, AttachPlace(hub: hub, destination: destination, work: work))
@@ -90,19 +97,28 @@ struct AttachButton: View {
 @MainActor @Observable final class AttachWork {
     var problem: String?
     /// One after the other: the order stays, and only one big picture is open.
-    @ObservationIgnored private var last: Task<Void, Never>?
+    @ObservationIgnored private var last: [Destination: Task<Void, Never>] = [:]
 
     private func run(_ hub: Hub, _ destination: Destination, _ load: @escaping @MainActor () async throws -> Loaded) {
         problem = nil
-        hub.drafts.startAdding(to: destination)
-        last = Task { [last] in
-            await last?.value
-            defer { hub.drafts.endAdding(to: destination) }
+        // Nothing waits behind a file that was given up.
+        let before = hub.drafts.adding[destination] == nil ? nil : last[destination]
+        let mark = hub.drafts.startAdding(to: destination)
+        last[destination] = Task {
+            await before?.value
+            defer { hub.drafts.endAdding(mark, to: destination) }
+            guard hub.drafts.isAdding(mark, to: destination) else { return }
             do {
                 let file = try await load()
-                try await hub.attach(file.data, name: file.name, to: destination)
-            } catch { problem = "Not added. " + error.localizedDescription }
+                try await hub.attach(file.data, name: file.name, to: destination, mark: mark)
+            } catch { if hub.drafts.isAdding(mark, to: destination) { problem = "Not added. " + error.localizedDescription } }
         }
+    }
+
+    func giveUp(_ hub: Hub, _ destination: Destination) {
+        hub.drafts.giveUpAdding(to: destination)
+        last.removeValue(forKey: destination)?.cancel()
+        problem = nil
     }
 
     func add(_ photo: PhotosPickerItem, _ hub: Hub, _ destination: Destination) {
@@ -129,7 +145,7 @@ struct AttachButton: View {
     /// What was dropped or pasted. Text without a file is not for us.
     func take(_ items: [NSItemProvider], _ hub: Hub, _ destination: Destination) -> Bool {
         let files = items.filter { $0.suggestedName != nil || !$0.canLoadObject(ofClass: NSString.self) }
-        let free = AttachedFile.mostFiles - hub.drafts[destination].attached.count - (hub.drafts.adding[destination] ?? 0)
+        let free = AttachedFile.mostFiles - hub.drafts[destination].attached.count - (hub.drafts.adding[destination]?.count ?? 0)
         for item in files.prefix(max(0, free)) {
             let isPicture = item.hasItemConformingToTypeIdentifier(UTType.image.identifier)
             let (answers, answer) = AsyncThrowingStream.makeStream(of: URL.self)

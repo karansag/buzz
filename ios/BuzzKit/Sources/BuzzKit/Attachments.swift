@@ -92,9 +92,10 @@ final class FileStore: @unchecked Sendable {
 
 extension Hub {
     /// Add a file to the draft of a destination. Throws when it cannot go.
-    public func attach(_ data: Data, name: String, to destination: Destination) async throws(AttachProblem) {
-        drafts.startAdding(to: destination)
-        defer { drafts.endAdding(to: destination) }
+    /// `mark`: from `Drafts.startAdding`, when it took time to get the file.
+    public func attach(_ data: Data, name: String, to destination: Destination, mark: UUID? = nil) async throws(AttachProblem) {
+        let mark = mark ?? drafts.startAdding(to: destination)
+        defer { drafts.endAdding(mark, to: destination) }
         guard !data.isEmpty else { throw .empty(name) }
         guard data.count <= AttachedFile.mostBytes else { throw .tooLarge(name) }
         guard drafts[destination].attached.count < AttachedFile.mostFiles else { throw .tooMany }
@@ -104,6 +105,7 @@ extension Hub {
             do { try files.write(data, file.id); return nil } catch { return error.localizedDescription }
         }.value
         if let problem { throw .notSaved(problem) }
+        guard drafts.isAdding(mark, to: destination) else { return files.remove([file.id]) } // given up
         // Others may have come meanwhile.
         guard drafts[destination].attached.count < AttachedFile.mostFiles else { files.remove([file.id]); throw .tooMany }
         drafts[destination].attached.append(file)
