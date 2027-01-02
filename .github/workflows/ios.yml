@@ -2,7 +2,7 @@ name: iOS simulator
 on:
   push:
     branches: ['**']
-    paths: ['ios/**']
+    paths: ['ios/**', '.github/workflows/ios.yml']
 
 permissions:
   contents: read
@@ -55,7 +55,7 @@ jobs:
   full:
     if: github.repository == 'karansag/buzz'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
