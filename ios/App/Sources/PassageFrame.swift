@@ -11,8 +11,6 @@ struct PassageFrame<Row: View>: View {
     @State private var place: Int?
     /// The owner has gone on from the message.
     @State private var moved = false
-    /// The row to keep in the middle while the page gets another size.
-    @State private var held: Int?
     @State private var settling: Task<Void, Never>?
     @State private var spot = Spot()
     @Environment(\.buzz) private var palette
@@ -46,9 +44,9 @@ struct PassageFrame<Row: View>: View {
                             // middle, a turn would leave it at its old place sideways.
                             .readingWidth(860)
                             .onGeometryChange(for: CGFloat?.self) {
-                                message.id == (held ?? target) ? $0.frame(in: .scrollView).midY : nil
+                                message.id == target ? $0.frame(in: .scrollView).midY : nil
                             } action: { middle in
-                                if let middle { (spot.row, spot.middle) = (message.id, middle) }
+                                if let middle { spot.middle = middle }
                             }
                             .id(message.id)
                     }
@@ -73,12 +71,12 @@ struct PassageFrame<Row: View>: View {
             .onChange(of: messages.contains { $0.id == target }, initial: true) { _, here in
                 guard here else { return }
                 place = target
-                keep(target, proxy)
+                findTarget(proxy)
             }
             .onScrollPhaseChange { _, phase in if phase == .interacting { goOn() } }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
                 spot.height = size.height
-                if passage.messages.contains(where: { $0.id == target }) { keep(moved ? place : target, proxy) }
+                if passage.messages.contains(where: { $0.id == target }) { findTarget(proxy) }
             }
         }
         .buzzTitle(agent)
@@ -90,35 +88,32 @@ struct PassageFrame<Row: View>: View {
     private func goOn() {
         moved = true
         settling?.cancel()
-        held = nil
     }
 
-    /// Bring this row into the middle, and look if it is there. One jump can
+    /// Bring the message into the middle, and look if it is there. One jump can
     /// miss: rows may get their height later, and at a new size iOS keeps the
-    /// upper corner of a row where it was. The owner's finger ends it.
-    private func keep(_ row: Int?, _ proxy: ScrollViewProxy) {
-        guard let row = held ?? row else { return }
-        held = row
+    /// upper corner of a row where it was. That is right once the owner has gone
+    /// on, maybe to the middle of a long message: then this does nothing.
+    private func findTarget(_ proxy: ScrollViewProxy) {
+        guard !moved else { return }
         settling?.cancel()
         settling = Task {
             var good = 0
             for _ in 0..<12 where good < 2 {
                 do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
-                if spot.row == row, abs(spot.middle / max(spot.height, 1) - 0.5) < 0.15 {
+                if let middle = spot.middle, abs(middle / max(spot.height, 1) - 0.5) < 0.15 {
                     good += 1
                 } else {
                     good = 0
-                    proxy.scrollTo(row, anchor: .center)
+                    proxy.scrollTo(target, anchor: .center)
                 }
             }
-            held = nil
         }
     }
 }
 
-/// Where the row to keep stands. It changes with each scroll, so it draws nothing.
+/// Where the message stands. It changes with each scroll, so it draws nothing.
 @MainActor private final class Spot {
-    var row: Int?
-    var middle: CGFloat = 0
+    var middle: CGFloat?
     var height: CGFloat = 0
 }
