@@ -269,8 +269,7 @@ import Testing
         voice.stop()
         await eventually("in the field") { hub.drafts[stoat].text == "the dusk visits the dusk visits" }
         try FileManager.default.removeItem(at: drafts)
-        try hub.send(stoat)
-        voice.wake()
+        try hub.send(stoat) // and the app may end right here
         #expect(hub.drafts[stoat] == Draft() && files.isEmpty && sent.count == 2)
         await hub.pause()
     }

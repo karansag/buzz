@@ -208,6 +208,7 @@ import Observation
         do { try outbox.add(item) } catch { throw .notSaved(error.localizedDescription) }
         drafts[destination] = Draft()
         dictation.cursors[destination] = nil
+        dictation.letGo() // words that are in this text, and could not be saved before
         return item
     }
 

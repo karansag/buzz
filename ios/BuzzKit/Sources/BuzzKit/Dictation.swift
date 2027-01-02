@@ -340,6 +340,10 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         }
     }
 
+    /// Recordings whose words the draft had only in memory. Once the draft is
+    /// saved, or its text is sent, they must not come again at the next start.
+    func letGo() { for recording in recordings where unsaved.contains(recording.id) { putIntoDraft(recording) } }
+
     private func putIntoDraft(_ recording: Recording) {
         guard let words = recording.words, place(recording, words) else { return }
         // From here on the draft has them, and it says so until the recording is gone.
