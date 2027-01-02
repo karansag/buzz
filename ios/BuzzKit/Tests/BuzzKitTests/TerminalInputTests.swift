@@ -144,13 +144,16 @@ import Testing
         #expect(await input.sendLine() == false)
         try await Task.sleep(for: .milliseconds(150))
         #expect(reads() == 4)
-        // Without low data the screen reads by itself: none extra.
+        // Without low data the screen reads by itself: none extra. The screen
+        // stays open, and its own reads are far apart (Timing.still).
         hub.lowData = false
-        screen.close()
+        try await Task.sleep(for: .milliseconds(150))
+        let before = reads()
         fake.on("/agents/stoat/terminal") { _ in .json(["ok": true, "user_id": "stoat"]) }
         #expect(await input.sendLine())
         try await Task.sleep(for: .milliseconds(150))
-        #expect(reads() == 4)
+        #expect(reads() == before)
+        screen.close()
         #expect(typed().compactMap { $0["text"] as? String } == ["ls", "pwd", "pwd", "pwd"])
         await hub.pause()
     }
