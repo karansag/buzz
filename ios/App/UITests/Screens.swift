@@ -337,6 +337,35 @@ final class Tablet: XCTestCase {
         picture("pad-waiting")
     }
 
+    /// The marked message is about in the middle, and so is the column.
+    @MainActor
+    private func checkMark(_ app: XCUIApplication, wide: Bool) async throws {
+        let marked = element("passage-1290", in: app)
+        var height = CGFloat.nan
+        for _ in 0..<12 {
+            height = marked.frame.midY / app.frame.height
+            if 0.3...0.7 ~= height { break }
+            try await Task.sleep(for: .seconds(1))
+        }
+        print("MARK wide \(wide): \(height), middle \(marked.frame.midX) of \(app.frame.width)")
+        XCTAssertTrue(0.3...0.7 ~= height, "Wide \(wide): at \(height) of the height, \(marked.frame)")
+        XCTAssertLessThanOrEqual(marked.frame.width, 860)
+        XCTAssertEqual(marked.frame.midX, app.frame.midX, accuracy: 5, "Wide \(wide): beside the middle")
+    }
+
+    /// Without any turn: opened upright and opened wide.
+    @MainActor
+    func testPassageOpensAtItsMessage() async throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for wide in [false, true] {
+            XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait
+            let app = launch("passage")
+            try await rotate(app, wide: wide)
+            try await checkMark(app, wide: wide)
+            app.terminate()
+        }
+    }
+
     /// The chat around an older message: its lines are not as wide as the screen.
     @MainActor
     func testPassageOnAWideScreen() async throws {
@@ -348,20 +377,23 @@ final class Tablet: XCTestCase {
         // At once, while it may still move to its place. Then back.
         for wide in [true, false] {
             try await rotate(app, wide: wide)
-            let marked = element("passage-1290", in: app)
-            // About in the middle. Lower down, it was only carried along by the turn.
-            var height = CGFloat.nan
-            for _ in 0..<12 {
-                height = marked.frame.midY / app.frame.height
-                if 0.3...0.7 ~= height { break }
-                try await Task.sleep(for: .seconds(1))
-            }
-            print("MARK wide \(wide): \(height)")
-            XCTAssertTrue(0.3...0.7 ~= height, "Wide \(wide): at \(height) of the height, \(marked.frame)")
-            XCTAssertLessThanOrEqual(marked.frame.width, 860)
-            XCTAssertEqual(marked.frame.midX, app.frame.midX, accuracy: 20, "Wide \(wide): beside the middle")
+            try await checkMark(app, wide: wide)
             if wide { picture("pad-passage") }
         }
+
+        // The owner goes on: now the row in the middle stays, not the marked one.
+        app.swipeUp(velocity: .slow)
+        let all = app.descendants(matching: .any)
+        let rows = (1282...1299).filter { $0 % 3 != 1 }.map { all["message-\($0)"].firstMatch }.filter(\.exists)
+        func height(_ row: XCUIElement) -> CGFloat { row.frame.midY / app.frame.height }
+        let row = try XCTUnwrap(rows.min { abs(height($0) - 0.5) < abs(height($1) - 0.5) })
+        print("ROW \(row.identifier) before: \(height(row))")
+        XCTAssertTrue(0.2...0.8 ~= height(row), "No row near the middle")
+        try await rotate(app, wide: true)
+        try await Task.sleep(for: .seconds(2))
+        print("ROW after: \(height(row)), left \(row.frame.minX)")
+        XCTAssertTrue(0.2...0.8 ~= height(row), "\(row.identifier) at \(height(row)) of the height")
+        XCTAssertEqual(row.frame.minX, (app.frame.width - 860) / 2, accuracy: 5)
     }
 
     @MainActor
