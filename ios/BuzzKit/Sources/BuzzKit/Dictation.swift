@@ -38,7 +38,13 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     /// Saved before they go into the draft: a second try could hear other words.
     var words: String?
     /// The question, when it is for an answer: the draft shows it once it is gone from the list.
+    /// For a comment or message, once `isFixed`: what it answers.
     var quote: Message.Quote?
+    var readers: CommentReaders?
+    /// Until its first try is over it belongs to the field, and what the owner
+    /// picks there counts for it. From then on it keeps its receiver: the text
+    /// it belonged to may be sent, and the field may have another one.
+    var isFixed: Bool?
 
     public enum State: String, Sendable, Codable { case recording, waiting, failed }
 
@@ -108,6 +114,10 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
     @ObservationIgnored var place: (Recording, String) -> Bool = { _, _ in false }
     @ObservationIgnored var forget: (Recording) -> Void = { _ in }
     @ObservationIgnored var question: (Destination) -> Message.Quote? = { _ in nil }
+    /// The text in the field.
+    @ObservationIgnored var draft: (Destination) -> Draft = { _ in Draft() }
+    /// Its words can go into the field: that goes to the same receiver, or is free.
+    @ObservationIgnored var fits: (Recording) -> Bool = { _ in true }
 
     @ObservationIgnored private var isOn = false
     /// Counts the pauses: a request that one fell into says nothing about the hub.
@@ -128,6 +138,8 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
             // The app ended while the owner spoke. What was said until then is there.
             if size(recording) > 0 { update(recording.id) { $0.state = .waiting } } else { drop(recording) }
         }
+        // From an older version, which knew no other receivers.
+        for recording in recordings where recording.isFixed == nil && recording.state == .failed { fix(recording.id, quote: nil, readers: nil) }
         // Sounds without a note. One whose note cannot be read now stays: the
         // next start may read it. But not longer than the others.
         let known = Set(recordings.map(\.id)), names = (try? FileManager.default.contentsOfDirectory(atPath: sounds.path)) ?? []
@@ -165,7 +177,7 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
 
     /// What the owner just said, while its words are still to come.
     func underWay(for destination: Destination) -> Recording? {
-        recordings.last { $0.destination == destination && $0.isFresh && !isSent($0) }
+        recordings.last { $0.destination == destination && $0.isFresh && !isSent($0) && fits($0) }
     }
 
     /// Without words after a try, and not part of a message.
@@ -329,7 +341,28 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         }
     }
 
+    /// From now on it has this receiver, whatever the owner picks in the field.
+    func fix(_ id: String, quote: Message.Quote?, readers: CommentReaders?) {
+        update(id) {
+            if case .answer = $0.destination { return } // always its question
+            ($0.quote, $0.readers, $0.isFixed) = (quote, readers, true)
+        }
+    }
+
+    /// The text of this field goes away. What is still to come for it does not
+    /// belong to the next one.
+    func fixAll(for destination: Destination) {
+        let draft = draft(destination)
+        for recording in recordings where recording.destination == destination && recording.isFixed != true && !isSent(recording) {
+            fix(recording.id, quote: draft.replyTo, readers: draft.readers)
+        }
+    }
+
     private func fail(_ id: String, _ why: String, goesOn: Bool = false) {
+        if let recording = recordings.first(where: { $0.id == id }), recording.isFixed != true, !isSent(recording) {
+            let draft = draft(recording.destination)
+            fix(id, quote: draft.replyTo, readers: draft.readers)
+        }
         update(id) {
             $0.tries += 1
             $0.state = .failed
@@ -512,15 +545,42 @@ extension Hub {
         // `unsaved`: they were in it, and the owner has sent the text since.
         if draft.heard?.contains(recording.id) == true || dictation.unsaved.contains(recording.id) {
             drafts.saveAgain(destination)
+        } else if !fits(recording) {
+            return setAside(words, of: recording)
         } else {
             let next = Dictation.insert(words, into: draft.text, at: dictation.cursors[destination])
             draft.text = next.text
             draft.heard = (draft.heard ?? []).union([recording.id])
+            if draft.isBlank, recording.isFixed == true { draft.readers = recording.readers }
             draft.replyTo = draft.replyTo ?? recording.quote
             drafts[destination] = draft
             dictation.didPlace(recording, cursor: next.cursor)
         }
         return drafts.isSaved(destination)
+    }
+
+    /// Its words can go into the field without a new receiver for anything.
+    func fits(_ recording: Recording) -> Bool {
+        let place = recording.destination, draft = drafts[place]
+        guard recording.isFixed == true else { return true }
+        if draft.replyTo?.id == recording.quote?.id, draft.readers == recording.readers { return true }
+        // Free: no text, nothing picked, and nothing on its way into it.
+        return draft == Draft() && drafts.adding[place] == nil
+            && !dictation.recordings.contains { $0.destination == place && $0.isFixed != true && outbox.item(of: $0) == nil }
+    }
+
+    /// The field has a text for someone else. The words wait as an earlier
+    /// draft with their own receiver. It knows the recording, so that they are
+    /// there once, also when the app ends before the recording is deleted.
+    private func setAside(_ words: String, of recording: Recording) -> Bool {
+        var item = OutgoingItem(to: recording.destination, words, quote: recording.quote, readers: recording.readers, seenMessage: nil,
+                                spoken: .init(recording: recording.id))
+        item.state = .setAside(needsWords: false)
+        do { try outbox.add(item) } catch {
+            dictation.couldNotSave(recording, error.localizedDescription)
+            return false
+        }
+        return true
     }
 }
 

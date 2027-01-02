@@ -206,6 +206,7 @@ import Observation
         let item = OutgoingItem(to: destination, text, quote: quote, readers: draft.readers, attached: draft.attached,
                                 seenMessage: seen, spoken: spoken)
         do { try outbox.add(item) } catch { throw .notSaved(error.localizedDescription) }
+        dictation.fixAll(for: destination)
         drafts[destination] = Draft()
         dictation.cursors[destination] = nil
         dictation.letGo() // words that are in this text, and could not be saved before
@@ -234,7 +235,10 @@ import Observation
         if intoDraft {
             guard outbox.problems[item.id] == nil, canEdit(item), let start = drafts.putBack(item) else { return .kept }
             // Without the message its words go into the draft.
-            if recording != nil { dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 } }
+            if let recording {
+                dictation.cursors[item.destination] = item.spoken?.cursor.map { start + $0 }
+                dictation.fix(recording.id, quote: item.quote, readers: item.readers)
+            }
         }
         guard outbox.remove(item.id) else { return .kept }
         if !intoDraft {
@@ -335,6 +339,8 @@ import Observation
             guard let self, var heard = drafts[$0.destination].heard, heard.remove($0.id) != nil else { return }
             drafts[$0.destination].heard = heard.isEmpty ? nil : heard
         }
+        dictation.draft = { [weak self] in self?.drafts[$0] ?? Draft() }
+        dictation.fits = { [weak self] in self?.fits($0) ?? true }
         outbox.onSettled = { [weak self] in self?.removeUnused($0.attached) }
         if drafts.isWhole, outbox.isWhole { files.clean(keeping: usedFiles) }
         outbox.onSent = { [weak self] item, note in
