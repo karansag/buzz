@@ -117,4 +117,77 @@ final class TaskTests: XCTestCase {
         XCTAssertTrue(posted.waitForExistence(timeout: 60))
         XCTAssertTrue(posted.staticTexts["the dusk visits"].exists)
     }
+
+    /// iPadOS keeps the columns of the last start. The page must be free all the
+    /// same. A row behind a dimmed page can count as hittable, so tap it.
+    @MainActor
+    func testNewStartAfterATask() throws {
+        try XCTSkipUnless(isPad, "a phone has no columns")
+        let app = launch("tasks")
+        defer { app.terminate() }
+        ready(element("task-42", in: app)).tap()
+        element("task-panel-42", in: app)
+        app.terminate()
+        app.launch()
+        let team = ready(element("task-team-101", in: app), "the team row")
+        picture("pad-new-start")
+        XCTAssertFalse(app.descendants(matching: .any)["task-panel-42"].exists)
+        XCTAssertLessThanOrEqual(sideSearch(app).frame.maxX, pageSearch(app).frame.minX, "the list covers the page")
+        // The app remembers which teams are open, so look at the change.
+        let before = try XCTUnwrap(team.value as? String), after = before == "Open" ? "Closed" : "Open"
+        for value in [after, before] {
+            team.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            wait(for: [expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: team)], timeout: 12)
+        }
+    }
+
+    /// Every second start was covered, so one start does not show it.
+    @MainActor
+    func testEachStartIsFree() throws {
+        try XCTSkipUnless(isPad, "a phone has no columns")
+        defer { XCUIDevice.shared.orientation = .portrait }
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = orientation
+            for number in 1...2 {
+                let app = launch("terminal")
+                let field = element("terminal-field", in: app), list = sideSearch(app)
+                XCTAssertTrue(list.waitForExistence(timeout: 12), "no list")
+                let places = "start \(number), \(orientation == .portrait ? "upright" : "on its side"): list \(list.frame), field \(field.frame)"
+                print("places: \(places)")
+                XCTAssertLessThanOrEqual(list.frame.maxX, field.frame.minX, "the list covers the page, \(places)")
+                app.terminate()
+            }
+        }
+    }
+
+    /// Upright there is no room for the list, the page and a task. The list goes,
+    /// and it comes back with the end of the task. On its side all three fit.
+    @MainActor
+    func testListAndTaskShareTheWindow() async throws {
+        try XCTSkipUnless(isPad, "a phone has no columns")
+        let app = launch("tasks")
+        defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
+        ready(element("task-42", in: app)).tap()
+        let panel = element("task-panel-42", in: app)
+        XCTAssertTrue(sideSearch(app).waitForNonExistence(timeout: 12) || !sideSearch(app).isHittable, "the list stays")
+        XCTAssertLessThanOrEqual(pageSearch(app).frame.maxX, panel.frame.minX, "the task covers the page")
+        picture("pad-task-upright")
+        try await turn(app, wide: true)
+        XCTAssertTrue(sideSearch(app).waitForExistence(timeout: 12), "no list beside page and task")
+        XCTAssertLessThanOrEqual(sideSearch(app).frame.maxX, pageSearch(app).frame.minX)
+        XCTAssertLessThanOrEqual(pageSearch(app).frame.maxX, panel.frame.minX)
+        picture("pad-task-wide")
+        try await turn(app, wide: false)
+        ready(element("close-task", in: app)).tap()
+        XCTAssertTrue(sideSearch(app).waitForExistence(timeout: 12), "the list did not come back")
+        XCTAssertLessThanOrEqual(sideSearch(app).frame.maxX, pageSearch(app).frame.minX, "the list covers the page")
+    }
+
+    @MainActor private func sideSearch(_ app: XCUIApplication) -> XCUIElement {
+        app.searchFields.matching(NSPredicate(format: "placeholderValue == 'Agent or team'")).firstMatch
+    }
+
+    @MainActor private func pageSearch(_ app: XCUIApplication) -> XCUIElement {
+        app.searchFields.matching(NSPredicate(format: "placeholderValue CONTAINS 'number'")).firstMatch
+    }
 }

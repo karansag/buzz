@@ -25,7 +25,7 @@ import Observation
 
     var page: Page
     private var paths: [Page: [Route]] = [:]
-    /// The task in the inspector (wide) or in the sheet (narrow).
+    /// The task in its column (wide) or in the sheet (narrow).
     var task: Int?
     // Keep the website in place until SwiftUI finishes dismissing its cover.
     // A Settings tap during that animation must wait for onDismiss.
@@ -95,7 +95,10 @@ import Observation
 
     /// The search field for agents has the cursor.
     var isFinding = false
+    /// What the owner wants where the list has room.
     var showsSideList = true
+    /// Without room the list is away. The owner can open it over the page.
+    var listOverPage = false
 
     init(_ page: Page = .overview, path: [Route] = []) {
         self.page = page
@@ -167,6 +170,7 @@ import Observation
             self[.agents] = []
         }
         showsSideList = true
+        listOverPage = true
         isFinding = true
     }
 }

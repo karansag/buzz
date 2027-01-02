@@ -21,10 +21,12 @@ struct Shell: View {
         Group {
             if width == .regular { WideShell(hub: hub) } else { NarrowShell(hub: hub) }
         }
-        .inspector(isPresented: Binding(get: { navigator.task != nil }, set: { if !$0 { navigator.task = nil } })) {
+        // In a wide window the task has its own column, see WideShell.
+        .sheet(isPresented: Binding(
+            get: { width != .regular && navigator.task != nil },
+            set: { if !$0, width != .regular { navigator.task = nil } })) {
             if let task = navigator.task {
                 TaskPanel(hub: hub, id: task).id(task)
-                    .inspectorColumnWidth(min: 300, ideal: 380, max: 520)
                     .environment(navigator)
                     .buzzTheme(palette)
             }
@@ -50,17 +52,39 @@ struct Shell: View {
     }
 }
 
+/// The side list, the page and the open task, beside each other.
+///
+/// The task's column is our own and no `inspector`: iPadOS opens an inspector
+/// of the last start again, without a task, and lays the side list over the
+/// page then. The first tap is lost on that.
 private struct WideShell: View {
     let hub: Hub
     @Environment(Navigator.self) private var navigator
     @Environment(\.buzz) private var palette
 
     var body: some View {
+        GeometryReader { window in
+            let task = min(380, max(300, window.size.width - 440))
+            let room = window.size.width - (navigator.task == nil ? 0 : task)
+            HStack(spacing: 0) {
+                // 300 for the list, and a page no narrower than a phone.
+                columns(hasRoom: room >= 620)
+                if let id = navigator.task {
+                    Divider().ignoresSafeArea()
+                    TaskPanel(hub: hub, id: id).id(id).frame(width: task)
+                }
+            }
+        }
+        .onChange(of: navigator.task == nil) { navigator.listOverPage = false }
+        .onChange(of: navigator.place) { navigator.listOverPage = false }
+    }
+
+    private func columns(hasRoom: Bool) -> some View {
         @Bindable var navigator = navigator
-        NavigationSplitView(
+        return NavigationSplitView(
             columnVisibility: Binding(
-                get: { navigator.showsSideList ? .all : .detailOnly },
-                set: { navigator.showsSideList = $0 != .detailOnly })
+                get: { (hasRoom ? navigator.showsSideList : navigator.listOverPage) ? .all : .detailOnly },
+                set: { if hasRoom { navigator.showsSideList = $0 != .detailOnly } else { navigator.listOverPage = $0 != .detailOnly } })
         ) {
             SideList(hub: hub).navigationSplitViewColumnWidth(min: 260, ideal: 300, max: 380)
         } detail: {
