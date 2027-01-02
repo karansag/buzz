@@ -7,11 +7,27 @@ import UIKit
 struct TerminalPage: View {
     let hub: Hub
     let name: String
+    @State private var refreshing = false
 
     var body: some View {
         Terminal(hub: hub, agent: name)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if hub.agent(name) != nil { TerminalBar(hub: hub, agent: name) }
+            }
+            .toolbar {
+                // In low data the screen is read on opening and then only on
+                // this button; it is there always.
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Refresh screen", systemImage: "arrow.clockwise") {
+                        refreshing = true
+                        Task {
+                            await hub.screen(of: name).refresh()
+                            refreshing = false
+                        }
+                    }
+                    .disabled(refreshing)
+                    .accessibilityIdentifier("screen-refresh")
+                }
             }
     }
 }
