@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "ios/App/Sources/WebThemes.swift"
 COLORS = """bg bg-2 panel panel-2 line accent accent-dim text text-dim on-accent well typed
             queen dot-working dot-attention dot-idle dot-stopped alert danger term-bg term-fg
-            ok code-keyword code-number code-attr code-meta code-add code-del md-code md-strong md-link md-th""".split()
+            ok code-keyword code-number code-attr code-meta code-add code-del md-code md-strong md-link md-th state-attention""".split()
 
 
 def swift_name(name):

@@ -43,7 +43,7 @@ two apps, *out* = not planned. "Part" is the part that builds it (see below).
 | Theme, hub address                                 | Device                                     | Settings sheet                                     | in    | Base |
 | Low data: ask less often, pictures on a tap        | Device                                     | Switch in settings                                 | in    | D    |
 | Bee designs (11 kinds)                             | Device                                     | The one design that the simple app has             | later | D    |
-| Weekly usage                                       | =GET /api/usage-summary= every 120 s       | Gauges at the end of the side list                 | in    | D    |
+| Weekly usage                                       | =GET /api/usage-summary= while visible      | Pick an account in More or the side list for each limit                 | in    | D    |
 | "Restart needed" line                              | State                                      | Line in settings                                   | in    | D    |
 | "Page was updated, reload"                         | -                                          | An app has no page to reload                       | out   |      |
 | Temporary shell (#1354)                            | -                                          | Left out by the task                               | out   |      |

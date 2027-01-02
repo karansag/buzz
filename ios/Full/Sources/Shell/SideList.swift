@@ -38,7 +38,10 @@ struct SideList: View {
         .scrollContentBackground(.hidden)
         .background(palette.bg2)
         .searchable(text: $search, isPresented: $navigator.isFinding, placement: .sidebar, prompt: "Agent or team")
-        .refreshable { await hub.refresh() }
+        .refreshable {
+            await hub.refresh()
+            if search.isEmpty { await hub.refreshUsage() }
+        }
         .navigationTitle("Buzz")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

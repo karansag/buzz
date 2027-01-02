@@ -21,8 +21,7 @@ struct DataSettings: View {
 struct UsageSection: View {
     let hub: Hub
     @Environment(Navigator.self) private var navigator
-    @Environment(\.buzz) private var palette
-    @Environment(\.weeklyUsage) private var summary
+    @State private var selected: String?
 
     var body: some View {
         Section {
@@ -31,45 +30,10 @@ struct UsageSection: View {
                 PlaybackSample()
             }
             #endif
-            if let summary, !summary.providers.isEmpty {
-                TimelineView(.periodic(from: .now, by: 15)) { clock in
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(summary.stale ? "Weekly usage · stale" : "Weekly usage")
-                            .font(.headline).accessibilityAddTraits(.isHeader)
-                        ForEach(summary.providers) { provider in
-                            reading(provider, summary: summary, now: clock.date)
-                        }
-                    }
-                    .padding(.vertical, 6)
-                }
-                if hub.snapshot?.tabs.contains("usage") == true {
-                    Button("Usage details", systemImage: "chart.bar") { navigator.openWebsite("usage") }
-                }
+            UsagePanel(hub: hub, selected: $selected)
+            if hub.snapshot?.tabs.contains("usage") == true {
+                Button("Usage details", systemImage: "chart.bar") { navigator.openWebsite("usage") }
             }
         }
-    }
-
-    private func reading(_ row: WeeklyUsage.Provider, summary: WeeklyUsage, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            if let used = row.used(at: now) {
-                Gauge(value: Double(used), in: 0...100) {
-                    Text(row.label)
-                } currentValueLabel: {
-                    Text("\(used)%").monospacedDigit()
-                }
-                .tint(row.severity == "critical" ? palette.danger : row.severity == "warning" ? palette.alert : palette.accent)
-                if let reset = row.reset {
-                    Text("Resets \(reset.formatted(.dateTime.weekday().hour().minute()))")
-                }
-            } else {
-                Text(row.label).bold()
-                Text((row.reset ?? .distantFuture) <= now ? "Reset since last update" : row.error ?? "Unavailable")
-            }
-            if let date = row.updated(in: summary), now.timeIntervalSince(date) >= 900 {
-                Text("Updated \(date, style: .relative) ago").foregroundStyle(.secondary)
-            }
-        }
-        .font(.caption)
-        .accessibilityElement(children: .combine)
     }
 }

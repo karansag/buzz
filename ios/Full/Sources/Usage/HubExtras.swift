@@ -1,47 +1,23 @@
 import BuzzKit
 import SwiftUI
 
-extension EnvironmentValues {
-    @Entry var weeklyUsage: WeeklyUsage? = nil
-}
-
 /// Alerts belong to the active window. Never put a native field or button over a tab.
 struct HubExtras: ViewModifier {
     let hub: Hub
     @Environment(Navigator.self) private var navigator
     @Environment(\.scenePhase) private var phase
     @AppStorage("lowData") private var low = false
-    @State private var usage: WeeklyUsage?
     @State private var cursor = AlertCursor()
     @State private var pending: [Message] = []
 
     func body(content: Content) -> some View {
         content
-            .environment(\.weeklyUsage, usage)
             .onDisappear { hub.reader.stop() }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in hub.reader.stop() }
             .task(id: phase) {
                 guard phase == .active else { return }
                 while !Task.isCancelled {
                     await hub.dictation.look()
-                    try? await Task.sleep(for: .seconds(120))
-                }
-            }
-            .task(id: phase) {
-                guard phase == .active else { return }
-                #if DEBUG
-                if CommandLine.arguments.contains("-buzz-sample") {
-                    usage = try? JSONDecoder().decode(WeeklyUsage.self, from: Data("""
-                        {"providers":[{"id":"a","label":"Brook","percent":34},
-                                      {"id":"b","label":"Valley","percent":88,"severity":"warning"}]}
-                        """.utf8))
-                    return
-                }
-                #endif
-                while !Task.isCancelled {
-                    let next = await WeeklyUsage.refresh(usage, from: hub)
-                    if Task.isCancelled { return }
-                    usage = next
                     try? await Task.sleep(for: .seconds(120))
                 }
             }

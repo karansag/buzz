@@ -58,6 +58,7 @@ targets:
           - TaskSheets.swift
           - Theme.swift
           - Transcript.swift
+          - UsagePanel.swift
           - WebThemes.swift
     dependencies:
       - package: BuzzKit

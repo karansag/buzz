@@ -1,37 +1,59 @@
 import Foundation
+import Observation
 
 /// The hub may return an older reading while its source is offline.
 public struct WeeklyUsage: Sendable, Decodable {
-    public struct Provider: Sendable, Identifiable, Decodable {
-        public let id: String
+    public struct Limit: Sendable, Decodable {
         public let label: String
         public let severity: String
         public let reset: Date?
-        public let error: String?
         private let percent: Int?
-        private let read: Date?
-        private let hasOwnDate: Bool
 
-        enum CodingKeys: String, CodingKey {
-            case id, label, percent, severity, error, reset = "resets_at", read = "fetched_at"
-        }
+        enum CodingKeys: String, CodingKey { case label, percent, severity, reset = "resets_at" }
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            id = try c.decode(String.self, forKey: .id)
             label = try c.decode(String.self, forKey: .label)
             severity = c.maybe(.severity) ?? "normal"
             percent = c.maybe(.percent)
-            error = c.maybe(.error)
             reset = WeeklyUsage.date(c.maybe(.reset))
-            read = WeeklyUsage.date(c.maybe(.read))
-            hasOwnDate = c.contains(.read)
         }
 
         public func used(at now: Date) -> Int? {
             guard let percent, (0...100).contains(percent), reset.map({ $0 > now }) ?? true else { return nil }
             return percent
         }
+    }
+
+    public struct Provider: Sendable, Identifiable, Decodable {
+        public let id: String
+        public let weekly: Limit
+        public let limits: [Limit]
+        public let error: String?
+        private let read: Date?
+        private let hasOwnDate: Bool
+
+        public var label: String {
+            switch id {
+            case "anthropic": "Claude"
+            case "openai": "Codex"
+            default: weekly.label
+            }
+        }
+
+        enum CodingKeys: String, CodingKey { case id, limits, error, read = "fetched_at" }
+
+        public init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            weekly = try Limit(from: decoder)
+            limits = (c.maybe(.limits, [Lossy<Limit>].self) ?? []).compactMap(\.value).filter { !$0.label.isEmpty }
+            error = c.maybe(.error)
+            read = WeeklyUsage.date(c.maybe(.read))
+            hasOwnDate = c.contains(.read)
+        }
+
+        public func used(at now: Date) -> Int? { weekly.used(at: now) }
 
         /// An explicit null means there was no individual reading.
         public func updated(in summary: WeeklyUsage) -> Date? { hasOwnDate ? read : summary.read }
@@ -70,6 +92,25 @@ public struct WeeklyUsage: Sendable, Decodable {
         var cached = last
         cached?.stale = true
         return cached
+    }
+}
+
+/// A single cache per hub, including when two windows show the same account.
+@MainActor @Observable public final class UsageReadings {
+    public private(set) var summary: WeeklyUsage?
+    public var loading: Bool { nextCheck == nil || fetching }
+    private var fetching = false
+    private var nextCheck: ContinuousClock.Instant?
+
+    public func refresh(from hub: Hub, manual: Bool = false) async {
+        guard !fetching else { return }
+        if !manual, let nextCheck, nextCheck > .now { return }
+        fetching = true
+        defer { fetching = false }
+        let next = await WeeklyUsage.refresh(summary, from: hub)
+        guard !Task.isCancelled else { return }
+        summary = next
+        nextCheck = .now.advanced(by: .seconds(120))
     }
 }
 

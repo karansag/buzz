@@ -21,6 +21,7 @@ The app uses these and no others. All are the web page's own requests, and the h
 | Request | For | When |
 |---|---|---|
 | `GET /waiting?limit=1` | Is this Buzz, and am I let in? | When the owner enters an address |
+| `GET /api/usage-summary` | Weekly bars and the selected account’s limits | On opening Usage, every 120 s while visible unless Low data is on, and on pull to refresh |
 | `GET /api/state` | Agents, teams, questions, current tasks, the newest 300 messages | Every 2 s while the app is in front. After a failure 1, 2, 4, 8, 15, then every 30 s |
 | `GET /api/chats` | The newest message of each chat | Once each time the app comes to the front |
 | `GET /api/agents/NAME/messages?scope=owner&limit=60&before=ID` | A page of a chat | When a chat opens with less than 30 messages, or the owner scrolls up |

@@ -30,6 +30,27 @@ private extension XCTestCase {
         return item
     }
 
+    @MainActor
+    func checkUsage(sample: String, image: String) {
+        let app = launch(sample)
+        defer { app.terminate() }
+        ready(element("tab-Usage", in: app)).tap()
+        _ = element("limits-anthropic", in: app)
+        let codex = element("usage-openai", in: app)
+        ready(codex).tap()
+        _ = element("limits-openai", in: app)
+        let session = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "5-hour", "94%")
+        ).firstMatch
+        XCTAssertTrue(session.waitForExistence(timeout: 8))
+        picture(image)
+        ready(element("usage-google", in: app)).tap()
+        _ = element("limits-google", in: app)
+        let expired = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "Unknown", "Reset since last update")
+        ).firstMatch
+        XCTAssertTrue(expired.waitForExistence(timeout: 8))
+    }
 
     // The stand-in publishes 35 only after the same send is retried.
     // On timeout record what the phone still shows, without logging the draft.
@@ -77,6 +98,13 @@ private extension XCTestCase {
 }
 
 final class Screens: XCTestCase {
+    @MainActor
+    func testUsage() {
+        checkUsage(sample: "agents", image: "usage")
+        checkUsage(sample: "light", image: "light-usage")
+        checkUsage(sample: "large", image: "large-usage")
+    }
+
     @MainActor
     func testSampleScreens() {
         let connect = launch("connect")
@@ -242,6 +270,11 @@ final class Screens: XCTestCase {
 }
 
 final class Tablet: XCTestCase {
+    @MainActor
+    func testUsage() {
+        checkUsage(sample: "agents", image: "pad-usage")
+    }
+
     @MainActor
     private func rotate(_ app: XCUIApplication, wide: Bool) async throws {
         XCUIDevice.shared.orientation = wide ? .landscapeLeft : .portrait

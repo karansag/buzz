@@ -48,6 +48,7 @@ struct MorePage: View {
             }
             .listRowBackground(palette.panel)
         }
+        .refreshable { await hub.refreshUsage() }
         .buzzTitle("More")
         .buzzPage(palette)
     }

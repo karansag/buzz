@@ -25,6 +25,7 @@ import Observation
         }
     }
 
+    public let usage = UsageReadings()
     public let drafts: Drafts
     public let outbox: Outbox
     public let dictation: Dictation

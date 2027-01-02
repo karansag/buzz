@@ -15,6 +15,7 @@ final class UsageTests: XCTestCase {
         defer { app.terminate() }
         ready(app.tabBars.buttons["More"]).tap()
         XCTAssertTrue(app.staticTexts["Weekly usage"].waitForExistence(timeout: 8))
+        pickUsage(in: app)
         picture("phone-more")
         checkWebsite(in: app)
         try checkLowData(in: app)
@@ -60,9 +61,20 @@ final class UsageTests: XCTestCase {
         XCTAssertTrue(weekly.exists)
         XCTAssertTrue(weekly.isHittable)
         XCTAssertLessThanOrEqual(weekly.frame.maxX, overview.frame.minX)
+        pickUsage(in: app)
         picture("pad-usage")
         element("settings", in: app).tap()
         try checkLowData(in: app)
+    }
+
+    @MainActor private func pickUsage(in app: XCUIApplication) {
+        let account = element("usage-openai", in: app)
+        if !account.isHittable {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: isPad ? 0.14 : 0.5, dy: 0.75))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -180)))
+        }
+        ready(account).tap()
+        _ = element("limits-openai", in: app)
     }
 
     @MainActor private func checkWebsite(in app: XCUIApplication) {

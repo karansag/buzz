@@ -12,12 +12,14 @@ enum SectionTab: String, CaseIterable {
     case agents = "Agents"
     case waiting = "Waiting"
     case tasks = "Tasks"
+    case usage = "Usage"
 
     var symbol: String {
         switch self {
         case .agents: "person.2"
         case .waiting: "tray"
         case .tasks: "checklist"
+        case .usage: "chart.bar"
         }
     }
 }
@@ -27,6 +29,7 @@ struct Home: View {
     let changeHub: () -> Void
     @State private var tab: SectionTab
     @State private var typing = false
+    @State private var account: String?
     @Environment(\.buzz) private var palette
 
     init(hub: Hub, tab: SectionTab = .agents, changeHub: @escaping () -> Void) {
@@ -38,9 +41,9 @@ struct Home: View {
     var body: some View {
         Group {
             if UIDevice.current.userInterfaceIdiom == .pad {
-                TabletHome(hub: hub, tab: tab) { lists }
+                TabletHome(hub: hub, tab: tab, account: $account) { split in lists(split: split) }
             } else {
-                lists
+                lists(split: false)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -51,7 +54,7 @@ struct Home: View {
         }
     }
 
-    private var lists: some View {
+    private func lists(split: Bool) -> some View {
         TabView(selection: $tab) {
             Tab("Agents", systemImage: "person.2", value: SectionTab.agents) {
                 stack {
@@ -68,6 +71,11 @@ struct Home: View {
             }
             Tab("Tasks", systemImage: "checklist", value: SectionTab.tasks) {
                 stack { TasksView(hub: hub) }
+            }
+            Tab("Usage", systemImage: "chart.bar", value: SectionTab.usage) {
+                stack {
+                    UsagePage(hub: hub, selected: $account, part: split ? .picker : .all)
+                }
             }
         }
     }
@@ -105,6 +113,7 @@ struct Home: View {
                                 }
                             }
                         Text(item.rawValue).font(.system(.caption, design: .monospaced))
+                            .lineLimit(1).minimumScaleFactor(0.7)
                     }
                     .foregroundStyle(tab == item ? palette.accent : palette.textDim)
                     .frame(maxWidth: .infinity, minHeight: 44)
@@ -117,6 +126,7 @@ struct Home: View {
                 .accessibilityIdentifier("tab-\(item.rawValue)")
             }
         }
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.vertical, 6)
         .background(palette.bg2)
         .overlay(alignment: .top) { palette.line.frame(height: 1) }
@@ -200,7 +210,8 @@ struct SidebarLink<Label: View>: View {
 private struct TabletHome<Lists: View>: View {
     let hub: Hub
     let tab: SectionTab
-    @ViewBuilder let lists: () -> Lists
+    @Binding var account: String?
+    @ViewBuilder let lists: (Bool) -> Lists
     @Environment(\.buzz) private var palette
     @State private var selected: [SectionTab: Route] = [:]
     @State private var resized: Set<SectionTab> = []
@@ -220,7 +231,7 @@ private struct TabletHome<Lists: View>: View {
                 })
             HStack(spacing: 0) {
                 let showingList = split || selection.wrappedValue == nil
-                lists()
+                lists(split)
                     .environment(\.sidebarSelection, selection)
                     .environment(\.returnedRows, returned)
                     .environment(\.horizontalSizeClass, .compact)
@@ -251,6 +262,9 @@ private struct TabletHome<Lists: View>: View {
                     }
                     .id(route)
                     .frame(maxWidth: .infinity)
+                } else if split, tab == .usage {
+                    NavigationStack { UsagePage(hub: hub, selected: $account, part: .details) }
+                        .frame(maxWidth: .infinity)
                 } else if split {
                     ContentUnavailableView(
                         tab == .tasks ? "Choose a task" : (tab == .agents ? "Choose an agent" : "Choose a conversation"),
@@ -263,5 +277,24 @@ private struct TabletHome<Lists: View>: View {
                 resized.formUnion(selected.keys)
             }
         }
+    }
+}
+
+private struct UsagePage: View {
+    let hub: Hub
+    @Binding var selected: String?
+    let part: UsagePanel.Part
+    @Environment(\.buzz) private var palette
+
+    var body: some View {
+        ScrollView {
+            UsagePanel(hub: hub, selected: $selected, part: part)
+                .padding()
+                .frame(maxWidth: 680)
+                .frame(maxWidth: .infinity)
+        }
+        .refreshable { await hub.refreshUsage() }
+        .buzzTitle(part == .details ? "Limits" : "Usage")
+        .buzzPage(palette)
     }
 }

@@ -38,3 +38,45 @@ import Testing
     #expect(cursor.take([]).isEmpty)
     #expect(cursor.take([notice(6)]).isEmpty)
 }
+
+@MainActor @Test func usageWindowsShareOneReadingAndExpireSeparately() async throws {
+    let fake = Fake(), dashboard = hub(fake)
+    let path = "/api/usage-summary"
+    fake.on(path) { _ in
+        .json(["providers": [
+            ["id": "anthropic", "label": "Anthropic", "percent": 80, "severity": "warning",
+             "fetched_at": "2026-04-01T12:00:00.123456+00:00",
+             "limits": [
+                ["label": "Session", "percent": 99, "severity": "critical", "resets_at": "2026-04-01T13:00:00Z"],
+                ["label": "Weekly", "percent": 80],
+                ["label": "Model", "percent": NSNull()],
+                ["label": "Other", "percent": -1], ["percent": 42]
+             ]],
+            ["id": "openai", "label": "OpenAI", "percent": 0],
+            ["id": "google", "label": "Google", "error": "Weekly usage unavailable"]
+        ]])
+    }
+    await dashboard.usage.refresh(from: dashboard)
+    await dashboard.usage.refresh(from: dashboard)
+    #expect(fake.requests(path).count == 1)
+    let summary = try #require(dashboard.usage.summary)
+    #expect(summary.providers.map(\.label) == ["Claude", "Codex", "Google"])
+    let account = summary.providers[0]
+    let read = try #require(account.updated(in: summary))
+    #expect(account.weekly.severity == "warning" && account.limits[0].severity == "critical")
+    #expect(account.limits.map { $0.used(at: read) } == [99, 80, nil, nil])
+    #expect(account.limits.map { $0.used(at: read.addingTimeInterval(3600)) } == [nil, 80, nil, nil])
+    #expect(summary.providers[1].limits.isEmpty && summary.providers[1].used(at: read) == 0)
+    #expect(summary.providers[2].error != nil && summary.providers[2].used(at: read) == nil)
+    fake.on(path) { _ in throw HubError.offline }
+    await dashboard.usage.refresh(from: dashboard, manual: true)
+    #expect(fake.requests(path).count == 2 && dashboard.usage.summary?.stale == true)
+}
+
+@MainActor @Test func usageWaitsForTheFirstResultBeforeReportingUnavailable() async {
+    let fake = Fake(), dashboard = hub(fake)
+    fake.on("/api/usage-summary") { _ in throw HubError.offline }
+    #expect(dashboard.usage.loading)
+    await dashboard.usage.refresh(from: dashboard)
+    #expect(!dashboard.usage.loading && dashboard.usage.summary == nil)
+}
