@@ -8,6 +8,8 @@ struct ChatRow: View {
     let showTime: Bool
     /// The owner can write in this chat: Reply and Quote.
     var canReply = false
+    /// Around a searched message; the chat itself is not there to scroll.
+    var inPassage = false
     @Environment(\.buzz) private var palette
     @Environment(\.showRow) private var showRow
     @State private var confirming = false
@@ -25,7 +27,15 @@ struct ChatRow: View {
                 }
                 .font(.caption).foregroundStyle(palette.textDim)
             }
-            if let reply = message.replyTo { QuoteLine(reply: reply, open: opener(reply.id)) }
+            if let reply = message.replyTo {
+                if let open = opener(reply.id) { QuoteLine(reply: reply, open: open) } else {
+                    // Not in the part on screen. A link and not a button: each window has its own path.
+                    NavigationLink(value: Navigator.Route.passage(agent, reply.id)) { QuoteLine(reply: reply) }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Shows that message")
+                        .accessibilityIdentifier("quote-\(reply.id)")
+                }
+            }
             // Its links and the button of a code block stay apart for VoiceOver.
             if !message.text.isEmpty {
                 MessageText(message.text)
@@ -71,7 +81,7 @@ struct ChatRow: View {
 
     /// Only a message in the part of the chat on screen can be shown.
     private func opener(_ id: Int) -> (() -> Void)? {
-        hub.chat(with: agent).messages.contains { $0.id == id } ? { showRow(id) } : nil
+        !inPassage && hub.chat(with: agent).messages.contains { $0.id == id } ? { showRow(id) } : nil
     }
 
     @ViewBuilder private var cancel: some View {

@@ -30,4 +30,41 @@ import Testing
         await passage.open()
         #expect(passage.problem == nil && passage.isMissing)
     }
+
+    @Test func findInAChat() async {
+        let fake = Fake(), one = hub(fake), find = ChatFind("stoat", hub: one)
+        fake.on("/api/agents/stoat/messages/search") { request in
+            let first = request.path.hasSuffix("offset=0")
+            return .json(["matches": (first ? [5, 4] : [4, 2]).map { ["id": $0, "ts": 1.0, "sender": "owner", "snippet": "rain \($0)"] }, "total": 3, "terms": ["rain"]])
+        }
+        await find.find(" rain & sun ")
+        #expect(fake.requests("/api/agents/stoat/messages/search").last?.path == "/api/agents/stoat/messages/search?q=rain%20%26%20sun&limit=100&offset=0")
+        #expect(find.matches.map(\.id) == [5, 4] && find.total == 3 && find.words == ["rain"])
+        await find.more() // a new message moved the pages by one
+        #expect(find.matches.map(\.id) == [5, 4, 2])
+        await find.more()
+        #expect(fake.requests("/api/agents/stoat/messages/search").count == 2)
+        await find.find("")
+        #expect(find.matches.isEmpty && find.total == 0 && !find.isLoading)
+    }
+
+    @Test func aCancelledSearchChangesNothing() async {
+        let fake = Fake(), one = hub(fake), find = ChatFind("stoat", hub: one)
+        fake.on("/api/agents/stoat/messages/search?q=old") { _ in
+            await Task.detached { try? await Task.sleep(for: .milliseconds(300)) }.value
+            return .json(["matches": [["id": 1, "ts": 1.0, "sender": "owner", "snippet": "old"]], "total": 1, "terms": ["old"]])
+        }
+        fake.on("/api/agents/stoat/messages/search?q=new") { _ in .json(["matches": [["id": 2, "ts": 1.0, "sender": "stoat", "snippet": "new"]], "total": 1, "terms": ["new"]]) }
+        let closed = Task { await find.find("old") }
+        while fake.requests("/api/agents/stoat/messages/search?q=old").isEmpty { await Task.yield() }
+        closed.cancel()
+        await closed.value
+        #expect(find.matches.isEmpty && !find.isLoading)
+        let old = Task { await find.find("old") }
+        while fake.requests("/api/agents/stoat/messages/search?q=old").count < 2 { await Task.yield() }
+        old.cancel()
+        await find.find("new")
+        await old.value
+        #expect(find.matches.map(\.id) == [2] && !find.isLoading)
+    }
 }

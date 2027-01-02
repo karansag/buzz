@@ -7,6 +7,7 @@ struct AgentPage: View {
     let name: String
     @Environment(\.buzz) private var palette
     @State private var showsDetails = false
+    @State private var isFinding = false
 
     var body: some View {
         let agent = hub.agent(name)
@@ -20,6 +21,10 @@ struct AgentPage: View {
                         .disabled(agent == nil)
                         .accessibilityIdentifier("chat-title-\(name)")
                 }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Search in this chat", systemImage: "magnifyingglass") { isFinding = true }
+                        .accessibilityIdentifier("find-in-chat")
+                }
                 if let agent {
                     ToolbarItem(placement: .topBarTrailing) {
                         NavigationLink(value: Navigator.Route.screen(name)) { Label("Terminal", systemImage: "terminal") }
@@ -30,6 +35,7 @@ struct AgentPage: View {
                     }
                 }
             }
+            .sheet(isPresented: $isFinding) { FindPage(hub: hub, name: name).buzzTheme(palette) }
             .sheet(isPresented: $showsDetails) {
                 if let agent { AgentDetails(hub: hub, agent: agent).buzzTheme(palette) }
             }

@@ -35,7 +35,7 @@ struct ChatsPage: View {
                         Notice(message: problem.localizedDescription) { attempt += 1 }
                     }
                     ForEach(list.rows ?? []) { row in
-                        NavigationLink(value: Navigator.Route.chat(row.name)) { ChatListRow(hub: hub, row: row, words: words) }
+                        NavigationLink(value: row.matches == nil ? Navigator.Route.chat(row.name) : .passage(row.name, row.message.id)) { ChatListRow(hub: hub, row: row, words: words) }
                             .accessibilityIdentifier("chat-\(row.name)")
                     }
                     if list.rows == nil, list.problem == nil {
@@ -99,17 +99,22 @@ private struct ChatListRow: View {
     }
 
     private var line: AttributedString {
-        var text = row.message.text
         // A search finds words in the text as it is written, so it shows that.
-        if words.isEmpty { text = MessageText.line(text) }
-        var all = AttributedString(row.message.isFromOwner ? "You: " : "")
-        let cut = Message.excerpt(text, around: words)
+        let text = words.isEmpty ? MessageText.line(row.message.text) : row.message.text
+        return AttributedString(row.message.isFromOwner ? "You: " : "") + palette.marked(Message.excerpt(text, around: words), words)
+    }
+}
+
+extension BuzzTheme {
+    /// A text with the words of a search marked.
+    func marked(_ cut: String, _ words: [String]) -> AttributedString {
+        var all = AttributedString()
         var at = cut.startIndex
         for range in Message.ranges(of: words, in: cut) {
             all.append(AttributedString(String(cut[at..<range.lowerBound])))
             var hit = AttributedString(String(cut[range]))
-            hit.backgroundColor = palette.accent.opacity(0.3)
-            hit.foregroundColor = palette.text
+            hit.backgroundColor = accent.opacity(0.3)
+            hit.foregroundColor = text
             all.append(hit)
             at = range.upperBound
         }

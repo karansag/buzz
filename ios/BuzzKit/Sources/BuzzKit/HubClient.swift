@@ -75,6 +75,14 @@ actor HubClient {
         return History(messages: answer.messages.compactMap(\.value).sorted { $0.id < $1.id }, hasMore: answer.has_more)
     }
 
+    struct Found: Decodable, Sendable {
+        struct Match: Decodable, Sendable { var id: Int, ts: Double, sender: String, snippet: String }
+        var matches: [Match], total: Int, terms: [String]
+    }
+    func find(_ text: String, with agent: String, limit: Int, offset: Int) async throws -> Found {
+        try await get("/api/agents/\(Self.escaped(agent))/messages/search?q=\(Self.value(text))&limit=\(limit)&offset=\(offset)", as: Found.self)
+    }
+
     func allTasks() async throws -> [BuzzTask] {
         struct Answer: Decodable { var tasks: [Lossy<BuzzTask>] }
         return try await get("/tasks?compact=true", as: Answer.self).tasks.compactMap(\.value)

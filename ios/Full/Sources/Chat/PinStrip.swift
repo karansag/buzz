@@ -50,6 +50,7 @@ private struct PinnedMessage: View {
                 }
                 .padding()
             }
+            .passages(hub)
             .buzzTitle("Pinned")
             .buzzPage(palette)
             .toolbar {
