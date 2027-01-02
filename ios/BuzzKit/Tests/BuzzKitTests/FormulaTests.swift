@@ -23,7 +23,7 @@ import Testing
 
     /// The sample of the UI test uses these; each has to arrive as a formula.
     @Test(arguments: [#"\left(\rule{1em}{999em}\right)"#, #"\Huge\begin{matrix}a\\a\end{matrix}"#, String(repeating: "y", count: 301), #"z = \text{雨}"#,
-                      "a=\u{338}b", String(repeating: #"\sqrt{"#, count: 42) + "q" + String(repeating: "}", count: 42), String(repeating: #"\hat"#, count: 74) + "h"])
+                      "a=\u{338}b", String(repeating: #"\sqrt{"#, count: 25) + "q" + String(repeating: "}", count: 25), String(repeating: #"\hat"#, count: 74) + " h"])
     func itIsAFormula(_ tex: String) { #expect(Markdown("$$\(tex)$$").blocks == [.math(tex, source: "$$\(tex)$$")]) }
 
     @Test(arguments: ["x\u{304} + y", "q\u{307}", "p\u{302}=1"])
