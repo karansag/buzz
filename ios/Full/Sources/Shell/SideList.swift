@@ -7,6 +7,7 @@ struct SideList: View {
     @Environment(Navigator.self) private var navigator
     @Environment(\.buzz) private var palette
     @State private var search = ""
+    @State private var harness: Harness?
 
     var body: some View {
         @Bindable var navigator = navigator
@@ -31,7 +32,7 @@ struct SideList: View {
                 }
                 WebTabRows(hub: hub)
             }
-            AgentSections(hub: hub, search: search) { Navigator.Place.agent($0) }
+            AgentSections(hub: hub, search: search, isShown: { $0.isShown(by: harness) }) { Navigator.Place.agent($0) }
             if search.isEmpty { UsageSection(hub: hub) }
         }
         .listStyle(.sidebar)
@@ -41,7 +42,10 @@ struct SideList: View {
         .refreshable { await hub.refresh() }
         .navigationTitle("Buzz")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { SettingsButton() } }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { AgentListMenu(hub: hub, filter: $harness) }
+            ToolbarItem(placement: .topBarTrailing) { SettingsButton() }
+        }
     }
 }
 
