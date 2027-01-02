@@ -95,7 +95,16 @@ final class PhoneTests: XCTestCase {
         agents.terminate()
 
         let chats = launch("chats", "-largest-text")
-        element("chat-Dewdrop", in: chats)
+        // At the largest size the pins and earlier chats can fill the screen.
+        element("pin-90", in: chats)
+        let dewdrop = chats.descendants(matching: .any).matching(identifier: "chat-Dewdrop").firstMatch
+        for _ in 0..<10 {
+            if dewdrop.exists && dewdrop.isHittable { break }
+            let start = chats.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            let end = start.withOffset(CGVector(dx: 0, dy: -250))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        ready(dewdrop, "Dewdrop chat at the largest text size")
         picture("phone-large-chats")
         chats.terminate()
 
