@@ -11,6 +11,10 @@ struct TasksView: View {
     @State private var archive: [BuzzTask] = []
     @State private var loading = false
     @State private var problem: String?
+    @State private var adding = false
+    /// The task just made, on a phone. An iPad shows it beside the list.
+    @State private var made: Int?
+    @Environment(\.sidebarSelection) private var selection
 
     private var tasks: [BuzzTask] {
         let recent = hub.snapshot?.tasks ?? []
@@ -55,6 +59,9 @@ struct TasksView: View {
         .filterBar("Title, number or assignee", text: $search, active: $searching)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button("New task", systemImage: "plus") { adding = true }.accessibilityIdentifier("new-task")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu(
                     "Filter",
                     systemImage: includeDone
@@ -65,6 +72,13 @@ struct TasksView: View {
                 .accessibilityIdentifier("sample-tasks")
             }
         }
+        .sheet(isPresented: $adding) {
+            NewTaskSheet(hub: hub, place: .anywhere) { task in
+                if let selection { selection.wrappedValue = .thread(task.id) } else { made = task.id }
+            }
+            .buzzTheme(palette)
+        }
+        .navigationDestination(item: $made) { ThreadView(hub: hub, id: $0) }
         .task(id: includeDone) {
             if includeDone { await loadArchive() }
         }

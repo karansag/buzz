@@ -169,6 +169,38 @@ private let url = ProcessInfo.processInfo.environment["BUZZKIT_TEST_HUB"]
         await #expect(throws: HubError.refused(status: 404, "unknown task")) { try await hub.task(99) }
         await hub.pause()
     }
+
+    @Test func tasks() async throws {
+        let hub = await live(), actions = hub.taskActions, list = hub.taskList
+        await list.open()
+        list.filter.text = "works"
+        await eventually("the texts of finished tasks") { Set(list.results.hits.map(\.id)) == [1, 2] }
+        list.filter.text = ""
+
+        try await change(#"{"lose": 1}"#)
+        var task = try await actions.create(NewTask(title: "Water the beans", details: "All rows", target: .agent("otter")), from: .anywhere)
+        #expect(task.assignee == "otter" && task.status == .open && list.tasks.first?.id == task.id)
+        task = try await actions.start(task)
+        task = try await actions.edit(task, title: "Water the tall beans", details: "")
+        #expect(task.title == "Water the tall beans" && task.details == nil)
+        task = try await actions.assign(task, to: .team(task.teamID!))
+        #expect(task.assignee == nil && task.target == .team(task.teamID!))
+        task = try await actions.assign(task, to: .agent("otter"))
+        #expect(actions.pingState(of: task, in: hub.snapshot) == .ready("otter"))
+        #expect(try await actions.ping(task) == nil)
+        guard case .asked = actions.pingState(of: task, in: hub.snapshot) else { Issue.record("just asked"); return }
+        #expect(try await actions.ping(task) == "Somebody has asked a short time ago.")
+        await #expect(throws: TaskActions.Problem.needsNote) { try await actions.complete(task) }
+        task = try await actions.complete(task, note: "Feel the soil.")
+        task = try await actions.reopen(task)
+        task = try await actions.complete(task)
+        #expect(task.status == .done && task.note == "Feel the soil.")
+        try await actions.trash(task)
+        await eventually("gone") { !list.tasks.contains { $0.id == task.id } && hub.snapshot?.tasks.contains { $0.id == task.id } == false }
+        await #expect(throws: TaskActions.Problem.gone) { try await actions.reopen(task) }
+        #expect(try await seen().typed.filter { $0.text.contains("You are assigned") && $0.text.contains("Water the beans") }.count == 1)
+        await hub.pause()
+    }
 }
 
 /// The network, noting the last status.

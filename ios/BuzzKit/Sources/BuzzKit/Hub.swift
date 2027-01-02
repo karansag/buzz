@@ -28,6 +28,8 @@ import Observation
     public let drafts: Drafts
     public let outbox: Outbox
     public let dictation: Dictation
+    public let taskActions: TaskActions
+    public let taskList: TaskList
 
     public enum Connection: Hashable, Sendable {
         /// No answer yet since `start`.
@@ -180,6 +182,7 @@ import Observation
         switch destination {
         case .agent(let name), .answer(let name, _): guard !Self.isService(name) else { throw .cannotRead }
         case .task: break
+        case .newTask: throw .cannotRead // `taskActions.create` sends these
         }
         guard drafts.adding[destination] == nil else { throw .stillAdding }
         guard drafts[destination].attached.count <= AttachedFile.mostFiles else { throw .tooManyFiles }
@@ -204,6 +207,7 @@ import Observation
             let kept = draft.replyTo?.id == message ? draft.replyTo : nil
             receiver = Receiver(destination, quote: asked?.asQuote ?? kept ?? Message.Quote(id: message, sender: name, text: ""))
             seen = message
+        case .newTask: break
         case .task: guard spoken != nil || draft.hasText else { throw .needsText }
         }
         // With words to come the text stays as it is: the cursor counts in it.
@@ -330,6 +334,8 @@ import Observation
         drafts = Drafts(storage.within("drafts"))
         outbox = Outbox(storage.within("outbox"), client: isPreview ? nil : client, timing: timing)
         dictation = Dictation(client, storage: storage.within("recordings"), timing: timing)
+        taskActions = TaskActions(client, storage: storage.within("task-drafts"), texts: drafts, files: files)
+        taskList = TaskList(isPreview ? nil : client)
         marks = storage.read("read.json") ?? ReadMarks()
         if let saved = storage.within("cache").read("state.json", as: Saved.self) {
             snapshot = saved.snapshot
@@ -355,6 +361,11 @@ import Observation
         drafts.isAwaited = { [weak self] in self?.dictation.isAwaited(in: $0) ?? false }
         outbox.onSettled = { [weak self] in self?.removeUnused($0.attached) }
         if drafts.isWhole, outbox.isWhole { files.clean(keeping: usedFiles) }
+        taskActions.onChange = { [weak self] id, task in
+            guard let self else { return }
+            taskList.note(id, task)
+            Task { await self.refresh() }
+        }
         outbox.onSent = { [weak self] item, note in
             guard let self else { return }
             if case .task(let id) = item.destination { thread(of: id).posted(item, note: note) } else { Task { await self.refresh() } }
@@ -412,6 +423,7 @@ import Observation
             try? storage.write(marks, "read.json")
         }
         for thread in threads.values { thread.take(next) }
+        taskList.take(next)
         summarize()
         outbox.settle(Set(next.messages.compactMap(\.clientID)))
         if connection != .live { connection = .live; wakeOnAnswer = true }

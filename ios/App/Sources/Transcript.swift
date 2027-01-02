@@ -3,9 +3,13 @@ import SwiftUI
 
 /// Align short chats with the composer. Follow the end only while the reader
 /// is already there. Fetching older messages doesn't change the newest ID.
+/// `fromTop`: it begins with something to read first, such as a task.
 struct Transcript<ID: Hashable, Rows: View>: View {
     let newest: ID?
     var alignBottom = false
+    var fromTop = false
+    /// The newest text the owner sent from here: it comes into view.
+    var mine: OutgoingItem.ID?
     @ViewBuilder let rows: () -> Rows
     @State private var atEnd = true
     @State private var missed = false
@@ -33,11 +37,11 @@ struct Transcript<ID: Hashable, Rows: View>: View {
             })
             .opensFiles()
             .scrollDismissesKeyboard(.interactively)
-            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(fromTop ? .top : .bottom, for: .initialOffset)
             .defaultScrollAnchor(alignBottom ? .bottom : .top, for: .alignment)
             // Keyboard and growing composer resize the viewport. Follow it
             // only when reading the newest messages.
-            .defaultScrollAnchor(atEnd ? .bottom : nil, for: .sizeChanges)
+            .defaultScrollAnchor(atEnd && !fromTop ? .bottom : nil, for: .sizeChanges)
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentSize.height - geometry.visibleRect.maxY < 48
             } action: { _, nearEnd in
@@ -45,13 +49,14 @@ struct Transcript<ID: Hashable, Rows: View>: View {
                 if nearEnd { missed = false }
             }
             .onChange(of: newest) { old, new in
-                guard new != nil else { return }
+                guard new != nil, old != nil || !fromTop else { return }
                 if atEnd || old == nil {
                     proxy.scrollTo(bottom, anchor: .bottom)
                 } else {
                     missed = true
                 }
             }
+            .onChange(of: mine) { _, sent in if sent != nil { proxy.scrollTo(bottom, anchor: .bottom) } }
             .overlay(alignment: .bottom) {
                 if !atEnd {
                     Button {
