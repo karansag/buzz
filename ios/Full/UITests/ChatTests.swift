@@ -35,4 +35,23 @@ final class ChatTests: XCTestCase {
         link.tap()
         element("task-panel-42", in: app)
     }
+
+    /// A picture and a file wait over the field, go with the words, and open from the chat.
+    @MainActor
+    func testFiles() {
+        let app = launch("exercise-files")
+        defer { app.terminate() }
+        element("remove-Photo.png", in: app)
+        element("waiting-rain.csv", in: app)
+        element("attach", in: app)
+        type("The meadow at noon", into: element("composer", in: app), in: app)
+        if isPad { picture("pad-files") } else { picture("phone-files") }
+        element("send", in: app).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["remove-rain.csv"].waitForNonExistence(timeout: 12))
+        element("file-rain.csv", in: app)
+        element("picture-shown", in: app)
+        if isPad { picture("pad-files-sent") } else { picture("phone-files-sent") }
+        element("file-Image", in: app).tap()
+        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 20), "Quick Look did not open")
+    }
 }

@@ -24,13 +24,12 @@ struct ChatRow: View {
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
             // Its links and the button of a code block stay apart for VoiceOver.
-            MessageText(message.text)
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel(mine ? "You" : message.sender)
-            if !message.attachments.isEmpty {
-                Label("Attachments available on the web (\(message.attachments.count))", systemImage: "paperclip")
-                    .font(.caption).foregroundStyle(palette.textDim)
+            if !message.text.isEmpty {
+                MessageText(message.text)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(mine ? "You" : message.sender)
             }
+            if !message.attachments.isEmpty { HubFiles(hub: hub, names: message.attachments) }
             if let status = message.status.label {
                 Text(status).font(.caption.bold()).foregroundStyle(.tint)
                 if let reason = message.statusReason { Text(reason).font(.caption) }

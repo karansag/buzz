@@ -1,6 +1,11 @@
 import BuzzKit
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Where the button in front of a text field puts files.
+    @Entry var attachPlace: AttachPlace? = nil
+}
+
 extension View {
     func inputSurface(_ palette: BuzzTheme, radius: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
@@ -16,22 +21,27 @@ struct Composer: View {
     /// For the microphone, and where its words go.
     var dictation: Dictation?
     var destination: Destination?
+    /// Files go without words, too.
+    var hasFiles = false
     let send: () -> Void
+    @Environment(\.attachPlace) private var attachPlace
     @FocusState private var focused: Bool
     @State private var editor = TabletField.Handle()
     @State private var selection: TextSelection?
 
     var body: some View {
-        let empty = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let empty = !hasFiles && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         // Send takes along what the owner says, also without a typed text.
         let speaks = destination.map { dictation?.isBusy(for: $0) == true } ?? false
         let opens = destination.map { dictation?.isOpening(for: $0) == true } ?? false
-        let waits = opens || (empty && !speaks)
+        let adds = destination.map { attachPlace?.hub.drafts.adding[$0] != nil } ?? false
+        let waits = opens || adds || (empty && !speaks)
         HStack(alignment: .bottom, spacing: 6) {
+            if let attachPlace { AttachButton(place: attachPlace) }
             Group {
                 if UIDevice.current.userInterfaceIdiom == .pad {
                     TabletField(text: $text, prompt: prompt, palette: palette, handle: editor,
-                                dictation: dictation, destination: destination, send: send)
+                                dictation: dictation, destination: destination, hasFiles: hasFiles, send: send)
                 } else {
                     TextField(
                         prompt, text: $text, selection: $selection, prompt: Text(prompt).foregroundColor(palette.textDim), axis: .vertical

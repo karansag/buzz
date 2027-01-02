@@ -25,8 +25,9 @@ def check(app, build):
     require(info.get("UIDeviceFamily") == [1, 2], "iPhone and iPad")
     require(info.get("ITSAppUsesNonExemptEncryption") is False, "encryption declaration")
     require(isinstance(info.get("UILaunchScreen"), dict), "launch screen")
-    # Without this text iOS ends the app at the first tap on the microphone.
-    require(str(info.get("NSMicrophoneUsageDescription", "")).strip(), "microphone text")
+    # Without these texts iOS ends the app at the first tap on the microphone or "Camera".
+    for name in ("Microphone", "Camera"):
+        require(str(info.get(f"NS{name}UsageDescription", "")).strip(), f"{name.lower()} text")
     expected = {"UIInterfaceOrientation" + s for s in ("Portrait", "LandscapeLeft", "LandscapeRight")}
     require(expected <= set(info.get("UISupportedInterfaceOrientations", [])), "phone orientations")
     require(expected | {"UIInterfaceOrientationPortraitUpsideDown"} ==

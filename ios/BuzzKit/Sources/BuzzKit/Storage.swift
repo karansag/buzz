@@ -17,6 +17,8 @@ struct Storage: Sendable {
         return names.sorted().compactMap { read($0) }
     }
 
+    var count: Int { folder.flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0.path).count } ?? 0 }
+
     /// The old file stays whole until the new one is.
     func write(_ value: some Encodable, _ name: String) throws {
         guard let folder else { return }

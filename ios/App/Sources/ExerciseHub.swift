@@ -1,6 +1,6 @@
 #if DEBUG
     import BuzzKit
-    import Foundation
+    import UIKit
 
     /// In-process stand-in for the interactive simulator test. The real Hub
     /// encodes requests, saves drafts and retries. Nothing leaves this actor.
@@ -17,6 +17,7 @@
         private var comments: [Row] = []
         private var ids = Set<String>()
         private var heard = 0
+        private var files: [String: Data] = [:]
         /// How often the hub has another recording first. The app asks again every two seconds.
         private let busy: Int
 
@@ -33,6 +34,14 @@
                 if heard == busy + 1 { return HubReply(status: 503, body: Data(#"{"detail": {"error": "speech to text is not running"}}"#.utf8)) }
                 return try reply(["text": "the dusk visits"])
             }
+            if path == "/attachments", let data = request.body {
+                let name = AttachedFile.isPicture(data) ? "\(data.count).png" : "\(data.count).file.\(request.headers["X-Attachment-Filename"] ?? "")"
+                files[name] = data
+                return try reply(["ok": true, "name": name])
+            }
+            if path.hasPrefix("/attachments/") {
+                return files[String(path.split(separator: "/")[1])].map { HubReply(status: 200, body: $0) } ?? HubReply(status: 404)
+            }
             if request.method == "POST" {
                 guard let data = request.body,
                     let body = try JSONSerialization.jsonObject(with: data) as? Row
@@ -47,6 +56,7 @@
                     let comment: Row = [
                         "id": 71, "author": "owner", "body": text,
                         "created_at": Date.now.timeIntervalSince1970,
+                        "attachments": body["attachments"] ?? [String](),
                     ]
                     comments.append(comment)
                     return try reply(["ok": true, "comment": comment])
@@ -57,6 +67,7 @@
                 let message: Row = [
                     "id": 31 + messages.count, "rev": 31 + messages.count,
                     "sender": "owner", "recipient": "Dewdrop", "content": text,
+                    "attachments": body["attachments"] ?? [String](),
                     "client_id": id, "ts": Date.now.timeIntervalSince1970, "status": "delivered",
                 ]
                 if let quote = body["reply_to"] as? Int {
@@ -67,6 +78,7 @@
                     // A changed key or text must fail the test. Only publish the original
                     // once the outbox actually retries, so a poll cannot settle it first.
                     guard accepted["client_id"] as? String == id, accepted["content"] as? String == text,
+                        accepted["attachments"] as? [String] == message["attachments"] as? [String],
                         messages.count == 4
                     else { return HubReply(status: 409) }
                     messages.append(accepted)
@@ -108,6 +120,23 @@
 
         private func reply(_ body: Row) throws -> HubReply {
             HubReply(status: 200, body: try JSONSerialization.data(withJSONObject: body))
+        }
+    }
+
+    extension Hub {
+        /// A drawn picture and a small table, as if the owner had just picked them.
+        func addSampleFiles() async {
+            let size = CGSize(width: 900, height: 600)
+            let picture = UIGraphicsImageRenderer(size: size).pngData { context in
+                UIColor(red: 0.55, green: 0.75, blue: 0.9, alpha: 1).setFill()
+                context.fill(CGRect(origin: .zero, size: size))
+                UIColor(red: 0.3, green: 0.55, blue: 0.3, alpha: 1).setFill()
+                context.fill(CGRect(x: 0, y: 380, width: 900, height: 220))
+                UIColor(red: 1, green: 0.85, blue: 0.35, alpha: 1).setFill()
+                context.cgContext.fillEllipse(in: CGRect(x: 640, y: 80, width: 140, height: 140))
+            }
+            try? await attach(picture, name: "Photo.png", to: .agent("Dewdrop"))
+            try? await attach(Data("meadow,mm\nnorth,4.1\n".utf8), name: "rain.csv", to: .agent("Dewdrop"))
         }
     }
 #endif

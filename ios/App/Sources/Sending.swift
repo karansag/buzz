@@ -18,11 +18,12 @@ struct SendField: View {
                 if let answer { hub.editAnswer(value, on: answer) } else { drafts[destination].text = value }
             }
         )
-        VStack(alignment: .leading, spacing: 4) {
+        WithFiles(hub: hub, destination: destination) {
             if let problem = drafts.problem { Notice(message: problem) }
             if let error { Notice(message: error) }
             DictationNotes(dictation: hub.dictation, destination: destination)
-            Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination) {
+            Composer(prompt: prompt, text: text, dictation: hub.dictation, destination: destination,
+                     hasFiles: !drafts[destination].attached.isEmpty) {
                 error = nil
                 do throws(Hub.SendProblem) {
                     try hub.send(destination)
@@ -31,6 +32,9 @@ struct SendField: View {
                     case .empty: self.error = "Enter some text first."
                     case .notRecording: self.error = "The microphone is not open yet."
                     case .nothingHeard: break // the note of the microphone says it
+                    case .needsText: self.error = "A comment needs some text beside its files."
+                    case .stillAdding: self.error = "Not sent yet: a file is still being added."
+                    case .tooManyFiles: self.error = "A message takes up to \(AttachedFile.mostFiles) files."
                     case .cannotRead: self.error = "This sender cannot receive replies."
                     case .notSaved(let reason): self.error = "Not sent. " + reason
                     }
@@ -62,7 +66,8 @@ struct PendingRow: View {
         case .writingDown:
             if needsWords { "Not sent" } else if recording?.goesOn == true { "Not written down yet. Retrying…" } else { "Writing down, then sending…" }
         case .waiting: "Queued"
-        case .sending: "Sending…"
+        case .sending:
+            if let done = hub.outbox.uploads[item.id], done < item.attached.count { "Uploading file \(done + 1) of \(item.attached.count)…" } else { "Sending…" }
         case .retrying: "Delivery unconfirmed. Retrying…"
         case .unclear: "Delivery unconfirmed"
         case .refused: "Not sent"
@@ -89,6 +94,7 @@ struct PendingRow: View {
 
     var body: some View {
         VStack(alignment: .trailing) {
+            if !item.attached.isEmpty { WaitingFiles(hub: hub, files: item.attached) }
             Bubble(
                 by: "You", date: item.date, text: item.text, mine: true,
                 reply: item.quote?.text, status: label, detail: reason, chat: !isComment)

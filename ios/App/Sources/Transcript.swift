@@ -1,3 +1,4 @@
+import BuzzKit
 import SwiftUI
 
 /// Align short chats with the composer. Follow the end only while the reader
@@ -62,7 +63,9 @@ struct Bubble: View {
     var reply: String?
     var status: String?
     var detail: String?
-    var attachmentCount = 0
+    /// The hub that has the files.
+    var hub: Hub?
+    var files: [String] = []
     var chat = false
     var showTime = true
     @Environment(\.buzz) private var palette
@@ -89,17 +92,14 @@ struct Bubble: View {
                     .font(.callout).lineLimit(3).foregroundStyle(palette.textDim)
             }
             if text.isEmpty {
-                // Only words that are still to come.
+                // Only files, or words that are still to come.
             } else if simple {
                 MessageText(text)
                     .accessibilityLabel(chat ? "\(by): \(MessageText.line(text))" : MessageText.line(text))
             } else {
                 MessageText(text)
             }
-            if attachmentCount > 0 {
-                Label("Attachments available on the web (\(attachmentCount))", systemImage: "paperclip")
-                    .font(.caption).foregroundStyle(palette.textDim)
-            }
+            if let hub, !files.isEmpty { HubFiles(hub: hub, names: files) }
             if let status {
                 Text(status).font(.caption.bold()).foregroundStyle(.tint)
                 if let detail { Text(detail).font(.caption) }
@@ -118,9 +118,9 @@ struct Bubble: View {
         }
         .padding(mine ? .leading : .trailing, 26)
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-        // Lists, tables, links and code stay apart for VoiceOver.
-        .accessibilityElement(children: simple ? .combine : .contain)
-        .accessibilityLabel(by, isEnabled: !simple)
+        // Lists, tables, links, code and files stay apart for VoiceOver.
+        .accessibilityElement(children: simple && files.isEmpty ? .combine : .contain)
+        .accessibilityLabel(by, isEnabled: !simple || !files.isEmpty)
     }
 
     private var author: some View {

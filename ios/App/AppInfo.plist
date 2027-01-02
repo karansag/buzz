@@ -6,6 +6,8 @@
 	<string>Buzz</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Buzz opens the camera when you choose Camera for a message. The picture goes only to your own hub.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Buzz records what you say while you dictate a message. Your own hub writes it down. Nothing is recorded at other times.</string>
 	<key>UIApplicationSceneManifest</key>

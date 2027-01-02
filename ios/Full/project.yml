@@ -30,12 +30,14 @@ targets:
       - path: ../App/Sources
         name: Shared
         includes:
+          - Attaching.swift
           - Bee.swift
           - CodeColors.js
           - CodeColors.swift
           - Components.swift
           - ConnectView.swift
           - ExerciseHub.swift
+          - FileViews.swift
           - Formulas.swift
           - Labels.swift
           - Licenses.txt
