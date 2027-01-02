@@ -31,15 +31,16 @@ final class UsageTests: XCTestCase {
         let app = launch("overview")
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
         try await turn(app, wide: true)
-        let overview = element("alert-Dewdrop", in: app)
+        let overview = element("question-34", in: app)
         let garden = element("web-garden", in: app)
-        // Rotation can publish both elements before the detail column has its frame.
+        // On iPadOS 27 the alert link can report the whole window width.
+        // Measure Dewdrop’s question text inside the detail column after rotation.
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while true {
             let left = garden.frame, right = overview.frame
-            if !left.isEmpty, !right.isEmpty, left.maxX <= right.minX { break }
+            if !left.isEmpty, !right.isEmpty, left.maxX <= right.minX, overview.isHittable { break }
             guard ContinuousClock.now < deadline else {
-                XCTFail("Sidebar and overview did not settle side by side. Garden \(left), overview \(right)")
+                XCTFail("Sidebar and overview did not settle side by side. Garden \(left), question \(right)")
                 return
             }
             try await Task.sleep(for: .milliseconds(250))

@@ -30,7 +30,7 @@ final class PadTests: XCTestCase {
         element("open-task-42", in: app).tap()
         let task = element("task-panel-42", in: app)
         XCTAssertTrue(element("alert-Dewdrop", in: app).isHittable)
-        XCTAssertGreaterThan(task.frame.minX, element("alert-Dewdrop", in: app).frame.minX)
+        XCTAssertGreaterThan(task.frame.minX, element("question-34", in: app).frame.minX)
         picture("pad-task")
         element("close-task", in: app).tap()
         XCTAssertTrue(task.waitForNonExistence(timeout: 5))
