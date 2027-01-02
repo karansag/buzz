@@ -359,6 +359,7 @@ final class Tablet: XCTestCase {
             print("MARK wide \(wide): \(height)")
             XCTAssertTrue(0.3...0.7 ~= height, "Wide \(wide): at \(height) of the height, \(marked.frame)")
             XCTAssertLessThanOrEqual(marked.frame.width, 860)
+            XCTAssertEqual(marked.frame.midX, app.frame.midX, accuracy: 20, "Wide \(wide): beside the middle")
             if wide { picture("pad-passage") }
         }
     }

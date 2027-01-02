@@ -21,7 +21,8 @@ struct PassageFrame<Row: View>: View {
         let messages = passage.messages
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) {
+                // Not lazy: after a turn a lazy one kept the old places of its rows. It is some 40 rows.
+                VStack(alignment: .leading, spacing: 10) {
                     if passage.hasOlder {
                         Button("Earlier messages") { moved = true; Task { await passage.loadOlder() } }.frame(maxWidth: .infinity)
                     }

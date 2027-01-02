@@ -28,7 +28,13 @@ import Observation
 
     public func open() async {
         guard messages.isEmpty else { return }
-        if hub.isPreview { messages = hub.chat(with: name).messages; isMissing = !messages.contains { $0.id == target }; return }
+        if hub.isPreview {
+            // As many as the hub would give.
+            let all = hub.chat(with: name).messages, middle = all.firstIndex { $0.id == target }
+            messages = Array(all[max(0, (middle ?? all.count) - Self.page / 2)...].prefix(Self.page))
+            isMissing = middle == nil
+            return
+        }
         await load(.around(target)) {
             self.messages = $0.messages
             self.hasOlder = $0.hasMore
