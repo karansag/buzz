@@ -99,7 +99,10 @@ struct RestartSheet: View {
             .task(id: force) {
                 guard result == nil else { return }
                 planning = nil
-                planning = await controls.planRestart(force: force)
+                let next = await controls.planRestart(force: force)
+                // A newer request replaced this one: its answer is old.
+                guard !Task.isCancelled else { return }
+                planning = next
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -184,7 +187,9 @@ struct SwitchSheet: View {
                 guard !choice.target.isEmpty else { planning = nil; return }
                 planning = nil
                 result = nil
-                planning = await controls.planSwitch(to: choice.target, model: choice.model.isEmpty ? nil : choice.model, convert: choice.convert)
+                let next = await controls.planSwitch(to: choice.target, model: choice.model.isEmpty ? nil : choice.model, convert: choice.convert)
+                guard !Task.isCancelled else { return }
+                planning = next
             }
             .onChange(of: choice.target) {
                 choice.model = ""

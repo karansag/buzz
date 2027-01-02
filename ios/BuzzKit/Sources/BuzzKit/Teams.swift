@@ -149,7 +149,7 @@ extension Hub {
             }
         }
         let place = move.team.flatMap { team($0)?.name }.map { "to \($0)" } ?? "out of its team"
-        return await teamChange("POST", "/agents/\(pathPart(move.agent))/team", Body(team_id: move.team), done: "Moved \(move.agent) \(place).",
+        return await teamChange("POST", "/agents/\(HubClient.escaped(move.agent))/team", Body(team_id: move.team), done: "Moved \(move.agent) \(place).",
                                 unclear: "The move is not confirmed. Look at the list before trying again.", failed: "Could not move \(move.agent)")
     }
 

@@ -206,6 +206,8 @@ private func states(_ fake: Fake) -> Int { fake.requests("/api/state").count }
         let stoat = hub.controls(of: "stoat")
         guard case .plan(let action) = await stoat.planRestart() else { Issue.record("no plan"); return }
         #expect(action.kind == .restart(RestartPlan(machine: "field-box", pane: "%7", launch: "cd /work && claude --resume s1", force: false)))
+        // The owner sees the command that is compared before the restart.
+        #expect(action.lines.map(\.text) == ["field-box · pane %7", "cd /work && claude --resume s1"])
         #expect(fake.requests("/agents/stoat/restart").count == 1)
         #expect(await stoat.perform(action) == .done("Restarted on field-box in pane %7."))
         let sent = fake.requests("/agents/stoat/restart").map(\.json)

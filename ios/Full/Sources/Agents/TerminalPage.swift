@@ -12,7 +12,11 @@ struct TerminalPage: View {
     var body: some View {
         Terminal(hub: hub, agent: name)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if hub.agent(name) != nil { TerminalBar(hub: hub, agent: name) }
+                if hub.agent(name) != nil {
+                    // A new bar for another agent: the line of the first one
+                    // (it can be a password) does not stay behind.
+                    TerminalBar(hub: hub, agent: name).id(name)
+                }
             }
             .toolbar {
                 // In low data the screen is read on opening and then only on

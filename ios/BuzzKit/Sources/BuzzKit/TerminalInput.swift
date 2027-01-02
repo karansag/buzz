@@ -133,7 +133,7 @@ import Observation
         lastSent = nil
         defer { isBusy = false }
         do {
-            try await hub.client.change("POST", "/agents/\(pathPart(agent))/terminal", body)
+            try await hub.client.change("POST", "/agents/\(HubClient.escaped(agent))/terminal", body)
             showScreen(hub)
             return true
         } catch {

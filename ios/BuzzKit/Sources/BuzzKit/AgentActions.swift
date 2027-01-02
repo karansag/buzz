@@ -262,14 +262,16 @@ public enum SwitchPlanning: Hashable, Sendable {
         }
         let answer: Answer
         do {
-            let reply = try await hub.client.change("POST", "/agents/\(pathPart(agent))/restart", Body(force: force, dry_run: true))
+            let reply = try await hub.client.change("POST", "/agents/\(HubClient.escaped(agent))/restart", Body(force: force, dry_run: true))
             answer = try JSONDecoder.buzz.decode(Answer.self, from: reply.body)
         } catch {
             return .cannot("Could not get a restart plan: \(HubError(error).localizedDescription)")
         }
         if answer.status == "planned", let launch = answer.launch, !launch.isEmpty {
             let plan = RestartPlan(machine: answer.node ?? current.machine, pane: answer.pane ?? "", launch: launch, force: force)
-            var lines = [AgentAction.Line(text: "\(plan.machine) · pane \(plan.pane)", isWarning: false)]
+            // The command is compared before the restart: the owner sees it too.
+            var lines = [AgentAction.Line(text: "\(plan.machine) · pane \(plan.pane)", isWarning: false),
+                         AgentAction.Line(text: plan.launch, isWarning: false)]
             if force { lines.append(.init(text: "Restarting may interrupt an active turn.", isWarning: true)) }
             return .plan(AgentAction(agent, .restart(plan),
                                      question: "Restart \(agent)? This starts its harness again in the same pane and resumes its "
@@ -293,7 +295,7 @@ public enum SwitchPlanning: Hashable, Sendable {
         guard Self.switchTargets.contains(target), target != current.harness else { return .cannot("\(agent) cannot switch to \(target).") }
         let reply: HubReply
         do {
-            reply = try await hub.client.ask("POST", "/agents/\(pathPart(agent))/switch",
+            reply = try await hub.client.ask("POST", "/agents/\(HubClient.escaped(agent))/switch",
                                              SwitchBody(to: target, model: model, convert: convert, fingerprint: nil))
         } catch {
             return .cannot("Could not get a switch plan: \(HubError(error).localizedDescription)")
@@ -350,7 +352,7 @@ public enum SwitchPlanning: Hashable, Sendable {
                                 "Restart": "restarting…", "Switch": "switching…"]
 
     private func carryOut(_ action: AgentAction, _ hub: Hub) async -> ControlResult {
-        let path = "/agents/\(pathPart(agent))"
+        let path = "/agents/\(HubClient.escaped(agent))"
         switch action.kind {
         case .stop:
             struct Answer: Decodable { @Maybe var already_stopped: Bool? }
@@ -564,11 +566,6 @@ extension Hub {
         return "Retire \(shown)? \(many ? "They leave" : "It leaves") the list and \(many ? "their teams" : "its team"). "
             + "History is archived, unfinished tasks are reopened, and the names can be used again."
     }
-}
-
-/// A name as one part of a path.
-func pathPart(_ name: String) -> String {
-    name.addingPercentEncoding(withAllowedCharacters: HubClient.unreserved) ?? name
 }
 
 extension Hub {

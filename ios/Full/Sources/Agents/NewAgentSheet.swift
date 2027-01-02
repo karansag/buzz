@@ -90,7 +90,8 @@ struct NewAgentSheet: View {
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(result?.kind == .done ? "Close" : "Cancel") { dismiss() }
+                    // While it starts, its answer must still be shown.
+                    Button(result?.kind == .done ? "Close" : "Cancel") { dismiss() }.disabled(hub.isSpawning)
                 }
             }
         }

@@ -106,7 +106,7 @@ extension Hub {
         guard text.count <= Self.noteLimit else {
             return .refused("The note is too long: \(text.count) characters, the limit is \(Self.noteLimit).")
         }
-        return await detailChange("PUT", "/agents/\(pathPart(agent))/owner-note", Body(text: text),
+        return await detailChange("PUT", "/agents/\(HubClient.escaped(agent))/owner-note", Body(text: text),
                                   done: text.isEmpty ? "Note cleared." : "Note saved.", what: "The note", failed: "Could not save the note")
     }
 
@@ -122,7 +122,7 @@ extension Hub {
             }
         }
         do {
-            let answer = try await client.get("/api/summaries?user=\(pathPart(agent))", as: Answer.self)
+            let answer = try await client.get("/api/summaries?user=\(HubClient.escaped(agent))", as: Answer.self)
             return (answer.summaries[agent] ?? []).sorted { $0.date > $1.date }
         } catch { throw HubError(error) }
     }
@@ -140,7 +140,7 @@ extension Hub {
         let switches = Self.modelSwitching.contains(harness)
         if model == (self.agent(agent)?.model ?? "") { return .done("Nothing changed.") }
         if switches, model.isEmpty { return .refused("Name a model.") }
-        let path = "/agents/\(pathPart(agent))/\(switches ? "switch-model" : "model")"
+        let path = "/agents/\(HubClient.escaped(agent))/\(switches ? "switch-model" : "model")"
         let result: ControlResult
         do {
             let reply = try await client.ask("POST", path, Body(model: model), timeout: AgentControls.launchTimeout)
