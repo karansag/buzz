@@ -41,7 +41,9 @@ struct ChatView: View {
             }
         }
         .opensTasks(hub)
-        .navigationDestination(item: $older) { PassageView(hub: hub, agent: agent, target: $0) }
+        .navigationDestination(item: $older) { target in
+            PassageFrame(hub: hub, agent: agent, target: target) { MessageRow(hub: hub, message: $0, showTime: true) }.chatAudio(hub)
+        }
         .task { await chat.open() }
         .task(id: messages.count) { await MessageText.prepare(messages.reversed().map(\.text)) }
         .onDisappear { chat.close() }

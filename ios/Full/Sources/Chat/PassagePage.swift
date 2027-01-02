@@ -8,66 +8,14 @@ struct PassagePage: View {
     let target: Int
     /// In a sheet there is no way on to the chat; closing it leads there.
     var inSheet = false
-    @State private var passage: Passage
-    @State private var place: Int?
-    @Environment(\.buzz) private var palette
-
-    init(hub: Hub, name: String, target: Int, inSheet: Bool = false) {
-        self.hub = hub
-        self.name = name
-        self.target = target
-        self.inSheet = inSheet
-        _passage = State(initialValue: Passage(name, around: target, hub: hub))
-    }
 
     var body: some View {
-        let messages = passage.messages
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                if passage.hasOlder {
-                    Button("Earlier messages") { Task { await passage.loadOlder() } }.frame(maxWidth: .infinity)
-                }
-                ForEach(messages) { message in
-                    ChatRow(hub: hub, message: message, showTime: true, inPassage: true)
-                        .overlay {
-                            if message.id == target {
-                                RoundedRectangle(cornerRadius: 10).strokeBorder(palette.accent, lineWidth: 2)
-                                    .allowsHitTesting(false)
-                                    .accessibilityElement()
-                                    .accessibilityLabel("The message you looked for")
-                                    .accessibilityIdentifier("passage-\(target)")
-                            }
-                        }
-                        .id(message.id)
-                }
-                if passage.hasNewer {
-                    Button("Later messages") { Task { await passage.loadNewer() } }.frame(maxWidth: .infinity)
-                }
-                if let problem = passage.problem {
-                    Notice(message: problem.localizedDescription) { Task { await passage.retry() } }
-                } else if passage.isMissing {
-                    Text("This message is not in the chat with \(name).").foregroundStyle(palette.textDim)
-                } else if messages.isEmpty {
-                    ProgressView().frame(maxWidth: .infinity)
+        PassageFrame(hub: hub, agent: name, target: target) { ChatRow(hub: hub, message: $0, showTime: true, inPassage: true) }
+            .toolbar {
+                if !inSheet {
+                    ToolbarItem(placement: .topBarTrailing) { NavigationLink("Open chat", value: Navigator.Route.chat(name)) }
                 }
             }
-            .scrollTargetLayout()
-            .padding()
-            .readingWidth(860)
-        }
-        // It also holds the place when earlier messages come in above.
-        .scrollPosition(id: $place, anchor: .center)
-        .task { await passage.open() }
-        // Also when the first load came only by "Try again".
-        .onChange(of: messages.contains { $0.id == target }, initial: true) { _, here in if here { place = target } }
-        .buzzTitle(name)
-        .buzzPage(palette)
-        .opensFiles()
-        .toolbar {
-            if !inSheet {
-                ToolbarItem(placement: .topBarTrailing) { NavigationLink("Open chat", value: Navigator.Route.chat(name)) }
-            }
-        }
     }
 }
 

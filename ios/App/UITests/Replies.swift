@@ -71,6 +71,18 @@ final class Replies: XCTestCase {
         }
     }
 
+    /// The chat around an older message opens at that message.
+    @MainActor
+    func testPassage() {
+        let app = launch("passage")
+        defer { app.terminate() }
+        let marked = find("passage-1290", in: app)
+        for _ in 0..<12 where !app.frame.contains(marked.frame) { RunLoop.current.run(until: .now + 1) }
+        XCTAssertTrue(app.frame.contains(marked.frame), "Not in sight: \(marked.frame)")
+        XCTAssertEqual(marked.label, "The message you looked for")
+        picture("passage")
+    }
+
     /// Pulling a wide table back to its start is no reply.
     @MainActor
     func testATableIsNoSwipe() {

@@ -336,6 +336,20 @@ final class Tablet: XCTestCase {
         picture("pad-waiting")
     }
 
+    /// The chat around an older message: its lines are not as wide as the screen.
+    @MainActor
+    func testPassageOnAWideScreen() async throws {
+        let app = launch("passage")
+        defer {
+            XCUIDevice.shared.orientation = .portrait
+            app.terminate()
+        }
+        try await rotate(app, wide: true)
+        let marked = element("passage-1290", in: app)
+        XCTAssertLessThanOrEqual(marked.frame.width, 860)
+        picture("pad-passage")
+    }
+
     @MainActor
     private func checkRow(_ row: XCUIElement, after step: String, line: UInt = #line) {
         let start = ProcessInfo.processInfo.systemUptime

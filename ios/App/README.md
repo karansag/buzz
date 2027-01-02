@@ -20,8 +20,7 @@ the field with the draft intact.
 
 ## Try it without a hub
 
-Open the canvas in `Sources/Previews.swift` for light, dark and accessibility
-text samples. To open one screen in a Debug build, add two launch arguments,
+To open one screen in a Debug build, add two launch arguments,
 `-buzz-sample` and one of `connect`, `agents`, `waiting`, `tasks`, `chat`,
 `thread` or `screen`. These use fictional field notes in memory and skip
 the saved address. The UI test takes one picture of each.

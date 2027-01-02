@@ -45,6 +45,7 @@ targets:
           - MessageText.swift
           - MicButton.swift
           - Microphone.swift
+          - PassageFrame.swift
           - ReadAloudButton.swift
           - SampleData.swift
           - SavedSound.swift

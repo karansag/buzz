@@ -2,11 +2,10 @@
     import BuzzKit
     import SwiftUI
 
-    /// Previews and UI tests enter here instead of the production root. Even a
+    /// UI tests enter here instead of the production root. Even a
     /// misspelled sample argument must never fall back to a stored hub.
     struct Sample: View {
         let name: String
-        var light = false
         @State private var hub = Hub.preview(
             SampleData.snapshot, unread: ["Dewdrop": 1, "Daybreak": 1],
             comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]
@@ -19,7 +18,7 @@
 
         var body: some View {
             content.buzzTheme(
-                light || name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
+                name.hasPrefix("light") ? BuzzTheme.all.first(where: \.light)! : BuzzTheme.all[0])
         }
 
         @ViewBuilder private var content: some View {
@@ -59,6 +58,10 @@
                 SampleChat(hub: formulas, path: [.chat("Seedling")]).dynamicTypeSize(.accessibility3)
             case "large-text":
                 SampleChat(hub: texts, path: [.chat("Seedling")]).dynamicTypeSize(.accessibility3)
+            case "passage":
+                NavigationStack {
+                    PassageFrame(hub: texts, agent: "Seedling", target: 1290) { MessageRow(hub: texts, message: $0, showTime: true) }
+                }
             case "text-thread":
                 NavigationStack { ThreadView(hub: texts, id: 42) }
             case "text-waiting":
@@ -139,42 +142,5 @@
                 if name == "stuck-files" { _ = hub.drafts.startAdding(to: .agent("Dewdrop")) } // it never comes
             }
         }
-    }
-
-    @MainActor
-    private func variants(_ name: String) -> some View {
-        Group {
-            Sample(name: name, light: true).previewDisplayName("Light")
-            Sample(name: name).preferredColorScheme(.dark).previewDisplayName("Dark")
-            Sample(name: name).dynamicTypeSize(.accessibility3).previewDisplayName("Large text")
-        }
-    }
-
-    struct ConnectPreviews: PreviewProvider {
-        static var previews: some View { variants("connect") }
-    }
-
-    struct AgentsPreviews: PreviewProvider {
-        static var previews: some View { variants("agents") }
-    }
-
-    struct WaitingPreviews: PreviewProvider {
-        static var previews: some View { variants("waiting") }
-    }
-
-    struct TasksPreviews: PreviewProvider {
-        static var previews: some View { variants("tasks") }
-    }
-
-    struct ChatPreviews: PreviewProvider {
-        static var previews: some View { variants("chat") }
-    }
-
-    struct ThreadPreviews: PreviewProvider {
-        static var previews: some View { variants("thread") }
-    }
-
-    struct ScreenPreviews: PreviewProvider {
-        static var previews: some View { variants("screen") }
     }
 #endif
