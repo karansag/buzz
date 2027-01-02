@@ -48,12 +48,15 @@ final class Files: XCTestCase {
         find("picture-shown", in: app)
         picture("files-sent")
         find("file-Image", in: app).tap()
-        // Quick Look is Apple's: the name of its button differs between versions.
-        let quickLook = NSPredicate(format: "identifier BEGINSWITH 'QL' OR (elementType == %d AND label IN {'Done', 'Close'})", XCUIElement.ElementType.button.rawValue)
-        let opened = app.descendants(matching: .any).matching(quickLook).firstMatch.waitForExistence(timeout: 20)
+        let drawn = quickLookShowsPicture(app)
         picture("file-open")
-        if !opened { print(app.debugDescription) } // all of it is invented
-        XCTAssertTrue(opened, "Quick Look did not open")
+        XCTAssertTrue(drawn, "Quick Look does not show the picture")
+        closeQuickLook(app)
+        find("file-rain.csv", in: app).tap()
+        let read = quickLookShows("4.1", in: app)
+        picture("file-table")
+        XCTAssertTrue(read, "Quick Look does not show the table")
+        closeQuickLook(app)
     }
 
     /// A third file never arrives. Send waits for it until the owner gives it up.
