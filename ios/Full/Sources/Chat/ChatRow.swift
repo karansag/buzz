@@ -8,7 +8,7 @@ struct ChatRow: View {
     let showTime: Bool
     /// The owner can write in this chat: Reply and Quote.
     var canReply = false
-    /// Around a searched message; the chat itself is not there to scroll.
+    /// Around a searched message, or a pin on its own; the chat itself is not there to scroll.
     var inPassage = false
     var peerAgent: String? = nil
     var canSendNow = false

@@ -130,19 +130,11 @@ private struct PinRow: View {
     @State private var problem: String?
 
     var body: some View {
-        NavigationLink(value: Navigator.Route.chat(message.page)) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
-                    Label("\(message.isFromOwner ? "You" : message.sender) → \(message.recipient == Message.owner ? "you" : message.recipient)", systemImage: "pin.fill")
-                        .font(.system(.caption, design: .monospaced)).lineLimit(1)
-                    Spacer(minLength: 4)
-                    TimeLabel(date: message.date)
-                }
-                .foregroundStyle(palette.textDim)
-                Text(message.pinLine).font(.system(.callout)).lineLimit(2)
-                if let problem { Notice(message: problem) }
-            }
-            .padding(.vertical, 4)
+        Group {
+            // A pin between two agents is not in the owner's chat with either.
+            if message.isFromOwner || message.recipient == Message.owner {
+                NavigationLink(value: Navigator.Route.chat(message.page)) { content }
+            } else { content }
         }
         .accessibilityIdentifier("pin-\(message.id)")
         .swipeActions {
@@ -151,6 +143,21 @@ private struct PinRow: View {
                 Task { do { try await hub.setPinned(message, false) } catch { problem = "Could not unpin. \(error.localizedDescription)" } }
             }
         }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Label("\(message.isFromOwner ? "You" : message.sender) → \(message.recipient == Message.owner ? "you" : message.recipient)", systemImage: "pin.fill")
+                    .font(.system(.caption, design: .monospaced)).lineLimit(1)
+                Spacer(minLength: 4)
+                TimeLabel(date: message.date)
+            }
+            .foregroundStyle(palette.textDim)
+            Text(message.pinLine).font(.system(.callout)).lineLimit(2)
+            if let problem { Notice(message: problem) }
+        }
+        .padding(.vertical, 4)
     }
 }
 

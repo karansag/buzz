@@ -16,6 +16,8 @@ import Observation
     public private(set) var isMissing = false
 
     @ObservationIgnored private let hub: Hub
+    /// The load that failed, for `retry`.
+    @ObservationIgnored private var failed: (@MainActor () async -> Void)?
     static let page = 40
 
     public init(_ name: String, around target: Int, hub: Hub) {
@@ -46,14 +48,21 @@ import Observation
         await load(.after(last)) { self.messages += $0.messages; self.hasNewer = $0.hasMore }
     }
 
-    private func load(_ place: HubClient.Place, _ put: (HubClient.History) -> Void) async {
+    /// The load that failed, once more: on the same side.
+    public func retry() async { await failed?() }
+
+    private func load(_ place: HubClient.Place, _ put: @escaping @MainActor (HubClient.History) -> Void) async {
         guard !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
         do {
             put(try await hub.client.history(with: name, place, limit: Self.page))
             problem = nil
-        } catch is CancellationError {} catch { problem = HubError(error) }
+            failed = nil
+        } catch is CancellationError {} catch {
+            problem = HubError(error)
+            failed = { [weak self] in await self?.load(place, put) }
+        }
     }
 }
 

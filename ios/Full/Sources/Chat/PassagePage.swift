@@ -44,9 +44,7 @@ struct PassagePage: View {
                     Button("Later messages") { Task { await passage.loadNewer() } }.frame(maxWidth: .infinity)
                 }
                 if let problem = passage.problem {
-                    Notice(message: problem.localizedDescription) {
-                        Task { if messages.isEmpty { await passage.open() } else { await passage.loadOlder() } }
-                    }
+                    Notice(message: problem.localizedDescription) { Task { await passage.retry() } }
                 } else if passage.isMissing {
                     Text("This message is not in the chat with \(name).").foregroundStyle(palette.textDim)
                 } else if messages.isEmpty {
@@ -59,10 +57,9 @@ struct PassagePage: View {
         }
         // It also holds the place when earlier messages come in above.
         .scrollPosition(id: $place, anchor: .center)
-        .task {
-            await passage.open()
-            place = target
-        }
+        .task { await passage.open() }
+        // Also when the first load came only by "Try again".
+        .onChange(of: messages.contains { $0.id == target }, initial: true) { _, here in if here { place = target } }
         .buzzTitle(name)
         .buzzPage(palette)
         .toolbar {

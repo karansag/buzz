@@ -46,7 +46,7 @@ private struct PinnedMessage: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if let problem { Notice(message: problem) }
-                    ChatRow(hub: hub, message: message, showTime: true)
+                    ChatRow(hub: hub, message: message, showTime: true, inPassage: true)
                 }
                 .padding()
             }

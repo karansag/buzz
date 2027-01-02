@@ -22,6 +22,24 @@ import Testing
         #expect(one.chat(with: "stoat").messages.isEmpty) // the chat is not touched
     }
 
+    /// "Try again" after "Later messages" must not load earlier ones.
+    @Test func retryStaysOnItsSide() async {
+        let fake = Fake(), one = hub(fake), passage = Passage("stoat", around: 30, hub: one), path = "/api/agents/stoat/messages"
+        fake.on(path) { request in
+            if request.path.contains("around=") { return .json(["messages": (11...50).map { message($0) }, "has_more": true]) }
+            if fake.requests(path).count == 2 { return .json(["detail": "busy"], status: 503) }
+            return .json(["messages": [message(51)], "has_more": false])
+        }
+        await passage.open()
+        await passage.loadNewer()
+        #expect(passage.problem != nil && passage.hasNewer && passage.messages.count == 40)
+        await passage.retry()
+        #expect(fake.requests(path).map { $0.path.hasSuffix("&after=50") } == [false, true, true])
+        #expect(passage.problem == nil && passage.messages.last?.id == 51 && passage.messages.count == 41 && !passage.hasNewer)
+        await passage.retry() // nothing failed
+        #expect(fake.requests(path).count == 3)
+    }
+
     @Test func missingAndFailed() async {
         let fake = Fake(), one = hub(fake), passage = Passage("stoat", around: 7, hub: one)
         await passage.open()
