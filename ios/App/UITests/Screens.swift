@@ -345,10 +345,15 @@ final class Tablet: XCTestCase {
             XCUIDevice.shared.orientation = .portrait
             app.terminate()
         }
-        try await rotate(app, wide: true)
-        let marked = element("passage-1290", in: app)
-        XCTAssertLessThanOrEqual(marked.frame.width, 860)
-        picture("pad-passage")
+        // At once, while it may still move to its place. Then back.
+        for wide in [true, false] {
+            try await rotate(app, wide: wide)
+            let marked = element("passage-1290", in: app)
+            for _ in 0..<12 where !app.frame.contains(marked.frame) { try await Task.sleep(for: .seconds(1)) }
+            XCTAssertTrue(app.frame.contains(marked.frame), "Wide \(wide): not in sight: \(marked.frame)")
+            XCTAssertLessThanOrEqual(marked.frame.width, 860)
+            if wide { picture("pad-passage") }
+        }
     }
 
     @MainActor
