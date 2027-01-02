@@ -40,25 +40,22 @@ final class SupervisorTests: XCTestCase {
         let pad = isPad
         let app = launch(pad ? "overview" : "agents")
         defer { XCUIDevice.shared.orientation = .portrait; app.terminate() }
-        let bar: XCUIElement
-        if pad {
-            // The iPad's list is the sidebar. Its search field is there, but in
-            // some starts it is scrolled away; Cmd-K, as the owner uses it,
-            // opens it always.
-            try await turn(app, wide: true)
-            bar = element("supervisor", in: app)
-            app.typeKey("k", modifierFlags: .command)
-            // A slow iPad loses letters typed before the field is ready.
-            XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5), "Cmd-K opened no search field")
-        } else {
-            bar = element("supervisor", in: app)
-            let field = app.searchFields.firstMatch
-            if !field.exists { app.swipeDown() }
-            XCTAssertTrue(field.waitForExistence(timeout: 5))
-            field.tap()
+        if pad { try await turn(app, wide: true) }
+        let bar = element("supervisor", in: app)
+        // The owner uses no keyboard with the iPad: a tap into the list's own
+        // field is the way in, on both. In some starts the list has scrolled
+        // it away; pulling the list down shows it.
+        let field = app.searchFields.matching(NSPredicate(format: "placeholderValue == 'Agent or team'")).firstMatch
+        if !(field.exists && field.isHittable) {
+            if pad { element("agent-Dewdrop", in: app).swipeDown() } else { app.swipeDown() }
         }
-        app.typeText("Seedling")
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "no 'Agent or team' field")
+        type("Seedling", into: field, in: app)
+        // type() taps and types; the cursor must be in this field.
+        let cursor = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+        XCTAssertEqual(XCTWaiter().wait(for: [cursor], timeout: 5), .completed, "the tap gave the field no cursor")
         XCTAssertTrue(bar.waitForNonExistence(timeout: 5))
+        if pad { picture("pad-side-search") }
         app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 8) + "Dayb")
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
     }
