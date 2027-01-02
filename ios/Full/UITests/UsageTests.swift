@@ -33,7 +33,17 @@ final class UsageTests: XCTestCase {
         try await turn(app, wide: true)
         let overview = element("alert-Dewdrop", in: app)
         let garden = element("web-garden", in: app)
-        XCTAssertLessThanOrEqual(garden.frame.maxX, overview.frame.minX)
+        // Rotation can publish both elements before the detail column has its frame.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while true {
+            let left = garden.frame, right = overview.frame
+            if !left.isEmpty, !right.isEmpty, left.maxX <= right.minX { break }
+            guard ContinuousClock.now < deadline else {
+                XCTFail("Sidebar and overview did not settle side by side. Garden \(left), overview \(right)")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(250))
+        }
         checkWebsite(in: app)
         XCTAssertTrue(overview.waitForExistence(timeout: 8))
 
