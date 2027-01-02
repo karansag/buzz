@@ -69,13 +69,16 @@ private struct WideShell: View {
             HStack(spacing: 0) {
                 // 300 for the list, and a page no narrower than a phone.
                 columns(hasRoom: room >= 620)
+                    .onChange(of: room >= 620, initial: true) {
+                        navigator.listHasRoom = $1
+                        navigator.listOverPage = false
+                    }
                 if let id = navigator.task {
                     Divider().ignoresSafeArea()
                     TaskPanel(hub: hub, id: id).id(id).frame(width: task)
                 }
             }
         }
-        .onChange(of: navigator.task == nil) { navigator.listOverPage = false }
         .onChange(of: navigator.place) { navigator.listOverPage = false }
     }
 

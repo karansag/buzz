@@ -97,6 +97,8 @@ import Observation
     var isFinding = false
     /// What the owner wants where the list has room.
     var showsSideList = true
+    /// Beside the page and an open task. The window says it (WideShell).
+    var listHasRoom = true
     /// Without room the list is away. The owner can open it over the page.
     var listOverPage = false
 
@@ -170,7 +172,7 @@ import Observation
             self[.agents] = []
         }
         showsSideList = true
-        listOverPage = true
+        listOverPage = !listHasRoom
         isFinding = true
     }
 }

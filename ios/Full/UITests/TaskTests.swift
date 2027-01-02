@@ -183,6 +183,27 @@ final class TaskTests: XCTestCase {
         XCTAssertLessThanOrEqual(sideSearch(app).frame.maxX, pageSearch(app).frame.minX, "the list covers the page")
     }
 
+    /// A list the owner has put away does not come back with the end of a task.
+    @MainActor
+    func testAHiddenListStaysHidden() throws {
+        try XCTSkipUnless(isPad, "a phone has no columns")
+        let app = launch("tasks")
+        defer { app.terminate() }
+        XCTAssertTrue(sideSearch(app).waitForExistence(timeout: 12), "no list")
+        // The system's own button.
+        let toggle = app.buttons.matching(NSPredicate(format: "identifier CONTAINS[c] 'sidebar' OR label CONTAINS[c] 'sidebar'")).firstMatch
+        ready(toggle, "the button for the list").tap()
+        for _ in 0..<12 where pageSearch(app).frame.width <= 700 { sleep(1) }
+        XCTAssertGreaterThan(pageSearch(app).frame.width, 700, "the list did not go")
+        ready(element("task-42", in: app)).tap()
+        element("task-panel-42", in: app)
+        ready(element("close-task", in: app)).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["task-panel-42"].firstMatch.waitForNonExistence(timeout: 12))
+        sleep(2)
+        XCTAssertGreaterThan(pageSearch(app).frame.width, 700, "the list came back")
+        XCTAssertFalse(sideSearch(app).exists && sideSearch(app).isHittable, "the list came back")
+    }
+
     @MainActor private func sideSearch(_ app: XCUIApplication) -> XCUIElement {
         app.searchFields.matching(NSPredicate(format: "placeholderValue == 'Agent or team'")).firstMatch
     }

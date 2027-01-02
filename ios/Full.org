@@ -166,7 +166,7 @@ the page and the path, so turning the iPad or making it narrow keeps the place.
 #+begin_example
 +----------------------+--------------------------------------+---------------+
 | Supervisor           |  dewdrop   claude   41 %      [...]   | Task #42      |
-| Overview          3  |                                      | (inspector,   |
+| Overview          3  |                                      | (own column,  |
 | Chats                |   messages                           |  opens when a |
 | Tasks                |                                      |  task is      |
 | Website tabs         |                                      |               |
@@ -179,8 +179,13 @@ the page and the path, so turning the iPad or making it narrow keeps the place.
 
 *Narrow (iPhone):* a tab bar with Overview, Agents, Chats, Tasks and More. Each
 tab has its own path. "More" has website tabs, usage and settings. A
-task opens as a sheet over the chat, as the window does on the web page. It is
-the same SwiftUI =inspector=: iOS shows it as a sheet when there is no room.
+task opens as a sheet over the chat, as the window does on the web page.
+
+*The task's column* is our own, beside the split view, 300 to 380 points wide.
+It is no SwiftUI =inspector=: iPadOS keeps the open columns of the last start and
+brings them back, and then the side list covered the page at every second start.
+An upright iPad has no room for the list, the page and a task. The list goes
+while the task is open. Opened by hand there, it lies over the page.
 
 | Web page                        | Wide                            | Narrow              |
 |---------------------------------+---------------------------------+---------------------|
@@ -191,7 +196,7 @@ the same SwiftUI =inspector=: iOS shows it as a sheet when there is no room.
 | Terminal                        | Detail, over the whole width    | Opens from the chat |
 | Chats =#/chats=                 | Side list: Chats                | Tab Chats           |
 | Tasks =#/tasks=                 | Side list: Tasks                | Tab Tasks           |
-| Task window                     | Inspector at the right          | Sheet               |
+| Task window                     | Own column at the right         | Sheet               |
 | Website tab                     | Covers the whole window         | same, from More     |
 | Settings, help                  | Sheet                           | More                |
 
