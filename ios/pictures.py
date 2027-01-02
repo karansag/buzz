@@ -11,6 +11,7 @@ tests = json.loads((source / "manifest.json").read_text())
 for screen in ("connect", "agents", "waiting", "tasks", "chat", "thread", "screen",
                "light-agents", "light-chat", "keyboard", "large", "landscape",
                "text", "light-text", "large-text", "long-text", "text-thread", "text-waiting",
+               "math", "light-math", "large-math", "math-limits",
                "dictating", "dictated"):
     matches = [
         a["exportedFileName"]

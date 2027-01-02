@@ -161,6 +161,38 @@
                                        message: data.messages[data.messages.count - 1], taskIDs: [42], listed: 7)]
             return data
         }()
+        static let formulas = chat(#"""
+            ## The rain of a day, $\bar{x} = 4.1$
+            The mean $\bar{x} = \frac{1}{n}\sum_{i=1}^{n} x_i$ and its spread $\sigma^2 \le 0.3$ are in [the log](https://weather.example/meadow), so $x_1 \neq x_2$.
+
+            $$\int_0^{24} r(t)\,dt = \sqrt{\frac{a^2 + b^2}{2}}$$
+
+            - West: $w \approx 12.5$
+            - A long one $S = a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11}$ inside
+
+            | Meadow | Mean |
+            |---|---|
+            | North | $\mu_N = 4.1$ |
+
+            $$\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix} \vec{v} = \vec{v}$$
+            """#)
+        /// Each of these could end the app or lose a sign, if the library got it as it is.
+        static let limits = chat(([
+            #"\left(\rule{1em}{999em}\right)"#,
+            #"\Huge\begin{matrix}"# + Array(repeating: "a", count: 85).joined(separator: #"\\"#) + #"\end{matrix}"#,
+            String(repeating: "y", count: 301),
+            #"z = \text{雨}"#, // not in the font
+            "a=\u{338}b",
+            "x\u{304} + k", // the library drops the x
+            String(repeating: #"\sqrt{"#, count: 42) + "q" + String(repeating: "}", count: 42),
+            String(repeating: #"\hat"#, count: 74) + "h",
+        ]).map { "$$\($0)$$" }.joined(separator: "\n\n") + "\n\n" + (1...60).map { "$m_{\($0)}$" }.joined(separator: " ") + "\n\nThe last line")
+
+        private static func chat(_ text: String) -> Snapshot {
+            var data = snapshot
+            data.messages.append(Message(id: 1302, from: "Seedling", text, date: .now.addingTimeInterval(-20)))
+            return data
+        }
         private static let forms = """
             ## Rain at dawn
             The **west gauge** is *fixed*, the ~~old~~ one is out. Set `unit=mm` and read [the station page](https://weather.example/meadow). It is for #41, so $\\bar{x} = 4.1$.
