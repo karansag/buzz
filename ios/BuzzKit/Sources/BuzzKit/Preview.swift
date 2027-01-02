@@ -12,7 +12,10 @@ extension Hub {
         for agent in snapshot.agents {
             hub.chat(with: agent.id).show(snapshot.messages.filter { [$0.sender, $0.recipient].contains(agent.id) && [$0.sender, $0.recipient].contains(Message.owner) })
         }
-        for (task, list) in comments { hub.thread(of: task).show(list, readers: readers) }
+        for (task, list) in comments {
+            let holder = snapshot.tasks.first { $0.id == task }?.assignee
+            hub.thread(of: task).show(list, readers: readers.isEmpty ? [.assignee: [holder].compactMap(\.self)] : readers)
+        }
         for (agent, text) in screens { hub.screen(of: agent).show(ScreenText(text)) }
         for item in outgoing { try? hub.outbox.add(item) }
         for (destination, draft) in drafts { hub.drafts[destination] = draft }

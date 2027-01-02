@@ -184,7 +184,7 @@ final class Dictation: XCTestCase {
             self.wait(for: [expectation(for: NSPredicate(format: "label CONTAINS %@", label), evaluatedWith: readers)], timeout: 12)
         }
         wait("Almanac")
-        element("dictate", in: app).tap()
+        ready(element("dictate", in: app)).tap()
         XCTAssertTrue(app.buttons["Stop dictation"].waitForExistence(timeout: 5))
         element("dictate", in: app).tap()
         let again = app.buttons["Try again"].firstMatch
