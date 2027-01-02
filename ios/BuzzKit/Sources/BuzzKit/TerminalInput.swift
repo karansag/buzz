@@ -51,6 +51,9 @@ import Observation
     @ObservationIgnored private weak var hub: Hub?
     /// How many views show this input now: two windows can show one agent.
     @ObservationIgnored private var views = 0
+    /// In low data the screen is read only on request: this long after typing,
+    /// once, so the owner sees what went (as the web page does).
+    @ObservationIgnored var screenDelay: Duration = .milliseconds(400)
     @ObservationIgnored var coolDown: Duration = .seconds(2)
     @ObservationIgnored private var coolTask: Task<Void, Never>?
 
@@ -131,12 +134,29 @@ import Observation
         defer { isBusy = false }
         do {
             try await hub.client.change("POST", "/agents/\(pathPart(agent))/terminal", body)
+            showScreen(hub)
             return true
         } catch {
             let error = HubError(error)
-            problem = error.isUnclear ? "\(what) may have been typed: not confirmed. Check the screen first."
-                : "Not typed: \(error.localizedDescription)"
+            if error.isUnclear {
+                problem = "\(what) may have been typed: not confirmed. Check the screen first."
+                showScreen(hub)
+            } else {
+                problem = "Not typed: \(error.localizedDescription)"
+            }
             return false
+        }
+    }
+
+    /// In low data the screen would stay old after typing, and the owner might
+    /// type the line again. One read, a moment later, apart from `isBusy`.
+    /// It only reads: nothing is typed by it.
+    private func showScreen(_ hub: Hub) {
+        guard hub.lowData else { return }
+        let screen = hub.screen(of: agent), delay = screenDelay
+        Task {
+            try? await Task.sleep(for: delay)
+            await screen.refresh()
         }
     }
 }
