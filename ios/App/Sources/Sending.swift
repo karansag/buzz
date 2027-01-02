@@ -54,25 +54,30 @@ struct SendField: View {
 }
 
 /// A comment, and who gets it: one small line above the field, also a menu.
+/// The field is the same one before and after the task is loaded: a new one
+/// would end a recording and close the keyboard. Only the line needs the task.
 struct CommentField: View {
     let hub: Hub
-    let task: BuzzTask
+    let id: Int
+    let task: BuzzTask?
 
     var body: some View {
-        let place = Destination.task(task.id), (choices, chosen) = hub.commentChoices(for: task)
+        let place = Destination.task(id), menu = task.map { hub.commentChoices(for: $0) }
         VStack(alignment: .leading, spacing: 4) {
-            Menu {
-                Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { hub.drafts[place].readers = $0 })) {
-                    ForEach(choices) { Text($0.label).tag($0.kind) }
+            if let (choices, chosen) = menu {
+                Menu {
+                    Picker("Who gets it", selection: Binding(get: { chosen.kind }, set: { hub.drafts[place].readers = $0 })) {
+                        ForEach(choices) { Text($0.label).tag($0.kind) }
+                    }
+                } label: {
+                    Label("To \(chosen.label)", systemImage: "chevron.up.chevron.down").font(.caption).lineLimit(1)
                 }
-            } label: {
-                Label("To \(chosen.label)", systemImage: "chevron.up.chevron.down").font(.caption).lineLimit(1)
+                .disabled(choices.count < 2)
+                .frame(minHeight: 32)
+                .accessibilityIdentifier("comment-readers")
             }
-            .disabled(choices.count < 2)
-            .frame(minHeight: 32)
-            .accessibilityIdentifier("comment-readers")
-            SendField(hub: hub, destination: place, prompt: "Add a comment", readers: chosen.kind) { () throws(Hub.SendProblem) in
-                try hub.comment(on: task, seen: chosen)
+            SendField(hub: hub, destination: place, prompt: "Add a comment", readers: menu?.shown.kind) { () throws(Hub.SendProblem) in
+                if let task, let menu { try hub.comment(on: task, seen: menu.shown) } else { try hub.send(place) }
             }
         }
     }

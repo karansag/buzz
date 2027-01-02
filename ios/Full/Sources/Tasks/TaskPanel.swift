@@ -10,6 +10,8 @@ struct TaskPanel: View {
     /// The task by itself: the lists leave old ones out, or their texts.
     @State private var whole: BuzzTask?
     @State private var problem: HubError?
+    @State private var wasHere = false
+    private var isGone: Bool { if case .refused(404, _) = problem { true } else { false } }
     @Environment(Navigator.self) private var navigator
     @Environment(\.buzz) private var palette
 
@@ -47,12 +49,15 @@ struct TaskPanel: View {
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let task {
-                    CommentField(hub: hub, task: task)
+                // The task can be away for a moment, when it leaves the hub's
+                // list. The field stays, and a recording in it goes on.
+                if task != nil || (wasHere && !isGone) {
+                    CommentField(hub: hub, id: id, task: task)
                         .padding(.horizontal).padding(.vertical, 6)
                         .background(palette.bg2)
                 }
             }
+            .onChange(of: task != nil, initial: true) { if $1 { wasHere = true } }
             .buzzTitle("Task #\(String(id))")
             .buzzPage(palette)
             .toolbar {
