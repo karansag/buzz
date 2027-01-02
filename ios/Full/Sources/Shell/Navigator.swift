@@ -27,11 +27,72 @@ import Observation
     private var paths: [Page: [Route]] = [:]
     /// The task in the inspector (wide) or in the sheet (narrow).
     var task: Int?
-    /// The website tab that covers the window.
-    var web: String? {
-        didSet { if web != nil { isFinding = false } }
+    // Keep the website in place until SwiftUI finishes dismissing its cover.
+    // A Settings tap during that animation must wait for onDismiss.
+    private enum Cover: Equatable {
+        case website(String)
+        case closingWebsite(String, settingsRequested: Bool)
+        case settings
     }
-    var showsSettings = false
+    private var cover: Cover?
+
+    var web: String? {
+        switch cover {
+        case .website(let name), .closingWebsite(let name, _): name
+        default: nil
+        }
+    }
+
+    func openWebsite(_ name: String) {
+        guard cover == nil else { return }
+        isFinding = false
+        cover = .website(name)
+    }
+
+    var showsWebsite: Bool {
+        get {
+            if case .website = cover { return true }
+            return false
+        }
+        set {
+            if !newValue, case .website(let name) = cover {
+                cover = .closingWebsite(name, settingsRequested: false)
+            }
+        }
+    }
+
+    // A rebuilt window can lose onDismiss. Only recover once the website
+    // has disappeared, and cancel the fallback on a normal dismissal.
+    @ObservationIgnored private var recovery: Task<Void, Never>?
+
+    func websiteDisappeared() {
+        guard case .closingWebsite = cover, recovery == nil else { return }
+        recovery = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.websiteDismissed()
+        }
+    }
+
+    func websiteDismissed() {
+        recovery?.cancel()
+        recovery = nil
+        guard case .closingWebsite(_, let requested) = cover else { return }
+        cover = requested ? .settings : nil
+    }
+
+    var showsSettings: Bool {
+        get { cover == .settings }
+        set {
+            switch (cover, newValue) {
+            case (nil, true): cover = .settings
+            case (.closingWebsite(let name, _), true):
+                cover = .closingWebsite(name, settingsRequested: true)
+            case (.settings, false): cover = nil
+            default: break
+            }
+        }
+    }
+
     /// The search field for agents has the cursor.
     var isFinding = false
     var showsSideList = true

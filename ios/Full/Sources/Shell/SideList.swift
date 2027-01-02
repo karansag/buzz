@@ -67,7 +67,7 @@ struct WebTabRows: View {
             Section("Website tabs") {
                 ForEach(tabs, id: \.self) { name in
                     Button {
-                        navigator.web = name
+                        navigator.openWebsite(name)
                     } label: {
                         Label(name, systemImage: "globe")
                     }
