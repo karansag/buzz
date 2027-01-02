@@ -45,7 +45,7 @@ struct UsageSection: View {
                     .padding(.vertical, 6)
                 }
                 if hub.snapshot?.tabs.contains("usage") == true {
-                    Button("Usage details", systemImage: "chart.bar") { navigator.web = "usage" }
+                    Button("Usage details", systemImage: "chart.bar") { navigator.openWebsite("usage") }
                 }
             }
         }
