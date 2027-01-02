@@ -45,6 +45,7 @@ struct ChatView: View {
         .task { await chat.open() }
         .task(id: messages.count) { await MessageText.prepare(messages.reversed().map(\.text)) }
         .onDisappear { chat.close() }
+        .chatAudio(hub)
         .navigationTitle(agent)
         .buzzPage(palette)
         .toolbar {
@@ -222,5 +223,23 @@ private struct OpensTasks: ViewModifier {
         content
             .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { task = $0 })
             .navigationDestination(item: $task) { ThreadView(hub: hub, id: $0) }
+    }
+}
+
+extension View {
+    /// Keep Stop within reach even when the message scrolls away.
+    func chatAudio(_ hub: Hub) -> some View {
+        self.task { await hub.dictation.look() }
+            .toolbar {
+                if hub.reader.reading != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Stop reading", systemImage: "stop.fill") { hub.reader.stop() }
+                            .accessibilityIdentifier("stop-reading")
+                    }
+                }
+            }
+            .onDisappear {
+                if hub.reader.reading != nil { hub.reader.stop() }
+            }
     }
 }

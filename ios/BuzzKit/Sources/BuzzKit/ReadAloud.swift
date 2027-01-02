@@ -8,19 +8,19 @@ import Observation
 }
 
 extension Hub {
-    public var reader: MessageReader { part("read-aloud") { MessageReader(client) } }
+    public var reader: MessageReader { dictation.reader }
 
     /// Dictation owns the voice offer and has first call on the audio session.
     public func readAloud(_ message: Message, on speaker: any SpeechOutput) {
         guard let offer = dictation.offer, offer.tts, dictation.current == nil else { return }
-        let player = reader
-        dictation.stopSound = { [weak player] in player?.stop() }
-        player.read(message, limit: offer.maxText, on: speaker)
+        reader.read(message, limit: offer.maxText, on: speaker)
     }
 }
 
 @MainActor @Observable public final class MessageReader {
     public private(set) var reading: Int?
+    public private(set) var recording: String?
+    public private(set) var failedRecording: String?
     public private(set) var problem: (id: Int, text: String)?
     @ObservationIgnored private let client: HubClient
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -34,7 +34,26 @@ extension Hub {
         output?.stop()
         output = nil
         reading = nil
+        recording = nil
+        failedRecording = nil
         problem = nil
+    }
+
+    func play(_ id: String, file: URL, on speaker: any SpeechOutput) {
+        stop()
+        recording = id
+        output = speaker
+        work = Task {
+            do {
+                try Task.checkCancellation()
+                try await speaker.play(Data(contentsOf: file))
+            } catch is CancellationError {
+                // Interrupted or stopped.
+            } catch {
+                if !Task.isCancelled { failedRecording = id }
+            }
+            finish()
+        }
     }
 
     func read(_ message: Message, limit: Int, on speaker: any SpeechOutput) {
@@ -65,13 +84,18 @@ extension Hub {
             } catch {
                 if !Task.isCancelled { problem = (message.id, "Could not read the message. Try again.") }
             }
-            // A tap on the same message may already have started a different read.
-            guard !Task.isCancelled else { return }
-            speaker.stop()
-            output = nil
-            reading = nil
-            work = nil
+            finish()
         }
+    }
+
+    private func finish() {
+        // The next tap may already have started another sound.
+        guard !Task.isCancelled else { return }
+        output?.stop()
+        output = nil
+        reading = nil
+        recording = nil
+        work = nil
     }
 }
 
