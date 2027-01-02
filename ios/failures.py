@@ -13,7 +13,7 @@ def export(project, device, summary, source, output):
     # Xcode marks even the failing test's movie and tree as
     # isAssociatedWithFailure=false. Match the test case itself.
     failed = {f["testIdentifierURL"] for f in summary["testFailures"]
-              if f.get("targetName") == target}
+              if f.get("targetName") == target and f.get("testIdentifierURL")}
     if not failed:
         return
     manifest = source / "manifest.json"

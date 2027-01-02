@@ -17,7 +17,7 @@ def test_failed_sample_only(tmp_path, project, label, device):
     target = project + "UITests"
     prefix = f"test://com.apple.xcode/{project}/{target}/"
     case = prefix + "Files/testOpen"
-    summary = {"testFailures": [{"targetName": target, "testIdentifierURL": case}]}
+    summary = {"testFailures": [{"targetName": target}, {"targetName": target, "testIdentifierURL": case}]}
     tree = f"Application, 0x1, pid: 123, label: '{label}' <App element pid: 123>\n  Window (Main)".encode()
     movie = b"\0\0\0 ftypisom"
     hierarchy = "App UI hierarchy for org.karansag_0_123.buzz"
