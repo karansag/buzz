@@ -78,16 +78,16 @@ import Observation
         guard let oldest = snapshot.messages.map(\.id).min(), let newest = snapshot.messages.map(\.id).max() else { return }
         let mine = snapshot.messages.filter { includes($0) }
         if knownThrough > 0, oldest <= knownThrough + 1 {
-            var all = messages
+            var all = messages, isNew = false
             for message in mine {
                 if let i = all.lastIndex(where: { $0.id == message.id }) {
-                    if all[i].revision < message.revision { all[i] = message }
+                    if all[i].revision < message.revision { all[i] = message; isNew = true }
                 } else if message.id > knownThrough || message.id > all.first?.id ?? .max {
                     all.append(message)
+                    isNew = true
                 }
             }
-            all.sort { $0.id < $1.id }
-            if all != messages { messages = all }
+            if isNew { messages = all.sorted { $0.id < $1.id } }
         } else {
             // Something may be missing in between: start again from here.
             messages = mine.sorted { $0.id < $1.id }

@@ -8,7 +8,19 @@ import Observation
     public let address: HubAddress
     /// The last known state, also from before this start of the app. Its
     /// `date` says how old it is.
-    public private(set) var snapshot: Snapshot?
+    /// What the hub told last. It is set only when something changed: each
+    /// view that reads it is made anew then.
+    public private(set) var snapshot: Snapshot? { didSet { share() } }
+    /// When the hub last said that this is how things are.
+    public private(set) var checked: Date?
+    // Parts for views that need no more: a page about one agent does not
+    // change when two others write to each other.
+    private var agentsByName: [String: Agent] = [:]
+    private var teamsByID: [Int: Team] = [:]
+    /// What waits for the owner's answer, in the hub's order.
+    public private(set) var questions: [Question] = []
+    /// The highest number of a task in the state.
+    public private(set) var newestTask = 0
     public private(set) var connection: Connection = .connecting
     /// One row for each agent and each service that wrote to the owner, the
     /// newest activity first.
@@ -46,9 +58,6 @@ import Observation
         guard case .away(_, let why) = connection, address.isTailscale else { return false }
         return [.nameNotFound, .noAnswer].contains(why)
     }
-
-    /// What waits for the owner's answer, in the hub's order.
-    public var questions: [Question] { snapshot?.questions ?? [] }
 
     // MARK: Start and stop
 
@@ -133,8 +142,8 @@ import Observation
 
     // MARK: Parts
 
-    public func agent(_ name: String) -> Agent? { snapshot?.agents.first { $0.id == name } }
-    public func team(_ id: Int?) -> Team? { id.flatMap { id in snapshot?.teams.first { $0.id == id } } }
+    public func agent(_ name: String) -> Agent? { agentsByName[name] }
+    public func team(_ id: Int?) -> Team? { id.flatMap { teamsByID[$0] } }
 
     public func chat(with name: String) -> Chat { chatsByName[name] ?? keep(Chat(name, hub: self), in: \.chatsByName, name) }
     public func peerChat(with name: String) -> Chat {
@@ -344,6 +353,8 @@ import Observation
         marks = storage.read("read.json") ?? ReadMarks()
         if let saved = storage.within("cache").read("state.json", as: Saved.self) {
             snapshot = saved.snapshot
+            share() // `didSet` does not run in `init`
+            checked = saved.snapshot.date
             latest = saved.latest
             summarize()
         }
@@ -403,6 +414,7 @@ import Observation
                 let rows = try await client.chats()
                 needsChats = false
                 latest = Dictionary(rows.map { ($0.agent, $0.last.shortened) }, uniquingKeysWith: { a, _ in a })
+                summarize()
             }
             try Task.checkCancellation()
             take(next)
@@ -416,8 +428,10 @@ import Observation
 
     func take(_ next: Snapshot) {
         let isSame = snapshot.map { var old = $0; old.date = next.date; return old == next } ?? false
-        snapshot = next
-        if !isSame {
+        let hasNews = snapshot?.messages != next.messages
+        checked = next.date
+        if !isSame { snapshot = next }
+        if hasNews {
             for message in next.messages where message.recipient == Message.owner || message.isFromOwner {
                 let name = message.isFromOwner ? message.recipient : message.sender
                 if (latest[name]?.id ?? 0) <= message.id { latest[name] = message.shortened }
@@ -431,8 +445,8 @@ import Observation
         }
         for thread in threads.values { thread.take(next) }
         taskList.take(next)
-        summarize()
-        outbox.settle(Set(next.messages.compactMap(\.clientID)))
+        if !isSame { summarize() }
+        if !outbox.items.isEmpty { outbox.settle(Set(next.messages.compactMap(\.clientID))) }
         if connection != .live { connection = .live; wakeOnAnswer = true }
         if wakeOnAnswer { wakeOnAnswer = false; outbox.wake(); dictation.wake() }
         if Date.now.timeIntervalSince(lastSave) > 60 { save() }
@@ -442,6 +456,14 @@ import Observation
         take(snapshot)
         self.connection = connection
         for i in chats.indices { chats[i].unread = unread[chats[i].name] ?? 0 }
+    }
+
+    private func share() {
+        func set<Value: Equatable>(_ place: ReferenceWritableKeyPath<Hub, Value>, _ value: Value) { if self[keyPath: place] != value { self[keyPath: place] = value } }
+        set(\.agentsByName, Dictionary((snapshot?.agents ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
+        set(\.teamsByID, Dictionary((snapshot?.teams ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }))
+        set(\.questions, snapshot?.questions ?? [])
+        set(\.newestTask, snapshot?.tasks.map(\.id).max() ?? 0)
     }
 
     private func summarize() {
@@ -466,7 +488,8 @@ import Observation
     }
 
     private func save() {
-        guard let snapshot, !isPreview else { return }
+        guard var snapshot, !isPreview else { return }
+        if let checked { snapshot.date = checked }
         lastSave = .now
         let cache = storage.within("cache"), saved = Saved(snapshot: snapshot, latest: latest), before = saving
         saving = Task.detached(priority: .utility) {

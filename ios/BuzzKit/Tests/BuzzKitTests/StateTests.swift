@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 @testable import BuzzKit
 
@@ -237,6 +238,67 @@ import Testing
         // A view may still hold these for a moment.
         screen?.open(); await chat?.open(); await thread?.open(); await thread?.loadEarlier()
         #expect(chat?.outgoing.isEmpty == true)
+    }
+}
+
+/// The hub is asked every two seconds. Each view that reads a changed value is
+/// made anew, so only what changed may be set.
+@MainActor @Suite struct QuietLooks {
+    private let fake = Fake()
+
+    private func wakes(_ page: () -> Void, _ work: () async -> Void) async -> Bool {
+        final class Flag: @unchecked Sendable { var isSet = false }
+        let flag = Flag()
+        withObservationTracking { page() } onChange: { flag.isSet = true }
+        await work()
+        return flag.isSet
+    }
+
+    @Test func aLookWithoutAChangeWakesNoView() async {
+        fake.on("/api/state") { _ in state(messages: [message(1)]) }
+        let hub = hub(fake)
+        await hub.refresh()
+        let chat = hub.chat(with: "stoat"), first = hub.checked!
+        #expect(hub.snapshot?.date == first)
+        func page() { _ = (hub.snapshot, hub.chats, hub.questions, hub.agent("stoat"), hub.team(3), hub.newestTask, hub.connection, chat.messages, chat.outgoing, hub.taskList.results, hub.taskList.tasks) }
+        // A hub that answers with everything again, and one that says "the same".
+        for reply in [state(etag: "\"2\"", messages: [message(1)]), HubReply(status: 304)] {
+            fake.on("/api/state") { _ in reply }
+            let before = hub.checked!
+            #expect(await !wakes(page) { await hub.refresh() })
+            #expect(hub.checked! > before)
+        }
+    }
+
+    @Test func aPageAboutOneAgentWakesOnlyForIt() async {
+        fake.on("/api/state") { _ in state(messages: [message(1)]) }
+        let hub = hub(fake)
+        await hub.refresh()
+        func page() { _ = (hub.agent("stoat"), hub.team(3), hub.questions, hub.newestTask) }
+        func look(_ reply: HubReply) async -> Bool {
+            fake.on("/api/state") { _ in reply }
+            return await wakes(page) { await hub.refresh() }
+        }
+        #expect(await !look(state(version: "v2", messages: [message(1), message(2, "otter")])))
+        #expect(hub.snapshot?.messages.count == 2 && hub.chats.first?.latest?.id == 1)
+        #expect(await look(state(version: "v3", tasks: [["id": 9, "title": "T", "status": "open", "created_at": 1.0, "updated_at": 1.0]])))
+        #expect(hub.newestTask == 9)
+        #expect(await look(state(version: "v4", agents: [agent("stoat", alive: false)])))
+        #expect(hub.agent("stoat")?.isRunning == false && hub.agent("otter") == nil && hub.team(3)?.name == "Meadow" && hub.team(nil) == nil)
+    }
+
+    /// The time of the last look is kept, also when nothing changed since.
+    @Test func theKeptCopyKnowsTheLastLook() async {
+        let folder = Folder()
+        fake.on("/api/state") { _ in state(messages: [message(1)]) }
+        let first = hub(fake, folder: folder.url)
+        await first.refresh()
+        fake.on("/api/state") { _ in HubReply(status: 304) }
+        await first.refresh()
+        await first.pause()
+        let again = hub(fake, folder: folder.url)
+        #expect(abs(again.checked!.timeIntervalSince(first.checked!)) < 0.01)
+        #expect(again.agent("stoat") != nil && again.team(3) != nil)
     }
 }
 

@@ -76,9 +76,9 @@ import Observation
 
     /// The state as the hub told it now.
     func take(_ next: Snapshot) {
-        let isSame = snapshot?.tasks == next.tasks && snapshot?.teams == next.teams && snapshot?.agents.map(\.status) == next.agents.map(\.status)
+        let isSame = snapshot?.tasks == next.tasks, isFound = snapshot?.teams == next.teams && snapshot.map(live) == live(next)
         snapshot = next
-        if !isSame { merge() }
+        if !isSame { merge() } else if !isFound { search() }
         guard isOpen, !isLoadingAll else { return }
         // After a failure not at each look: the list is large.
         if isLoaded ? counts != next.taskCounts && (problem == nil || waited) : waited { Task { await reload() } }
@@ -119,9 +119,10 @@ import Observation
         search()
     }
 
+    private func live(_ snapshot: Snapshot) -> Set<String> { Set(snapshot.agents.filter { $0.status != .stopped }.map(\.id)) }
+
     private func search() {
-        let live = Set((snapshot?.agents ?? []).filter { $0.status != .stopped }.map(\.id))
-        let next = searcher.results(filter, tasks, teams: snapshot?.teams ?? [], live: live)
+        let next = searcher.results(filter, tasks, teams: snapshot?.teams ?? [], live: snapshot.map(live) ?? [])
         if next != results { results = next }
         loadTexts()
     }
@@ -135,11 +136,20 @@ import Observation
         textLoad = Task {
             let parts = stride(from: 0, to: missing.count, by: 300).map { missing[$0..<min($0 + 300, missing.count)].map(\.id) }
             var found: [Int: Text] = [:], failure: HubError?
-            await withTaskGroup(of: Result<[HubClient.TaskText], HubError>.self) { group in
-                for ids in parts { group.addTask { do { return .success(try await client.texts(of: ids)) } catch { return .failure(HubError(error)) } } }
+            await withTaskGroup(of: Result<[(HubClient.TaskText, TaskSearcher.Read)], HubError>.self) { group in
+                for ids in parts {
+                    group.addTask {
+                        // Their words are taken apart here, away from the main thread.
+                        do { return .success(try await client.texts(of: ids).map { ($0, TaskSearcher.Read(note: $0.note, details: $0.description)) }) } catch { return .failure(HubError(error)) }
+                    }
+                }
                 for await part in group {
                     switch part {
-                    case .success(let rows): for row in rows { found[row.id] = Text(updated: row.updated_at, details: row.description, note: row.note) }
+                    case .success(let rows):
+                        for (row, words) in rows {
+                            found[row.id] = Text(updated: row.updated_at, details: row.description, note: row.note)
+                            searcher.learn(words, of: row.id)
+                        }
                     case .failure(let why): failure = why
                     }
                 }

@@ -221,7 +221,7 @@ private struct OpensTasks: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { task = $0 })
+            .environment(\.openTask, TaskOpener(newest: hub.newestTask) { task = $0 })
             .navigationDestination(item: $task) { ThreadView(hub: hub, id: $0) }
     }
 }

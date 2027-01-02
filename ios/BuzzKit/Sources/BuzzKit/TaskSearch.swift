@@ -234,6 +234,22 @@ public struct TaskGroup: Identifiable, Hashable, Sendable {
 struct TaskSearcher {
     private struct Entry { var task: BuzzTask, team: String, names: [Words], note: Words, details: Words, worktree: Words }
     private var entries: [Int: Entry] = [:]
+    private var read: [Int: Read] = [:]
+
+    /// The long texts of a task with their words. Many of them take a while, so
+    /// they can be made on another thread.
+    struct Read: Sendable {
+        let note: String?, details: String?, noteWords: Words, detailsWords: Words
+
+        init(note: String?, details: String?) {
+            self.note = note
+            self.details = details
+            noteWords = Words(note)
+            detailsWords = Words(details)
+        }
+    }
+
+    mutating func learn(_ texts: Read, of id: Int) { read[id] = texts }
 
     mutating func results(_ filter: TaskFilter, _ all: [BuzzTask], teams: [Team], live: Set<String>) -> TaskResults {
         let tasks = filter.team == nil ? all : all.filter { $0.teamID == filter.team }
@@ -294,8 +310,11 @@ struct TaskSearcher {
         for task in tasks {
             let team = task.teamID.flatMap { names[$0] } ?? "", old = entries[task.id]
             if old?.task == task, old?.team == team { continue }
+            let ready = read.removeValue(forKey: task.id)
             func words(_ part: KeyPath<BuzzTask, String?>, _ kept: KeyPath<Entry, Words>) -> Words {
                 if let old, old.task[keyPath: part] == task[keyPath: part] { return old[keyPath: kept] }
+                if let ready, part == \.note, ready.note == task.note { return ready.noteWords }
+                if let ready, part == \.details, ready.details == task.details { return ready.detailsWords }
                 return Words(task[keyPath: part])
             }
             entries[task.id] = Entry(task: task, team: team, names: [Words(task.title), Words(task.assignee), Words(team)],

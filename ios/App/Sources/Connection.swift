@@ -64,7 +64,7 @@ struct ConnectionBar: View {
     private func bar(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Label(text, systemImage: "wifi.exclamationmark")
-            if let date = hub.snapshot?.date {
+            if let date = hub.checked {
                 Text("Last updated \(date, style: .relative) ago").foregroundStyle(palette.textDim)
             }
         }

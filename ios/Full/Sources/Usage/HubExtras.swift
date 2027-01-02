@@ -28,7 +28,7 @@ struct HubExtras: ViewModifier {
                     pending.removeAll()
                 }
             }
-            .onChange(of: hub.snapshot?.date, initial: true) { _, _ in
+            .onChange(of: hub.checked, initial: true) { _, _ in
                 guard phase == .active, hub.connection == .live, let snapshot = hub.snapshot else { return }
                 pending += cursor.take(snapshot.messages)
             }

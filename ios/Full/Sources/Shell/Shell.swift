@@ -45,7 +45,7 @@ struct Shell: View {
         .safeAreaInset(edge: .top, spacing: 0) { ConnectionBar(hub: hub) }
         .modifier(HubExtras(hub: hub))
         .environment(navigator)
-        .environment(\.openTask, TaskOpener(newest: hub.snapshot?.tasks.map(\.id).max() ?? 0) { navigator.task = $0 })
+        .environment(\.openTask, TaskOpener(newest: hub.newestTask) { navigator.task = $0 })
         .focusedSceneValue(navigator)
         .focusedSceneValue(\.agentWindow, AgentWindow(hub: hub, narrow: width != .regular))
     }
