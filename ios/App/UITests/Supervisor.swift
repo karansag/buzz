@@ -39,9 +39,13 @@ final class Supervisor: XCTestCase {
             XCTAssertTrue(pin.label.contains("Supervisor") && pin.label.contains("Almanac"), pin.label)
             XCTAssertTrue(find("agent-Dewdrop", in: app).label.contains("Team queen"))
             let top = pin.frame.minY
+            // The row is only what is seen: it starts under the title bar (on
+            // iOS 27 its background once made it start at the top of the screen).
+            let title = app.navigationBars.firstMatch
+            if title.exists { XCTAssertGreaterThanOrEqual(pin.frame.minY, title.frame.maxY - 1, "row \(pin.frame) under the title \(title.frame)") }
             app.swipeUp()
             app.swipeUp()
-            XCTAssertTrue(pin.isHittable)
+            ready(pin, "the supervisor row after scrolling")
             XCTAssertEqual(pin.frame.minY, top, accuracy: 1)
             snap(light ? "light-supervisor" : "supervisor")
             if !light {

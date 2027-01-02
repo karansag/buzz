@@ -17,10 +17,12 @@ struct SupervisorBar: View {
             let agent = hub.agent(name), chat = hub.chats.first { $0.name == name }
             Button { open(name) } label: { content(name, agent, chat) }
                 .buttonStyle(.plain)
-                .background(palette.ok.opacity(selected ? 0.22 : 0.11))
+                // Only the row itself: a plain background reaches up behind the title
+                // bar, and iOS 27 then counts the whole height as the row.
+                .background(palette.ok.opacity(selected ? 0.22 : 0.11), ignoresSafeAreaEdges: [])
                 .overlay(alignment: .leading) { palette.ok.frame(width: 3) }
                 .overlay(alignment: .bottom) { palette.line.frame(height: 1) }
-                .background(palette.bg2)
+                .background(palette.bg2, ignoresSafeAreaEdges: [])
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityHint("Opens the supervisor's chat")
                 .accessibilityIdentifier("supervisor")

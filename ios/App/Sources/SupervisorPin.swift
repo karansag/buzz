@@ -26,10 +26,12 @@ struct SupervisorPin: View {
             let selected = selection?.wrappedValue == .chat(name)
             SidebarLink(value: .chat(name)) { content(name, row) }
                 .buttonStyle(.plain)
-                .background(palette.ok.opacity(selected ? 0.22 : 0.11))
+                // Only the row itself: a plain background reaches up behind the title
+                // bar, and iOS 27 then counts the whole height as the row.
+                .background(palette.ok.opacity(selected ? 0.22 : 0.11), ignoresSafeAreaEdges: [])
                 .overlay(alignment: .leading) { palette.ok.frame(width: 3) }
                 .overlay(alignment: .bottom) { palette.line.frame(height: 1) }
-                .background(palette.bg)
+                .background(palette.bg, ignoresSafeAreaEdges: [])
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("supervisor-pin")
         }

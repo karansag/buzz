@@ -10,15 +10,20 @@ final class SupervisorTests: XCTestCase {
         if pad { try await turn(app, wide: true) }
         let bar = element("supervisor", in: app)
         XCTAssertTrue(bar.label.contains("Supervisor") && bar.label.contains("Daybreak"), bar.label)
+        // The row is only what is seen, not the room behind the title bar.
+        let title = app.navigationBars.firstMatch
+        if title.exists { XCTAssertGreaterThanOrEqual(bar.frame.minY, title.frame.maxY - 1, "row \(bar.frame) under the title \(title.frame)") }
         // A queen keeps her crown, for VoiceOver too.
         XCTAssertTrue(element("agent-Dewdrop", in: app).label.contains("Team queen"))
-        if pad { picture("pad-supervisor") } else { picture("phone-supervisor") }
 
-        // It stays above the list while the list scrolls.
+        // It stays above the list while the list scrolls. The picture comes after
+        // the scroll: no row may show through behind the title.
         let top = bar.frame.minY
-        app.swipeUp()
+        // On the iPad the middle of the window is the page: swipe the side list itself.
+        if pad { element("agent-Dewdrop", in: app).swipeUp() } else { app.swipeUp() }
         XCTAssertEqual(bar.frame.minY, top, accuracy: 1)
-        XCTAssertTrue(bar.isHittable)
+        ready(bar, "the supervisor row after scrolling")
+        if pad { picture("pad-supervisor") } else { picture("phone-supervisor") }
 
         // A tap opens its chat; beside the list it is chosen.
         bar.tap()
