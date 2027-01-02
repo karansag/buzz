@@ -22,13 +22,13 @@ The app uses these and no others. All are the web page's own requests, and the h
 |---|---|---|
 | `GET /waiting?limit=1` | Is this Buzz, and am I let in? | When the owner enters an address |
 | `GET /api/usage-summary` | Weekly bars and the selected account’s limits | On opening Usage, every 120 s while visible unless Low data is on, and on pull to refresh |
-| `GET /api/state` | Agents, teams, questions, current tasks, the newest 300 messages | Every 2 s while the app is in front. After a failure 1, 2, 4, 8, 15, then every 30 s |
+| `GET /api/state` | Agents, teams, questions, current tasks, the newest 300 messages | Every 2 s while the app is in front, or 10 s with Low data. After a failure 1, 2, 4, 8, 15, then every 30 s |
 | `GET /api/chats` | The newest message of each chat | Once each time the app comes to the front |
 | `GET /api/agents/NAME/messages?scope=owner&limit=60&before=ID` | A page of a chat | When a chat opens with less than 30 messages, or the owner scrolls up |
 | `GET /tasks?compact=true` | All tasks, finished ones without text | When the owner asks for finished tasks |
 | `GET /tasks/ID` | One task with all its text | When a task from that list opens |
 | `GET /tasks/ID/comments?limit=N` with `before` or `after` | A part of a thread | When a thread opens, when the state shows a newer comment, or for earlier ones |
-| `GET /api/peek/NAME` | An agent's screen | Every 2 s while the screen is open |
+| `GET /api/peek/NAME` | An agent's screen | Every 2 s while the screen is open. With Low data, on opening and on tap only |
 | `POST /owner/send` | A message, or the answer to a question | |
 | `POST /tasks/ID/comments` | A comment | |
 | `POST /owner/cancel` | Take back a message that may have arrived | |

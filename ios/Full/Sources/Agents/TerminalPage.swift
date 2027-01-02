@@ -7,7 +7,6 @@ import UIKit
 struct TerminalPage: View {
     let hub: Hub
     let name: String
-    @State private var refreshing = false
 
     var body: some View {
         Terminal(hub: hub, agent: name)
@@ -16,21 +15,6 @@ struct TerminalPage: View {
                     // A new bar for another agent: the line of the first one
                     // (it can be a password) does not stay behind.
                     TerminalBar(hub: hub, agent: name).id(name)
-                }
-            }
-            .toolbar {
-                // In low data the screen is read on opening and then only on
-                // this button; it is there always.
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Refresh screen", systemImage: "arrow.clockwise") {
-                        refreshing = true
-                        Task {
-                            await hub.screen(of: name).refresh()
-                            refreshing = false
-                        }
-                    }
-                    .disabled(refreshing)
-                    .accessibilityIdentifier("screen-refresh")
                 }
             }
     }

@@ -34,6 +34,23 @@ private extension XCTestCase {
     func checkUsage(sample: String, image: String) {
         let app = launch(sample)
         defer { app.terminate() }
+        if sample == "usage" {
+            let settings = app.buttons["Settings"].firstMatch
+            ready(settings).tap()
+            let low = ready(element("low-data", in: app))
+            let connect = ready(app.buttons["Connect"])
+            XCTAssertLessThanOrEqual(connect.frame.maxY, low.frame.minY)
+            let old = low.value as? String
+            XCTAssertTrue(old == "0" || old == "1")
+            for expected in [old == "0" ? "1" : "0", old ?? ""] {
+                low.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                    .withOffset(CGVector(dx: -24, dy: 0)).tap()
+                let changed = expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: low)
+                wait(for: [changed], timeout: 8)
+            }
+            ready(app.buttons["Done"]).tap()
+            XCTAssertTrue(low.waitForNonExistence(timeout: 10))
+        }
         ready(element("tab-Usage", in: app)).tap()
         _ = element("limits-anthropic", in: app)
         let codex = element("usage-openai", in: app)
@@ -100,7 +117,7 @@ private extension XCTestCase {
 final class Screens: XCTestCase {
     @MainActor
     func testUsage() {
-        checkUsage(sample: "agents", image: "usage")
+        checkUsage(sample: "usage", image: "usage")
         checkUsage(sample: "light", image: "light-usage")
         checkUsage(sample: "large", image: "large-usage")
     }
@@ -272,7 +289,7 @@ final class Screens: XCTestCase {
 final class Tablet: XCTestCase {
     @MainActor
     func testUsage() {
-        checkUsage(sample: "agents", image: "pad-usage")
+        checkUsage(sample: "usage", image: "pad-usage")
     }
 
     @MainActor

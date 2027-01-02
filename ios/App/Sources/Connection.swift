@@ -75,3 +75,20 @@ struct ConnectionBar: View {
         .background(palette.bg)
     }
 }
+
+struct DataSettings: View {
+    let hub: Hub
+    @AppStorage("lowData") private var low = false
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Toggle("Low data", isOn: $low).accessibilityIdentifier("low-data")
+            Text("Check every 10 seconds. Tap to load pictures and refresh the terminal. Pull to refresh usage.")
+                .font(.footnote).foregroundStyle(.secondary)
+            if let date = hub.snapshot?.needsRestartSince {
+                Label("Hub restart needed since \(date.formatted())", systemImage: "arrow.clockwise")
+                    .font(.callout)
+            }
+        }
+    }
+}

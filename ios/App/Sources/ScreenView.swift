@@ -4,6 +4,7 @@ import SwiftUI
 struct Terminal: View {
     let hub: Hub
     let agent: String
+    @State private var refreshing = false
 
     var body: some View {
         let screen = hub.screen(of: agent)
@@ -13,6 +14,21 @@ struct Terminal: View {
         )
         .onAppear { screen.open() }
         .onDisappear { screen.close() }
+        .toolbar {
+            // In low data the screen is read on opening and then only on
+            // this button; it is there always.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Refresh screen", systemImage: "arrow.clockwise") {
+                    refreshing = true
+                    Task {
+                        await screen.refresh()
+                        refreshing = false
+                    }
+                }
+                .disabled(refreshing)
+                .accessibilityIdentifier("screen-refresh")
+            }
+        }
     }
 }
 

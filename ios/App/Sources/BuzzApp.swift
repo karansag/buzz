@@ -34,7 +34,8 @@ private struct Session: View {
                         ConnectionBar(hub: hub)
                     }
                     .sheet(isPresented: $changing) {
-                        ConnectView(previous: address, connect: connect).buzzTheme(.chosen(theme))
+                        ConnectView(previous: address, settings: { DataSettings(hub: hub) }, connect: connect)
+                            .buzzTheme(.chosen(theme))
                     }
             } else if !address.isEmpty, (try? HubAddress(address)) != nil {
                 ProgressView("Opening Buzz…")

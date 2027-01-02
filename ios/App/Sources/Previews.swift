@@ -12,6 +12,7 @@
             comments: [42: SampleData.comments], screens: ["Dewdrop": SampleData.screen]
         )
 
+        @State private var settings = false
         @State private var texts = Hub.preview(SampleData.texts, comments: [42: SampleData.comments])
         @State private var formulas = Hub.preview(SampleData.formulas)
         @State private var limits = Hub.preview(SampleData.limits)
@@ -35,6 +36,13 @@
                 Home(hub: hub, changeHub: {}).dynamicTypeSize(.accessibility3)
             case "agents", "light":
                 Home(hub: hub, changeHub: {})
+            case "usage":
+                Home(hub: hub) { settings = true }
+                    .sheet(isPresented: $settings) {
+                        ConnectView(previous: "https://hub.example", settings: { DataSettings(hub: hub) }, connect: { _ in })
+                    }
+                    // An interrupted switch test cannot affect other sample screens.
+                    .defaultAppStorage(UserDefaults(suiteName: "BuzzUsageSample")!)
             case "exercise", "exercise-chat", "exercise-thread", "exercise-voice", "exercise-voice-slow", "exercise-late", "exercise-listen", "exercise-silent", "exercise-resize", "files", "light-files", "stuck-files", "exercise-tasks":
                 Exercise(name: name)
             case "waiting":

@@ -28,6 +28,7 @@ struct Home: View {
     let hub: Hub
     let changeHub: () -> Void
     @State private var tab: SectionTab
+    @AppStorage("lowData") private var low = false
     @State private var typing = false
     @State private var account: String?
     @Environment(\.buzz) private var palette
@@ -46,6 +47,7 @@ struct Home: View {
                 lists(split: false)
             }
         }
+        .onChange(of: low, initial: true) { _, value in hub.lowData = value }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
             typing = true
         }
