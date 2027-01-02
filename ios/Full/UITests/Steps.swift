@@ -5,11 +5,11 @@ import XCTest
 @MainActor var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
 
 extension XCTestCase {
-    /// Start with invented data (Sources/Shell/Sample.swift).
-    @MainActor func launch(_ sample: String) -> XCUIApplication {
+    /// Start with invented data (Sources/Shell/Sample.swift). `settings`: for this start only.
+    @MainActor func launch(_ sample: String, _ settings: String...) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
-        app.launchArguments = ["-buzz-sample", sample]
+        app.launchArguments = ["-buzz-sample", sample] + settings
         app.launch()
         return app
     }

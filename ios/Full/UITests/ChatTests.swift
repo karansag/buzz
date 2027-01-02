@@ -55,6 +55,21 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 20), "Quick Look did not open")
     }
 
+    /// Low data: a picture is not asked for before the tap.
+    @MainActor
+    func testPictureWaitsForATap() throws {
+        try XCTSkipIf(isPad, "one check on the phone")
+        let app = launch("exercise-files", "-lowData", "YES")
+        defer { app.terminate() }
+        element("remove-Photo.png", in: app)
+        element("send", in: app).tap()
+        let load = app.buttons["Load picture"].firstMatch
+        XCTAssertTrue(load.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.descendants(matching: .any)["picture-shown"].exists)
+        load.tap()
+        element("picture-shown", in: app)
+    }
+
     /// The pins above a chat and on the page of all chats, and its search.
     @MainActor
     func testChatsAndPins() {
