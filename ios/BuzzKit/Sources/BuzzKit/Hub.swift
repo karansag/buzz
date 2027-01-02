@@ -185,8 +185,11 @@ import Observation
             dictation.stop()
             guard dictation.underWay(for: destination) != nil else { throw .nothingHeard }
         }
-        let draft = drafts[destination]
-        var spoken = dictation.underWay(for: destination).map { OutgoingItem.Spoken(recording: $0.id, cursor: dictation.cursors[destination]) }
+        var draft = drafts[destination]
+        let recording = dictation.underWay(for: destination)
+        // The field has the same receiver, or is free and does not show it.
+        if let recording, recording.isFixed == true { (draft.replyTo, draft.readers) = (recording.quote, recording.readers) }
+        var spoken = recording.map { OutgoingItem.Spoken(recording: $0.id, cursor: dictation.cursors[destination]) }
         guard spoken != nil || !draft.isBlank else { throw .empty }
         var quote = draft.replyTo, seen: Int?
         switch destination {
@@ -219,7 +222,7 @@ import Observation
     ///
     /// In this order, so that the app may end at any point and the text is
     /// there twice and not lost: it is held back, it is in the draft, it leaves
-    /// the outbox. What belongs to it goes last.
+    /// the outbox. The sound goes last.
     ///
     /// The hub cannot take a comment back. An unclear one leaves the outbox
     /// all the same, and the answer is `notKnown`: it may be on the thread.
@@ -240,11 +243,11 @@ import Observation
                 dictation.fix(recording.id, quote: item.quote, readers: item.readers)
             }
         }
+        // To discard, the sound goes first: without the message its words would
+        // go into the draft.
+        if !intoDraft, let recording, !dictation.delete(recording) { return .kept }
         guard outbox.remove(item.id) else { return .kept }
-        if !intoDraft {
-            removeUnused(item.attached)
-            if let recording { dictation.delete(recording) }
-        } else if let recording, recording.words != nil { dictation.tryAgain(recording) } // they are here already
+        if !intoDraft { removeUnused(item.attached) } else if let recording, recording.words != nil { dictation.tryAgain(recording) } // they are here already
         return answer
     }
 

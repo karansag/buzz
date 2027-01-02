@@ -264,9 +264,17 @@ public struct Recording: Identifiable, Hashable, Sendable, Codable {
         go()
     }
 
-    public func delete(_ recording: Recording) {
-        guard current?.id != recording.id else { return }
+    /// False: its note is still on the disk, so it stays here, too. Else its
+    /// words would come after a new start.
+    @discardableResult
+    public func delete(_ recording: Recording) -> Bool {
+        guard current?.id != recording.id else { return false }
+        do { try storage.remove(recording.id + ".json") } catch {
+            update(recording.id) { $0.problem = "This device could not delete it: " + error.localizedDescription }
+            return false
+        }
         drop(recording)
+        return true
     }
 
     /// The app is in front.
@@ -551,7 +559,7 @@ extension Hub {
             let next = Dictation.insert(words, into: draft.text, at: dictation.cursors[destination])
             draft.text = next.text
             draft.heard = (draft.heard ?? []).union([recording.id])
-            if draft.isBlank, recording.isFixed == true { draft.readers = recording.readers }
+            if recording.isFixed == true { draft.readers = recording.readers } // the same, or the field is free
             draft.replyTo = draft.replyTo ?? recording.quote
             drafts[destination] = draft
             dictation.didPlace(recording, cursor: next.cursor)

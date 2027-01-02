@@ -201,4 +201,88 @@ import Testing
         #expect(await app.takeBack(item, intoDraft: true) == .yes)
         #expect(app.outbox.problems.isEmpty && app.drafts[chat].text == "First" && open().outbox.items.isEmpty)
     }
+
+    /// The message waits for its sound to go: alone, its words would go to otter.
+    @Test func discardWhenOnlyTheRecordingCannotBeDeleted() async throws {
+        let app = open(), task = Destination.task(7)
+        app.reply(to: .init(id: 11, sender: "stoat", text: "Which?"), in: task)
+        let item = try await queue(app, to: task)
+        app.reply(to: .init(id: 12, sender: "otter", text: "When?"), in: task)
+        app.drafts[task].text = "Second"
+        try await block(folder.url.appending(path: "recordings")) {
+            #expect(await app.takeBack(item, intoDraft: false) == .kept)
+            #expect(app.recording(of: item)?.problem != nil)
+        }
+        fake.on("/voice/transcribe") { _ in .json(["text": "For stoat"]) }
+        fake.on("/tasks/7/comments") { _ in .json(["ok": true]) }
+        let again = open()
+        again.dictation.resume()
+        await again.dictation.finish()
+        try again.send(task)
+        await again.outbox.finishSending()
+        let request = try #require(fake.requests("/tasks/7/comments").first { $0.method == "POST" })
+        #expect(request.json["reply_to"] as? Int == 12)
+        #expect(request.json["body"] as? String == "Second")
+    }
+
+    @Test func aDiscardedRecordingIsGone() async throws {
+        let app = open()
+        let item = try await queue(app, to: chat)
+        try await block(folder.url.appending(path: "recordings")) { _ = await app.takeBack(item, intoDraft: false) }
+        let again = open()
+        let kept = try #require(again.outbox.item(item.id))
+        #expect(kept.state == .setAside(needsWords: true) && again.recording(of: kept) != nil)
+        #expect(await again.takeBack(kept, intoDraft: false) == .yes)
+        let last = open()
+        #expect(last.outbox.items.isEmpty && last.dictation.recordings.isEmpty && last.drafts[chat] == Draft())
+        #expect(await last.data(of: item.attached[0]) == nil)
+    }
+
+    /// Late words in a free field bring their receiver along.
+    @Test func lateWordsKeepTheirReadersInAnEmptyDraft() async throws {
+        let app = open(), task = Destination.task(7)
+        fake.on("/voice/transcribe") { _ in throw HubError.noAnswer }
+        fake.on("/tasks/7/comments") { _ in .json(["ok": true]) }
+        app.dictation.resume()
+        app.drafts[task] = Draft("First", readers: .nobody)
+        await app.dictation.start(for: task)
+        app.dictation.stop()
+        await app.dictation.finish()
+        try #require(app.dictation.failed(for: task).first?.goesOn == true)
+        try app.send(task)
+        await app.outbox.finishSending()
+        fake.on("/voice/transcribe") { _ in .json(["text": "For nobody"]) }
+        app.dictation.wake()
+        await app.dictation.finish()
+        try app.send(task)
+        await app.outbox.finishSending()
+        let posts = fake.requests("/tasks/7/comments").filter { $0.method == "POST" }
+        try #require(posts.count == 2)
+        #expect(posts[1].json["to"] as? String == "nobody")
+    }
+
+    /// The field is free, the owner taps "Try again" and then Send.
+    @Test func sendDuringManualRetryKeepsTheAuthor() async throws {
+        let app = open(), task = Destination.task(7)
+        fake.on("/voice/transcribe") { _ in .json(["detail": "Invalid recording"], status: 400) }
+        fake.on("/tasks/7/comments") { _ in .json(["ok": true]) }
+        app.dictation.resume()
+        app.reply(to: .init(id: 11, sender: "stoat", text: "Which?"), in: task)
+        app.drafts[task].text = "First"
+        await app.dictation.start(for: task)
+        app.dictation.stop()
+        await app.dictation.finish()
+        let saved = try #require(app.dictation.failed(for: task).first)
+        try app.send(task)
+        await app.outbox.finishSending()
+        fake.on("/voice/transcribe") { _ in .json(["text": "For stoat"]) }
+        app.dictation.tryAgain(saved)
+        try #require(app.dictation.isBusy(for: task))
+        try app.send(task)
+        await app.dictation.finish()
+        await app.outbox.finishSending()
+        let posts = fake.requests("/tasks/7/comments").filter { $0.method == "POST" }
+        try #require(posts.count == 2)
+        #expect(posts[1].json["reply_to"] as? Int == 11)
+    }
 }

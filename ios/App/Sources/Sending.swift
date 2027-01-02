@@ -122,8 +122,11 @@ struct PendingRow: View {
         if let problem = hub.outbox.problems[item.id] {
             return "This device could not save that you took it back. Tap again, or it may be sent when Buzz starts the next time. \(problem)"
         }
+        if item.awaitsWords {
+            guard let recording else { return "The recording is no longer on this device." }
+            if let problem = recording.problem { return problem }
+        }
         return switch item.state {
-        case .writingDown, .setAside(needsWords: true): recording.map(\.problem) ?? "The recording is no longer on this device."
         case .setAside: hub.canEdit(item) ? nil : "The field has a text for someone else: send or clear that one, then tap Edit."
         case .refused(let text), .unclear(let text), .retrying(let text): text
         default: nil
